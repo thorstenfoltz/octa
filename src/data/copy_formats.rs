@@ -1,8 +1,9 @@
-//! **Copy as**: the current selection as JSON or as SQL `INSERT` statements.
-//! Pure: the app resolves the selection into a [`Block`] with the rule Copy
-//! as Markdown table uses, then puts the text on the clipboard. Markdown and
-//! the IN list keep their own builders (`app/clipboard.rs`,
-//! `data::in_list`). No HTML: egui can put only text on the clipboard.
+//! The selection as clipboard text: tab-separated for a plain copy (and back,
+//! for a paste), JSON or SQL `INSERT` statements for **Copy as**. Pure: the
+//! app resolves the selection into a [`Block`] with the rule every copy
+//! shares, then puts the text on the clipboard. Markdown and the IN list keep
+//! their own builders (`app/clipboard.rs`, `data::in_list`). No HTML: egui
+//! can put only text on the clipboard.
 
 use std::collections::HashSet;
 
@@ -75,6 +76,111 @@ impl Block<'_> {
             out.push(name);
         }
         out
+    }
+}
+
+/// The block as tab-separated text, the way a spreadsheet copies it: a tab
+/// between cells, a line break between rows, cells a paste would misread in
+/// quotes ([`tsv_field`]).
+pub fn to_tsv(b: &Block) -> String {
+    let lone = b.rows.len() == 1 && b.cols.len() == 1;
+    let lines: Vec<String> = b
+        .rows
+        .iter()
+        .map(|&r| {
+            let cells: Vec<String> = b
+                .cols
+                .iter()
+                .map(|&c| tsv_field(&b.cell(r, c).to_string(), lone).into_owned())
+                .collect();
+            cells.join("\t")
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// One cell of copied text, quoted (with `"` doubled) when [`parse_tsv`] would
+/// otherwise misread it: it holds a tab or a line break, or it starts with a
+/// quote and is not `lone`, the only cell copied, which pastes as written.
+/// Every copy of tab-separated text goes through here, so whatever Octa
+/// copies pastes back into the cells it came from.
+pub fn tsv_field(text: &str, lone: bool) -> std::borrow::Cow<'_, str> {
+    if text.contains(['\t', '\n', '\r']) || (!lone && text.starts_with('"')) {
+        format!("\"{}\"", text.replace('"', "\"\"")).into()
+    } else {
+        text.into()
+    }
+}
+
+/// Clipboard text as rows of cells: a tab between cells, a line break (`\n`
+/// or `\r\n`) between rows, a closing line break ignored. A cell starting
+/// with `"` is read as quoted, the way a spreadsheet writes one holding a tab
+/// or line break (`""` inside is one quote); quotes that do not close right
+/// before a tab, a line break or the end are plain text. Text with no tab or
+/// line break is one cell exactly as written.
+pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
+    let text = text
+        .strip_suffix('\n')
+        .map_or(text, |t| t.strip_suffix('\r').unwrap_or(t));
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if !text.contains(['\t', '\n', '\r']) {
+        return vec![vec![text.to_string()]];
+    }
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut rest = text;
+    loop {
+        let (cell, after) = take_cell(rest);
+        row.push(cell);
+        if let Some(next) = after.strip_prefix('\t') {
+            rest = next;
+        } else if let Some(next) = after
+            .strip_prefix("\r\n")
+            .or_else(|| after.strip_prefix('\n'))
+        {
+            rows.push(std::mem::take(&mut row));
+            rest = next;
+        } else {
+            rows.push(row);
+            return rows;
+        }
+    }
+}
+
+/// The cell at the start of `s` and what follows it: a tab, a line break or
+/// nothing.
+fn take_cell(s: &str) -> (String, &str) {
+    if let Some(quoted) = quoted_cell(s) {
+        return quoted;
+    }
+    let end = s.find(['\t', '\n']).unwrap_or(s.len());
+    let cell = &s[..end];
+    let cell = if s[end..].starts_with('\n') {
+        cell.strip_suffix('\r').unwrap_or(cell)
+    } else {
+        cell
+    };
+    (cell.to_string(), &s[end..])
+}
+
+/// A cell in quotes: its text, `""` read as one quote, and what follows the
+/// closing quote. `None` when it is no quoted cell after all.
+fn quoted_cell(s: &str) -> Option<(String, &str)> {
+    let mut rest = s.strip_prefix('"')?;
+    let mut cell = String::new();
+    loop {
+        let at = rest.find('"')?;
+        cell.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some(more) = rest.strip_prefix('"') {
+            cell.push('"');
+            rest = more;
+            continue;
+        }
+        let closes = rest.is_empty() || rest.starts_with(['\t', '\n']) || rest.starts_with("\r\n");
+        return closes.then_some((cell, rest));
     }
 }
 

@@ -20,6 +20,7 @@ use [`run_sql`](run_sql.md) with `write_to`.
 | Parameter   | Type   | Required? | Default      | Description                                                                           |
 |-------------|--------|-----------|--------------|---------------------------------------------------------------------------------------|
 | `path`      | string | yes       | (no default) | Destination file path. Format inferred from extension                                 |
+| `open_tab`  | string | no        | (no default) | Reserved: an open GUI tab is refused with an error here. Use `path`.                  |
 | `columns`   | array  | yes       | (no default) | Column definitions, in order. Each is `{ "name": string, "type"?: string }`           |
 | `rows`      | array  | no        | `[]`         | Array-of-arrays. Each inner array is one row, lined up positionally with `columns`    |
 | `mode`      | string | no        | `create`     | `create` (error if file exists), `overwrite` (replace), or `append` (add to existing) |

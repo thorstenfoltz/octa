@@ -235,3 +235,104 @@ fn a_file_connection_is_saved_with_its_path_and_no_server_fields() {
     assert!(nameless.draft.db_connections.is_empty());
     assert_eq!(nameless.db_secret_status_msg, Some(t("db.need_name_file")));
 }
+
+/// The Assistant box: a new connection asks, unticking it lets the Assistant
+/// in without asking, and editing the connection shows the box as saved.
+#[test]
+fn the_assistant_box_is_saved_per_connection() {
+    let mut dialog = SettingsDialog {
+        db_form_engine: DbEngine::Sqlite,
+        db_form_name: "shop".into(),
+        db_form_database: "shop.sqlite".into(),
+        ..Default::default()
+    };
+    dialog.save_db_form();
+    let id = dialog.draft.db_connections[0].id.clone();
+    assert!(dialog.draft.assistant_asks(ConsentKind::Database, &id));
+
+    dialog.load_db_form(0);
+    assert!(!dialog.db_form_skip_ask);
+    dialog.db_form_skip_ask = true;
+    dialog.save_db_form();
+    assert!(!dialog.draft.assistant_asks(ConsentKind::Database, &id));
+    assert_eq!(dialog.draft.assistant_without_asking.len(), 1);
+
+    dialog.clear_db_form();
+    assert!(!dialog.db_form_skip_ask, "a fresh form asks");
+    dialog.load_db_form(0);
+    assert!(dialog.db_form_skip_ask, "the form shows the saved box");
+}
+
+fn db_list(dialog: &mut SettingsDialog, ui: &mut egui::Ui) {
+    dialog.db_connection_list(ui);
+}
+
+fn three_db_connections() -> SettingsDialog {
+    let mut dialog = SettingsDialog::default();
+    dialog.draft.db_connections = ["a", "b", "c"]
+        .map(|n| DbConnection::file(n.into(), n, DbEngine::DuckDb, "/tmp/x.duckdb", false))
+        .to_vec();
+    dialog
+}
+
+fn db_order(dialog: &SettingsDialog) -> Vec<String> {
+    dialog
+        .draft
+        .db_connections
+        .iter()
+        .map(|c| c.id.clone())
+        .collect()
+}
+
+#[test]
+fn the_arrows_move_a_connection_one_place_and_stop_at_the_ends() {
+    let h = crate::ui::reorder::testing::Harness::new();
+    let mut dialog = three_db_connections();
+    let downs = h.arrows(&mut dialog, db_list, false);
+    assert_eq!(downs.len(), 3);
+    h.click(&mut dialog, db_list, downs[0]);
+    assert_eq!(db_order(&dialog), ["b", "a", "c"]);
+    // The first row's up arrow and the last row's down arrow are greyed.
+    let ups = h.arrows(&mut dialog, db_list, true);
+    h.click(&mut dialog, db_list, ups[0]);
+    let downs = h.arrows(&mut dialog, db_list, false);
+    h.click(&mut dialog, db_list, downs[2]);
+    assert_eq!(db_order(&dialog), ["b", "a", "c"]);
+}
+
+#[test]
+fn dragging_the_handle_puts_a_connection_where_it_is_dropped() {
+    let h = crate::ui::reorder::testing::Harness::new();
+    let mut dialog = three_db_connections();
+    let handles = h.handles(&mut dialog, db_list);
+    assert_eq!(handles.len(), 3);
+    h.drag(&mut dialog, db_list, handles[2], handles[0]);
+    assert_eq!(db_order(&dialog), ["c", "a", "b"]);
+}
+
+#[test]
+fn a_connection_name_already_saved_is_refused_ignoring_case() {
+    // The list is seeded, not saved through the form: a successful
+    // `save_db_form` deletes the SSH secret in the real OS keyring.
+    let mut dialog = SettingsDialog::default();
+    dialog.draft.db_connections = vec![DbConnection::file(
+        "db-1".into(),
+        "Prod",
+        DbEngine::DuckDb,
+        "/tmp/a.duckdb",
+        false,
+    )];
+    dialog.db_form_engine = DbEngine::DuckDb;
+    dialog.db_form_name = "prod".into();
+    dialog.db_form_database = "/tmp/b.duckdb".into();
+    dialog.save_db_form();
+    assert_eq!(
+        dialog.draft.db_connections.len(),
+        1,
+        "a second Prod was saved"
+    );
+    assert_eq!(
+        dialog.db_secret_status_msg.as_deref(),
+        Some(t("cloud.name_taken").as_str())
+    );
+}

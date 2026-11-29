@@ -2,12 +2,12 @@
 .\"     Title: octa
 .\"    Author: [see the "AUTHOR(S)" section]
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-11-17
+.\"      Date: 2026-11-29
 .\"    Manual: OCTA
 .\"    Source: OCTA
 .\"  Language: English
 .\"
-.TH "OCTA" "1" "2026-11-17" "OCTA" "OCTA"
+.TH "OCTA" "1" "2026-11-29" "OCTA" "OCTA"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -1375,12 +1375,15 @@ file does not stop the run. Output is a headerless
 and a summary on stderr. The exit code is \fB1\fP when any file failed.
 .RE
 .sp
-\fB\-\-sql\fP \fIFILE\fP \fB\-q\fP \fIQUERY\fP [\fB\-\-sql\-table\fP \fINAME\fP=\fIPATH\fP .\|.\|.] [\fB\-\-sql\-attach\fP \fIALIAS\fP=\fIPATH\fP .\|.\|.] [\fB\-\-sql\-write\-to\fP \fIPATH\fP \fB\-\-sql\-write\-table\fP \fITABLE\fP [\fB\-\-sql\-write\-schema\fP \fISCHEMA\fP] [\fB\-\-sql\-write\-mode\fP \fIMODE\fP]] [\fB\-\-stream\fP] [\fB\-\-explain\fP]
+\fB\-\-sql\fP [\fIFILE\fP] \fB\-q\fP \fIQUERY\fP [\fB\-\-sql\-table\fP \fINAME\fP=\fIPATH\fP .\|.\|.] [\fB\-\-sql\-attach\fP \fIALIAS\fP=\fIPATH\fP .\|.\|.] [\fB\-\-sql\-write\-to\fP \fIPATH\fP \fB\-\-sql\-write\-table\fP \fITABLE\fP [\fB\-\-sql\-write\-schema\fP \fISCHEMA\fP] [\fB\-\-sql\-write\-mode\fP \fIMODE\fP]] [\fB\-\-stream\fP] [\fB\-\-explain\fP]
 .RS 4
 Run a SQL query against \fIFILE\fP, which DuckDB sees as a table called
-\fBdata\fP. Extra tables and whole DuckDB / SQLite databases can be added,
-so a single invocation can JOIN across formats, and the SELECT result
-can be persisted to a DuckDB or SQLite file. Mutations (INSERT /
+\fBdata\fP, and against the saved libraries (see Libraries below). \fIFILE\fP
+may be left out when the query reads only libraries. Extra tables and
+whole DuckDB / SQLite databases can be added, so a single invocation
+can JOIN across formats, and the SELECT result can be persisted to a
+DuckDB or SQLite file. A saved library whose name a \fB\-\-sql\-table\fP or
+\fB\-\-sql\-attach\fP already uses is left out of that run. Mutations (INSERT /
 UPDATE / DELETE) on \fBdata\fP itself do \fBnot\fP persist back to \fIFILE\fP,
 since the in\-memory DuckDB connection is discarded at exit. Use
 \fB\-\-convert\fP on the post\-mutation output if you need to persist.
@@ -1400,8 +1403,8 @@ supported format. Repeatable.
 .RS 4
 ATTACH a DuckDB or SQLite database under \fIALIAS\fP. Repeatable. After
 attachment every inner table is queryable as \fBalias.schema.tbl\fP
-(DuckDB) or \fBalias.tbl\fP (SQLite when the DuckDB sqlite extension is
-bundled, otherwise per\-table fallback registration under
+(DuckDB) or \fBalias.tbl\fP (SQLite, through DuckDB\(cqs sqlite add\-on,
+downloaded on first use; without it every table is loaded as
 \fBalias__table\fP).
 .RE
 .sp
@@ -1619,9 +1622,10 @@ Upload a local file to the cloud URL.
 \fB\-\-cloud\-copy\fP \fIURL\fP \fB\-\-to\fP \fIURL\fP
 .RS 4
 Copy a cloud object, or a whole prefix (source ending in \f(CR/\fP), to the
-\fB\-\-to\fP URL. Within one bucket the backend copies server\-side; across
-buckets, accounts or providers the object is streamed in blocks, so
-object size does not drive memory. At most 10,000 objects per run.
+\fB\-\-to\fP URL. Within one bucket the backend copies server\-side (an SFTP
+server streams, having no copy of its own); across buckets, accounts or
+providers the object is streamed in blocks, so object size does not
+drive memory. At most 10,000 objects per run.
 .RE
 .sp
 \fB\-\-cloud\-move\fP \fIURL\fP \fB\-\-to\fP \fIURL\fP
@@ -1663,11 +1667,11 @@ Print the saved cloud and database connections (names and targets
 only, never secrets).
 .RE
 .sp
-\fB\-\-add\-connection\fP \fISPEC\fP [\fB\-\-secret\-env\fP \fIVAR\fP]
+\fB\-\-add\-connection\fP \fISPEC\fP [\fB\-\-secret\-env\fP \fIVAR\fP] [\fB\-\-hmac\-env\fP \fIVAR\fP]
 .RS 4
 Add or update a saved connection from a \fBkey=value,key=value\fP spec.
-\fBkind=\fP and \fBname=\fP are required. A connection with the same name is
-replaced wholesale, keeping its id and stored secret, so re\-running a
+\fBkind=\fP and \fBname=\fP are required. A connection with the same name
+(ignoring capitals) is replaced wholesale, keeping its id and stored secret, so re\-running a
 provisioning script is idempotent; omitted keys revert to defaults.
 Unknown keys are an error.
 Cloud (\fBkind=s3|azure|gcs\fP): bucket, region, endpoint, prefix,
@@ -1698,11 +1702,70 @@ appears in argv. Database: the password. S3:
 a SAS token. GCS uses application\-default credentials and takes no
 secret.
 .RE
+.sp
+\fB\-\-hmac\-env\fP \fIVAR\fP
+.RS 4
+Name of an environment variable holding a GCS connection\(cqs HMAC key
+pair as \fIACCESS_ID:SECRET\fP. Only Delta and Iceberg tables in a
+library use it: DuckDB reaches Google Cloud Storage with HMAC keys
+alone. Refused for any other kind.
+.RE
 .RE
 .sp
 \fB\-\-remove\-connection\fP \fINAME\fP
 .RS 4
 Remove a saved connection by name or id, and delete its stored secret.
+A name two saved connections share is refused and nothing is removed.
+.RE
+.SS "Libraries"
+.sp
+A library gives a saved connection, a database, a schema, a table, a
+local folder or file, or a cloud folder or object a name every SQL query
+can use: \fB\-\-sql\fP, the MCP \fBrun_sql\fP tool and the app\(cqs SQL editors. A
+single table is written by its bare name, a schema or folder as
+\fIlibrary.table\fP, a whole database with schemas as
+\fIlibrary.schema.table\fP. Nothing connects until a query names the
+library, or \fB\-\-test\-library\fP runs.
+.sp
+\fB\-\-list\-libraries\fP
+.RS 4
+Print the saved libraries: name, kind, what each maps, how a query
+writes its tables, whether Fetch all is on, and the problem when a
+library cannot be used. Connects to nothing.
+.RE
+.sp
+\fB\-\-add\-library\fP \fISPEC\fP
+.RS 4
+Add or update a saved library from a \fBkey=value,key=value\fP spec.
+\fBname=\fP is required, then \fBconnection=\fP (a saved database or cloud
+connection, by name or id) or \fBpath=\fP (a local folder or file). Narrow
+a database with \fBcatalog=\fP, \fBschema=\fP and \fBtable=\fP; pick a cloud object
+or folder with \fBkey=\fP (a folder ends in \fB/\fP); pick one table of a
+multi\-table file with \fBtable=\fP. \fBfetch_all=true\fP lifts the row limit
+for tables the library has to copy. \fBsubfolders=\fP says how a folder
+library reads the folders below it: \fBoff\fP (the default, only its own
+files), \fBfiles\fP (every file, its folder the schema), \fBfolders\fP (each
+folder one table, \fBkey=value\fP folder names as columns), \fBnames\fP (files
+of one name one table, with a \fBfolder\fP column) or \fBone_table\fP (the
+whole folder, also a Delta, Iceberg or Lance table). A library with the
+same name is
+replaced, keeping its id. Only the name is checked (letters, digits and
+underscores, not starting with a digit, not an SQL keyword, unique);
+nothing connects.
+.RE
+.sp
+\fB\-\-remove\-library\fP \fINAME\fP
+.RS 4
+Remove a saved library by name or id, and its cached tables.
+.RE
+.sp
+\fB\-\-test\-library\fP \fINAME\fP
+.RS 4
+Reach a saved library\(cqs source. A database is only logged in to and a
+cloud folder asked for its first object (\fBConnection OK\fP); a cloud file is
+looked up alone; a file or folder on this computer says how many tables it
+maps, or that its one table is there. Fetches no rows. The exit code is \fB1\fP when
+it cannot be reached.
 .RE
 .SS "MCP server"
 .sp
@@ -1746,7 +1809,7 @@ Without it every tool is advertised. A tool left out is also not
 callable. An unrecognised name is an error and the server does not
 start. This is the lever for an agent\(cqs context size: the client
 reads the tool list once and carries it in every request to its
-model, and all of Octa\(cqs tools together are roughly 45,000 tokens of
+model, and all of Octa\(cqs tools together are roughly 48,000 tokens of
 description and schema.
 .RE
 .sp
@@ -2404,6 +2467,9 @@ octa \-\-add\-connection \*(Aqkind=postgres,name=warehouse,host=db.internal,data
      \-\-secret\-env PGPASSWORD
 
 octa \-\-remove\-connection warehouse
+octa \-\-add\-library \*(Aqname=sales,connection=warehouse,schema=sales\*(Aq
+octa \-\-add\-library "name=raw,path=$HOME/exports"
+octa \-\-sql \-q \*(AqSELECT r.*, s.region FROM raw.orders r JOIN sales.customers s USING (customer_id)\*(Aq
 .fam
 .fi
 .if n .RE

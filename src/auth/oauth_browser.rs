@@ -46,23 +46,7 @@ pub fn unix_now() -> u64 {
 
 /// Best-effort open of a URL in the system browser (for the sign-in flow).
 pub fn open_url_in_browser(url: &str) {
-    let _ = open_with_system(url);
-}
-
-/// Open a URL or a file path with the system's opener. The error only says the
-/// opener could not be started; what it does next is out of sight.
-pub fn open_with_system(target: &str) -> std::io::Result<()> {
-    #[cfg(target_os = "linux")]
-    let (bin, args): (&str, &[&str]) = ("xdg-open", &[]);
-    #[cfg(target_os = "macos")]
-    let (bin, args): (&str, &[&str]) = ("open", &[]);
-    #[cfg(target_os = "windows")]
-    let (bin, args): (&str, &[&str]) = ("cmd", &["/C", "start", ""]);
-    std::process::Command::new(bin)
-        .args(args)
-        .arg(target)
-        .spawn()
-        .map(drop)
+    let _ = crate::platform::open_with_system(url);
 }
 
 /// Generate a PKCE (verifier, challenge) pair. Verifier is 32 random bytes

@@ -157,6 +157,12 @@ impl SettingsDialog {
                         .on_hover_text(crate::i18n::t("settings_hint.clickable_links"));
                     ui.end_row();
 
+                    ui.label(crate::i18n::t("settings.copy_hidden_columns"))
+                        .on_hover_text(crate::i18n::t("settings_hint.copy_hidden_columns"));
+                    ui.checkbox(&mut self.draft.copy_hidden_columns, "")
+                        .on_hover_text(crate::i18n::t("settings_hint.copy_hidden_columns"));
+                    ui.end_row();
+
                     ui.label(crate::i18n::t("settings.binary_display"))
                         .on_hover_text(crate::i18n::t("settings_hint.binary_display"));
                     egui::ComboBox::from_id_salt("binary_display_combo")

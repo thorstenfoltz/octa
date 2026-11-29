@@ -303,6 +303,10 @@ fn run_turn(state: &Arc<Mutex<ChatSessionState>>, req: TurnRequest, ctx: &egui::
                 (hint, true)
             } else {
                 did_real_work = true;
+                // The question before a connection is used shows this call.
+                if let Some(gate) = &tool_ctx.consent {
+                    gate.set_call(&name, &shown_input);
+                }
                 match super::tools::dispatch(&tool_ctx, &name, input) {
                     Ok(v) => (truncate_for_model(&v.to_string()), false),
                     Err(e) => (e, true),

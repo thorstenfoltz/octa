@@ -44,6 +44,8 @@ jobs:
               - 'src/cloud/**'
               - 'src/ssh.rs'
               - 'tests/storage_live_tests.rs'
+              - 'src/sql/library/**'
+              - 'tests/library_lake_live_tests.rs'
             # Downloading the Lance extension is only worth it when the code
             # around it changed. Not Cargo.lock: it changes with every
             # dependency update, while the extension build only follows
@@ -127,8 +129,8 @@ jobs:
     # Windows-only updater unnoticed, 2026-10-21). Free on a public repo.
     # windows-2022, not windows-latest: bundled DuckDB does not compile with
     # the newer MSVC there (see `build-windows` in release.yml).
+    # One system failing stops the others (GitHub's default; user, 2026-11-24).
     strategy:
-      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-2022]
     runs-on: ${{ matrix.os }}
@@ -208,7 +210,6 @@ jobs:
     needs: [changes, test]
     if: ${{ !cancelled() && needs.test.result == 'success' && needs.changes.outputs.lance == 'true' }}
     strategy:
-      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-2022]
     runs-on: ${{ matrix.os }}
@@ -322,8 +323,20 @@ jobs:
           PASSWORD: octa_test_pw
         ports:
           - 8080:80
+      # An S3-compatible server for tests/library_lake_live_tests.rs. MinIO
+      # no longer publishes images; S3Mock accepts any key, path style.
+      s3:
+        image: adobe/s3mock
+        env:
+          COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: lake
+        ports:
+          - 9190:9090
     steps:
       - uses: actions/checkout@v7
+
+      # The lakehouse library tests read the Delta, Iceberg and Lance samples.
+      - name: Fetch the lakehouse samples from LFS
+        run: git lfs pull --include="samples/delta-table/**,samples/iceberg-table/**,samples/lance-table.lance/**"
 
       # Same reclaim as the `test` job: the lib pulls in bundled DuckDB
       # (C++) and two Arrow versions, which overruns the default ~21 GB.
@@ -391,5 +404,28 @@ jobs:
             | tee storage.log
           if grep -Eq "skipped: OCTA_TEST_(SFTP|WEBDAV)_URL" storage.log; then
             echo "::error::SFTP/WebDAV live tests were skipped - check the service containers and env vars"
+            exit 1
+          fi
+
+      # Delta, Iceberg and Lance tables as library tables, on this runner's
+      # disk and on the S3 service. Downloads DuckDB's delta, iceberg, lance
+      # and httpfs add-ons once. Serial, or tests race to install one file.
+      - name: Run live lakehouse library tests
+        shell: bash
+        env:
+          OCTA_TEST_S3_URL: "endpoint=http://127.0.0.1:9190;bucket=lake"
+          OCTA_TEST_LAKEHOUSE: "1"
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            if (exec 3<>/dev/tcp/127.0.0.1/9190) 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          cargo test --test library_lake_live_tests -- --nocapture --test-threads=1 \
+            | tee lakelib.log
+          if grep -Eq "skipped: OCTA_TEST_(S3_URL|LAKEHOUSE)" lakelib.log; then
+            echo "::error::Lakehouse library live tests were skipped - check the S3 service and env vars"
             exit 1
           fi

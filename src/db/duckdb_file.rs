@@ -34,6 +34,10 @@ impl FileDb for DuckDbFile {
         Ok(conn)
     }
 
+    fn forbid_stored_secrets(conn: &Connection) -> Result<()> {
+        crate::sql::forbid_stored_secrets(conn)
+    }
+
     fn seal(conn: &Connection) -> Result<()> {
         // The same two settings as `SqlWorkspace::seal`.
         Ok(conn

@@ -9,6 +9,8 @@ pub mod fonts;
 pub mod formats;
 pub mod git;
 pub mod i18n;
+#[cfg(target_os = "macos")]
+pub mod macos_open;
 pub mod notify;
 pub mod platform;
 pub mod reference;

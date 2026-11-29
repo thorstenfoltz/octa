@@ -12,17 +12,18 @@ server runs with `--mcp-read-only`.
 
 ## Input schema
 
-| Parameter   | Type   | Required? | Default            | Description                                                                                        |
-|-------------|--------|-----------|--------------------|----------------------------------------------------------------------------------------------------|
-| `path`      | string | no\*      | (no default)       | Path to the source file (omit when `open_tab` is set)                                              |
-| `open_tab`  | string | no        | (no default)       | Operate on an open GUI tab (`@active` or tab name)                                                 |
-| `table`     | string | no        | (no default)       | Specific table for multi-table sources                                                             |
-| `column`    | string | no        | (no default)       | Column whose distinct values become the partitions. Optional when `max_rows` or `max_bytes` is set |
-| `max_rows`  | number | no        | (no default)       | At most this many rows per file                                                                    |
-| `max_bytes` | number | no        | (no default)       | At most this many bytes per file (they land a little under it)                                     |
-| `unlimited` | bool   | no        | `false`            | Lift the streaming load cap so every source row is split                                           |
-| `out_dir`   | string | yes       | (no default)       | Output directory (created if absent)                                                               |
-| `format`    | string | no        | source's extension | Output extension without the dot (`csv`, `parquet`, …). Required for an open tab with no file      |
+| Parameter   | Type   | Required? | Default            | Description                                                                                                                                                                                                                                                                 |
+|-------------|--------|-----------|--------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `path`      | string | no\*      | (no default)       | Path to the source file (omit when `open_tab` is set)                                                                                                                                                                                                                       |
+| `open_tab`  | string | no        | (no default)       | Operate on an open GUI tab (`@active` or tab name)                                                                                                                                                                                                                          |
+| `table`     | string | no        | (no default)       | Specific table for multi-table sources                                                                                                                                                                                                                                      |
+| `column`    | string | no        | (no default)       | Column whose distinct values become the partitions. Optional when `max_rows` or `max_bytes` is set                                                                                                                                                                          |
+| `max_rows`  | number | no        | (no default)       | At most this many rows per file                                                                                                                                                                                                                                             |
+| `max_bytes` | number | no        | (no default)       | At most this many bytes per file (they land a little under it)                                                                                                                                                                                                              |
+| `unlimited` | bool   | no        | `false`            | Lift the streaming load cap so every source row is split                                                                                                                                                                                                                    |
+| `out_dir`   | string | yes       | (no default)       | Output directory (created if absent)                                                                                                                                                                                                                                        |
+| `format`    | string | no        | source's extension | Output extension without the dot (`csv`, `parquet`, …). Required for an open tab with no file                                                                                                                                                                               |
+| `layout`    | string | no        | `flat`             | File names: `flat` writes `<value>.<ext>` side by side, `folder` writes `<value>/part-0001.<ext>`, `hive` writes `<column>=<value>/data.<ext>`, `hive-parts` writes `<column>=<value>/part-0001.<ext>`. Same rows in all four, and all four reopen as one partitioned table |
 
 \* `path` or `open_tab` is required.
 

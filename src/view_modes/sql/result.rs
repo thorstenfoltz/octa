@@ -142,20 +142,20 @@ pub fn column_names(table: &octa::data::DataTable, sel: &SqlResultSelection, c: 
 
 /// The selected cells as TSV, rows top to bottom, each row's selected cells
 /// left to right, joined by tabs: what a spreadsheet puts on the clipboard for
-/// the same selection. Marked column titles come first, as one line. Cells
-/// past the loaded rows are skipped.
+/// the same selection, a cell holding a tab or line break in quotes
+/// (`copy_formats::tsv_field`). Marked column titles come first, as one line.
+/// Cells past the loaded rows are skipped.
 pub fn selection_to_tsv(table: &octa::data::DataTable, sel: &SqlResultSelection) -> String {
     let loaded = table.row_count();
     let ncols = table.col_count();
-    let mut out = String::new();
-    let titles: Vec<&str> = sel
+    let mut lines: Vec<Vec<String>> = Vec::new();
+    let titles: Vec<String> = sel
         .headers
         .iter()
-        .filter_map(|&c| table.columns.get(c).map(|col| col.name.as_str()))
+        .filter_map(|&c| table.columns.get(c).map(|col| col.name.clone()))
         .collect();
     if !titles.is_empty() {
-        out.push_str(&titles.join("\t"));
-        out.push('\n');
+        lines.push(titles);
     }
     let mut rows: BTreeSet<usize> = sel.rows.iter().copied().filter(|&r| r < loaded).collect();
     rows.extend(sel.cells.iter().map(|&(r, _)| r).filter(|&r| r < loaded));
@@ -163,12 +163,21 @@ pub fn selection_to_tsv(table: &octa::data::DataTable, sel: &SqlResultSelection)
         rows.extend(0..loaded);
     }
     for r in rows {
-        let line = (0..ncols)
-            .filter(|&c| sel.contains(r, c))
-            .map(|c| table.get(r, c).map(|v| v.to_string()).unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join("\t");
-        out.push_str(&line);
+        lines.push(
+            (0..ncols)
+                .filter(|&c| sel.contains(r, c))
+                .map(|c| table.get(r, c).map(|v| v.to_string()).unwrap_or_default())
+                .collect(),
+        );
+    }
+    let lone = lines.len() == 1 && lines[0].len() == 1;
+    let mut out = String::new();
+    for line in &lines {
+        let cells: Vec<_> = line
+            .iter()
+            .map(|cell| octa::data::copy_formats::tsv_field(cell, lone))
+            .collect();
+        out.push_str(&cells.join("\t"));
         out.push('\n');
     }
     out
@@ -480,11 +489,12 @@ pub(super) fn render_result_table(
 /// joined by tabs, rows by newlines) for the result table's "Copy all" action.
 pub(super) fn result_to_tsv(table: &octa::data::DataTable) -> String {
     let mut out = String::new();
+    let field = |text: &str| octa::data::copy_formats::tsv_field(text, false).into_owned();
     out.push_str(
         &table
             .columns
             .iter()
-            .map(|c| c.name.as_str())
+            .map(|c| field(&c.name))
             .collect::<Vec<_>>()
             .join("\t"),
     );
@@ -492,11 +502,13 @@ pub(super) fn result_to_tsv(table: &octa::data::DataTable) -> String {
     for r in 0..table.row_count() {
         let line = (0..table.col_count())
             .map(|c| {
-                table
-                    .get(r, c)
-                    .cloned()
-                    .unwrap_or(CellValue::Null)
-                    .to_string()
+                field(
+                    &table
+                        .get(r, c)
+                        .cloned()
+                        .unwrap_or(CellValue::Null)
+                        .to_string(),
+                )
             })
             .collect::<Vec<_>>()
             .join("\t");

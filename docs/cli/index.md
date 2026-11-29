@@ -103,17 +103,21 @@ lists every flag in one place.
 
 ### Cloud storage and connections
 
-| Flag                         | Description                                 | Reference                                      |
-|------------------------------|---------------------------------------------|------------------------------------------------|
-| `--cloud-ls URL`             | List a bucket or prefix                     | [→ cloud storage](cloud.md)                    |
-| `--cloud-get URL --out PATH` | Download one cloud object                   | [→ cloud storage](cloud.md)                    |
-| `--cloud-put PATH --to URL`  | Upload a local file                         | [→ cloud storage](cloud.md)                    |
-| `--cloud-copy URL --to URL`  | Copy an object or prefix, across clouds too | [→ cloud storage](cloud.md)                    |
-| `--cloud-move URL --to URL`  | Copy then delete the source                 | [→ cloud storage](cloud.md)                    |
-| `--cloud-delete URL`         | Delete an object or prefix                  | [→ cloud storage](cloud.md)                    |
-| `--list-connections`         | List saved cloud and database connections   | [→ connections](cloud.md#managing-connections) |
-| `--add-connection SPEC`      | Add or replace a saved connection           | [→ connections](cloud.md#managing-connections) |
-| `--remove-connection NAME`   | Delete a saved connection and its secret    | [→ connections](cloud.md#managing-connections) |
+| Flag                         | Description                                     | Reference                                      |
+|------------------------------|-------------------------------------------------|------------------------------------------------|
+| `--cloud-ls URL`             | List a bucket or prefix                         | [→ cloud storage](cloud.md)                    |
+| `--cloud-get URL --out PATH` | Download one cloud object                       | [→ cloud storage](cloud.md)                    |
+| `--cloud-put PATH --to URL`  | Upload a local file                             | [→ cloud storage](cloud.md)                    |
+| `--cloud-copy URL --to URL`  | Copy an object or prefix, across clouds too     | [→ cloud storage](cloud.md)                    |
+| `--cloud-move URL --to URL`  | Copy then delete the source                     | [→ cloud storage](cloud.md)                    |
+| `--cloud-delete URL`         | Delete an object or prefix                      | [→ cloud storage](cloud.md)                    |
+| `--list-connections`         | List saved cloud and database connections       | [→ connections](cloud.md#managing-connections) |
+| `--add-connection SPEC`      | Add or replace a saved connection               | [→ connections](cloud.md#managing-connections) |
+| `--remove-connection NAME`   | Delete a saved connection and its secret        | [→ connections](cloud.md#managing-connections) |
+| `--list-libraries`           | List saved libraries and how a query names them | [→ libraries](libraries.md)                    |
+| `--add-library SPEC`         | Add or replace a saved library                  | [→ libraries](libraries.md)                    |
+| `--remove-library NAME`      | Delete a saved library                          | [→ libraries](libraries.md)                    |
+| `--test-library NAME`        | Reach a library's source                        | [→ libraries](libraries.md)                    |
 
 ### Clean and protect
 

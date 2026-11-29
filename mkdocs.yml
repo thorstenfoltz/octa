@@ -225,6 +225,7 @@ nav:
       - SQL and assistant:
           - guide/sql-assistant/index.md
           - SQL Panel: usage/sql.md
+          - Libraries: usage/libraries.md
           - Chat Assistant: usage/chatbot.md
           - Assistant Setup: usage/assistant-setup.md
           - How the Assistant Understands Your Data: usage/assistant-context.md
@@ -248,6 +249,7 @@ nav:
           - "--partition-by": cli/partition.md
       - SQL, databases, cloud and APIs:
           - "--sql": cli/sql.md
+          - "Libraries": cli/libraries.md
           - Databases: cli/databases.md
           - Cloud storage: cli/cloud.md
           - "--api": cli/api.md
@@ -371,6 +373,7 @@ nav:
           - databases:
               - sync_sql: mcp/tools/sync_sql.md
               - list_db_connections: mcp/tools/list_db_connections.md
+              - list_libraries: mcp/tools/list_libraries.md
               - list_db_tables: mcp/tools/list_db_tables.md
               - db_relationships: mcp/tools/db_relationships.md
               - query_db: mcp/tools/query_db.md
@@ -410,6 +413,11 @@ nav:
 # Listing it here silences the "exists but not in nav" build warning.
 not_in_nav: |
   /assets/store/INDEX.md
+
+# Local working plans (gitignored), never part of the site, not even under
+# `mkdocs serve`.
+exclude_docs: |
+  /superpowers/
 
 # Surface broken links + missing anchors as errors during the strict
 # build (used in CI). Locally `mkdocs serve` reports them as warnings.

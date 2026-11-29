@@ -70,6 +70,11 @@ pub(crate) trait FileDb: 'static {
     fn open(path: &Path, read_only: bool) -> Result<Self::Conn>;
     /// Make `conn` unable to reach any file but its own, whatever SQL it is given.
     fn seal(conn: &Self::Conn) -> Result<()>;
+    /// Keep this computer's stored secrets out of the session (DuckDB);
+    /// nothing to do for an engine that has none.
+    fn forbid_stored_secrets(_conn: &Self::Conn) -> Result<()> {
+        Ok(())
+    }
     /// Stops the statement running on `conn`, from any thread.
     fn interrupter(conn: &Self::Conn) -> Box<dyn Fn() + Send>;
     fn query(conn: &Self::Conn, sql: &str) -> Result<DataTable>;
@@ -87,6 +92,8 @@ pub(crate) struct FileConnector<E: FileDb> {
     read_only: bool,
     /// See [`super::connect_sandboxed`].
     sealed: bool,
+    /// False for an agent's SQL: see [`super::connect_for_agent`].
+    stored_secrets: bool,
     /// The connection `BEGIN` opened, held until the transaction ends.
     tx: Option<E::Conn>,
     running: Running,
@@ -98,6 +105,7 @@ impl<E: FileDb> FileConnector<E> {
             path: file_path(conn)?,
             read_only: !conn.allow_writes,
             sealed: false,
+            stored_secrets: true,
             tx: None,
             running: Running::default(),
         })
@@ -106,6 +114,15 @@ impl<E: FileDb> FileConnector<E> {
     pub(crate) fn connect_sealed(conn: &DbConnection) -> Result<Self> {
         Ok(Self {
             sealed: true,
+            stored_secrets: false,
+            ..Self::connect(conn)?
+        })
+    }
+
+    /// For an agent's SQL that may reach files: no stored secrets.
+    pub(crate) fn connect_for_agent(conn: &DbConnection) -> Result<Self> {
+        Ok(Self {
+            stored_secrets: false,
             ..Self::connect(conn)?
         })
     }
@@ -113,6 +130,9 @@ impl<E: FileDb> FileConnector<E> {
     fn open(&self) -> Result<E::Conn> {
         let conn = E::open(&self.path, self.read_only)
             .with_context(|| format!("opening {}", self.path.display()))?;
+        if !self.stored_secrets {
+            E::forbid_stored_secrets(&conn)?;
+        }
         if self.sealed {
             E::seal(&conn).with_context(|| format!("sealing {}", self.path.display()))?;
         }

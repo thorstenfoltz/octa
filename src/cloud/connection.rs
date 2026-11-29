@@ -170,6 +170,16 @@ impl CloudConnection {
         crate::cloud::split_host_port(&self.bucket, 22)
     }
 
+    /// How closely this connection names an address it covers: a bucket
+    /// connection over an account-level one, then the longer prefix.
+    fn specificity(&self) -> (bool, usize) {
+        let prefix = self
+            .prefix
+            .as_deref()
+            .map_or(0, |p| p.trim_end_matches('/').len());
+        (!self.account_level, prefix)
+    }
+
     /// Does this connection cover the given parsed URL (kind + bucket + prefix)?
     pub fn covers(&self, loc: &crate::cloud::CloudLocation) -> bool {
         if self.kind != loc.kind {
@@ -197,6 +207,53 @@ impl CloudConnection {
     }
 }
 
+/// The saved connection that handles `loc`: of those that cover it, the most
+/// specific. Two or more equally specific ones are refused (`Err` holds
+/// them): the user can reorder the list, so the order must never decide
+/// which credentials, consent and write setting apply.
+pub fn covering<'a>(
+    conns: &'a [CloudConnection],
+    loc: &crate::cloud::CloudLocation,
+) -> Result<Option<&'a CloudConnection>, Vec<&'a CloudConnection>> {
+    let covering: Vec<&CloudConnection> = conns.iter().filter(|c| c.covers(loc)).collect();
+    let Some(best) = covering.iter().map(|c| c.specificity()).max() else {
+        return Ok(None);
+    };
+    let mut top: Vec<&CloudConnection> = covering
+        .into_iter()
+        .filter(|c| c.specificity() == best)
+        .collect();
+    if top.len() == 1 {
+        Ok(top.pop())
+    } else {
+        Err(top)
+    }
+}
+
+/// The message for a [`covering`] tie, in the user's language.
+pub fn covering_tie_message(url: &str, tied: &[&CloudConnection]) -> String {
+    let names: Vec<&str> = tied.iter().map(|c| c.name.as_str()).collect();
+    crate::i18n::t("cloud.covering_tie")
+        .replace("{names}", &names.join(", "))
+        .replace("{url}", url)
+}
+
 #[cfg(test)]
 #[path = "connection_tests.rs"]
 mod tests;
+
+/// The connection and bucket-relative key to read `key` through. On an
+/// account-level connection keys start with their bucket (`bucket/sub/key`),
+/// so this binds a copy of the connection to that bucket; any other
+/// connection is passed through.
+pub fn bind_bucket(conn: &CloudConnection, key: &str) -> (CloudConnection, String) {
+    if conn.account_level {
+        let (bucket, sub) = key.split_once('/').unwrap_or((key, ""));
+        let mut c = conn.clone();
+        c.bucket = bucket.to_string();
+        c.account_level = false;
+        (c, sub.to_string())
+    } else {
+        (conn.clone(), key.to_string())
+    }
+}

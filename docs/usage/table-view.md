@@ -46,6 +46,18 @@ The active selection drives clipboard operations:
 is selected (single cell, multi-row block, multi-column block, or
 a free multi-cell selection) as tab-separated values.
 
+A copy takes the rows the table shows. Rows the current filter or search
+hides and rows you hid stay behind, so a selected column copies only the rows
+on screen, and a block of cells across a filtered table comes out without
+blank lines for the rows in between. Hidden columns come along, as in a
+spreadsheet, unless you switch off **Copy hidden columns** under **Settings >
+Table View**. **Ctrl+X** empties exactly the cells it copied, and one Ctrl+Z
+puts them all back. The same rule holds for every **Copy as** format below.
+
+A cell holding a tab or a line break is copied in quotes, the way a
+spreadsheet copies it, so it pastes back as one cell, in Octa or in a
+spreadsheet. Pasting reads such quoted cells too.
+
 **Ctrl+V** pastes tab-separated text (what a spreadsheet copies) starting at
 the selected cell, and one Ctrl+Z takes the whole paste back. When the block
 has more rows or columns than the table, the table grows to fit it, the way a
@@ -73,8 +85,7 @@ the same selection in another format. Pick one of four:
   Empty cells are left out and a value that appears twice is listed once.
   Text is quoted, with any `'` inside it doubled. Numbers stay bare, but only
   when every value is a number: one text value quotes them all, so a code
-  column holding `007` keeps its leading zero. When a whole column is
-  selected, only the rows the current filter shows are copied.
+  column holding `007` keeps its leading zero.
 - **JSON**: an array with one object per row, keyed by column name. Numbers
   and true or false stay typed, empty cells become `null`, and a repeated
   column name gets `_2`, `_3` and so on. A struct or list cell stays a
@@ -296,6 +307,8 @@ filter, value frequency, number format). The full list is on the
 [Editing page](editing.md#right-click-context-menu).
 On a cell that holds raw bytes, **View contents...** shows what is inside:
 see [Binary cells](binary-cells.md).
+On a cell whose text is the path of a file, **File** acts on that file:
+see [File paths in cells](#file-paths-in-cells).
 
 ## Selection stats
 
@@ -430,6 +443,36 @@ selects the cell as usual.
 Because Ctrl+click also toggles a cell in a multi-cell selection, on a link cell
 the Ctrl+click opens the link instead of toggling that one cell. You can turn the
 whole feature off with **Settings > Table View > Clickable web links**.
+
+## File paths in cells
+
+When a cell's whole text is the path of a file or folder on this computer,
+right-click it and choose **File**:
+
+- **Open file** hands it to the app your system uses for that kind of file:
+  a picture to the image viewer, a PDF to the PDF reader, a folder to the
+  file manager.
+- **Show in file manager** shows it in its folder, selected. On Linux that
+  works with Files, Dolphin, Nemo, Thunar, Caja and the other file managers
+  that take part in the freedesktop file manager interface; where none does,
+  the folder opens with nothing selected.
+- **Open file in new tab...** reads it into Octa, like any file you open.
+- **Copy file path** puts the full path on the clipboard.
+
+A path counts when it is absolute (`/data/report.pdf`,
+`C:\data\sales.csv`), starts with `~/` or `file://`, or is a name relative to
+the folder of the file the table came from, so a CSV that lists
+`images/photo.png` finds the picture beside it. A relative name needs `./` or
+`../` in front or an extension holding a letter (`photo.png`, not `3.14`).
+A path in quotes, the way Windows' **Copy as path** puts it, counts too. The
+cell's whole text must be the path: a sentence that mentions one never
+counts. A relative name in a table read from cloud storage or a web address
+names no file, since there is no folder on this computer to look in.
+
+When the cell names no file, **File** is greyed and its tooltip says so. When
+the file does not exist, everything but **Copy file path** is greyed. Each
+entry also has a [shortcut](../reference/shortcuts.md), unbound until you give
+it one, that acts on the selected cell.
 
 ## See also
 

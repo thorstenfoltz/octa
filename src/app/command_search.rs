@@ -59,7 +59,42 @@ pub(crate) const INSIDE: &[(&str, SA)] = &[
     ("refdata.key_postcode", SA::OpenReferenceData),
     ("refdata.key_kreis", SA::OpenReferenceData),
     ("refdata.key_nuts", SA::OpenReferenceData),
+    ("sql.ask_history", SA::ToggleSqlPanel),
+    // A new library, the workspace's button: opens the Libraries form.
+    ("library.form_new", SA::Libraries),
+    // The table picker a database or other multi-table file raises on open.
+    ("table_picker.open_ticked", SA::OpenFile),
+    // The box on every connection form; the database one names them all.
+    ("db.assistant_asks", SA::OpenSettings),
+    // The handle and arrows before every saved connection, endpoint,
+    // library and chat profile in Settings.
+    ("reorder.drag", SA::OpenSettings),
+    // Table View: whether a copy takes hidden columns along.
+    ("settings.copy_hidden_columns", SA::OpenSettings),
+    // The database and cloud connection forms' button.
+    ("db.test_connection", SA::OpenSettings),
+    // A folder library's choice in the Libraries form.
+    ("library.subfolders", SA::Libraries),
+    // SQL > Libraries: how far a cloud library with subfolders lists.
+    ("settings.library_list_limit", SA::OpenSettings),
+    // SQL > Libraries: the question, and how fetched tables are kept.
+    ("settings.confirm_same_source_libraries", SA::OpenSettings),
+    ("settings.library_reuse_minutes", SA::OpenSettings),
+    ("settings.library_cache_limit", SA::OpenSettings),
+    ("settings.library_cache_folder", SA::OpenSettings),
+    ("settings.keep_library_tables", SA::OpenSettings),
+    // Chat / Assistant: what the Ask boxes send and keep.
+    ("chat.ask_sample_values", SA::OpenSettings),
+    ("chat.ask_history_limit", SA::OpenSettings),
+    // A Google Cloud connection's key for Delta and Iceberg tables.
+    ("cloud.gcs_hmac_id", SA::OpenSettings),
 ];
+
+/// A Settings row's label without its closing colon (` :` in French), so
+/// it reads as a name in the list.
+fn unlabel(label: String) -> String {
+    label.trim_end_matches([':', ' ']).to_string()
+}
 
 /// One listed command, in rank order.
 struct Row {
@@ -195,7 +230,7 @@ impl OctaApp {
         });
         let inside = INSIDE
             .iter()
-            .map(|&(key, a)| (a, key, t(key), a.display_name(), t_english(key)));
+            .map(|&(key, a)| (a, key, unlabel(t(key)), a.display_name(), t_english(key)));
         let mut rows: Vec<(u8, usize, Row)> = commands
             .chain(inside)
             .enumerate()

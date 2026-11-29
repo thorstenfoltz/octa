@@ -211,3 +211,76 @@ fn file_names_are_safe_and_never_collide() {
     assert_eq!(ExportFormat::parse(".NDJSON"), Some(ExportFormat::Jsonl));
     assert_eq!(ExportFormat::parse("xlsx"), None);
 }
+
+fn export_orders(
+    path: &Path,
+    max_rows: usize,
+    cancel: bool,
+) -> (anyhow::Result<SelectExported>, usize) {
+    let pages = std::cell::Cell::new(0);
+    let job = SelectExport {
+        select: "SELECT * FROM \"public\".\"orders\"",
+        path,
+        format: ExportFormat::Csv,
+        options: &WriteOptions::default(),
+        max_rows,
+    };
+    let done = export_select(
+        &mut fake(),
+        &job,
+        &AtomicBool::new(cancel),
+        &|_| pages.set(pages.get() + 1),
+        &mut |_| Ok(Vec::new()),
+    );
+    (done, pages.get())
+}
+
+#[test]
+fn a_select_stops_at_the_cap_and_says_it_was_cut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("o.csv");
+    let (done, pages) = export_orders(&path, 3, false);
+    assert_eq!(done.unwrap(), SelectExported { rows: 3, cut: true });
+    assert_eq!(pages, 2, "the read stops at the page that passed the cap");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "id,price\n1,1.5\n2,2.5\n3,3.5\n"
+    );
+}
+
+#[test]
+fn a_result_of_exactly_the_cap_is_not_called_cut_but_one_more_row_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (done, _) = export_orders(&tmp.path().join("a.csv"), 5, false);
+    assert_eq!(
+        done.unwrap(),
+        SelectExported {
+            rows: 5,
+            cut: false
+        }
+    );
+    let (done, _) = export_orders(&tmp.path().join("b.csv"), 4, false);
+    assert_eq!(done.unwrap(), SelectExported { rows: 4, cut: true });
+}
+
+#[test]
+fn no_cap_takes_every_row() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (done, _) = export_orders(&tmp.path().join("a.csv"), usize::MAX, false);
+    assert_eq!(
+        done.unwrap(),
+        SelectExported {
+            rows: 5,
+            cut: false
+        }
+    );
+}
+
+#[test]
+fn a_cancelled_select_leaves_nothing_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("o.csv");
+    let (done, _) = export_orders(&path, usize::MAX, true);
+    assert!(done.is_err());
+    assert!(!path.exists());
+}

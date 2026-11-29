@@ -163,7 +163,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "settings/dialog/chat_section.rs",
-        "matches!( self.chat_profile_form_kind, ChatProviderKind::OpenAiCompatible | ChatProviderKind::Ollama )",
+        "matches!( self.chat_profile_form_kind, ChatProviderKind::OpenAiCompatible | ChatProviderKind::Ollama ) || self.chat_profile_form_kind.api_address().is_some()",
         "fields of another type stay hidden (user's choice, spec section 8)",
     ),
     (

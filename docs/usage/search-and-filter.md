@@ -435,13 +435,18 @@ The search bar has an **Ask** toggle. With it on, what you type is not
 matched against the table; it is sent to a configured
 [assistant](chatbot.md), which turns it into filters.
 
-Turning **Ask** on retargets the search box: it empties, takes focus, and
-its placeholder changes to *Ask a question, then press Enter*. The
-profile that will answer appears beside the toggle.
+Turning **Ask** on retargets the search box: the search and its filter go, the
+box takes focus, and its placeholder changes to *Ask a question, then press
+Enter*. The profile that will answer appears beside the toggle.
 
 ```text
-[ Ask a question, then press Enter ] [Aa] [W] [All columns v] [Ask*] [My model v]
+[ Ask a question, then press Enter ] [x] [Aa] [W] [All columns v] [Ask*] [My model v] [Questions]
 ```
+
+The question has a place of its own. It stays after the answer, when you pick
+another assistant, and when you switch **Ask** off and on again. The **x** beside
+it clears it, and **Questions** lists what you asked before (see
+[Ask in the SQL panel](sql.md#ask) for both).
 
 While Ask is on, typing does **not** filter as you go, so a half-written
 question never empties the table. Nothing happens until you press Enter.
@@ -466,10 +471,16 @@ Two things are deliberate here:
   rather than mysterious.
 
 It is a single request with no tools and no follow-up conversation, so
-typing in the search box can never turn into an autonomous session. If
-the reply cannot be understood, or names a column that does not exist,
-**nothing is applied** and the status bar says why; a half-understood
+typing in the search box can never turn into an autonomous session. A line
+above the table shows who is asked and for how long, with **Cancel**. If
+the reply cannot be understood, or names a column that does not exist, the
+assistant is told once and may correct itself. If that fails too, **nothing is
+applied** and the line says why, until you ask again; a half-understood
 sentence must not half-filter the table.
+
+The assistant gets the column names, their types, the row count and today's
+date. No values, unless **Ask sends example values** is on in
+**Settings > Chat / Assistant > Global options** (off by default).
 
 Only filters and an optional sort come back. The assistant cannot add
 columns or change data from here; that is what the

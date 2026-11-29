@@ -1,5 +1,5 @@
 //! Thin wrapper around the shared `ui::table_picker` widget; dispatches its
-//! [`TablePickerAction`] back to [`OctaApp::load_table`].
+//! [`TablePickerAction`] back to [`OctaApp::load_tables`].
 
 use eframe::egui;
 
@@ -17,10 +17,10 @@ pub(crate) fn render_table_picker(app: &mut OctaApp, ctx: &egui::Context) {
         ui::table_picker::TablePickerAction::Cancel => {
             app.pending_table_picker = None;
         }
-        ui::table_picker::TablePickerAction::Open(path, table_name) => {
+        ui::table_picker::TablePickerAction::Open(path, names) => {
             let reader_name = state.format_name.clone();
             app.pending_table_picker = None;
-            app.load_table(path, table_name, Some(&reader_name));
+            app.load_tables(path, names, Some(&reader_name));
         }
     }
 }

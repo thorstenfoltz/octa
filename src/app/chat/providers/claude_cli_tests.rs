@@ -151,18 +151,21 @@ fn the_ask_box_of_the_sql_panel_gets_a_select_from_the_real_program() {
         dialect: "DuckDB".to_string(),
         columns: vec![column("country", "Utf8"), column("amount", "Float64")],
         row_count: Some(42),
-        related: String::new(),
-        workspace: String::new(),
+        ..Default::default()
     };
     let sql = ask_sql::ask(
-        &ClaudeCli,
-        &cfg("haiku", None),
-        &ask_sql::build_prompt(&facts, "total amount per country"),
+        &crate::app::chat::ask::Asker {
+            provider: &ClaudeCli,
+            cfg: &cfg("haiku", None),
+            cancel: &AtomicBool::new(false),
+        },
+        &ask_sql::build_prompt(&facts),
         "total amount per country",
-        &AtomicBool::new(false),
+        &|_| Ok(()),
         &mut (0, 0),
     )
-    .unwrap();
+    .unwrap()
+    .sql;
     let lower = sql.to_lowercase();
     assert!(
         lower.starts_with("select") || lower.starts_with("with"),

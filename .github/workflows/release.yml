@@ -53,8 +53,17 @@ jobs:
           fi
           echo "Version $VERSION is not released yet."
 
+  # The four build jobs (Linux, Windows, macOS, Docker) are separate jobs, which
+  # GitHub does not link: one failing used to leave the others running for
+  # ~40 minutes towards a release that could no longer happen. So each ends in
+  # "Stop the other builds", which cancels the run (user, 2026-11-24). GitHub
+  # may call such a run "cancelled"; the failed step stays red.
   build-linux:
     needs: preflight
+    permissions:
+      contents: read
+      # `gh run cancel` in the last step.
+      actions: write
     # Pinned to the OLDEST supported runner, not ubuntu-latest: a Linux binary
     # runs only where glibc is at least as new as the one it was linked
     # against. Built on 24.04 (glibc 2.39), 0.20.0 refused to start on Ubuntu
@@ -264,8 +273,22 @@ jobs:
             Octa-${{ env.VERSION }}-x86_64.AppImage
             Octa-${{ env.VERSION }}-x86_64.AppImage.zsync
 
+      - name: Stop the other builds
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          echo "::error::$GITHUB_JOB failed, so the other builds are cancelled."
+          gh run cancel "$GITHUB_RUN_ID"
+
   build-windows:
     needs: preflight
+    permissions:
+      contents: read
+      # `gh run cancel` in the last step.
+      actions: write
     # Pinned off windows-latest: that image now ships VS 18 / MSVC 14.51, which
     # fails to compile bundled DuckDB (libduckdb-sys) -- cl.exe exits 2 on
     # ub_src_storage_compression_chimp.cpp. windows-2022 (VS 2022 / MSVC 14.4x)
@@ -363,8 +386,22 @@ jobs:
             octa-${{ env.VERSION }}-windows-x86_64.zip
             resources.pri
 
+      - name: Stop the other builds
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          echo "::error::$GITHUB_JOB failed, so the other builds are cancelled."
+          gh run cancel "$GITHUB_RUN_ID"
+
   build-macos:
     needs: preflight
+    permissions:
+      contents: read
+      # `gh run cancel` in the last step.
+      actions: write
     runs-on: macos-latest
     steps:
       # lfs: true: see build-linux. sips/iconutil below consume assets/octa.png.
@@ -414,27 +451,10 @@ jobs:
           # codesign below, which seals the bundle.
           cp LICENSE NOTICE THIRD_PARTY_LICENSES.md "$APP/Contents/Resources/"
           cp -r licenses "$APP/Contents/Resources/licenses"
-          cat > "$APP/Contents/Info.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleDevelopmentRegion</key><string>en</string>
-            <key>CFBundleDisplayName</key><string>Octa</string>
-            <key>CFBundleExecutable</key><string>octa</string>
-            <key>CFBundleIconFile</key><string>octa</string>
-            <key>CFBundleIdentifier</key><string>dev.octa.Octa</string>
-            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-            <key>CFBundleName</key><string>Octa</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-            <key>CFBundleVersion</key><string>${VERSION}</string>
-            <key>LSMinimumSystemVersion</key><string>11.0</string>
-            <key>NSHighResolutionCapable</key><true/>
-            <key>NSPrincipalClass</key><string>NSApplication</string>
-          </dict>
-          </plist>
-          EOF
+          # Checked in, with the file types Finder's Open With offers Octa
+          # for; only the version is filled in here.
+          sed "s/@VERSION@/${VERSION}/g" pkg/macos/Info.plist > "$APP/Contents/Info.plist"
+          plutil -lint "$APP/Contents/Info.plist"
 
       - name: Ad-hoc codesign the bundle
         run: |
@@ -475,13 +495,32 @@ jobs:
           name: macos-release
           path: octa-${{ env.VERSION }}-macos-aarch64.tar.gz
 
+      - name: Stop the other builds
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          echo "::error::$GITHUB_JOB failed, so the other builds are cancelled."
+          gh run cancel "$GITHUB_RUN_ID"
+
   publish:
-    needs: [build-linux, build-windows, build-macos]
+    # All four builds, the image included: its failing cancels the run, which
+    # must never hit a release half made.
+    needs: [build-linux, build-windows, build-macos, docker-build]
     # `build_only` stops here, which also skips `aur-publish` (it needs this
     # job). Use it to exercise a build and collect its artifacts without
     # cutting a public release.
     if: ${{ !inputs.build_only }}
     runs-on: ubuntu-latest
+    # Job permissions replace the workflow's, so `contents: write` (the release)
+    # is repeated. The other two are the attestation's: `id-token` lets the job
+    # mint GitHub's own token for this run (no account and no secret involved).
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
 
@@ -494,9 +533,8 @@ jobs:
           path: artifacts
           # Only the release artifacts from the build-* jobs this job needs
           # (linux-release, linux-appimage, windows-release, macos-release).
-          # Without this, the blanket download also grabs the image the
-          # parallel docker-build job uploads, which can still be mid-upload
-          # and fail the step (and is ~100 MB this job has no use for).
+          # Without this, the blanket download also grabs docker-build's image,
+          # ~100 MB this job has no use for.
           pattern: "*-{release,appimage}"
 
       - name: Generate SHA256SUMS
@@ -517,6 +555,16 @@ jobs:
           fi
           (cd dist && sha256sum -- * > SHA256SUMS)
           cat dist/SHA256SUMS
+
+      # Signed proof that this workflow built these files, `SHA256SUMS`
+      # included, kept by GitHub beside the release (user, 2026-11-20, for the
+      # next release). Before "Create release" on purpose: a failure here stops
+      # the release before anything is public. Anyone can check a download with
+      # `gh attestation verify <file> -R thorstenfoltz/octa`.
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*
 
       - name: Create release
         env:
@@ -654,26 +702,29 @@ jobs:
           push_pkg octa-bin .github/aur-bin
 
   # The headless image for GitHub Container Registry, in two jobs so that
-  # ghcr.io never carries a version the other channels do not.
+  # ghcr.io never carries a version the GitHub release does not.
   #
   # docker-build runs after `preflight` (seconds), in PARALLEL with the
   # build-* jobs: the Dockerfile builds from source in-image and never
   # consumed the release artifacts, so waiting for them would tack a ~20-min
-  # serial tail onto every release. Built from source in-image (the
-  # Dockerfile's debian-12 builder produces a glibc-correct binary for the
-  # distroless runtime; reusing the ubuntu-24.04 build-linux artifact would
-  # risk a newer-glibc mismatch). It runs on a build_only dispatch too, so
-  # that also proves the Dockerfile builds.
+  # serial tail onto every release. Built from source in-image, so builder and
+  # distroless runtime are the same Debian release (13) with the same glibc:
+  # raise both Dockerfile stages together. It runs on a build_only dispatch
+  # too, so that also proves the Dockerfile builds.
   #
-  # docker-publish pushes that same image (version + latest), and only once
-  # the GitHub release and both AUR packages are out (user's call,
-  # 2026-11-17). A skipped `publish` (build_only) skips it, and a failed one
-  # leaves the registry untouched; re-running the failed jobs pushes it then.
+  # docker-publish pushes that same image (version + latest) once the GitHub
+  # release is out, beside aur-publish and not behind it (user's call,
+  # 2026-11-24, replacing the image-last order of 2026-11-17). A failed AUR
+  # push therefore no longer holds the image back. A skipped `publish`
+  # (build_only) skips it, and a failed one leaves the registry untouched;
+  # re-running the failed jobs pushes it then.
   docker-build:
     needs: preflight
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # `gh run cancel` in the last step.
+      actions: write
     # docker/* actions are pinned to their first Node.js 24 majors
     # (metadata@v6, build-push@v7, login@v4 below), so no
     # FORCE_JAVASCRIPT_ACTIONS_TO_NODE24 opt-in is needed ahead of the June 16
@@ -731,8 +782,18 @@ jobs:
           path: octa-image.tar
           retention-days: 1
 
+      - name: Stop the other builds
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          echo "::error::$GITHUB_JOB failed, so the other builds are cancelled."
+          gh run cancel "$GITHUB_RUN_ID"
+
   docker-publish:
-    needs: [docker-build, publish, aur-publish]
+    needs: [docker-build, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: read

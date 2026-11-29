@@ -9,118 +9,99 @@ use octa::ui;
 use super::state::OctaApp;
 
 impl OctaApp {
-    /// Build a tab-separated string from the current selection.
-    /// Priority: selected_rows > selected_cols > selected_cells > selected_cell.
+    /// The current selection as tab-separated text, cells outside a disjoint
+    /// selection empty and awkward cells quoted (`copy_formats::to_tsv`).
     pub(crate) fn copy_selection_to_string(&self) -> Option<String> {
+        let (cols, rows, masked) = self.selection_block()?;
         let tab = &self.tabs[self.active_tab];
-        let state = &tab.table_state;
+        Some(data::copy_formats::to_tsv(&data::copy_formats::Block {
+            table: &tab.table,
+            cols,
+            rows,
+            only: masked.then_some(&tab.table_state.selected_cells),
+        }))
+    }
 
-        if !state.selected_rows.is_empty() {
-            let mut rows: Vec<usize> = state.selected_rows.iter().copied().collect();
-            rows.sort();
-            let mut lines = Vec::new();
-            for row in rows {
-                let mut cells = Vec::new();
-                for col in 0..tab.table.col_count() {
-                    let text = tab
-                        .table
-                        .get(row, col)
-                        .map(|v| v.to_string())
-                        .unwrap_or_default();
-                    cells.push(text);
-                }
-                lines.push(cells.join("\t"));
-            }
-            Some(lines.join("\n"))
-        } else if !state.selected_cols.is_empty() {
-            let mut cols: Vec<usize> = state.selected_cols.iter().copied().collect();
-            cols.sort();
-            let mut lines = Vec::new();
-            for row in 0..tab.table.row_count() {
-                let mut cells = Vec::new();
-                for &col in &cols {
-                    let text = tab
-                        .table
-                        .get(row, col)
-                        .map(|v| v.to_string())
-                        .unwrap_or_default();
-                    cells.push(text);
-                }
-                lines.push(cells.join("\t"));
-            }
-            Some(lines.join("\n"))
-        } else if !state.selected_cells.is_empty() {
-            let cells: Vec<(usize, usize)> = state.selected_cells.iter().copied().collect();
-            let min_row = cells.iter().map(|(r, _)| *r).min().unwrap();
-            let max_row = cells.iter().map(|(r, _)| *r).max().unwrap();
-            let min_col = cells.iter().map(|(_, c)| *c).min().unwrap();
-            let max_col = cells.iter().map(|(_, c)| *c).max().unwrap();
-            let mut lines = Vec::new();
-            for row in min_row..=max_row {
-                let mut row_cells = Vec::new();
-                for col in min_col..=max_col {
-                    let text = if state.selected_cells.contains(&(row, col)) {
-                        tab.table
-                            .get(row, col)
-                            .map(|v| v.to_string())
-                            .unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
-                    row_cells.push(text);
-                }
-                lines.push(row_cells.join("\t"));
-            }
-            Some(lines.join("\n"))
-        } else if let Some((row, col)) = state.selected_cell {
-            let text = tab
-                .table
-                .get(row, col)
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-            Some(text)
-        } else {
-            None
+    /// A copy reads `filtered_rows`, which an edit earlier in the frame may
+    /// have left stale.
+    fn filter_up_to_date(&mut self) {
+        if self.tabs[self.active_tab].filter_dirty {
+            self.recompute_filter();
         }
     }
 
-    /// Build a GitHub-flavoured Markdown table from the current selection,
-    /// including the column header row. Same selection precedence as
-    /// [`copy_selection_to_string`](Self::copy_selection_to_string). Returns
-    /// `None` when nothing is selected.
-    /// The columns and rows the current selection covers, and whether it is a
-    /// disjoint cell selection (cells outside it count as empty). The rule
-    /// Copy as Markdown table always used: rows > columns > cells > cell.
+    /// The columns and rows a copy or cut takes, in screen order, and whether
+    /// it is a disjoint cell selection (cells outside it count as empty).
+    /// Rows > columns > cells > cell, over what the grid shows: rows a filter
+    /// or Hide rows took away (both are out of `filtered_rows`) stay behind,
+    /// so no copy carries rows nobody could see. Hidden columns come along,
+    /// as in a spreadsheet, unless Settings say otherwise
+    /// (`copy_hidden_columns`). A cell range spans the rows on screen between
+    /// its first and last row.
     pub(crate) fn selection_block(&self) -> Option<(Vec<usize>, Vec<usize>, bool)> {
         let tab = &self.tabs[self.active_tab];
         let state = &tab.table_state;
         let table = &tab.table;
-        let (cols, rows): (Vec<usize>, Vec<usize>) = if !state.selected_rows.is_empty() {
-            let mut rows: Vec<usize> = state.selected_rows.iter().copied().collect();
-            rows.sort();
-            ((0..table.col_count()).collect(), rows)
-        } else if !state.selected_cols.is_empty() {
-            let mut cols: Vec<usize> = state.selected_cols.iter().copied().collect();
-            cols.sort();
-            (cols, (0..table.row_count()).collect())
-        } else if !state.selected_cells.is_empty() {
-            let cells = &state.selected_cells;
-            let min_row = cells.iter().map(|(r, _)| *r).min()?;
-            let max_row = cells.iter().map(|(r, _)| *r).max()?;
-            let min_col = cells.iter().map(|(_, c)| *c).min()?;
-            let max_col = cells.iter().map(|(_, c)| *c).max()?;
-            ((min_col..=max_col).collect(), (min_row..=max_row).collect())
-        } else if let Some((row, col)) = state.selected_cell {
-            (vec![col], vec![row])
-        } else {
-            return None;
-        };
-        if cols.is_empty() || rows.is_empty() {
-            return None;
-        }
-        Some((cols, rows, !state.selected_cells.is_empty()))
+        let with_hidden = self.settings.copy_hidden_columns;
+        let shown_col =
+            |c: &usize| *c < table.col_count() && (with_hidden || !tab.hidden_columns.contains(c));
+        let shown_rows = tab
+            .filtered_rows
+            .iter()
+            .copied()
+            .filter(|&r| r < table.row_count());
+        let (cols, rows, masked): (Vec<usize>, Vec<usize>, bool) =
+            if !state.selected_rows.is_empty() {
+                let rows = shown_rows
+                    .filter(|r| state.selected_rows.contains(r))
+                    .collect();
+                (
+                    (0..table.col_count()).filter(shown_col).collect(),
+                    rows,
+                    false,
+                )
+            } else if !state.selected_cols.is_empty() {
+                let mut cols: Vec<usize> = state
+                    .selected_cols
+                    .iter()
+                    .copied()
+                    .filter(shown_col)
+                    .collect();
+                cols.sort_unstable();
+                (cols, shown_rows.collect(), false)
+            } else if !state.selected_cells.is_empty() {
+                let picked: std::collections::HashSet<usize> =
+                    state.selected_cells.iter().map(|&(r, _)| r).collect();
+                let shown: Vec<usize> = shown_rows.collect();
+                let first = shown.iter().position(|r| picked.contains(r))?;
+                let last = shown.iter().rposition(|r| picked.contains(r))?;
+                let span = &shown[first..=last];
+                // A cell in a row off screen must not widen the block either.
+                let on_screen: std::collections::HashSet<usize> = span
+                    .iter()
+                    .copied()
+                    .filter(|r| picked.contains(r))
+                    .collect();
+                let picked_cols = state
+                    .selected_cells
+                    .iter()
+                    .filter(|(r, c)| shown_col(c) && on_screen.contains(r))
+                    .map(|&(_, c)| c);
+                let (lo, hi) =
+                    picked_cols.fold((usize::MAX, 0), |(lo, hi), c| (lo.min(c), hi.max(c)));
+                ((lo..=hi).filter(shown_col).collect(), span.to_vec(), true)
+            } else if let Some((row, col)) = state.selected_cell {
+                (vec![col], vec![row], false)
+            } else {
+                return None;
+            };
+        (!cols.is_empty() && !rows.is_empty()).then_some((cols, rows, masked))
     }
 
+    /// Build a GitHub-flavoured Markdown table from the current selection,
+    /// including the column header row. Same selection as
+    /// [`copy_selection_to_string`](Self::copy_selection_to_string). Returns
+    /// `None` when nothing is selected.
     pub(crate) fn copy_selection_as_markdown(&self) -> Option<String> {
         let (cols, rows, mask) = self.selection_block()?;
         let tab = &self.tabs[self.active_tab];
@@ -168,7 +149,8 @@ impl OctaApp {
     }
 
     /// Copy the current selection to the OS clipboard as a Markdown table.
-    pub(crate) fn do_copy_markdown(&self, ctx: &egui::Context) {
+    pub(crate) fn do_copy_markdown(&mut self, ctx: &egui::Context) {
+        self.filter_up_to_date();
         if let Some(text) = self.copy_selection_as_markdown() {
             ctx.copy_text(text);
         }
@@ -181,6 +163,7 @@ impl OctaApp {
             CopyAs::Markdown => self.do_copy_markdown(ctx),
             CopyAs::InList => self.do_copy_in_list(ctx),
             CopyAs::Json | CopyAs::Insert => {
+                self.filter_up_to_date();
                 let Some((cols, rows, masked)) = self.selection_block() else {
                     return;
                 };
@@ -214,35 +197,28 @@ impl OctaApp {
         }
     }
 
-    /// Copy the selected cells as a SQL `IN` list. A whole column counts the
-    /// rows the current filter shows, not the hidden ones, since those are
-    /// what the user is looking at when they pick it.
-    pub(crate) fn do_copy_in_list(&mut self, ctx: &egui::Context) {
-        let tab = &self.tabs[self.active_tab];
-        let state = &tab.table_state;
-        let table = &tab.table;
-        let cells: Vec<(usize, usize)> = if !state.selected_rows.is_empty() {
-            let mut rows: Vec<usize> = state.selected_rows.iter().copied().collect();
-            rows.sort();
-            rows.iter()
-                .flat_map(|&r| (0..table.col_count()).map(move |c| (r, c)))
-                .collect()
-        } else if !state.selected_cols.is_empty() {
-            let mut cols: Vec<usize> = state.selected_cols.iter().copied().collect();
-            cols.sort();
-            tab.filtered_rows
-                .iter()
-                .flat_map(|&r| cols.iter().map(move |&c| (r, c)))
-                .collect()
-        } else if !state.selected_cells.is_empty() {
-            let mut cells: Vec<(usize, usize)> = state.selected_cells.iter().copied().collect();
-            cells.sort();
-            cells
-        } else if let Some(cell) = state.selected_cell {
-            vec![cell]
-        } else {
-            return;
+    /// Every cell [`selection_block`](Self::selection_block) takes, row by
+    /// row: the cells a disjoint selection holds, else the whole block.
+    fn selected_block_cells(&self) -> Vec<(usize, usize)> {
+        let Some((cols, rows, masked)) = self.selection_block() else {
+            return Vec::new();
         };
+        let selected = &self.tabs[self.active_tab].table_state.selected_cells;
+        rows.iter()
+            .flat_map(|&r| cols.iter().map(move |&c| (r, c)))
+            .filter(|cell| !masked || selected.contains(cell))
+            .collect()
+    }
+
+    /// Copy the selected cells as a SQL `IN` list, over the same cells as
+    /// every other copy: the rows a filter hides are not the user's pick.
+    pub(crate) fn do_copy_in_list(&mut self, ctx: &egui::Context) {
+        self.filter_up_to_date();
+        let cells = self.selected_block_cells();
+        if cells.is_empty() {
+            return;
+        }
+        let table = &self.tabs[self.active_tab].table;
         match data::in_list::sql_in_list(cells.iter().filter_map(|&(r, c)| table.get(r, c))) {
             Some(text) => {
                 ctx.copy_text(text);
@@ -261,11 +237,9 @@ impl OctaApp {
     }
 
     /// Paste tab-separated text into the table at the current selection.
+    /// Quoted cells keep their tabs and line breaks (`copy_formats::parse_tsv`).
     pub(crate) fn paste_text_into_table(&mut self, text: &str) {
-        let parsed_rows: Vec<Vec<&str>> = text
-            .lines()
-            .map(|line| line.split('\t').collect())
-            .collect();
+        let parsed_rows = data::copy_formats::parse_tsv(text);
         if parsed_rows.is_empty() {
             return;
         }
@@ -299,7 +273,7 @@ impl OctaApp {
             if target_row >= tab.table.row_count() {
                 break;
             }
-            for (ci, &cell_text) in row_cells.iter().enumerate() {
+            for (ci, cell_text) in row_cells.iter().enumerate() {
                 let target_col = start_col + ci;
                 if target_col >= tab.table.col_count() {
                     break;
@@ -315,41 +289,22 @@ impl OctaApp {
         tab.filter_dirty = true;
     }
 
-    /// Cut: copy selection then clear the underlying cells.
+    /// Cut: copy the selection, then empty exactly the cells copied, as one
+    /// undo step.
     pub(crate) fn do_cut(&mut self, ctx: &egui::Context) {
         // Ctrl+X and the right-click menu both land here.
         if self.is_readonly() {
             return;
         }
         self.do_copy(ctx);
-        let tab = &mut self.tabs[self.active_tab];
-        let row_count = tab.table.row_count();
-        let col_count = tab.table.col_count();
-        let state = &tab.table_state;
-        let mut targets: Vec<(usize, usize)> = Vec::new();
-        if !state.selected_rows.is_empty() {
-            for &row in &state.selected_rows {
-                for col in 0..col_count {
-                    targets.push((row, col));
-                }
-            }
-        } else if !state.selected_cols.is_empty() {
-            for &col in &state.selected_cols {
-                for row in 0..row_count {
-                    targets.push((row, col));
-                }
-            }
-        } else if !state.selected_cells.is_empty() {
-            for &(row, col) in &state.selected_cells {
-                targets.push((row, col));
-            }
-        } else if let Some((row, col)) = state.selected_cell {
-            targets.push((row, col));
-        }
+        let targets = self.selected_block_cells();
+        let table = &mut self.tabs[self.active_tab].table;
+        let undo_from = table.undo_stack.len();
         for (row, col) in targets {
-            tab.table.set(row, col, data::CellValue::Null);
+            table.set(row, col, data::CellValue::Null);
         }
-        tab.filter_dirty = true;
+        table.coalesce_undo_since(undo_from);
+        self.tabs[self.active_tab].filter_dirty = true;
     }
 
     /// Copy the selection to the OS clipboard.
@@ -360,7 +315,8 @@ impl OctaApp {
     /// pastes from. A separate `arboard` handle used to write the X11
     /// clipboard even on Wayland, so a copied cell never reached the SQL
     /// editor.
-    pub(crate) fn do_copy(&self, ctx: &egui::Context) {
+    pub(crate) fn do_copy(&mut self, ctx: &egui::Context) {
+        self.filter_up_to_date();
         if let Some(text) = self.copy_selection_to_string() {
             ctx.copy_text(text);
         }

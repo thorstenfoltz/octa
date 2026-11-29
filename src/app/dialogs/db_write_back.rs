@@ -55,7 +55,7 @@ pub(crate) struct DbWriteBackJob {
     pub(crate) target_label: String,
     /// The column layout the save writes (the report's merged rows).
     pub(crate) columns: Vec<String>,
-    /// The columns the save adds (`WriteConflicts::adopt_added_columns`).
+    /// The columns the save adds (`WriteConflicts::fit_to`).
     pub(crate) added_columns: Vec<String>,
     pub(crate) result: Arc<Mutex<Option<Result<DbWriteBackReport, WriteBackFailure>>>>,
 }
@@ -97,6 +97,12 @@ impl OctaApp {
         snapshot.apply_edits();
         // Hash columns the database computes are never written back.
         octa::db::write_back::drop_columns(&mut snapshot, &self.tabs[tab_idx].server_column_seen);
+        let identity = octa::db::write_back::leave_out_locked(
+            &mut snapshot,
+            identity,
+            &self.tabs[tab_idx].variant_columns,
+        )
+        .map_err(|e| format!("{} {e:#}", t("db.wb_failed")))?;
         let plan = octa::db::write_back::build_write_back_plan(&snapshot, &identity)
             .map_err(|e| format!("{} {e:#}", t("db.wb_failed")))?;
         if plan.is_empty() {
@@ -330,7 +336,7 @@ impl OctaApp {
                 };
                 // On an engine whose DDL commits, the new columns are on the
                 // server already: the next save must not add them again.
-                w.adopt_added_columns(&mut tab.table, &job.added_columns);
+                w.fit_to(&mut tab.table, &job.added_columns);
                 let key = if w.columns_added {
                     "db.wb_conflicts_cols"
                 } else {

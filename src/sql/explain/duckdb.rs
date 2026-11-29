@@ -65,8 +65,10 @@ fn walk(n: &Value, depth: usize, out: &mut Vec<PlanStep>) {
         kind,
         server_name: name.to_string(),
         table: info["Table"].as_str().map(short_table),
+        // DuckDB 2.0 estimates 0 rows for every LIMIT.
         estimated_rows: info["Estimated Cardinality"]
             .as_str()
+            .filter(|_| kind != StepKind::Limit)
             .and_then(|s| s.trim().trim_start_matches('~').parse().ok()),
         detail: super::detail(
             info,
@@ -94,7 +96,7 @@ static QUALIFIER: LazyLock<Regex> =
 
 fn kind_of(name: &str) -> StepKind {
     match name {
-        "SEQ_SCAN" | "TABLE_SCAN" | "COLUMN_DATA_SCAN" => StepKind::ReadTable,
+        "SEQ_SCAN" | "TABLE_SCAN" => StepKind::ReadTable,
         n if n.starts_with("READ_") => StepKind::ReadTable,
         "INDEX_SCAN" => StepKind::ReadIndex,
         "HASH_JOIN" => StepKind::JoinHash,

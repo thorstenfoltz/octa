@@ -1,6 +1,8 @@
 //! Small rendering/formatting helpers and mention-prefix parsing for the chat
 //! panel. Split out of chat_panel/mod.rs.
 
+use std::borrow::Cow;
+
 use eframe::egui;
 use serde_json::Value;
 
@@ -127,9 +129,9 @@ pub(super) fn copyable_text(ui: &mut egui::Ui, text: &str, monospace: bool) {
 ///
 /// ponytail: curated map, not full Unicode transliteration. Add a glyph here
 /// when one shows up as tofu rather than bundling a symbol font.
-fn ascii_glyphs(s: &str) -> std::borrow::Cow<'_, str> {
+fn ascii_glyphs(s: &str) -> Cow<'_, str> {
     if s.is_ascii() {
-        return std::borrow::Cow::Borrowed(s);
+        return Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -146,7 +148,30 @@ fn ascii_glyphs(s: &str) -> std::borrow::Cow<'_, str> {
             other => out.push(other),
         }
     }
-    std::borrow::Cow::Owned(out)
+    Cow::Owned(out)
+}
+
+/// [`ascii_glyphs`] for a Markdown reply, code blocks left as the model wrote
+/// them: their Copy button hands out the code itself, and a swapped character
+/// inside a string (`WHERE name = 'A \u{2013} B'`) is another query.
+fn ascii_outside_code(s: &str) -> Cow<'_, str> {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    if s.is_ascii() {
+        return Cow::Borrowed(s);
+    }
+    // The options of the renderer, so both see the same blocks.
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let mut out = String::with_capacity(s.len());
+    let mut at = 0;
+    for (event, range) in Parser::new_ext(s, opts).into_offset_iter() {
+        if matches!(event, Event::Start(Tag::CodeBlock(_))) && range.start >= at {
+            out.push_str(&ascii_glyphs(&s[at..range.start]));
+            out.push_str(&s[range.clone()]);
+            at = range.end;
+        }
+    }
+    out.push_str(&ascii_glyphs(&s[at..]));
+    Cow::Owned(out)
 }
 
 /// A speaker-labelled text block. Assistant prose is rendered as Markdown when
@@ -179,8 +204,14 @@ pub(crate) fn bubble(ui: &mut egui::Ui, who: String, text: &str, user: bool, mar
         });
         // `ascii_glyphs` first, exactly as the plain path does: the bundled
         // fonts have no arrows or typographic punctuation, and a rendered
-        // heading full of tofu is no better than a raw one.
-        crate::view_modes::markdown::render_pulldown(ui, &ascii_glyphs(text), None);
+        // heading full of tofu is no better than a raw one. Inside code it is
+        // for the eye only.
+        crate::view_modes::markdown::render_pulldown_shown(
+            ui,
+            &ascii_outside_code(text),
+            None,
+            ascii_glyphs,
+        );
         return;
     }
     ui.colored_label(color, who);

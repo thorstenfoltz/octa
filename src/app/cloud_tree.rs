@@ -22,6 +22,9 @@ const INDENT_PER_LEVEL: f32 = 14.0;
 /// What the user did in the cloud tree this frame.
 #[derive(Default)]
 pub(crate) struct CloudTreeAction {
+    /// **Add as library...**: the Settings library form, prefilled with
+    /// `(name to suggest, connection id, key)`; a folder's key ends in `/`.
+    pub(crate) add_library: Option<(String, String, String)>,
     /// Expand/collapse a node (connection root has prefix `""`).
     pub(crate) toggle: Option<ConnPrefix>,
     /// Open a file: (conn_id, key, name).
@@ -482,6 +485,7 @@ fn draw_connection<'a>(
             if !conn.account_level && ctx.can_upload {
                 save_here_entry(ui, action, &conn.id, &root);
             }
+            add_library_entry(ui, action, &conn.name, &conn.id, &root);
             ui.separator();
             if ui
                 .button(octa::i18n::t("union_tree.union_folder"))
@@ -764,6 +768,7 @@ fn draw_listing<'a>(
                         if ctx.can_upload {
                             save_here_entry(ui, action, conn_id, &entry.key);
                         }
+                        add_library_entry(ui, action, &entry.name, conn_id, &entry.key);
                         ui.separator();
                         if ui
                             .button(octa::i18n::t("union_tree.union_folder"))
@@ -908,6 +913,7 @@ fn draw_listing<'a>(
                             vec![sel.clone()]
                         };
                         object_op_menu(ui, targets, action);
+                        add_library_entry(ui, action, &entry.name, conn_id, &entry.key);
                     });
                 }
             }
@@ -922,6 +928,33 @@ pub(crate) enum CloudObjOp {
     Copy,
     Move,
     Delete,
+}
+
+/// **Add as library...** on a cloud root, folder or object: the library
+/// form opens with it, named after `name` without its extension.
+fn add_library_entry(
+    ui: &mut egui::Ui,
+    action: &mut CloudTreeAction,
+    name: &str,
+    conn_id: &str,
+    key: &str,
+) {
+    if ui
+        .button(octa::i18n::t("library.add_as"))
+        .on_hover_text(octa::i18n::t("library.add_as_hint"))
+        .clicked()
+    {
+        let stem = name
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or(name)
+            .split('.')
+            .next()
+            .unwrap_or(name);
+        action.add_library = Some((stem.to_string(), conn_id.to_string(), key.to_string()));
+        ui.close();
+    }
 }
 
 /// The folder menu's "Save the active tab here...".

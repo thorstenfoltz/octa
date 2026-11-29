@@ -1596,9 +1596,10 @@ fn adopting_added_columns_keeps_the_resolutions_working() {
 
     let mut nothing_added = WriteConflicts {
         conflicts: out.conflicts.clone(),
+        base_columns: names(&["id", "name"]),
         columns_added: false,
     };
-    nothing_added.adopt_added_columns(&mut t, &names(&["x"]));
+    nothing_added.fit_to(&mut t, &names(&["x"]));
     assert_eq!(
         t.db_meta.as_ref().unwrap().original_columns,
         names(&["id", "name"]),
@@ -1607,9 +1608,10 @@ fn adopting_added_columns_keeps_the_resolutions_working() {
 
     let mut w = WriteConflicts {
         conflicts: out.conflicts,
+        base_columns: names(&["id", "name"]),
         columns_added: true,
     };
-    w.adopt_added_columns(&mut t, &names(&["x"]));
+    w.fit_to(&mut t, &names(&["x"]));
     let meta = t.db_meta.as_ref().unwrap();
     assert_eq!(meta.original_columns, names(&["id", "name", "x"]));
     assert_eq!(
@@ -1632,4 +1634,95 @@ fn adopting_added_columns_keeps_the_resolutions_working() {
             vec![CellValue::Int(2), s("B"), s("x1")]
         )]
     );
+}
+
+/// `base_table()` with a hash the database computes in the middle, in its
+/// baseline too, which is where a re-queried tab keeps it.
+fn hashed_table() -> DataTable {
+    let mut t = base_table();
+    t.columns.insert(1, col("h", "Utf8"));
+    for r in &mut t.rows {
+        r.insert(1, s("digest"));
+    }
+    let meta = t.db_meta.as_mut().unwrap();
+    meta.original_columns.insert(1, "h".into());
+    for r in meta.original.values_mut() {
+        r.insert(1, s("digest"));
+    }
+    t
+}
+
+/// What a save of `t` writes and its plan, as the app builds them.
+fn save_plan(t: &DataTable) -> (DataTable, DbWriteBackPlan) {
+    let mut snap = t.clone();
+    snap.apply_edits();
+    drop_columns(&mut snap, &names(&["h"]));
+    let plan = build_write_back_plan(&snap, &pk()).unwrap();
+    (snap, plan)
+}
+
+/// The save leaves a hash column out, so a conflict comes back without it
+/// while the tab's baseline has it: the choice must reach the row all the same.
+#[test]
+fn a_choice_reaches_a_row_with_a_hash_column() {
+    let changed = theirs_changed_id_2();
+    let gone = vec![changed[0].clone(), changed[2].clone()];
+    for (server, delete, choice) in [
+        (&changed, false, Resolution::KeepMine),
+        (&changed, false, Resolution::TakeTheirs),
+        (&gone, false, Resolution::KeepMine),
+        (&gone, false, Resolution::TakeTheirs),
+        (&changed, true, Resolution::KeepMine),
+        (&changed, true, Resolution::TakeTheirs),
+    ] {
+        let what = format!("{choice:?}, delete {delete}, {} rows", server.len());
+        let mut t = hashed_table();
+        if delete {
+            t.delete_row(1);
+        } else {
+            t.set(1, 2, s("mine"));
+        }
+        let mut c = scripted(DbEngine::Postgres, server.clone());
+        let (snap, plan) = save_plan(&t);
+        let err = apply(&mut c, &snap, &plan).unwrap_err();
+        let mut w = err.downcast::<WriteConflicts>().expect("a conflict");
+        w.fit_to(&mut t, &[]);
+        apply_resolutions(&mut t, &w.conflicts, &[choice]);
+
+        let (snap, plan) = save_plan(&t);
+        let report = apply(&mut c, &snap, &plan).unwrap_or_else(|e| panic!("{what}: {e:#}"));
+        assert_eq!(
+            report.updated + report.deleted + report.inserted,
+            usize::from(choice == Resolution::KeepMine),
+            "{what}"
+        );
+        let width = t.columns.len();
+        assert!(t.rows.iter().all(|r| r.len() == width), "{what}");
+        let meta = t.db_meta.as_ref().unwrap();
+        assert!(meta.original.values().all(|r| r.len() == width), "{what}");
+    }
+}
+
+/// The same when the save got as far as adding a column to the server.
+#[test]
+fn a_choice_reaches_a_row_with_a_hash_column_after_a_column_was_added() {
+    let mut t = hashed_table();
+    t.columns.push(col("x", "Utf8"));
+    for r in &mut t.rows {
+        r.push(CellValue::Null);
+    }
+    t.set(1, 2, s("mine"));
+    let mut c = scripted(DbEngine::MySql, untouched_rows());
+    c.later = Some(theirs_changed_id_2());
+    let (snap, plan) = save_plan(&t);
+    let err = apply(&mut c, &snap, &plan).unwrap_err();
+    let mut w = err.downcast::<WriteConflicts>().expect("a conflict");
+    assert!(w.columns_added);
+    w.fit_to(&mut t, &names(&["x"]));
+    let meta = t.db_meta.as_ref().unwrap();
+    assert_eq!(meta.original_columns, names(&["id", "h", "name", "x"]));
+    apply_resolutions(&mut t, &w.conflicts, &[Resolution::TakeTheirs]);
+    assert!(save_plan(&t).1.is_empty(), "theirs is what the server has");
+    assert_eq!(t.get(1, 1), Some(&s("digest")), "kept until the next read");
+    assert_eq!(t.get(1, 2), Some(&s("b-theirs")));
 }

@@ -1,6 +1,7 @@
 //! Lance against DuckDB's real extension. It is a download of about 100 MB on first
 //! use, so these run only with `OCTA_TEST_LAKEHOUSE=1` and pass as a no-op otherwise,
-//! like `lakehouse_live_tests.rs`. Run them after touching `lance_reader.rs`.
+//! like `lakehouse_live_tests.rs`. Run them after touching `lance_reader.rs` and with
+//! every new DuckDB, whose extension is a new build (last: DuckDB 2.0.1).
 
 use std::path::Path;
 

@@ -62,6 +62,141 @@ impl SettingsDialog {
             false,
             |ui| self.sql_format_settings(ui),
         );
+        Self::sub_section_open(
+            ui,
+            "settings.sub_sql_libraries",
+            "settings_sql_sub_libraries",
+            false,
+            |ui| self.sql_library_settings(ui),
+        );
+    }
+
+    /// How long fetched library tables are reused, how much of them is kept,
+    /// and where.
+    fn sql_library_settings(&mut self, ui: &mut egui::Ui) {
+        let mut choose_folder = false;
+        crate::ui::control_row::control_grid(ui, "settings_sql_libraries", |ui| {
+            let hint = crate::i18n::t("settings_hint.confirm_same_source_libraries");
+            ui.label(crate::i18n::t("settings.confirm_same_source_libraries"))
+                .on_hover_text(&hint);
+            ui.checkbox(&mut self.draft.confirm_same_source_libraries, "")
+                .on_hover_text(&hint);
+            ui.end_row();
+
+            let hint = crate::i18n::t("settings_hint.library_reuse_minutes");
+            ui.label(crate::i18n::t("settings.library_reuse_minutes"))
+                .on_hover_text(&hint);
+            crate::ui::control_row::control_text_edit(
+                ui,
+                80.0,
+                egui::TextEdit::singleline(&mut self.library_reuse_minutes_buf).hint_text("0"),
+            )
+            .on_hover_text(&hint);
+            ui.end_row();
+
+            let hint = crate::i18n::t("settings_hint.keep_library_tables");
+            ui.label(crate::i18n::t("settings.keep_library_tables"))
+                .on_hover_text(&hint);
+            ui.checkbox(&mut self.draft.keep_library_tables, "")
+                .on_hover_text(&hint);
+            ui.end_row();
+
+            let hint = crate::i18n::t("settings_hint.library_cache_limit");
+            ui.label(crate::i18n::t("settings.library_cache_limit"))
+                .on_hover_text(&hint);
+            crate::ui::control_row::control_line(ui, |ui| {
+                let limited = !self.draft.library_cache_unlimited;
+                let why = crate::i18n::t("greyed.library_cache_unlimited");
+                ui.add_enabled_ui(limited, |ui| {
+                    crate::ui::control_row::control_text_edit(
+                        ui,
+                        80.0,
+                        egui::TextEdit::singleline(&mut self.library_cache_size_buf).hint_text("1"),
+                    )
+                    .on_hover_text(&hint)
+                    .on_disabled_hover_text(crate::ui::menu_entry::disabled_tip(&hint, &why));
+                    egui::ComboBox::from_id_salt("library_cache_unit_combo")
+                        .selected_text(self.library_cache_unit.label_t())
+                        .width(60.0)
+                        .show_ui(ui, |ui| {
+                            for unit in [SizeUnit::MB, SizeUnit::GB] {
+                                ui.selectable_value(
+                                    &mut self.library_cache_unit,
+                                    unit,
+                                    unit.label_t(),
+                                );
+                            }
+                        })
+                        .response
+                        .on_hover_text(&hint)
+                        .on_disabled_hover_text(crate::ui::menu_entry::disabled_tip(&hint, &why));
+                });
+                ui.checkbox(
+                    &mut self.draft.library_cache_unlimited,
+                    crate::i18n::t("settings.unlimited"),
+                )
+                .on_hover_text(crate::i18n::t("settings_hint.library_cache_unlimited"));
+            });
+            ui.end_row();
+
+            let hint = crate::i18n::t("settings_hint.library_list_limit");
+            ui.label(crate::i18n::t("settings.library_list_limit"))
+                .on_hover_text(&hint);
+            crate::ui::control_row::control_line(ui, |ui| {
+                let why = crate::i18n::t("greyed.library_cache_unlimited");
+                ui.add_enabled_ui(!self.draft.library_list_unlimited, |ui| {
+                    crate::ui::control_row::control_text_edit(
+                        ui,
+                        80.0,
+                        egui::TextEdit::singleline(&mut self.library_list_buf).hint_text("100,000"),
+                    )
+                    .on_hover_text(&hint)
+                    .on_disabled_hover_text(crate::ui::menu_entry::disabled_tip(&hint, &why));
+                });
+                ui.checkbox(
+                    &mut self.draft.library_list_unlimited,
+                    crate::i18n::t("settings.unlimited"),
+                )
+                .on_hover_text(crate::i18n::t("settings_hint.library_list_unlimited"));
+            });
+            ui.end_row();
+
+            let hint = crate::i18n::t("settings_hint.library_cache_folder");
+            ui.label(crate::i18n::t("settings.library_cache_folder"))
+                .on_hover_text(&hint);
+            crate::ui::control_row::control_row(ui, |ui| {
+                let shown = self
+                    .draft
+                    .library_cache_folder()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                ui.label(egui::RichText::new(shown).monospace())
+                    .on_hover_text(&hint);
+                choose_folder = ui
+                    .button(crate::i18n::t("settings.library_cache_choose"))
+                    .on_hover_text(&hint)
+                    .clicked();
+                let custom = self.draft.library_cache_dir.is_some();
+                if ui
+                    .add_enabled(
+                        custom,
+                        egui::Button::new(crate::i18n::t("settings.library_cache_default")),
+                    )
+                    .on_hover_text(crate::i18n::t("settings_hint.library_cache_default"))
+                    .on_disabled_hover_text(crate::ui::menu_entry::disabled_tip(
+                        &crate::i18n::t("settings_hint.library_cache_default"),
+                        &crate::i18n::t("greyed.library_cache_default_already"),
+                    ))
+                    .clicked()
+                {
+                    self.draft.library_cache_dir = None;
+                }
+            });
+            ui.end_row();
+        });
+        if choose_folder && let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            self.draft.library_cache_dir = Some(dir);
+        }
     }
 
     fn sql_panel_settings(&mut self, ui: &mut egui::Ui) {

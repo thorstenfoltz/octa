@@ -277,11 +277,13 @@ pub fn same_origin(base: &str, candidate: &str) -> bool {
 /// Look a saved connection up by name (case-insensitive) or id. The error
 /// lists what exists, so a CLI user or an agent can self-correct.
 pub fn find_connection(connections: &[ApiConnection], name: &str) -> anyhow::Result<ApiConnection> {
-    if let Some(c) = connections
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case(name) || c.id == name)
-    {
-        return Ok(c.clone());
+    use crate::ui::settings::named::{Named, describe_ambiguous, find_named};
+    match find_named(connections, name) {
+        Named::Found(c) => return Ok(c.clone()),
+        Named::Ambiguous(found) => {
+            anyhow::bail!("{}", describe_ambiguous("API connection", name, &found))
+        }
+        Named::Missing => {}
     }
     let names: Vec<&str> = connections.iter().map(|c| c.name.as_str()).collect();
     if names.is_empty() {

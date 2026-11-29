@@ -42,6 +42,27 @@ fn suggestions_match_columns_and_keywords() {
     assert!(out.contains(&"NOT".to_string()));
 }
 
+/// The user's rule, 2026-11-29: `se` finds what contains it, not only what
+/// starts with it. The names that start with it still come first.
+#[test]
+fn suggestions_match_inside_a_name_after_the_ones_that_start_with_it() {
+    let cols = vec![
+        "house".to_string(),
+        "user_id".to_string(),
+        "Session".to_string(),
+        "age".to_string(),
+    ];
+    let out = collect_suggestions("se", &cols, 50);
+    let at = |name: &str| out.iter().position(|s| s == name);
+    assert_eq!(at("age"), None);
+    let starts = [at("Session"), at("SELECT")].map(Option::unwrap);
+    let inside = [at("house"), at("user_id"), at("CASE")].map(Option::unwrap);
+    assert!(
+        starts.iter().all(|s| inside.iter().all(|i| s < i)),
+        "{out:?}"
+    );
+}
+
 #[test]
 fn suggestions_respect_limit() {
     let cols: Vec<String> = (0..20).map(|i| format!("col_{i}")).collect();
@@ -71,8 +92,8 @@ fn durations_switch_unit_at_one_second() {
 /// hand `TextEdit::desired_width` a negative number.
 #[test]
 fn the_ask_box_never_asks_for_a_negative_width() {
-    assert_eq!(ask_box_width(800.0, true), 570.0);
-    assert_eq!(ask_box_width(800.0, false), 640.0, "capped, not endless");
+    assert_eq!(ask_box_width(800.0, true), 440.0);
+    assert_eq!(ask_box_width(900.0, false), 640.0, "capped, not endless");
     assert_eq!(
         ask_box_width(180.0, true),
         160.0,
@@ -287,7 +308,7 @@ fn run_sql_panel(
                         partial_rows: None,
                         editor_font: octa::ui::settings::SqlEditorFont::SystemMonospace,
                         workspace_tables: &[],
-                        workspace_attachments: &[],
+                        workspace_libraries: &[],
                         inspector_selection: None,
                         inspector_entry: None,
                         history: &[],
@@ -298,6 +319,9 @@ fn run_sql_panel(
                         show_auto_register_notice: false,
                         chat_profile_available: false,
                         ask_profiles: Vec::new(),
+                        ask_running: None,
+                        ask_history: &[],
+                        ask_sends_values: false,
                         extra_identifiers: &[],
                         thousands_separators: true,
                         number_style: SeparatorStyle::English,
@@ -493,7 +517,7 @@ fn editor_frame_wide(
                         partial_rows: None,
                         editor_font: octa::ui::settings::SqlEditorFont::SystemMonospace,
                         workspace_tables: &[],
-                        workspace_attachments: &[],
+                        workspace_libraries: &[],
                         inspector_selection: None,
                         inspector_entry: None,
                         history: &[],
@@ -504,6 +528,9 @@ fn editor_frame_wide(
                         show_auto_register_notice: false,
                         chat_profile_available: false,
                         ask_profiles: Vec::new(),
+                        ask_running: None,
+                        ask_history: &[],
+                        ask_sends_values: false,
                         extra_identifiers: &[],
                         thousands_separators: true,
                         number_style: SeparatorStyle::English,
@@ -768,6 +795,21 @@ fn result_selection_copies_cells_rows_and_columns() {
     // A column added with Ctrl: every row, only the selected columns.
     sel.click_line(0, false, ctrl);
     assert_eq!(selection_to_tsv(&t, &sel), "00\n10\t11\t12\n20\n");
+}
+
+/// A result cell holding a line break or a tab is copied in quotes, as the
+/// table copies it, so it pastes back as one cell.
+#[test]
+fn result_selection_quotes_a_cell_holding_a_line_break() {
+    let mut t = grid();
+    t.rows[0][1] = CellValue::String("two\nlines".into());
+    let mut sel = SqlResultSelection::default();
+    sel.click_cell(0, 1, egui::Modifiers::NONE);
+    assert_eq!(selection_to_tsv(&t, &sel), "\"two\nlines\"\n");
+    sel.click_cell(1, 1, egui::Modifiers::COMMAND);
+    assert_eq!(selection_to_tsv(&t, &sel), "\"two\nlines\"\n11\n");
+    let rows = octa::data::copy_formats::parse_tsv(&selection_to_tsv(&t, &sel));
+    assert_eq!(rows, [["two\nlines"], ["11"]]);
 }
 
 #[test]
@@ -1085,7 +1127,6 @@ fn history_sources_resolve_to_names() {
         id: "c1".into(),
         name: "prod".into(),
         engine: octa::db::DbEngine::Postgres,
-        drill: None,
     }];
     let clouds = vec![("s3".to_string(), "bucket".to_string())];
     assert_eq!(history_source_label("db:c1", &dbs, &clouds).0, "prod");
@@ -1185,7 +1226,7 @@ fn side_by_side_editors_each_take_their_own_input() {
                         partial_rows: None,
                         editor_font: octa::ui::settings::SqlEditorFont::SystemMonospace,
                         workspace_tables: &[],
-                        workspace_attachments: &[],
+                        workspace_libraries: &[],
                         inspector_selection: None,
                         inspector_entry: None,
                         history: &[],
@@ -1196,6 +1237,9 @@ fn side_by_side_editors_each_take_their_own_input() {
                         show_auto_register_notice: false,
                         chat_profile_available: false,
                         ask_profiles: Vec::new(),
+                        ask_running: None,
+                        ask_history: &[],
+                        ask_sends_values: false,
                         extra_identifiers: &[],
                         thousands_separators: true,
                         number_style: SeparatorStyle::English,
@@ -1285,7 +1329,7 @@ fn nothing_in_the_header_hides_behind_restore() {
                         partial_rows: None,
                         editor_font: octa::ui::settings::SqlEditorFont::SystemMonospace,
                         workspace_tables: &[],
-                        workspace_attachments: &[],
+                        workspace_libraries: &[],
                         inspector_selection: None,
                         inspector_entry: None,
                         history: &[],
@@ -1296,6 +1340,9 @@ fn nothing_in_the_header_hides_behind_restore() {
                         show_auto_register_notice: false,
                         chat_profile_available: false,
                         ask_profiles: Vec::new(),
+                        ask_running: None,
+                        ask_history: &[],
+                        ask_sends_values: false,
                         extra_identifiers: &[],
                         thousands_separators: true,
                         number_style: SeparatorStyle::English,

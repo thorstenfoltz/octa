@@ -224,6 +224,7 @@ impl OctaApp {
                 pane.error = None;
                 pane.last_query = job.query;
                 pane.last_query_on_server = true;
+                pane.ran_as = None;
             }
             ServerQueryDone::Affected(n) => {
                 pane.result = None;

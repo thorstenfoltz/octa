@@ -27,6 +27,33 @@ fn test_infer_int() {
 }
 
 #[test]
+fn a_whole_number_with_a_leading_zero_is_a_code_and_stays_text() {
+    assert_eq!(infer_cell_value("01067"), CellValue::String("01067".into()));
+    assert_eq!(infer_cell_value("0007"), CellValue::String("0007".into()));
+    assert_eq!(infer_cell_value("00"), CellValue::String("00".into()));
+    // Not codes: a lone zero, a decimal below one, a number without padding.
+    assert_eq!(infer_cell_value("0"), CellValue::Int(0));
+    assert_eq!(infer_cell_value("0.5"), CellValue::Float(0.5));
+    assert_eq!(infer_cell_value("10115"), CellValue::Int(10115));
+}
+
+#[test]
+fn postcodes_with_a_leading_zero_survive_a_save_as_parquet() {
+    let mut f = NamedTempFile::with_suffix(".csv").unwrap();
+    write!(f, "zip,city\n01067,Dresden\n10115,Berlin\n").unwrap();
+    let table = CsvReader.read_file(f.path()).unwrap();
+    assert_eq!(table.columns[0].data_type, "Utf8");
+
+    let out = NamedTempFile::with_suffix(".parquet").unwrap();
+    let parquet = octa::formats::parquet_reader::ParquetReader;
+    parquet.write_file(out.path(), &table).unwrap();
+    let back = parquet.read_file(out.path()).unwrap();
+    assert_eq!(back.columns[0].data_type, "Utf8");
+    assert_eq!(back.get(0, 0), Some(&CellValue::String("01067".into())));
+    assert_eq!(back.get(1, 0), Some(&CellValue::String("10115".into())));
+}
+
+#[test]
 fn test_infer_float() {
     assert_eq!(infer_cell_value("2.5"), CellValue::Float(2.5));
     assert_eq!(infer_cell_value("-0.5"), CellValue::Float(-0.5));

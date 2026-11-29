@@ -11,7 +11,9 @@ use crate::app::chat::providers::{config_for_profile, make_provider};
 use crate::app::chat::types::{ChatEvent, Message};
 
 pub(crate) fn render_settings_dialog(app: &mut OctaApp, ctx: &egui::Context) {
+    app.feed_library_drills();
     let applied = app.settings_dialog.show(ctx, app.logo_texture.as_ref());
+    app.start_library_listings(ctx);
 
     // The chat profile form asks for a connection test by leaving a request
     // behind; the providers live here, not in the library-side dialog.
@@ -76,11 +78,20 @@ pub(crate) fn render_settings_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             new_settings.reference.get(*d).enabled && !app.settings.reference.get(*d).enabled
         })
         .collect();
+    let libraries_before = std::mem::take(&mut app.settings.libraries);
     app.settings = new_settings;
+    app.forget_changed_libraries(&libraries_before);
     for d in switched_on {
         app.reference_jobs.start(d, Vec::new());
     }
-    app.settings.save();
+    let saved = app.settings.save_result().map(|_| ());
+    // Save keeps the window open on what was just written, and says whether
+    // it was; after Apply a failed write goes to the status bar.
+    if app.settings_dialog.open {
+        app.settings_dialog.rebase(&app.settings, saved);
+    } else if let Err(e) = saved {
+        app.status_message = Some((e, std::time::Instant::now()));
+    }
     // Reset to defaults is the one way Settings changes it.
     app.zoom_percent = app.settings.zoom_percent();
 

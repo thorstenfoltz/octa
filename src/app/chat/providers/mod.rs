@@ -9,11 +9,18 @@ pub mod claude_cli;
 pub mod cli;
 pub mod codex_cli;
 pub mod copilot_cli;
+pub mod deepseek;
 pub mod gemini;
+pub mod groq;
+pub mod mistral;
+pub mod moonshot;
 pub mod ollama;
 pub mod openai;
 pub mod openai_compat;
 pub mod openai_responses;
+pub mod openrouter;
+pub mod xai;
+pub mod zai;
 
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,12 +30,14 @@ use serde_json::Value;
 use crate::ui::settings::ChatProviderKind;
 
 use super::types::{ChatEvent, Message, ToolDef};
+use openai_compat::OpenAiCompat;
 
 /// Everything a provider needs for one turn that isn't the conversation.
 #[derive(Clone, Debug)]
 pub struct ProviderConfig {
     pub model: String,
-    /// Base URL for the OpenAI-compatible provider; ignored by the others.
+    /// Where an OpenAI-dialect API is, or the program a subscription kind
+    /// starts; ignored by the others.
     pub base_url: Option<String>,
     pub api_key: String,
     /// Sampling temperature, or `None` to omit the field from the request.
@@ -140,7 +149,10 @@ pub fn config_for_profile(
                 let own = profile.base_url.trim();
                 (!own.is_empty()).then(|| own.to_string())
             }
-            _ => None,
+            kind => kind.api_address().map(|address| {
+                let own = profile.base_url.trim();
+                if own.is_empty() { address } else { own }.to_string()
+            }),
         },
         api_key,
         temperature: profile.temperature,
@@ -162,7 +174,14 @@ pub fn make_provider(kind: ChatProviderKind) -> Box<dyn ChatProvider> {
     match kind {
         ChatProviderKind::Anthropic => Box::new(anthropic::Anthropic),
         ChatProviderKind::OpenAi => Box::new(openai::OpenAi),
-        ChatProviderKind::OpenAiCompatible => Box::new(openai_compat::OpenAiCompat),
+        ChatProviderKind::OpenAiCompatible => Box::new(OpenAiCompat(openai_compat::ANY)),
+        ChatProviderKind::XAi => Box::new(OpenAiCompat(xai::VENDOR)),
+        ChatProviderKind::Mistral => Box::new(OpenAiCompat(mistral::VENDOR)),
+        ChatProviderKind::DeepSeek => Box::new(OpenAiCompat(deepseek::VENDOR)),
+        ChatProviderKind::OpenRouter => Box::new(OpenAiCompat(openrouter::VENDOR)),
+        ChatProviderKind::Groq => Box::new(OpenAiCompat(groq::VENDOR)),
+        ChatProviderKind::Moonshot => Box::new(OpenAiCompat(moonshot::VENDOR)),
+        ChatProviderKind::ZAi => Box::new(OpenAiCompat(zai::VENDOR)),
         ChatProviderKind::Gemini => Box::new(gemini::Gemini),
         ChatProviderKind::Ollama => Box::new(ollama::Ollama),
         ChatProviderKind::CopilotCli => Box::new(copilot_cli::CopilotCli),

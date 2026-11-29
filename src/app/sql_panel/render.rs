@@ -53,10 +53,32 @@ impl OctaApp {
 
         // Build a lightweight workspace snapshot up front so the renderer
         // doesn't need to borrow the workspace mutably while drawing.
-        let (workspace_rows, workspace_attachments) = {
-            let tab = &self.tabs[self.active_tab];
-            workspace_snapshot(tab)
+        let workspace_rows = workspace_snapshot(&self.tabs[self.active_tab]);
+        let (workspace_libraries, wanted) = {
+            let empty_db = std::collections::HashMap::new();
+            let empty_cloud = std::collections::HashMap::new();
+            let db = self.db_browser.listings.lock().ok();
+            let cloud = self.cloud_browser.listings.lock().ok();
+            library_rows(
+                &self.settings,
+                &self.tabs[self.active_tab],
+                db.as_deref().unwrap_or(&empty_db),
+                cloud.as_deref().unwrap_or(&empty_cloud),
+            )
         };
+        // Only opened nodes ask, and each only until the sidebar's worker
+        // has put it in the cache (Loading counts).
+        for request in wanted {
+            match request {
+                ListingRequest::Db { conn_id, path } => self.ensure_db_listing(ctx, conn_id, path),
+                ListingRequest::Cloud { conn_id, prefix } => {
+                    self.ensure_cloud_listing(ctx, conn_id, prefix)
+                }
+                ListingRequest::CloudTree { conn_id, prefix } => {
+                    self.ensure_cloud_tree_listing(ctx, conn_id, prefix)
+                }
+            }
+        }
 
         // A server query, or a local one on this tab: either way Run turns
         // into Cancel.
@@ -75,44 +97,6 @@ impl OctaApp {
         // Seed from the chat panel's active profile the first time, so the box
         // starts on the assistant the user already picked rather than blank.
         let active_profile = self.settings.chat_active_profile.clone();
-        // An import connection's menu entry opens into its tree, so the menu
-        // needs every node the user has walked into, not just the root. The
-        // listings come off the sidebar's shared cache: the same worker, the
-        // same result, no second network path.
-        //
-        // ponytail: snapshots each frame the panel is open rather than
-        // holding the cache's lock across the draw. Only import connections
-        // are copied, so the common Postgres/MySQL setup pays nothing; hand
-        // the menu the `Arc` if a big expanded tree ever shows up in a frame
-        // profile.
-        let imports: std::collections::HashSet<&str> = self
-            .settings
-            .db_connections
-            .iter()
-            .filter(|c| !c.engine.duckdb_attachable() && !c.engine.is_file())
-            .map(|c| c.id.as_str())
-            .collect();
-        let mut node_cache: std::collections::HashMap<
-            String,
-            std::collections::HashMap<Vec<String>, NodeListing>,
-        > = std::collections::HashMap::new();
-        if !imports.is_empty()
-            && let Ok(m) = self.db_browser.listings.lock()
-        {
-            for ((id, path), state) in m.iter() {
-                if !imports.contains(id.as_str()) {
-                    continue;
-                }
-                let parts = crate::app::db_browser::split_path(path)
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect();
-                node_cache
-                    .entry(id.clone())
-                    .or_default()
-                    .insert(parts, node_listing(state));
-            }
-        }
         let db_connections: Vec<DbAttachEntry> = self
             .settings
             .db_connections
@@ -121,13 +105,22 @@ impl OctaApp {
                 id: c.id.clone(),
                 name: c.name.clone(),
                 engine: c.engine,
-                drill: (!c.engine.duckdb_attachable() && !c.engine.is_file()).then(|| DrillMenu {
-                    has_catalogs: c.engine.has_catalogs(),
-                    nodes: node_cache.get(&c.id).cloned().unwrap_or_default(),
-                }),
             })
             .collect();
-        let server_identifiers = self.server_autocomplete_identifiers(ctx);
+        let ask_running = self
+            .ask_sql_job
+            .as_ref()
+            .filter(|job| job.tab_idx == self.active_tab)
+            .map(|job| crate::app::ask_box::AskRunning::from(&job.run));
+        let mut server_identifiers = self.server_autocomplete_identifiers(ctx);
+        // Library names complete before any query used them; their tables
+        // once known.
+        for lib in &workspace_libraries {
+            server_identifiers.push(lib.name.clone());
+            for t in lib.known_tables() {
+                server_identifiers.extend(t.parts.iter().skip(1).cloned());
+            }
+        }
         let cloud_connections: Vec<(String, String)> = self
             .settings
             .cloud_connections
@@ -136,7 +129,12 @@ impl OctaApp {
             .collect();
 
         let tab = &mut self.tabs[self.active_tab];
-        if tab.sql_ask_profile.is_empty() {
+        // Also when the picked one was deleted: the picker would stand empty
+        // and another assistant answer.
+        if !ask_profiles
+            .iter()
+            .any(|(id, _)| *id == tab.sql_ask_profile)
+        {
             tab.sql_ask_profile = active_profile;
         }
         let partial_rows = tab.table.total_rows.and_then(|total| {
@@ -173,7 +171,7 @@ impl OctaApp {
                     partial_rows,
                     editor_font,
                     workspace_tables: &workspace_rows,
-                    workspace_attachments: &workspace_attachments,
+                    workspace_libraries: &workspace_libraries,
                     inspector_selection: inspector_selection_owned.as_ref(),
                     inspector_entry: inspector_entry_owned.as_ref(),
                     history: &self.sql_history,
@@ -184,6 +182,9 @@ impl OctaApp {
                     show_auto_register_notice,
                     chat_profile_available,
                     ask_profiles: ask_profiles.clone(),
+                    ask_running: ask_running.clone(),
+                    ask_history: &self.ask_history.sql,
+                    ask_sends_values: self.settings.ask_sample_values,
                     extra_identifiers: &server_identifiers,
                     thousands_separators: self.settings.thousands_separators_in_cells,
                     number_style: self.settings.number_separator_style,
@@ -294,31 +295,17 @@ impl OctaApp {
         if sql_action.refresh_active {
             self.refresh_active_table_in_workspace();
         }
-        if sql_action.add_tables {
-            self.workspace_add_tables_via_picker(ctx);
-        }
-        if sql_action.attach_db {
-            self.workspace_attach_db_via_picker(ctx);
-        }
-        if let Some((conn_id, scope)) = sql_action.attach_db_connection {
-            self.workspace_attach_db_connection(ctx, &conn_id, &scope);
-        }
-        if let Some((conn_id, parts)) = sql_action.list_db_node {
-            let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
-            let path = crate::app::db_browser::join_path(&refs);
-            self.ensure_db_listing(ctx, conn_id, path);
-        }
-        if let Some(conn_id) = sql_action.attach_cloud_connection {
-            self.open_cloud_workspace_picker(&conn_id);
-        }
         if let Some(name) = sql_action.remove_table {
             self.workspace_remove_table(&name);
         }
-        if let Some((from, to)) = sql_action.rename_table {
-            self.workspace_rename_table(&from, &to);
+        if sql_action.new_library {
+            self.open_library_form(None);
         }
-        if let Some(alias) = sql_action.detach_alias {
-            self.workspace_detach(&alias);
+        if let Some(conn_id) = sql_action.library_sign_in {
+            self.db_sign_in(ctx, conn_id);
+        }
+        if let Some((lib, table)) = sql_action.refresh_library_table {
+            self.refresh_library_table(&lib, &table);
         }
         if sql_action.open_write_back {
             self.open_sql_write_back_dialog();
@@ -340,6 +327,16 @@ impl OctaApp {
         if let Some(q) = sql_action.copy_qualified {
             self.copy_to_clipboard(ctx, q);
         }
+        // Run or Insert on a library's table says the user wants libraries.
+        if sql_action.insert_qualified.is_some() || sql_action.run_qualified.is_some() {
+            let tab = &mut self.tabs[self.active_tab];
+            if matches!(
+                tab.sql_inspector_selection,
+                Some(InspectorTarget::LibraryTable { .. })
+            ) {
+                tab.set_sql_libraries(true);
+            }
+        }
         if let Some(q) = sql_action.insert_qualified {
             self.insert_select_into_editor(&q, ctx);
         }
@@ -351,6 +348,19 @@ impl OctaApp {
         }
         if let Some(question) = sql_action.ask {
             self.start_ask_sql(ctx, question);
+        }
+        if sql_action.ask_cancel {
+            self.cancel_ask_sql();
+        }
+        if sql_action.ask_undo {
+            let tab = &mut self.tabs[self.active_tab];
+            if let Some((before, _)) = tab.sql_ask_note.take().and_then(|n| n.undo) {
+                tab.sql.query = before;
+                tab.sql.focus_pending = true;
+            }
+        }
+        if sql_action.ask_history_clear {
+            self.ask_history.clear(crate::app::ask_history::AskBox::Sql);
         }
         if sql_action.save_snippet {
             let query = self.tabs[self.active_tab].sql.query.trim().to_string();
@@ -562,11 +572,7 @@ impl OctaApp {
             InspectorTarget::RegisteredTable { sql_name } => {
                 ws.inspect_registered_table(sql_name, 5)
             }
-            InspectorTarget::AttachedTable {
-                alias,
-                schema,
-                table,
-            } => ws.inspect_attached_table(alias, schema, table, 5),
+            InspectorTarget::LibraryTable { parts } => ws.inspect_library_table(parts, 5),
         };
         tab.sql_inspector_cache.insert(
             target,

@@ -17,11 +17,14 @@ dialog; all three share the same renderers.
 
 ## Input schema
 
-| Parameter | Type   | Required? | Default      | Description                                             |
-|-----------|--------|-----------|--------------|---------------------------------------------------------|
-| `path`    | string | yes       | (no default) | Path to the file                                        |
-| `target`  | string | yes       | (no default) | One of the targets in the table below                   |
-| `table`   | string | no        | (no default) | Specific table for multi-table sources (SQLite, DuckDB) |
+| Parameter  | Type   | Required? | Default      | Description                                                                                                    |
+|------------|--------|-----------|--------------|----------------------------------------------------------------------------------------------------------------|
+| `path`     | string | no\*      | (no default) | Path to the file                                                                                               |
+| `open_tab` | string | no        | (no default) | Use an open GUI tab instead (name, or `@active`). Only in the Assistant: under `--mcp` there are no open tabs. |
+| `target`   | string | yes       | (no default) | One of the targets in the table below                                                                          |
+| `table`    | string | no        | (no default) | Specific table for multi-table sources (SQLite, DuckDB)                                                        |
+
+\* `path` or `open_tab` is required.
 
 ### Targets
 

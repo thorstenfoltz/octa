@@ -49,7 +49,9 @@ cells moved.
 ### `join` - key-matched added/removed/changed
 
 Rows are matched by the key column(s) you name with `--diff-on`
-(matched by **name**, so column order is irrelevant). Keys present on
+(matched by **name**, so column order is irrelevant). The output keeps file
+A's column order and prints B's values under the headings of the same name;
+a column B lacks is empty on B's rows. Keys present on
 only one side are tagged `only_in_a` / `only_in_b`; matched keys whose
 non-key cells differ are tagged `changed`, again with a
 `changed_columns` field. This is the database-style diff: "which `id`s

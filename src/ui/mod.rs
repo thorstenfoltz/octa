@@ -1,12 +1,15 @@
+pub mod ask_history;
 pub mod command_match;
 pub mod control_row;
 pub mod copy_as;
+pub mod db_drill;
 pub mod dialog_chrome;
 pub mod directory_tree;
 pub mod invisibles;
 pub mod menu_entry;
 pub mod message;
 pub mod panel_fit;
+pub mod reorder;
 pub mod search_highlight;
 pub mod settings;
 pub mod shortcuts;

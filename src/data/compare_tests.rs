@@ -83,6 +83,69 @@ fn build_table_emits_paired_changed_rows() {
     assert_eq!(out.get(0, 1).unwrap().to_string(), "v");
 }
 
+/// The text of every output row, cells joined by `|`, for one-line asserts.
+fn output_rows(out: &DataTable) -> Vec<String> {
+    (0..out.row_count())
+        .map(|r| {
+            (0..out.col_count())
+                .map(|c| out.get(r, c).map(|v| v.to_string()).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect()
+}
+
+#[test]
+fn a_keyed_result_shows_b_under_its_own_headings_when_b_orders_them_differently() {
+    let a = table(
+        &["id", "name", "qty"],
+        &[&["1", "apple", "5"], &["2", "pear", "3"]],
+    );
+    let b = table(
+        &["id", "qty", "name"],
+        &[&["1", "6", "apple"], &["3", "9", "plum"]],
+    );
+    let r = compare_join(&a, &b, &["id".to_string()], &opts()).unwrap();
+    let out = build_compare_table(&a, &b, &r);
+    assert_eq!(
+        output_rows(&out),
+        [
+            "only_in_a||2|pear|3",
+            "only_in_b||3|plum|9",
+            "changed_a|qty|1|apple|5",
+            "changed_b|qty|1|apple|6",
+        ]
+    );
+}
+
+#[test]
+fn a_keyed_result_leaves_a_column_b_lacks_empty_and_drops_columns_only_b_has() {
+    let a = table(&["id", "name", "note"], &[&["1", "apple", "ripe"]]);
+    let b = table(&["extra", "name", "id"], &[&["x", "plum", "2"]]);
+    let r = compare_join(&a, &b, &["id".to_string()], &opts()).unwrap();
+    let out = build_compare_table(&a, &b, &r);
+    assert_eq!(
+        output_rows(&out),
+        ["only_in_a||1|apple|ripe", "only_in_b||2|plum|"]
+    );
+}
+
+#[test]
+fn an_ordered_result_keeps_b_by_position_because_it_compared_by_position() {
+    let a = table(&["id", "name"], &[&["1", "apple"]]);
+    let b = table(&["name", "id"], &[&["apple", "1"], &["pear", "2"]]);
+    let r = compare_ordered(&a, &b, &opts());
+    let out = build_compare_table(&a, &b, &r);
+    assert_eq!(
+        output_rows(&out),
+        [
+            "only_in_b||pear|2",
+            "changed_a|id, name|1|apple",
+            "changed_b|id, name|apple|1",
+        ]
+    );
+}
+
 fn opts() -> CompareOptions {
     CompareOptions::default()
 }

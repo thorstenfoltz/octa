@@ -136,7 +136,6 @@ impl eframe::App for OctaApp {
         self.drive_pending_load(&ctx);
         self.poll_date_detection(&ctx);
         self.poll_column_casts(&ctx);
-        self.drive_sql_imports(&ctx);
         self.drive_other_tab_copies(&ctx);
         self.drive_save_jobs(&ctx);
         self.poll_large_exports(&ctx);
@@ -248,6 +247,9 @@ impl eframe::App for OctaApp {
         }
         self.pending_protected_origins.clear();
         self.stop_save_jobs();
+        // Fetched library tables: a run that keeps nothing removes its run
+        // folder, a kept cache writes its index.
+        octa::sql::library::cache::LibraryCache::global().shutdown();
         self.chat.ollama.stop_server();
         octa::diagnostics::crash::clear_running();
     }

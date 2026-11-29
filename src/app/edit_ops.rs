@@ -203,7 +203,7 @@ impl OctaApp {
         match tab.sheet_name.clone() {
             Some(name) => {
                 let format = tab.table.format_name.clone();
-                self.load_table(path, name, format.as_deref());
+                self.load_tables(path, vec![name], format.as_deref());
             }
             None => self.load_file(path),
         }

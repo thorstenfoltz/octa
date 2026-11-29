@@ -16,8 +16,11 @@ fn saved_connection_covering_the_url_wins() {
     let mut c = CloudConnection::ephemeral_s3("data");
     c.name = "saved".to_string();
     let s = settings_with(vec![c]);
-    assert_eq!(conn_for_url("s3://data/x.csv", &s).unwrap().name, "saved");
-    assert!(conn_for_url("s3://other/x.csv", &s).is_none());
+    assert_eq!(
+        conn_for_url("s3://data/x.csv", &s).unwrap().unwrap().name,
+        "saved"
+    );
+    assert!(conn_for_url("s3://other/x.csv", &s).unwrap().is_none());
 }
 
 #[test]
@@ -25,7 +28,7 @@ fn account_level_connection_binds_the_urls_bucket() {
     let mut c = CloudConnection::ephemeral_s3("");
     c.account_level = true;
     let s = settings_with(vec![c]);
-    let got = conn_for_url("s3://any-bucket/x.csv", &s).unwrap();
+    let got = conn_for_url("s3://any-bucket/x.csv", &s).unwrap().unwrap();
     assert_eq!(got.bucket, "any-bucket");
 }
 
@@ -34,13 +37,25 @@ fn a_prefix_scoped_connection_only_covers_its_prefix() {
     let mut c = CloudConnection::ephemeral_s3("data");
     c.prefix = Some("team-a".to_string());
     let s = settings_with(vec![c]);
-    assert!(conn_for_url("s3://data/team-a/x.csv", &s).is_some());
-    assert!(conn_for_url("s3://data/team-b/x.csv", &s).is_none());
+    assert!(
+        conn_for_url("s3://data/team-a/x.csv", &s)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        conn_for_url("s3://data/team-b/x.csv", &s)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
 fn a_local_path_is_not_a_cloud_url() {
-    assert!(conn_for_url("/tmp/x.csv", &AppSettings::default()).is_none());
+    assert!(
+        conn_for_url("/tmp/x.csv", &AppSettings::default())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

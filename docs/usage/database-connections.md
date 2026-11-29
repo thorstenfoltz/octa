@@ -46,24 +46,27 @@ Connections live under **Settings > Databases**. Each one stores:
   Oracle, 5439 Redshift, 8123 ClickHouse, 8563 Exasol, 8443 Trino, 443
   for Athena / Snowflake / Databricks / BigQuery). For Oracle, Trino and
   the warehouse engines the **Database** field does double duty:
-  - **Oracle**: put the **service name** there (`FREEPDB1`,
+    - **Oracle**: put the **service name** there (`FREEPDB1`,
       `ORCLPDB1`), not a database name. A listener that only accepts an
       old-style SID is not reachable.
-  - **Trino**: the **default catalog** (`hive`, `iceberg`, `tpch`), used
+    - **Trino**: the **default catalog** (`hive`, `iceberg`, `tpch`), used
       when nothing else names one. The sidebar browses every catalog
       regardless.
-  - **Athena**: the **Glue database**. Athena also needs a workgroup and,
+    - **Athena**: the **Glue database**. Athena also needs a workgroup and,
       unless the workgroup sets one, an S3 result location; both have
       their own fields in the form.
-  - **Snowflake**: the account identifier is taken from the **Host**
+    - **Snowflake**: the account identifier is taken from the **Host**
       (the label before the first dot).
-  - **Databricks**: put the **SQL warehouse id** in the Database
+    - **Databricks**: put the **SQL warehouse id** in the Database
       field (the Statement API targets a warehouse).
-  - **BigQuery**: put the **GCP project id** in the Database field;
+    - **BigQuery**: put the **GCP project id** in the Database field;
       BigQuery datasets show up as schemas.
 - **Authentication** - the methods offered depend on the engine (see
   the table below).
 - **Allow writes** - off by default; see [Writes](#writes).
+- **Ask before the Assistant uses this connection**: on by default, so the
+  [assistant](chatbot.md#connections-ask-first) asks you before it uses this
+  connection, once per chat. Off, it uses the connection without asking.
 - **Read datetimeoffset as a timestamp (UTC)** - SQL Server only, off by
   default. Off, a `datetimeoffset` column reads as text with its own
   offset (`2024-01-02 03:04:05.1234567 +02:00`), and a save writes exactly
@@ -73,6 +76,17 @@ Connections live under **Settings > Databases**. Each one stores:
 - **SSL mode / CA file / Connect via** - PostgreSQL, Redshift and MySQL /
   MariaDB only: whether the connection is encrypted and whether the server's
   certificate is checked. See [Encryption (SSL mode)](#encryption-ssl-mode).
+
+**Change the order** of saved connections with the `::` handle in front of
+each one: drag it up or down, or click the arrows to move it one place. The
+Databases sidebar, the SQL editor's **Run on** list and every connection
+picker show them in this order once you press **Apply** or **Save**.
+
+Each connection needs its own name: Save is greyed while another connection
+has the same name, ignoring capitals. The command line and the assistant find
+a connection by its name or id, so a name that two connections share (only
+possible in a settings file from before this rule) is refused with both
+listed, rather than resolved by their order.
 
 ### Authentication methods by engine
 
@@ -452,10 +466,10 @@ mode too. Two limits come from those clients:
   the certificate but not the server name.
 
 Where DuckDB could not check the certificate at all, in the two cases
-without a CA file, Octa refuses the Attach with a message instead of
-attaching unchecked.
+without a CA file, Octa refuses to read a library over the connection,
+with a message, instead of reading it unchecked.
 
-When an Attach or a copy fails, DuckDB's error repeats the whole connection
+When a library or a copy fails, DuckDB's error repeats the whole connection
 string. Octa shows the password in it as `password=***`, so the message can
 be copied into a report as it is.
 
@@ -479,9 +493,8 @@ Two things follow from it:
   while that runs.
 - In the SQL editor, **Run on** the connection starts every run on a fresh
   connection, so a `TEMP` table or a `SET` does not survive into the next
-  run. Attach the file instead (**Attach connection** offers saved file
-  connections too, read-only and under the connection's name) when you need
-  a session.
+  run. Make the file a [library](libraries.md) instead (read-only, under the
+  name you give it) when you need a session.
 
 **Allow writes** off opens the file read-only, so the file itself refuses a
 write, not only Octa. A file that is not there is refused, never created;

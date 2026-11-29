@@ -132,7 +132,14 @@ pub fn flatten(system: &str, messages: &[Message], tools: &[ToolDef]) -> String 
             .join("\n")
     };
     let mut out = String::from(system);
-    if !tools.is_empty() {
+    if tools.is_empty() {
+        // Said because a program may have tools of its own, and told about a
+        // table it goes looking for it.
+        out.push_str(
+            "\n\nEverything you need is in this message. Use no tools, look at no files and \
+answer at once.",
+        );
+    } else {
         out.push_str(&tools_prompt(tools));
     }
     let (last, earlier) = match messages.split_last() {

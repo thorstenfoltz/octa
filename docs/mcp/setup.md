@@ -75,8 +75,8 @@ Use it in any client config by appending the flag to `args`, e.g.
 
 ## Advertising fewer tools
 
-Octa exposes 81 tools, and their descriptions and schemas are
-roughly 45,000 tokens. An MCP client reads that list once and then
+Octa exposes 82 tools, and their descriptions and schemas are
+roughly 48,000 tokens. An MCP client reads that list once and then
 carries it in **every** request it makes to its model, so a server you
 only use for reading Parquet files is still charging you for
 `fuzzy_join` and `detect_pii` on every message.
@@ -101,12 +101,12 @@ The groups are:
 
 | Group       | ~Tokens | Tools                                                                                                                                                                                                                                                                                                                                      |
 |-------------|---------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `core`      | ~7,100  | `read_table`, `tail`, `sample`, `schema`, `list_tables`, `count_rows`, `run_sql`, `search`, `profile`, `value_frequency`, `describe_file`, `grep_files`                                                                                                                                                                                    |
-| `quality`   | ~6,800  | `find_duplicates`, `fuzzy_duplicates`, `unique_columns`, `detect_outliers`, `detect_pii`, `check_rules`, `validate_against_schema`, `check_references`, `correlation`, `compare_distributions`, `find_lookups`, `find_overlaps`, `quality_report`, `value_shapes`                                                                          |
+| `core`      | ~7,400  | `read_table`, `tail`, `sample`, `schema`, `list_tables`, `count_rows`, `run_sql`, `search`, `profile`, `value_frequency`, `describe_file`, `grep_files`                                                                                                                                                                                    |
+| `quality`   | ~7,100  | `find_duplicates`, `fuzzy_duplicates`, `unique_columns`, `detect_outliers`, `detect_pii`, `check_rules`, `validate_against_schema`, `check_references`, `correlation`, `compare_distributions`, `find_lookups`, `find_overlaps`, `quality_report`, `value_shapes`                                                                          |
 | `compare`   | ~4,800  | `compare_schemas`, `diff_tables`, `data_drift`, `schema_drift`, `export_schema`, `compare_folders`, `cell_history`, `merge_tables`                                                                                                                                                                                                         |
-| `combine`   | ~4,900  | `union_tables`, `join_tables`, `fuzzy_join`, `suggest_join_keys`, `diagnose_join`, `harmonise_schemas`, `spatial_join`                                                                                                                                                                                                                     |
-| `reshape`   | ~12,700 | `pivot`, `resample_timeseries`, `rolling_window`, `drop_duplicates`, `fill_missing`, `transform_columns`, `anonymize`, `hash_columns`, `calculate_column`, `number_bands`, `reference_data`, `classify_rows`, `partition_table`, `cohort_table`, `funnel`, `rfm_segments`, `forecast`, `seasonality`, `apply_recipe`, `generate_test_data` |
-| `databases` | ~4,100  | `list_db_connections`, `list_db_tables`, `db_relationships`, `query_db`, `sync_sql`, `write_db_table`, `copy_db_table`, `export_db_tables`, `list_api_connections`, `query_api`                                                                                                                                                            |
+| `combine`   | ~5,000  | `union_tables`, `join_tables`, `fuzzy_join`, `suggest_join_keys`, `diagnose_join`, `harmonise_schemas`, `spatial_join`                                                                                                                                                                                                                     |
+| `reshape`   | ~14,500 | `pivot`, `resample_timeseries`, `rolling_window`, `drop_duplicates`, `fill_missing`, `transform_columns`, `anonymize`, `hash_columns`, `calculate_column`, `number_bands`, `reference_data`, `classify_rows`, `partition_table`, `cohort_table`, `funnel`, `rfm_segments`, `forecast`, `seasonality`, `apply_recipe`, `generate_test_data` |
+| `databases` | ~4,300  | `list_db_connections`, `list_libraries`, `list_db_tables`, `db_relationships`, `query_db`, `sync_sql`, `write_db_table`, `copy_db_table`, `export_db_tables`, `list_api_connections`, `query_api`                                                                                                                                          |
 | `cloud`     | ~1,200  | `list_objects`, `copy_object`, `move_object`, `delete_object`                                                                                                                                                                                                                                                                              |
 | `write`     | ~4,100  | `write_table`, `write_workbook`, `edit_table`, `convert`, `batch_convert`, `create_report`                                                                                                                                                                                                                                                 |
 
@@ -125,10 +125,11 @@ $ octa --mcp --mcp-tools kwality
 error: unknown tool or group `kwality`. Groups: core, quality, compare, ...
 ```
 
-The startup banner says how many tools were hidden:
+The startup banner says how many tools were hidden, here for
+`--mcp-tools core,databases`:
 
 ```
-octa --mcp ready [60 tools hidden] (...)
+octa --mcp ready [59 tools hidden] (...)
 ```
 
 In a client config this is just more `args`:

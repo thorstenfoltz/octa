@@ -1,17 +1,14 @@
-//! The workspace pane: attached sources, their schema trees, and the
-//! inspector that describes the selected node.
-//!
-//! Split out of `view_modes/sql.rs` (1,555 lines). Code moved unchanged.
+//! The workspace pane: `data`, the other open tabs, the saved libraries and
+//! their tables, and the inspector that describes the selected one.
 
 use super::*;
+use crate::app::sql_panel::InspectorTarget;
 
 /// Read-only workspace data threaded from the panel into the workspace
 /// section renderers (bundled to keep the functions under the arg limit).
 pub(super) struct WorkspaceData<'a> {
     pub(super) tables: &'a [WorkspaceRow],
-    pub(super) attachments: &'a [WorkspaceAttachment],
-    pub(super) db_connections: &'a [super::DbAttachEntry],
-    pub(super) cloud_connections: &'a [(String, String)],
+    pub(super) libraries: &'a [LibraryRow],
 }
 
 pub(super) fn render_workspace_section(
@@ -20,8 +17,8 @@ pub(super) fn render_workspace_section(
     data: &WorkspaceData<'_>,
 ) -> bool {
     let extras = data.tables.iter().filter(|t| !t.is_active).count();
-    let attached = data.attachments.len();
-    let summary = if extras == 0 && attached == 0 {
+    let libraries = data.libraries.len();
+    let summary = if extras == 0 && libraries == 0 {
         octa::i18n::t("sql.ws_only_data")
     } else {
         format!(
@@ -29,8 +26,8 @@ pub(super) fn render_workspace_section(
             octa::i18n::t("sql.workspace"),
             extras,
             octa::i18n::t("sql.extra_tables"),
-            attached,
-            octa::i18n::t("sql.attached_dbs"),
+            libraries,
+            octa::i18n::t("library.count_label"),
         )
     };
     // The header carries the toggle and nothing else. The tree and the
@@ -38,10 +35,6 @@ pub(super) fn render_workspace_section(
     // out with the editor and the result pane: they share one height between
     // the four of them, so growing the tree takes the space from a neighbour
     // instead of pushing the editor off the bottom of the panel.
-    //
-    // `CollapsingHeader` paints its own triangle via egui's drawing
-    // primitives, so the glyph always renders even when the bundled font
-    // lacks the geometric-shapes block (where `\u{25be}` / `\u{25b8}` live).
     let resp = egui::CollapsingHeader::new(egui::RichText::new(summary).strong())
         .id_salt("sql_workspace_section")
         .default_open(tab.sql_workspace_open)
@@ -52,25 +45,14 @@ pub(super) fn render_workspace_section(
     tab.sql_workspace_open
 }
 
-/// The Inspector pane: the selected table's columns, plus - when servers are
-/// attached - a cheat-sheet of the attachments in the spare width beside it
-/// (the alias to type, since connection names get sanitised, and a ready-made
-/// query per connection).
+/// The Inspector pane: the selected table's columns.
 pub(super) fn render_inspector_pane(
     ui: &mut egui::Ui,
-    data: &WorkspaceData<'_>,
-    inspector_selection: Option<&crate::app::sql_panel::InspectorTarget>,
+    inspector_selection: Option<&InspectorTarget>,
     inspector_entry: Option<&crate::app::state::InspectorCacheEntry>,
     action: &mut SqlAction,
 ) {
-    if data.attachments.is_empty() {
-        render_workspace_inspector(ui, inspector_selection, inspector_entry, action);
-    } else {
-        ui.columns(2, |cols| {
-            render_workspace_inspector(&mut cols[0], inspector_selection, inspector_entry, action);
-            render_attachment_info(&mut cols[1], data.attachments, action);
-        });
-    }
+    render_workspace_inspector(ui, inspector_selection, inspector_entry, action);
 }
 
 pub(super) fn render_workspace_list(
@@ -80,12 +62,7 @@ pub(super) fn render_workspace_list(
     inspector_selection: Option<&crate::app::sql_panel::InspectorTarget>,
     action: &mut SqlAction,
 ) {
-    let WorkspaceData {
-        tables,
-        attachments,
-        db_connections,
-        cloud_connections,
-    } = *data;
+    let WorkspaceData { tables, libraries } = *data;
     let weak = ui.visuals().weak_text_color();
     egui::ScrollArea::vertical()
         .id_salt("sql_workspace_list_scroll")
@@ -98,52 +75,13 @@ pub(super) fn render_workspace_list(
                 };
                 let selected = inspector_selection == Some(&target);
                 octa::ui::control_row::control_line(ui, |ui| {
-                    // Rename in place: the name exists to be typed in a FROM
-                    // clause, and a dialog for one word is more chrome than
-                    // the edit. The draft lives in egui's temp memory, so the
-                    // per-frame row list needs no state of its own.
-                    let rename_id = ui.id().with(("ws_rename", &row.sql_name));
-                    let edit_id = rename_id.with("edit");
-                    if let Some(mut buf) = ui.data(|d| d.get_temp::<String>(rename_id)) {
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut buf)
-                                .id(edit_id)
-                                .desired_width(160.0),
-                        );
-                        // Focus the frame the box first appears (a focus
-                        // request made while it did not exist yet is dropped
-                        // at the end of that pass). `lost_focus` guards the
-                        // frame the user clicks away, or the box would grab
-                        // the focus straight back.
-                        if !resp.has_focus() && !resp.lost_focus() {
-                            resp.request_focus();
-                        }
-                        let enter =
-                            resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if enter {
-                            action.rename_table = Some((row.sql_name.clone(), buf.clone()));
-                        }
-                        let cancelled = !enter
-                            && (resp.lost_focus()
-                                || ui.input(|i| i.key_pressed(egui::Key::Escape)));
-                        if enter || cancelled {
-                            ui.data_mut(|d| d.remove::<String>(rename_id));
-                        } else {
-                            ui.data_mut(|d| d.insert_temp(rename_id, buf));
-                        }
-                    } else {
-                        let label = egui::RichText::new(&row.sql_name).strong();
-                        let mut resp = ui.selectable_label(selected, label);
-                        if !row.is_active {
-                            resp = resp.on_hover_text(octa::i18n::t("sql.table_row_hint"));
-                            if resp.double_clicked() {
-                                let name = row.sql_name.clone();
-                                ui.data_mut(|d| d.insert_temp(rename_id, name));
-                            }
-                        }
-                        if resp.clicked() {
-                            action.select_inspector = Some(Some(target.clone()));
-                        }
+                    let label = egui::RichText::new(&row.sql_name).strong();
+                    let mut resp = ui.selectable_label(selected, label);
+                    if !row.is_active {
+                        resp = resp.on_hover_text(octa::i18n::t("sql.table_row_hint"));
+                    }
+                    if resp.clicked() {
+                        action.select_inspector = Some(Some(target.clone()));
                     }
                     ui.label(
                         egui::RichText::new(format!(
@@ -172,246 +110,258 @@ pub(super) fn render_workspace_list(
                     }
                 });
             }
-            for att in attachments {
-                let alias_key = att.alias.clone();
-                let alias_open = tab.sql_workspace_tree_expanded.contains(&alias_key);
-                ui.horizontal(|ui| {
-                    let tri_resp = collapsing_triangle(ui, alias_open)
-                        .on_hover_text(octa::i18n::t("sql.toggle_attached_hint"));
-                    let label_resp = ui.add(
-                        egui::Label::new(egui::RichText::new(&att.alias).strong())
-                            .sense(egui::Sense::click()),
-                    );
-                    if tri_resp.clicked() || label_resp.clicked() {
-                        action.toggle_tree_key = Some(alias_key.clone());
-                    }
-                    ui.label(
-                        egui::RichText::new(format!("[{}]", att.kind_label))
-                            .small()
-                            .color(weak),
-                    );
-                    if !att.native {
-                        ui.label(
-                            egui::RichText::new(octa::i18n::t("sql.fallback"))
-                                .small()
-                                .color(weak)
-                                .italics(),
-                        )
-                        .on_hover_text(octa::i18n::t("sql.fallback_hint"));
-                    }
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "| {}",
-                            octa::i18n::t("views.ws_tables")
-                                .replace("{n}", &att.table_count.to_string())
-                        ))
-                        .small()
-                        .color(weak),
-                    )
-                    .on_hover_text(att.source.clone());
-                    if ui
-                        .small_button(octa::i18n::t("sql.detach"))
-                        .on_hover_text(octa::i18n::t("sql.detach_hint"))
-                        .clicked()
-                    {
-                        action.detach_alias = Some(att.alias.clone());
-                    }
-                });
-                if alias_open {
-                    render_attached_tree(ui, tab, att, inspector_selection, action);
-                }
+            for lib in libraries {
+                render_library(ui, tab, lib, inspector_selection, action);
             }
             ui.add_space(2.0);
             octa::ui::control_row::control_line(ui, |ui| {
                 if ui
-                    .button(octa::i18n::t("sql.add_table"))
-                    .on_hover_text(octa::i18n::t("sql.add_table_hint"))
+                    .button(octa::i18n::t("library.new_button"))
+                    .on_hover_text(octa::i18n::t("library.new_button_hint"))
                     .clicked()
                 {
-                    action.add_tables = true;
-                }
-                if ui
-                    .button(octa::i18n::t("sql.attach_db"))
-                    .on_hover_text(octa::i18n::t("sql.attach_db_hint"))
-                    .clicked()
-                {
-                    action.attach_db = true;
-                }
-                // Saved live-database connections (Settings -> Databases).
-                if !db_connections.is_empty() {
-                    ui.menu_button(octa::i18n::t("sql.attach_db_connection"), |ui| {
-                        for entry in db_connections {
-                            match &entry.drill {
-                                // Native ATTACH: nothing is imported, so one
-                                // click takes the whole server.
-                                None => {
-                                    if ui.button(&entry.name).clicked() {
-                                        action.attach_db_connection =
-                                            Some((entry.id.clone(), Default::default()));
-                                        ui.close();
-                                    }
-                                }
-                                // Import engine: every table it takes is
-                                // fetched, so the entry opens into the tree
-                                // and the user picks how much to import.
-                                Some(drill) => {
-                                    ui.menu_button(&entry.name, |ui| {
-                                        drill_menu(ui, entry, drill, &mut Vec::new(), action);
-                                    })
-                                    .response
-                                    .on_hover_text(octa::i18n::t("sql.attach_drill_hint"));
-                                }
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text(octa::i18n::t("sql.attach_db_connection_hint"));
-                }
-                // Saved cloud connections (Settings -> Cloud storage).
-                if !cloud_connections.is_empty() {
-                    ui.menu_button(octa::i18n::t("sql.attach_cloud"), |ui| {
-                        for (id, name) in cloud_connections {
-                            if ui.button(name).clicked() {
-                                action.attach_cloud_connection = Some(id.clone());
-                                ui.close();
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text(octa::i18n::t("sql.attach_cloud_hint"));
+                    action.new_library = true;
                 }
             });
         });
 }
 
-/// One level of the attach drill-down: the catalogs, schemas or tables under
-/// `parts`, plus an entry that attaches everything below it. Asking for a
-/// level is a network call, so it is started when the submenu first opens and
-/// read from the sidebar's shared cache afterwards.
-///
-/// Attaching an import connection copies every table it covers, and a single
-/// Databricks catalog can hold hundreds, so the menu goes all the way down to
-/// the one table the user is after.
-fn drill_menu(
+/// One library: its name, kind and how a query writes it, its state, and,
+/// opened, its schemas and tables. Drawing connects nothing: an opened
+/// node's listing is asked for by the panel.
+fn render_library(
     ui: &mut egui::Ui,
-    entry: &super::DbAttachEntry,
-    drill: &super::DrillMenu,
-    parts: &mut Vec<String>,
+    tab: &TabState,
+    lib: &LibraryRow,
+    inspector_selection: Option<&InspectorTarget>,
     action: &mut SqlAction,
 ) {
-    use super::NodeListing;
-    // Depth whose children are tables rather than another level to open.
-    let leaf_depth = if drill.has_catalogs { 2 } else { 1 };
-    let Some(listing) = drill.nodes.get(parts) else {
-        action.list_db_node = Some((entry.id.clone(), parts.clone()));
-        ui.label(octa::i18n::t("sql.loading"));
-        return;
-    };
-    match listing {
-        NodeListing::Loading => {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(12.0));
-                ui.label(octa::i18n::t("sql.loading"));
-            });
-            ui.ctx().request_repaint();
+    let weak = ui.visuals().weak_text_color();
+    let key = format!("lib:{}", lib.name);
+    let open = tab.sql_workspace_tree_expanded.contains(&key);
+    octa::ui::control_row::control_line(ui, |ui| {
+        let tri = collapsing_triangle(ui, open).on_hover_text(octa::i18n::t("library.toggle_hint"));
+        // Greyed, never hidden: with the Libraries button off it still
+        // opens and lists, and says how to use it in a query.
+        let on = tab.sql_libraries;
+        let mut text = egui::RichText::new(&lib.name).strong();
+        if !on {
+            text = text.color(weak);
         }
-        NodeListing::Failed(e) => {
-            octa::ui::message::selectable_message(ui, ui.visuals().error_fg_color, e);
+        let hover = if on {
+            lib.source.clone()
+        } else {
+            format!("{}\n\n{}", octa::i18n::t("library.off_hint"), lib.source)
+        };
+        let name = ui
+            .add(egui::Label::new(text).sense(egui::Sense::click()))
+            .on_hover_text(hover);
+        if tri.clicked() || name.clicked() {
+            action.toggle_tree_key = Some(key.clone());
         }
-        NodeListing::Ready(items) if items.is_empty() => {
-            ui.label(octa::i18n::t("sql.attach_nothing_here"));
+        ui.label(
+            egui::RichText::new(format!(
+                "[{}]",
+                octa::i18n::t(&format!("library.kind_{}", lib.kind))
+            ))
+            .small()
+            .color(weak),
+        )
+        .on_hover_text(&lib.source);
+        if let Some(write_as) = &lib.write_as {
+            ui.label(
+                egui::RichText::new(write_as)
+                    .small()
+                    .monospace()
+                    .color(weak),
+            )
+            .on_hover_text(octa::i18n::t("library.write_as_hint"));
         }
-        NodeListing::Ready(items) => {
-            // "Everything here" is offered at every level a server can answer.
-            // A three-level engine cannot be enumerated without a catalog, so
-            // its root is the one place that gets no such entry.
-            if !(drill.has_catalogs && parts.is_empty()) {
+        match &lib.state {
+            LibraryRowState::NotUsed => {
+                ui.label(
+                    egui::RichText::new(octa::i18n::t("library.state_unused"))
+                        .small()
+                        .italics()
+                        .color(weak),
+                )
+                .on_hover_text(octa::i18n::t("library.state_unused_hint"));
+            }
+            LibraryRowState::Ready => {
+                ui.label(
+                    egui::RichText::new(octa::i18n::t("library.state_ready"))
+                        .small()
+                        .color(weak),
+                )
+                .on_hover_text(octa::i18n::t("library.state_ready_hint"));
+            }
+            LibraryRowState::Error(_) => {
+                ui.label(
+                    egui::RichText::new(octa::i18n::t("library.state_error"))
+                        .small()
+                        .color(ui.visuals().error_fg_color),
+                );
+            }
+            LibraryRowState::SignIn(conn) => {
                 if ui
-                    .button(octa::i18n::t("sql.attach_all_here"))
-                    .on_hover_text(octa::i18n::t("sql.attach_all_here_hint"))
+                    .small_button(octa::i18n::t("library.sign_in"))
+                    .on_hover_text(octa::i18n::t("library.sign_in_hint"))
                     .clicked()
                 {
-                    action.attach_db_connection =
-                        Some((entry.id.clone(), scope_for(drill, parts, None)));
-                    ui.close();
+                    action.library_sign_in = Some(conn.clone());
                 }
-                ui.separator();
             }
-            // Solid scrollbars: a floating one paints over the labels.
-            ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
-            ui.allocate_ui(level_box_size(ui, items), |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for item in items {
-                        if parts.len() == leaf_depth {
-                            if ui
-                                .button(item)
-                                .on_hover_text(octa::i18n::t("sql.attach_table_hint"))
-                                .clicked()
-                            {
-                                action.attach_db_connection =
-                                    Some((entry.id.clone(), scope_for(drill, parts, Some(item))));
-                                ui.close();
-                            }
-                        } else {
-                            parts.push(item.clone());
-                            ui.menu_button(item, |ui| drill_menu(ui, entry, drill, parts, action))
-                                .response
-                                .on_hover_text(octa::i18n::t("sql.attach_drill_hint"));
-                            parts.pop();
-                        }
+        }
+    });
+    // Selectable, so the reason can be copied.
+    if let LibraryRowState::Error(e) = &lib.state {
+        ui.indent(("lib_error", &lib.name), |ui| {
+            octa::ui::message::selectable_message(ui, ui.visuals().error_fg_color, e);
+        });
+    }
+    if !open {
+        return;
+    }
+    render_tree(ui, &lib.name, &lib.tree, 18.0, inspector_selection, action);
+}
+
+/// What an opened library, or an opened schema of it, shows: its schemas,
+/// its tables, or why there are none yet.
+fn render_tree(
+    ui: &mut egui::Ui,
+    lib: &str,
+    tree: &LibraryTree,
+    indent: f32,
+    inspector_selection: Option<&InspectorTarget>,
+    action: &mut SqlAction,
+) {
+    let weak = ui.visuals().weak_text_color();
+    let note = |ui: &mut egui::Ui, text: String| {
+        octa::ui::control_row::control_line(ui, |ui| {
+            ui.add_space(indent);
+            ui.label(egui::RichText::new(text).small().italics().color(weak));
+        });
+    };
+    match tree {
+        LibraryTree::AfterQuery => note(ui, octa::i18n::t("library.tables_after_query")),
+        LibraryTree::Loading => {
+            octa::ui::control_row::control_line(ui, |ui| {
+                ui.add_space(indent);
+                ui.add(egui::Spinner::new().size(12.0));
+                ui.label(
+                    egui::RichText::new(octa::i18n::t("sql.loading"))
+                        .small()
+                        .color(weak),
+                );
+            });
+        }
+        LibraryTree::Error(e) => {
+            ui.indent(("lib_tree_error", lib, indent as i32), |ui| {
+                // Selectable, so the reason can be copied.
+                octa::ui::message::selectable_message(ui, ui.visuals().error_fg_color, e);
+            });
+        }
+        LibraryTree::SignIn(conn) => {
+            octa::ui::control_row::control_line(ui, |ui| {
+                ui.add_space(indent);
+                if ui
+                    .small_button(octa::i18n::t("library.sign_in"))
+                    .on_hover_text(octa::i18n::t("library.sign_in_hint"))
+                    .clicked()
+                {
+                    action.library_sign_in = Some(conn.clone());
+                }
+            });
+        }
+        LibraryTree::Tables(ts) if ts.is_empty() => {
+            note(ui, octa::i18n::t("views.ws_no_tables"));
+        }
+        LibraryTree::Schemas(ss) if ss.is_empty() => {
+            note(ui, octa::i18n::t("views.ws_no_tables"));
+        }
+        LibraryTree::Tables(ts) => {
+            for t in ts {
+                library_table_row(ui, lib, t, indent, inspector_selection, action);
+            }
+        }
+        LibraryTree::Schemas(ss) => {
+            for s in ss {
+                octa::ui::control_row::control_line(ui, |ui| {
+                    ui.add_space(indent);
+                    let tri = collapsing_triangle(ui, s.open)
+                        .on_hover_text(octa::i18n::t("library.toggle_hint"));
+                    let name = ui.add(
+                        egui::Label::new(egui::RichText::new(&s.name)).sense(egui::Sense::click()),
+                    );
+                    if tri.clicked() || name.clicked() {
+                        action.toggle_tree_key = Some(s.key.clone());
                     }
                 });
-            });
+                if s.open {
+                    render_tree(
+                        ui,
+                        lib,
+                        &s.tables,
+                        indent + 14.0,
+                        inspector_selection,
+                        action,
+                    );
+                }
+            }
         }
     }
 }
 
-/// Size for one menu level's scrolling list, measured from the entries
-/// themselves.
-///
-/// A menu popup is an auto-sized [`egui::Area`]: it measures itself the first
-/// frame it opens and only ever grows when its content's `min_size` grows. A
-/// `ScrollArea` never grows - it shrinks into whatever space it is handed,
-/// down to its own 64px floor. A submenu therefore opened at the size of the
-/// "Loading..." label the listing had not replaced yet, and stayed there,
-/// showing two entries however many the server sent. Measuring the box from
-/// the entries is what makes the content grow, so the popup grows with it.
-fn level_box_size(ui: &egui::Ui, items: &[String]) -> egui::Vec2 {
-    /// Taller than this and the popup would run off a laptop screen.
-    const MAX_HEIGHT: f32 = 360.0;
-    let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-    let full = items.len() as f32 * row;
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let painter = ui.painter();
-    let widest = items.iter().fold(0.0_f32, |w, item| {
-        let galley = painter.layout_no_wrap(item.clone(), font.clone(), egui::Color32::PLACEHOLDER);
-        w.max(galley.size().x)
-    });
-    // Room for the button padding, a submenu arrow, and the bar when the list
-    // is long enough to scroll.
-    let bar = if full > MAX_HEIGHT {
-        ui.spacing().scroll.allocated_width()
-    } else {
-        0.0
+/// One table of a library: its name (the Inspector's selection) and, for a
+/// fetched copy, its age and Refresh.
+fn library_table_row(
+    ui: &mut egui::Ui,
+    lib: &str,
+    t: &LibraryTableRow,
+    indent: f32,
+    inspector_selection: Option<&InspectorTarget>,
+    action: &mut SqlAction,
+) {
+    let weak = ui.visuals().weak_text_color();
+    let target = InspectorTarget::LibraryTable {
+        parts: t.parts.clone(),
     };
-    egui::vec2(
-        widest + ui.spacing().button_padding.x * 2.0 + 24.0 + bar,
-        full.min(MAX_HEIGHT),
-    )
+    let selected = inspector_selection == Some(&target);
+    octa::ui::control_row::control_line(ui, |ui| {
+        ui.add_space(indent);
+        let shown = t.parts.last().cloned().unwrap_or_default();
+        if ui
+            .selectable_label(selected, shown)
+            .on_hover_text(octa::i18n::t("library.table_hint").replace("{table}", &t.written()))
+            .clicked()
+        {
+            action.select_inspector = Some(Some(target.clone()));
+        }
+        if let Some(secs) = t.fetched_secs_ago {
+            ui.label(
+                egui::RichText::new(
+                    octa::i18n::t("library.fetched_ago").replace("{age}", &age_text(secs)),
+                )
+                .small()
+                .color(weak),
+            );
+            if ui
+                .small_button(octa::i18n::t("sql.refresh"))
+                .on_hover_text(octa::i18n::t("library.refresh_table_hint"))
+                .clicked()
+            {
+                action.refresh_library_table = Some((lib.to_string(), t.written()));
+            }
+        }
+    });
 }
 
-/// Turn a node path (plus the table clicked inside it, if any) into the scope
-/// the workspace imports: `[catalog, ] schema, table`.
-fn scope_for(
-    drill: &super::DrillMenu,
-    parts: &[String],
-    leaf: Option<&String>,
-) -> octa::sql::AttachScope {
-    let mut walk = parts.iter().chain(leaf).cloned();
-    octa::sql::AttachScope {
-        catalog: drill.has_catalogs.then(|| walk.next()).flatten(),
-        schema: walk.next(),
-        table: walk.next(),
+/// `42 s`, `5 min`, `3 h`: SI-style symbols, so no locale key per unit.
+fn age_text(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", secs / 60),
+        _ => format!("{} h", secs / 3600),
     }
 }
 
@@ -446,141 +396,6 @@ fn collapsing_triangle(ui: &mut egui::Ui, open: bool) -> egui::Response {
             .add(egui::Shape::convex_polygon(points, stroke.color, stroke));
     }
     resp
-}
-
-fn render_attached_tree(
-    ui: &mut egui::Ui,
-    tab: &mut TabState,
-    att: &WorkspaceAttachment,
-    inspector_selection: Option<&crate::app::sql_panel::InspectorTarget>,
-    action: &mut SqlAction,
-) {
-    let weak = ui.visuals().weak_text_color();
-    if att.schemas.is_empty() {
-        ui.horizontal(|ui| {
-            ui.add_space(18.0);
-            ui.label(
-                egui::RichText::new(octa::i18n::t("views.ws_no_tables"))
-                    .small()
-                    .color(weak)
-                    .italics(),
-            );
-        });
-        return;
-    }
-    for schema in &att.schemas {
-        let schema_key = format!("{}::{}", att.alias, schema.schema);
-        let schema_open = tab.sql_workspace_tree_expanded.contains(&schema_key);
-        ui.horizontal(|ui| {
-            ui.add_space(14.0);
-            let tri_resp = collapsing_triangle(ui, schema_open);
-            let label_resp = ui.add(
-                egui::Label::new(format!("{} ({})", schema.schema, schema.tables.len()))
-                    .sense(egui::Sense::click()),
-            );
-            if tri_resp.clicked() || label_resp.clicked() {
-                action.toggle_tree_key = Some(schema_key.clone());
-            }
-        });
-        if schema_open {
-            for t in &schema.tables {
-                let target = crate::app::sql_panel::InspectorTarget::AttachedTable {
-                    alias: att.alias.clone(),
-                    schema: t.schema.clone(),
-                    table: t.table.clone(),
-                };
-                let selected = inspector_selection == Some(&target);
-                ui.horizontal(|ui| {
-                    ui.add_space(28.0);
-                    let label = egui::RichText::new(&t.table);
-                    if ui.selectable_label(selected, label).clicked() {
-                        action.select_inspector = Some(Some(target.clone()));
-                    }
-                    if let Some(n) = t.row_count {
-                        ui.label(
-                            egui::RichText::new(
-                                octa::i18n::t("views.ws_rows").replace("{n}", &n.to_string()),
-                            )
-                            .small()
-                            .color(weak),
-                        );
-                    }
-                });
-            }
-        }
-    }
-}
-
-/// The attachments cheat-sheet next to the Inspector: what each attached
-/// connection is called in SQL (the sanitised alias - "Post-Test" becomes
-/// `post_test`, which users cannot guess), where it points, and a one-click
-/// example query per connection.
-fn render_attachment_info(
-    ui: &mut egui::Ui,
-    attachments: &[WorkspaceAttachment],
-    action: &mut SqlAction,
-) {
-    let weak = ui.visuals().weak_text_color();
-    let strong = ui.visuals().strong_text_color();
-    ui.label(
-        egui::RichText::new(octa::i18n::t("sql.att_info"))
-            .strong()
-            .color(strong),
-    );
-    ui.label(
-        egui::RichText::new(octa::i18n::t("sql.att_info_note"))
-            .weak()
-            .size(10.0),
-    );
-    ui.add_space(4.0);
-    egui::ScrollArea::vertical()
-        .id_salt("sql_att_info_scroll")
-        .auto_shrink([false, false])
-        .min_scrolled_height(0.0)
-        .show(ui, |ui| {
-            for att in attachments {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(&att.alias)
-                            .strong()
-                            .monospace()
-                            .color(strong),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("[{}]", att.kind_label))
-                            .small()
-                            .color(weak),
-                    );
-                });
-                ui.label(egui::RichText::new(&att.source).small().color(weak));
-                // A ready-made query against the first table, so the alias
-                // never has to be typed by hand.
-                if let Some(schema) = att.schemas.first()
-                    && let Some(t0) = schema.tables.first()
-                {
-                    let qualified = format!("{}.{}.{}", att.alias, t0.schema, t0.table);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!("{qualified}, ..."))
-                                .small()
-                                .monospace()
-                                .color(weak),
-                        );
-                        if ui
-                            .small_button(octa::i18n::t("sql.insert"))
-                            .on_hover_text(format!(
-                                "{} `SELECT * FROM {qualified} LIMIT 100;`",
-                                octa::i18n::t("sql.insert_hint")
-                            ))
-                            .clicked()
-                        {
-                            action.insert_qualified = Some(qualified.clone());
-                        }
-                    });
-                }
-                ui.add_space(6.0);
-            }
-        });
 }
 
 fn render_workspace_inspector(

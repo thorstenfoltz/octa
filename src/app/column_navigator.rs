@@ -9,6 +9,7 @@ use eframe::egui;
 
 use octa::data::column_list::{ColumnEntry, column_entries, filter_entries, move_column};
 use octa::i18n::t;
+use octa::ui::reorder::{arrow_button, step_target};
 use octa::ui::settings::PanelPosition;
 
 use super::state::OctaApp;
@@ -169,44 +170,6 @@ impl OctaApp {
     }
 }
 
-/// Where one step up or down takes the column at `index`, in table order.
-/// `None` at either end, where the step has nowhere to go. Table order, not
-/// list order: with a search active the neighbour in the list may be several
-/// columns away, and the arrows promise one place.
-fn step_target(index: usize, col_count: usize, up: bool) -> Option<usize> {
-    if up {
-        index.checked_sub(1)
-    } else {
-        (index + 1 < col_count).then_some(index + 1)
-    }
-}
-
-/// A small button with a painted triangle. Painted rather than a glyph:
-/// egui's bundled font draws the arrow characters as tofu.
-fn arrow_button(ui: &mut egui::Ui, up: bool, enabled: bool) -> egui::Response {
-    let size = egui::vec2(20.0, octa::ui::control_row::control_height(ui));
-    let response = ui.add_enabled(enabled, egui::Button::new("").min_size(size));
-    let color = if enabled {
-        ui.style().interact(&response).fg_stroke.color
-    } else {
-        ui.visuals().weak_text_color()
-    };
-    let c = response.rect.center();
-    let s = 4.0;
-    let tip = if up { -s } else { s };
-    let base = -tip * 0.6;
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(c.x, c.y + tip),
-            egui::pos2(c.x + s, c.y + base),
-            egui::pos2(c.x - s, c.y + base),
-        ],
-        color,
-        egui::Stroke::NONE,
-    ));
-    response
-}
-
 /// One row: drag handle, up / down arrows, eye toggle, name, type, pin
 /// toggle. A free function (not a method) since it needs no access to
 /// `OctaApp` beyond what is already passed in.
@@ -244,6 +207,8 @@ fn draw_navigator_row(
                 "navigator.move_down_last_hint",
             ),
         ] {
+            // Table order, not list order: with a search active the neighbour in the list
+            // may be several columns away, and the arrows promise one place.
             let target = step_target(entry.index, col_count, up);
             let disabled_hint = if readonly {
                 t("navigator.drag_disabled_hint")

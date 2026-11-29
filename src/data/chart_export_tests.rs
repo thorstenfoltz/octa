@@ -228,3 +228,57 @@ fn a_pareto_export_draws_the_share_line_and_its_percent_scale() {
     let svg = to_svg(&prep, &blank_opts().with_pareto(true));
     assert!(svg.contains("<polyline") && svg.contains(">100%<"), "{svg}");
 }
+
+/// The number in `attr="..."` right after `at`.
+fn number_after(svg: &str, at: usize, attr: &str) -> f64 {
+    let rest = &svg[at..];
+    let start = rest.find(&format!("{attr}=\"")).unwrap() + attr.len() + 2;
+    rest[start..].split('"').next().unwrap().parse().unwrap()
+}
+
+fn point_xs(svg: &str) -> Vec<f64> {
+    svg.match_indices("<circle ")
+        .map(|(at, _)| number_after(svg, at, "cx"))
+        .collect()
+}
+
+fn label_x(svg: &str, label: &str) -> f64 {
+    let end = svg.find(&format!(">{label}</text>")).unwrap();
+    number_after(svg, svg[..end].rfind("<text ").unwrap(), "x")
+}
+
+fn categorical(scatter: bool, points: Vec<[f64; 2]>) -> ChartPrep {
+    let categories = Some(vec!["Jan".into(), "Feb".into(), "Mar".into()]);
+    let series = vec![ChartSeries {
+        name: "y".into(),
+        points,
+    }];
+    ChartPrep {
+        data: if scatter {
+            ChartData::Scatter { categories, series }
+        } else {
+            ChartData::Lines { categories, series }
+        },
+        ..prep_lines()
+    }
+}
+
+#[test]
+fn each_category_label_sits_under_its_point_in_a_line_or_scatter_export() {
+    for scatter in [false, true] {
+        let full = to_svg(
+            &categorical(scatter, vec![[0.0, 1.0], [1.0, 2.0], [2.0, 3.0]]),
+            &blank_opts(),
+        );
+        let xs = point_xs(&full);
+        for (x, label) in xs.iter().zip(["Jan", "Feb", "Mar"]) {
+            assert!((x - label_x(&full, label)).abs() < 0.1, "{label}: {full}");
+        }
+        // Jan has no value: Feb and Mar keep their places all the same.
+        let gap = to_svg(
+            &categorical(scatter, vec![[1.0, 2.0], [2.0, 3.0]]),
+            &blank_opts(),
+        );
+        assert_eq!(point_xs(&gap), xs[1..], "scatter: {scatter}");
+    }
+}

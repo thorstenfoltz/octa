@@ -22,7 +22,7 @@ use std::sync::Arc;
 use object_store::memory::InMemory;
 use octa::cloud::{
     CloudConnection, CloudKind, CloudProvider, ObjectStoreProvider, ProviderCreds, build_provider,
-    ops, upload_file,
+    ops, test_connection, upload_file,
 };
 
 fn spec(var: &str) -> Option<HashMap<String, String>> {
@@ -150,6 +150,45 @@ fn sftp_round_trip() {
     across(p.as_ref(), &root);
 }
 
+/// Test connection signs in afresh: with a good session already open, a
+/// wrong password still fails, and the right one counts the start folder.
+#[test]
+fn sftp_test_connection_signs_in_afresh() {
+    let Some(s) = spec("OCTA_TEST_SFTP_URL") else {
+        println!("skipped: OCTA_TEST_SFTP_URL not set");
+        return;
+    };
+    let port: u16 = s.get("port").and_then(|p| p.parse().ok()).unwrap_or(22);
+    let root = s
+        .get("dir")
+        .map(|d| format!("{}/", d.trim_matches('/')))
+        .unwrap_or_default();
+    // A folder of its own: the round trip writes into `root` meanwhile.
+    let start = format!("{root}octa-test-conn-{}/", std::process::id());
+    let conn = CloudConnection {
+        id: "live-sftp-test".into(),
+        name: "live sftp test".into(),
+        kind: CloudKind::Sftp,
+        bucket: octa::cloud::sftp_authority(&s["host"], port),
+        username: Some(s["user"].clone()),
+        ssh_auth: Some(octa::ssh::SshAuth::Password),
+        accept_new_host_key: true,
+        allow_writes: true,
+        prefix: Some(start.clone()),
+        ..Default::default()
+    };
+    let right = ProviderCreds::Password(s["pass"].clone());
+    let open = build_provider(&conn, &right).expect("connect");
+    open.put(&format!("{start}a.csv"), b"id\n1\n".to_vec())
+        .expect("put");
+    assert!(
+        test_connection(&conn, &ProviderCreds::Password("not the password".into())).is_err(),
+        "a cached session answered for a wrong password"
+    );
+    test_connection(&conn, &right).expect("test");
+    ops::delete(open.as_ref(), &start, 1).expect("clean up");
+}
+
 #[test]
 fn webdav_round_trip() {
     let Some(s) = spec("OCTA_TEST_WEBDAV_URL") else {
@@ -173,4 +212,94 @@ fn webdav_round_trip() {
     let p = build_provider(&conn, &ProviderCreds::Password(s["pass"].clone())).expect("client");
     exercise(p.as_ref(), &prefix);
     across(p.as_ref(), &prefix);
+}
+
+/// A cloud folder library reads its subfolders in each Subfolders choice.
+#[test]
+fn sftp_folder_library_reads_its_subfolders() {
+    use octa::sql::library::{Library, LibraryEnv, LibrarySource, Subfolders};
+    let Some(s) = spec("OCTA_TEST_SFTP_URL") else {
+        println!("skipped: OCTA_TEST_SFTP_URL not set");
+        return;
+    };
+    let port: u16 = s.get("port").and_then(|p| p.parse().ok()).unwrap_or(22);
+    let conn = CloudConnection {
+        id: "live-sftp-lib".into(),
+        name: "live sftp lib".into(),
+        kind: CloudKind::Sftp,
+        bucket: octa::cloud::sftp_authority(&s["host"], port),
+        username: Some(s["user"].clone()),
+        ssh_auth: Some(octa::ssh::SshAuth::Password),
+        accept_new_host_key: true,
+        allow_writes: true,
+        ..Default::default()
+    };
+    let creds = ProviderCreds::Password(s["pass"].clone());
+    let p = build_provider(&conn, &creds).expect("connect");
+    let dir = s
+        .get("dir")
+        .map(|d| format!("{}/", d.trim_matches('/')))
+        .unwrap_or_default();
+    let root = format!("{dir}octa-sub-{}/", std::process::id());
+    for (key, body) in [
+        ("top.csv", "v\n9\n"),
+        ("a/x.csv", "v\n1\n"),
+        ("b/x.csv", "v\n2\n"),
+        ("p/year=2026/1.csv", "v\n3\n"),
+    ] {
+        p.put(&format!("{root}{key}"), body.as_bytes().to_vec())
+            .expect("put");
+    }
+    let cache = tempfile::tempdir().unwrap();
+    octa::sql::library::cache::LibraryCache::global().configure(
+        octa::sql::library::cache::CacheConfig {
+            folder: cache.path().to_path_buf(),
+            keep: false,
+            limit: None,
+        },
+    );
+    for (mode, sql, want) in [
+        (Subfolders::Off, "SELECT sum(v) FROM lib.top", "9"),
+        (Subfolders::Names, "SELECT sum(v) FROM lib.x", "3"),
+        (
+            Subfolders::Files,
+            "SELECT (SELECT sum(v) FROM lib.a.x) * 10 + (SELECT sum(v) FROM lib.b.x)",
+            "12",
+        ),
+        (
+            Subfolders::Folders,
+            "SELECT year || ':' || v FROM lib.p",
+            "2026:3",
+        ),
+        (Subfolders::OneTable, "SELECT count(*) FROM lib", "4"),
+    ] {
+        let mut lib = Library::new(
+            "lib",
+            LibrarySource::Cloud {
+                connection: conn.id.clone(),
+                key: root.clone(),
+            },
+        );
+        lib.subfolders = mode;
+        let env = LibraryEnv {
+            libraries: vec![lib],
+            db: Vec::new(),
+            cloud: vec![conn.clone()],
+            db_secrets: Default::default(),
+            cloud_creds: [(conn.id.clone(), creds.clone())].into_iter().collect(),
+            cloud_hmac: Default::default(),
+            row_cap: usize::MAX,
+            reuse_minutes: 0,
+            list_cap: usize::MAX,
+            parquet: Default::default(),
+            gui: false,
+            connect: None,
+        };
+        let mut ws = octa::sql::SqlWorkspace::new().unwrap();
+        let used = ws.use_libraries(env, sql).expect("libraries");
+        assert!(used.notes.is_empty(), "{mode:?}: {:?}", used.notes);
+        let t = ws.execute(&used.query).expect("query").table;
+        assert_eq!(t.rows[0][0].to_string(), want, "{mode:?}");
+    }
+    ops::delete(p.as_ref(), &root, 4).expect("clean up");
 }

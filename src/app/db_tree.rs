@@ -37,6 +37,9 @@ pub(crate) struct DbTreeAction {
     pub(crate) sign_in: Option<String>,
     /// Open Settings at the Databases section with a blank form.
     pub(crate) add_connection: bool,
+    /// **Add as library...**: the Settings library form, prefilled with this
+    /// part of a connection: `(name to suggest, what it maps)`.
+    pub(crate) add_library: Option<(String, octa::sql::library::LibrarySource)>,
     /// Hide the Databases section.
     pub(crate) close: bool,
     /// Search every schema of the expanded connections for the query.
@@ -224,6 +227,9 @@ fn draw_connection(ui: &mut egui::Ui, cx: TreeCtx<'_>, action: &mut DbTreeAction
         if resp.clicked() {
             action.toggle = Some(root_key.clone());
         }
+        resp.context_menu(|ui| {
+            add_library_entry(ui, action, &conn.name, conn, None, None, None);
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let refresh = ui
                 .add_enabled(
@@ -321,6 +327,9 @@ fn draw_level(ui: &mut egui::Ui, cx: TreeCtx<'_>, path: &str, action: &mut DbTre
                 if resp.clicked() {
                     action.toggle = Some(key.clone());
                 }
+                resp.context_menu(|ui| {
+                    add_library_entry(ui, action, cat, conn, Some(cat), None, None);
+                });
                 if is_open {
                     draw_level(
                         ui,
@@ -371,6 +380,7 @@ fn draw_level(ui: &mut egui::Ui, cx: TreeCtx<'_>, path: &str, action: &mut DbTre
                         ));
                         ui.close();
                     }
+                    add_library_entry(ui, action, schema, conn, cx.catalog, Some(schema), None);
                 });
                 if is_open {
                     draw_tables(
@@ -470,9 +480,39 @@ fn draw_tables(
                         ));
                         ui.close();
                     }
+                    add_library_entry(ui, action, table, conn, catalog, Some(schema), Some(table));
                 });
             }
         }
+    }
+}
+
+/// **Add as library...** in a node's menu: the library form opens with this
+/// part of the connection in it, and `name` as the suggested name.
+fn add_library_entry(
+    ui: &mut egui::Ui,
+    action: &mut DbTreeAction,
+    name: &str,
+    conn: &DbConnection,
+    catalog: Option<&str>,
+    schema: Option<&str>,
+    table: Option<&str>,
+) {
+    if ui
+        .button(octa::i18n::t("library.add_as"))
+        .on_hover_text(octa::i18n::t("library.add_as_hint"))
+        .clicked()
+    {
+        action.add_library = Some((
+            name.to_string(),
+            octa::sql::library::LibrarySource::Db {
+                connection: conn.id.clone(),
+                catalog: catalog.map(str::to_string),
+                schema: schema.map(str::to_string),
+                table: table.map(str::to_string),
+            },
+        ));
+        ui.close();
     }
 }
 

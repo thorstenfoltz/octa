@@ -1,19 +1,20 @@
 //! One-shot "turn this sentence into a query" request for the SQL panel.
 //!
-//! Deliberately not the agent loop: no tools, no follow-up, one request and
-//! one reply, so a text box in a panel can never become an autonomous
-//! session. The answer lands in the editor and is never run, and the parser
-//! refuses anything that is not a single SELECT, so a plain-language box
-//! cannot hand back a DELETE to fire off by reflex.
+//! Deliberately not the agent loop: no tools, one request and one reply, plus
+//! one correction when DuckDB would not accept the query, so a text box in a
+//! panel can never become an autonomous session. The answer lands in the
+//! editor and is never run, and the parser refuses anything that is not a
+//! single reading statement, so a plain-language box cannot hand back a
+//! DELETE to fire off by reflex.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::AtomicBool;
+use std::sync::LazyLock;
 
 use octa::data::ColumnInfo;
 use octa::db::relationships::{ColumnRow, ForeignKey};
 
-use super::providers::{ChatProvider, ProviderConfig};
-use super::types::{ChatEvent, Message};
+use super::ask::{Asker, column_lines};
+use super::types::{ContentBlock, Message};
 
 /// Token budget for the joinable-tables block, not a correctness limit: the
 /// model writes better SQL for knowing its neighbours, but a wide warehouse
@@ -249,6 +250,7 @@ pub fn server_tables_block(
 /// A struct rather than six more parameters: `build_prompt` was already at the
 /// argument count where `clippy::too_many_arguments` fires, and the no-`#[allow]`
 /// rule means the escape hatch is not available.
+#[derive(Default)]
 pub struct AskSqlFacts {
     /// How the active table must be spelled: `data` locally, `schema.table`
     /// against a server.
@@ -263,7 +265,19 @@ pub struct AskSqlFacts {
     pub related: String,
     /// [`workspace_block`] output (local mode, registered + attached tables).
     pub workspace: String,
+    /// Example values per column of the active table, empty while Settings
+    /// sends none.
+    pub samples: Vec<Vec<String>>,
+    /// What the SQL editor holds, so a question can be about that query.
+    pub editor: String,
+    /// The question asked before this one, when its answer is in the editor.
+    pub previous: Option<String>,
+    pub today: String,
 }
+
+/// How much of the editor goes along. A query is short; a dump pasted into
+/// the editor is not worth its tokens.
+const MAX_EDITOR_CHARS: usize = 20_000;
 
 impl AskSqlFacts {
     /// Nothing to describe: the query is written from the question alone.
@@ -275,8 +289,8 @@ impl AskSqlFacts {
 }
 
 /// The instruction sent as the system prompt. Short on purpose: one job, one
-/// output shape.
-pub fn build_prompt(facts: &AskSqlFacts, question: &str) -> String {
+/// output shape. The question itself is the message that goes with it.
+pub fn build_prompt(facts: &AskSqlFacts) -> String {
     let AskSqlFacts {
         table_name,
         dialect,
@@ -284,26 +298,46 @@ pub fn build_prompt(facts: &AskSqlFacts, question: &str) -> String {
         row_count,
         related,
         workspace,
+        samples,
+        editor,
+        previous,
+        today,
     } = facts;
-    let cols = columns
-        .iter()
-        .map(|c| format!("- {} ({})", c.name, c.data_type))
-        .collect::<Vec<_>>()
-        .join("\n");
+
+    let table_block = if columns.is_empty() {
+        String::new()
+    } else {
+        let size = match row_count {
+            Some(n) => format!(", has {n} rows,"),
+            None => String::new(),
+        };
+        format!(
+            "The table is named {table_name}{size} and has these columns:\n{}\n",
+            column_lines(columns, samples)
+        )
+    };
+
     // Two different jobs. Alone, the model must not invent a second table.
     // With neighbours it may join, but only on keys the server declared, and
     // it has to be told that a join changes what an aggregate counts: joining
     // one row to its many children and then summing a column of the one is
     // the classic way to report a number that is silently several times too
-    // big.
-    let (related_block, table_rules) = if related.trim().is_empty() {
-        (
-            String::new(),
-            format!("- Refer to the table only as {table_name}.\n"),
-        )
+    // big. The workspace block replaces the rule outright: a tab opened solely
+    // to attach a server has no table of its own, and telling the model to
+    // name one that is not registered produces SQL that cannot run.
+    let table_rules = if facts.no_schema() {
+        "- No table is open, so no table or column names are known. When the request is \
+         about existing data, use short, clear placeholder names (orders, customer_id, \
+         amount) the user will replace.\n"
+            .to_string()
     } else {
-        (
-            format!("\n{related}"),
+        let names = if !workspace.trim().is_empty() {
+            "- Use only the table names listed above, spelled exactly as given, \
+             qualification included.\n"
+                .to_string()
+        } else if related.trim().is_empty() {
+            format!("- Refer to the table only as {table_name}.\n")
+        } else {
             format!(
                 "- Refer to {table_name} and the tables above only by those exact names.\n\
                  - Join only on a listed key pair. Never invent a join condition.\n\
@@ -311,153 +345,225 @@ pub fn build_prompt(facts: &AskSqlFacts, question: &str) -> String {
                  - A join can multiply rows, so do not aggregate a column of {table_name} \
                  after joining a table that has several rows per row of it. Aggregate \
                  first, or count distinct.\n"
-            ),
-        )
-    };
-    // The workspace block replaces the "only as {table_name}" rule outright: a
-    // tab opened solely to attach a server has no table of its own, and telling
-    // the model to name one that is not registered produces SQL that cannot run.
-    let (workspace_block, table_rules) = if workspace.trim().is_empty() {
-        (String::new(), table_rules)
-    } else {
-        (
-            format!("\n{workspace}"),
-            "- Use only the table names listed above, spelled exactly as given, \
-             qualification included.\n\
-             - Do not invent tables or columns. If the question cannot be answered from \
-             them, answer with the closest query that can.\n"
-                .to_string(),
-        )
-    };
-    // Describing the active table at all only makes sense when there is one.
-    let table_block = if columns.is_empty() {
-        format!("The SQL dialect is {dialect}.\n")
-    } else {
-        let size = match row_count {
-            Some(n) => format!(", has {n} rows,"),
-            None => String::new(),
+            )
         };
         format!(
-            "The SQL dialect is {dialect}. The table is named {table_name}{size} and has these \
-             columns:\n{cols}\n"
+            "- For data in the tables above, use only the column names listed there, \
+             spelled exactly as given. Do not invent tables or columns.\n{names}"
         )
     };
-    // Nothing to describe: the user wants a query written from the question
-    // alone. Still one SELECT (the reply check stays as it is); data the
-    // question asks for comes from VALUES or generate_series.
-    if facts.no_schema() {
-        return format!(
-            "You turn a request into one SQL query. Reply with JSON only, no prose.\n\
-             \n\
-             The SQL dialect is {dialect}. No table is open, so no table or column \
-             names are known.\n\
-             \n\
-             Reply shape:\n\
-             {{\"sql\":\"SELECT ...\"}}\n\
-             \n\
-             Rules:\n\
-             - Exactly one statement. It must be a SELECT (a leading WITH clause is fine).\n\
-             - Never write INSERT, UPDATE, DELETE, DROP, CREATE or ALTER.\n\
-             - When the request is about existing data, use short, clear placeholder \
-             names (orders, customer_id, amount) the user will replace.\n\
-             - When the request asks for data itself, build it in the query with \
-             VALUES or generate_series.\n\
-             \n\
-             Question: {question}"
+
+    let mut editor_block = String::new();
+    if !editor.trim().is_empty() && editor.chars().count() <= MAX_EDITOR_CHARS {
+        editor_block = format!(
+            "\nThe SQL editor holds this now:\n```sql\n{}\n```\n\
+             When the request is about that query, write the whole changed query. \
+             Otherwise ignore it.\n",
+            editor.trim()
         );
+        if let Some(q) = previous {
+            editor_block.push_str(&format!("It answered the question \"{q}\".\n"));
+        }
     }
+    let related = blank_or_block(related);
+    let workspace = blank_or_block(workspace);
+    let today_line = if today.is_empty() {
+        String::new()
+    } else {
+        format!("Today is {today}.\n")
+    };
+
     format!(
-        "You turn a question about a table into one SQL query. Reply with JSON \
-         only, no prose.\n\
+        "You turn a request into one SQL query.\n\
          \n\
-         {table_block}{related_block}{workspace_block}\n\
-         Reply shape:\n\
-         {{\"sql\":\"SELECT ...\"}}\n\
+         The SQL dialect is {dialect}. {today_line}{table_block}{related}{workspace}{editor_block}\n\
+         Reply with the query alone, inside a ```sql block. No explanation.\n\
          \n\
          Rules:\n\
-         - Exactly one statement. Do not write two statements.\n\
-         - It must be a SELECT (a leading WITH clause is fine).\n\
-         - Never write INSERT, UPDATE, DELETE, DROP, CREATE or ALTER.\n\
-         - Use only the column names listed above, spelled exactly as given.\n\
-         {table_rules}\
-         \n\
-         Question: {question}"
+         - One statement that reads: SELECT, WITH or VALUES. Never INSERT, UPDATE, DELETE, \
+         MERGE, DROP, CREATE or ALTER.\n\
+         - UNION ALL, common table expressions, subqueries and window functions are all \
+         part of one statement. Use them where they help.\n\
+         - When the request asks for data of its own (numbers, made-up records, a list of dates) \
+         build it in the query with VALUES, UNION ALL or generate_series, name its columns \
+         after the request and leave every table out.\n\
+         {table_rules}"
     )
 }
 
-/// Byte offsets of the semicolons that actually separate statements. Walks the
-/// string once, treating `''` as an escaped quote, which is what lets a
-/// semicolon inside `'a;b'` stay data rather than being read as a break.
-fn split_points_outside_literals(sql: &str) -> Vec<usize> {
-    let bytes = sql.as_bytes();
-    let mut out = Vec::new();
-    let mut in_literal = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\'' => {
-                if in_literal && bytes.get(i + 1) == Some(&b'\'') {
-                    i += 1; // escaped quote, stay inside
-                } else {
-                    in_literal = !in_literal;
+fn blank_or_block(block: &str) -> String {
+    if block.trim().is_empty() {
+        String::new()
+    } else {
+        format!("\n{block}")
+    }
+}
+
+/// `sql` with the insides of strings, quoted names and comments blanked, so
+/// what is left is the statement's own words. `''` inside a string stays
+/// inside it.
+fn bare_words(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' | '`' => {
+                out.push(c);
+                while let Some(inner) = chars.next() {
+                    if inner == c {
+                        if chars.peek() == Some(&c) {
+                            chars.next();
+                            continue;
+                        }
+                        break;
+                    }
                 }
+                out.push(c);
             }
-            b';' if !in_literal => out.push(i),
-            _ => {}
+            '-' if chars.peek() == Some(&'-') => {
+                for inner in chars.by_ref() {
+                    if inner == '\n' {
+                        break;
+                    }
+                }
+                out.push('\n');
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut last = ' ';
+                for inner in chars.by_ref() {
+                    if last == '*' && inner == '/' {
+                        break;
+                    }
+                    last = inner;
+                }
+                out.push(' ');
+            }
+            _ => out.push(c),
         }
-        i += 1;
     }
     out
 }
 
-/// Pull the JSON object out of a reply that may be fenced or prefixed with
-/// chat, then check it is a single SELECT.
+/// A statement that writes, wherever in the query it stands: a WITH can end in
+/// a DELETE, and Postgres lets one stand inside it.
+static WRITES: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b(insert\s+into|delete\s+from|merge\s+into|update\s+\S+\s+set|truncate\s+table)\b",
+    )
+    .expect("a fixed pattern")
+});
+
+/// Check that `sql` is one statement and reads only. Handed back trimmed.
+fn accept(sql: &str) -> Result<String, String> {
+    let sql = sql.trim();
+    let words = bare_words(sql);
+    if words
+        .trim_end_matches(|c: char| c == ';' || c.is_whitespace())
+        .contains(';')
+    {
+        return Err(octa::i18n::t("errs.ask_many_statements"));
+    }
+    let verb = octa::sql::first_keyword(sql);
+    if !reads(&verb) {
+        return Err(octa::i18n::t("errs.ask_not_select").replace("{verb}", &verb));
+    }
+    if let Some(write) = WRITES.find(&words) {
+        let verb = write.as_str().split_whitespace().next().unwrap_or_default();
+        return Err(
+            octa::i18n::t("errs.ask_not_select").replace("{verb}", &verb.to_ascii_uppercase())
+        );
+    }
+    Ok(sql.to_string())
+}
+
+/// The words a reading statement starts with. DuckDB takes FROM first.
+fn reads(verb: &str) -> bool {
+    matches!(verb, "SELECT" | "WITH" | "VALUES" | "FROM")
+}
+
+/// The contents of every fenced block in `reply`, in order. A block the model
+/// never closed runs to the end.
+fn fenced_blocks(reply: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut open: Option<(&str, String)> = None;
+    for line in reply.lines() {
+        let trimmed = line.trim_start();
+        match open.as_mut() {
+            None => {
+                let fence = ["```", "~~~"].into_iter().find(|f| trimmed.starts_with(f));
+                if let Some(fence) = fence {
+                    open = Some((fence, String::new()));
+                }
+            }
+            Some((fence, text)) => {
+                if trimmed.trim_end().starts_with(*fence) {
+                    blocks.push(std::mem::take(text));
+                    open = None;
+                } else {
+                    text.push_str(line);
+                    text.push('\n');
+                }
+            }
+        }
+    }
+    if let Some((_, text)) = open {
+        blocks.push(text);
+    }
+    blocks
+}
+
+/// The `sql` field of a JSON object in `text`, which is how the prompt asked
+/// for the query until November 2026 and what models still fall back to.
+fn json_query(text: &str) -> Option<String> {
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    let v: serde_json::Value = serde_json::from_str(text.get(start..=end)?).ok()?;
+    Some(v.get("sql")?.as_str()?.trim().to_string()).filter(|sql| !sql.is_empty())
+}
+
+/// Find the query in a reply: in a code block, as JSON, or as the whole reply,
+/// and check that it is one reading statement.
 ///
 /// Every failure is an error rather than a partial result: inserting half of
 /// a misunderstood sentence into the user's editor is worse than inserting
-/// nothing.
+/// nothing. The error for a reply without any query carries what the model
+/// said in its place.
 pub fn parse_reply(reply: &str) -> Result<String, String> {
-    let start = reply
-        .find('{')
-        .ok_or_else(|| octa::i18n::t("errs.ask_no_json"))?;
-    let end = reply
-        .rfind('}')
-        .ok_or_else(|| octa::i18n::t("errs.ask_no_json"))?;
-    if end <= start {
-        return Err(octa::i18n::t("errs.ask_no_json"));
+    for text in &fenced_blocks(reply) {
+        if let Some(sql) = json_query(text) {
+            return accept(&sql);
+        }
+        if reads(&octa::sql::first_keyword(text)) || octa::sql::is_mutation(text) {
+            return accept(text);
+        }
     }
-    let v: serde_json::Value = serde_json::from_str(&reply[start..=end])
-        .map_err(|e| octa::i18n::t("errs.ask_bad_json").replace("{error}", &e.to_string()))?;
-
-    let sql = v
-        .get("sql")
-        .and_then(|x| x.as_str())
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    if sql.is_empty() {
+    if let Some(sql) = json_query(reply) {
+        return accept(&sql);
+    }
+    // A bare query. "With" and "From" start English sentences too.
+    let bare = match octa::sql::first_keyword(reply).as_str() {
+        "SELECT" | "VALUES" => true,
+        "WITH" => {
+            let words = bare_words(reply).to_lowercase();
+            words.contains('(') && words.contains("select")
+        }
+        _ => false,
+    };
+    if bare {
+        return accept(reply);
+    }
+    let said: String = reply
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect();
+    if said.is_empty() {
         return Err(octa::i18n::t("errs.ask_no_query"));
     }
-
-    // One statement only. A single trailing semicolon is fine; anything after
-    // it is a second statement.
-    let semis = split_points_outside_literals(&sql);
-    let trailing_only =
-        semis.is_empty() || (semis.len() == 1 && sql[semis[0] + 1..].trim().is_empty());
-    if !trailing_only {
-        return Err(octa::i18n::t("errs.ask_many_statements"));
-    }
-
-    let verb = sql
-        .split(|c: char| c.is_whitespace() || c == '(')
-        .find(|w| !w.is_empty())
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    if verb != "SELECT" && verb != "WITH" {
-        return Err(octa::i18n::t("errs.ask_not_select").replace("{verb}", &verb));
-    }
-
-    Ok(sql)
+    Err(octa::i18n::t("errs.ask_no_query_said").replace("{reply}", &said))
 }
 
 /// Insert `insert` into `text` at `byte_idx`, clamped to the end and to the
@@ -482,41 +588,51 @@ pub fn splice_at(text: &str, byte_idx: usize, insert: &str) -> String {
     out
 }
 
-/// Run one request against `provider` and parse the reply. Blocking: callers
-/// run it on a worker thread, like every other network call in the app.
-///
-/// Takes the already-built prompt rather than the table facts so the argument
-/// list stays under clippy's limit without an `#[allow]`; callers pair it with
-/// [`build_prompt`].
-/// `usage` accumulates what the provider says this request cost. It is an
-/// out-parameter rather than part of the return value because the tokens are
-/// spent whether or not the reply parses, and the session meter must not
-/// under-report a question that failed.
+/// What came out of a question.
+#[derive(Debug)]
+pub struct Answer {
+    pub sql: String,
+    /// Why DuckDB would not accept it, when even the corrected query fails.
+    pub complaint: Option<String>,
+}
+
+/// Ask for a query, and once more when `check` finds that it would not run.
+/// The correction can only improve the answer: if it fails in any way, the
+/// first query stands, with what is wrong with it.
 pub fn ask(
-    provider: &dyn ChatProvider,
-    cfg: &ProviderConfig,
+    asker: &Asker,
     system: &str,
     question: &str,
-    cancel: &AtomicBool,
+    check: &dyn Fn(&str) -> Result<(), String>,
     usage: &mut (u32, u32),
-) -> Result<String, String> {
-    let messages = vec![Message::user_text(question)];
-    let mut reply = String::new();
-    provider.stream_turn(cfg, system, &messages, &[], cancel, &mut |ev| match ev {
-        ChatEvent::TextDelta(chunk) => reply.push_str(&chunk),
-        ChatEvent::Usage {
-            input_tokens,
-            output_tokens,
-        } => {
-            usage.0 = usage.0.saturating_add(input_tokens);
-            usage.1 = usage.1.saturating_add(output_tokens);
-        }
-        _ => {}
-    })?;
-    if reply.trim().is_empty() {
-        return Err(octa::i18n::t("errs.ask_nothing"));
-    }
-    parse_reply(&reply)
+) -> Result<Answer, String> {
+    let mut messages = vec![Message::user_text(question)];
+    let reply = asker.send(system, &messages, usage)?;
+    let sql = parse_reply(&reply)?;
+    let Err(complaint) = check(&sql) else {
+        return Ok(Answer {
+            sql,
+            complaint: None,
+        });
+    };
+    messages.push(Message::assistant(vec![ContentBlock::text(reply)]));
+    messages.push(Message::user_text(format!(
+        "The database refuses this query:\n{complaint}\n\
+         Write the corrected query, in the same form."
+    )));
+    let corrected = asker
+        .send(system, &messages, usage)
+        .and_then(|reply| parse_reply(&reply));
+    Ok(match corrected {
+        Ok(sql) => Answer {
+            complaint: check(&sql).err(),
+            sql,
+        },
+        Err(_) => Answer {
+            sql,
+            complaint: Some(complaint),
+        },
+    })
 }
 
 #[cfg(test)]

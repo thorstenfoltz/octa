@@ -1,7 +1,8 @@
 //! Explain: show the plan of the editor's query on the pane's target, without
 //! running it. Local plans are fast (DuckDB only plans), so they are made on
-//! this thread once `data` is current; when it is not, the copy runs as a
-//! background job first and the plan follows when it lands. A server plan
+//! this thread once `data` is current; when it is not, or the query names
+//! libraries, the copy and the libraries' setup run as a background job first
+//! and the plan follows when it lands. A server plan
 //! goes through the same worker as Run, with its spinner and Cancel.
 
 use super::*;
@@ -29,19 +30,23 @@ impl OctaApp {
             tab.sql.error = Some(octa::i18n::t("sql.busy"));
             return;
         }
-        // `data` must hold the live edits, exactly as for a Run. Copying them
-        // is a job; the plan is made when it lands (`land_sql_job`).
+        // `data` must hold the live edits, exactly as for a Run, and the
+        // libraries the query names must be there to be planned. Both are a
+        // job; the plan is made when it lands (`land_sql_job`).
         ensure_workspace(tab);
-        if tab.large.is_none() && super::job::data_is_stale(tab) {
-            let pane_id = tab.sql.id;
+        let names_library =
+            !octa::sql::library::LibraryEnv::for_query(&self.settings, "", true, &[])
+                .refs(&query)
+                .is_empty();
+        let tab = &mut self.tabs[self.active_tab];
+        if names_library || (tab.large.is_none() && super::job::data_is_stale(tab)) {
             tab.sql.start_run();
             let idx = self.active_tab;
-            self.start_sql_job(idx, None);
+            self.start_sql_job_with(idx, None, Some(query));
             let tab = &mut self.tabs[idx];
-            match tab.sql_job.as_mut() {
-                Some(job) => job.then_explain = Some((pane_id, query)),
-                // The copy could not start; its reason is in the pane.
-                None => tab.sql.running_since = None,
+            if tab.sql_job.is_none() {
+                // The job could not start; its reason is in the pane.
+                tab.sql.running_since = None;
             }
             return;
         }

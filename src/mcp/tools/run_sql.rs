@@ -25,7 +25,8 @@ use crate::mcp::OctaMcpServer;
 use super::{Source, ToolContext, source_from, table_to_json};
 
 pub const DESCRIPTION: &str = "Run a DuckDB SQL query against a tabular source. The primary source (a file `path` or an \
-`open_tab`) is registered as `data`. On a database tab that holds only part of its table the query runs on that server instead, in its SQL, and only reads. Use `extra_tables` to register more files for JOINs, \
+`open_tab`) is registered as `data`. The saved libraries (see `list_libraries`) are there too, by name; a query of \
+libraries alone needs no `path`. On a database tab that holds only part of its table the query runs on that server instead, in its SQL, and only reads. Use `extra_tables` to register more files for JOINs, \
 `attach` to ATTACH whole DuckDB / SQLite files (`alias.schema.tbl`), and `write_to` to persist \
 the SELECT result to a file - the extension picks the format: csv / tsv / parquet / json / xlsx \
 (plain file, `table` is ignored) or duckdb / sqlite (a table inside the database, named by \
@@ -35,7 +36,7 @@ rows (0 = unlimited). Pass explain: true to get the query plan instead of runnin
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct Params {
     /// Path to the primary file (registered as `data`). Omit when `open_tab`
-    /// is set.
+    /// is set, or when the query reads only saved libraries.
     #[serde(default)]
     pub path: PathBuf,
 
@@ -310,7 +311,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     {
         return run_on_server(ctx, p, src);
     }
-    let mut ws = SqlWorkspace::new()?;
+    let mut ws = SqlWorkspace::new_for_agent()?;
     // The one that matters most: registering a big file as a view over the
     // scan means an aggregate covers every row of it, where loading it would
     // answer from the first few million or run out of memory trying not to.
@@ -332,6 +333,20 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         Some(_) => (&[], &[]),
         None => (&p.extra_tables, &p.attach),
     };
+    // The saved libraries the query names, minus a name this call's own
+    // tables take. Only read here; reached below, after the tables.
+    let taken: Vec<String> = extra_tables
+        .iter()
+        .map(|e| sanitize_sql_name(&e.name))
+        .chain(attach.iter().map(|a| a.alias.clone()))
+        .collect();
+    let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+    let library_env = ctx.libraries_env(query, &taken)?;
+    // A query of libraries alone needs no `data`.
+    let no_data = matches!(&source, Source::Path { path, .. } if path.as_os_str().is_empty())
+        && library_env
+            .as_ref()
+            .is_some_and(|env| !env.refs(query).is_empty());
     if let Some(src) = server {
         let result = result_for_write(ctx, p, src)?;
         // A connector stops at the cap and cannot look one row further, so a result
@@ -339,7 +354,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         server_hit_cap = result.row_count() >= octa::formats::initial_load_rows();
         ws.set_active_table(&result)?;
         query = "SELECT * FROM data";
-    } else if !streamed {
+    } else if !streamed && !no_data {
         let active = ctx.resolve(&source)?;
         ws.set_active_table(&active)?;
         holds_part_of_source = active.is_partial();
@@ -369,6 +384,21 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         ws.attach(&entry.path, &entry.alias, kind)?;
     }
 
+    // The libraries the query names, reached before the seal: their files are
+    // the user's own grants, and the seal keeps exactly those readable.
+    // Kept for the error: a table DuckDB cannot find may be a library's
+    // name mistyped.
+    let libraries = library_env
+        .as_ref()
+        .map(|env| env.libraries.clone())
+        .unwrap_or_default();
+    let used = match library_env {
+        Some(env) => Some(ws.use_libraries(env, query)?),
+        None => None,
+    };
+    // Parts that ran on their servers are read from their answers.
+    let query = used.as_ref().map_or(query, |u| u.query.as_str());
+
     // `query` is SQL the caller wrote, and DuckDB SQL reads and writes files by
     // itself (`COPY ... TO`, `ATTACH`, `read_csv`). A read-only session must not
     // write and the assistant must not read beyond its open tabs, so what they
@@ -379,6 +409,68 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         ws.seal(scanned)?;
     }
 
+    let answer = answer(
+        ctx,
+        p,
+        &mut ws,
+        query,
+        scanned,
+        holds_part_of_source,
+        server_hit_cap,
+    )
+    .map_err(|e| {
+        octa::sql::library::refs::with_library_hint_err(
+            e,
+            &libraries,
+            ws.libraries(),
+            octa::i18n::t_english,
+        )
+    });
+    match used {
+        Some(used) => with_library_notes(answer, used.notes, used.pushed),
+        None => answer,
+    }
+}
+
+/// A library that failed is why the query cannot find its table, so its note
+/// goes with the error too, not only beside a result. Tables a SELECT grouped
+/// on their server are listed beside a result as `grouped_on_server`.
+fn with_library_notes(
+    answer: anyhow::Result<Value>,
+    notes: Vec<String>,
+    pushed: Vec<String>,
+) -> anyhow::Result<Value> {
+    if notes.is_empty() && pushed.is_empty() {
+        return answer;
+    }
+    let list = |v: Vec<String>| Value::Array(v.into_iter().map(Value::String).collect());
+    match answer {
+        Ok(Value::Object(mut out)) => {
+            if !notes.is_empty() {
+                out.insert("library_notes".to_string(), list(notes));
+            }
+            if !pushed.is_empty() {
+                out.insert("grouped_on_server".to_string(), list(pushed));
+            }
+            Ok(Value::Object(out))
+        }
+        Ok(other) => Ok(other),
+        Err(e) if notes.is_empty() => Err(e),
+        Err(e) => Err(e.context(notes.join("\n"))),
+    }
+}
+
+/// Explain, write or run `query` on the prepared workspace.
+fn answer(
+    ctx: &ToolContext,
+    p: &Params,
+    ws: &mut SqlWorkspace,
+    query: &str,
+    scanned: Option<&std::path::Path>,
+    holds_part_of_source: bool,
+    server_hit_cap: bool,
+) -> anyhow::Result<Value> {
+    let streamed = scanned.is_some();
     if p.explain {
         if p.write_to.is_some() {
             anyhow::bail!("explain does not run the query, so it cannot write: drop write_to");

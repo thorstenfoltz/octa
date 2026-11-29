@@ -27,8 +27,8 @@ You can also open JSON / YAML in [Table view](../table-view.md)
 - **Click a value** to select its text
 - **Ctrl+C** copies the selected text.
 - **Right-click anywhere** for the context menu:
-  - Copy JSON (whole document, pretty-printed)
-  - Copy YAML (when the tree is YAML)
+    - Copy JSON (whole document, pretty-printed)
+    - Copy YAML (when the tree is YAML)
 
 ## Unfolding a value that is itself JSON
 

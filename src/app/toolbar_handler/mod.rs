@@ -225,6 +225,9 @@ impl OctaApp {
                 )
                 .len();
                 let in_tile = self.tabs[self.active_tab].tile.is_some();
+                // A lower limit in Settings, or none at all, holds at once. The
+                // toolbar is drawn in every frame and both boxes list from here.
+                self.ask_history.fit(self.settings.ask_history_limit);
                 let tab = &mut self.tabs[self.active_tab];
                 // The match count belongs to the Find & Replace box while it
                 // is active, so the toolbar shows none of its own then.
@@ -247,14 +250,18 @@ impl OctaApp {
                     .map(|b| (b.name.clone(), b.row, b.col))
                     .collect();
                 // Ask controls: which profiles exist, and which one answers.
-                // Seeded from the active profile the first time this renders.
+                // Seeded from the active profile the first time this renders,
+                // and again when the picked one was deleted.
                 let ask_profiles: Vec<(String, String)> = self
                     .settings
                     .chat_profiles
                     .iter()
                     .map(|p| (p.id.clone(), p.name.clone()))
                     .collect();
-                if tab.search_ask_profile.is_empty() {
+                if !ask_profiles
+                    .iter()
+                    .any(|(id, _)| *id == tab.search_ask_profile)
+                {
                     tab.search_ask_profile = self.settings.chat_active_profile.clone();
                 }
                 // Computed before the call: the argument list borrows several
@@ -282,6 +289,9 @@ impl OctaApp {
                     profiles: &ask_profiles,
                     mode: &mut tab.search_ask_mode,
                     profile_id: &mut tab.search_ask_profile,
+                    input: &mut tab.search_ask_input,
+                    history: &self.ask_history.filter,
+                    sends_values: self.settings.ask_sample_values,
                 };
                 let cx = ui::toolbar::ToolbarCtx {
                     selected_tabs,
@@ -449,6 +459,12 @@ impl OctaApp {
         if action.ask_submitted {
             self.start_ask_filter(ctx);
         }
+        if action.ask_cleared {
+            self.tabs[self.active_tab].search_ask_note = None;
+        }
+        if action.ask_history_clear {
+            self.ask_history.clear(super::ask_history::AskBox::Filter);
+        }
         if action.commit_search_history {
             let query = self.tabs[self.active_tab].search_text.clone();
             super::search_history::record(
@@ -499,7 +515,8 @@ impl OctaApp {
     pub(crate) fn export_debug_report_now(&mut self) {
         match octa::diagnostics::report::export_debug_report(&self.settings) {
             Ok(path) => {
-                reveal_in_file_manager(&path);
+                // The report is written; failing to show it changes nothing.
+                let _ = octa::platform::reveal_in_file_manager(&path);
                 self.status_message = Some((
                     octa::i18n::t("diagnostics.report_saved"),
                     std::time::Instant::now(),
@@ -512,28 +529,6 @@ impl OctaApp {
                 ));
             }
         }
-    }
-}
-
-/// Open the OS file manager with the given file selected (or its folder).
-fn reveal_in_file_manager(path: &std::path::Path) {
-    #[cfg(target_os = "linux")]
-    {
-        let dir = path.parent().unwrap_or(path);
-        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .arg("-R")
-            .arg(path)
-            .spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn();
     }
 }
 

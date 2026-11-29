@@ -118,6 +118,12 @@ pub(crate) struct SqlPane {
     /// its tables exist only there, so the write-back dialog writes the rows
     /// it returned instead of running it again locally.
     pub(crate) last_query_on_server: bool,
+    /// What DuckDB ran in place of `last_query`, when SELECTs of it ran on
+    /// the servers of their libraries: the write-back dialog runs this.
+    pub(crate) ran_as: Option<String>,
+    /// The workspace tables holding those servers' answers, dropped when
+    /// this editor runs again or closes.
+    pub(crate) pushed: Vec<String>,
     /// How long the last query took, shown beside the row count.
     pub(crate) last_duration_ms: Option<u64>,
     /// Set when a query starts, cleared when it ends in any way. While set,
@@ -215,6 +221,7 @@ impl TabState {
         let closed = self.sql_panes.remove(i);
         if let Some(ws) = self.sql_workspace.as_ref() {
             ws.drop_result(closed.id);
+            ws.drop_pushed(&closed.pushed);
         }
         if self.sql_active_pane > i {
             self.sql_active_pane -= 1;
@@ -273,9 +280,25 @@ impl TabState {
     /// This tab can take a closed tab's editors: they would show here, and
     /// nothing of its own is lost by it.
     pub(crate) fn sql_can_host(&self) -> bool {
-        self.view_mode == octa::data::ViewMode::Table
-            && self.sql_import.is_none()
-            && !self.sql_holds_something()
+        self.view_mode == octa::data::ViewMode::Table && !self.sql_holds_something()
+    }
+
+    /// Switch the **Libraries** button. On moves Run on to Local DuckDB,
+    /// where library names resolve.
+    pub(crate) fn set_sql_libraries(&mut self, on: bool) {
+        self.sql_libraries = on;
+        if on {
+            self.sql_target = None;
+        }
+    }
+
+    /// Point Run on at `target` (`None` = Local DuckDB). A server switches
+    /// the Libraries button off: library names do not reach a server.
+    pub(crate) fn set_sql_target(&mut self, target: Option<String>) {
+        if target.is_some() {
+            self.sql_libraries = false;
+        }
+        self.sql_target = target;
     }
 
     /// Hand the editors to `to`, with everything their queries depend on, as
@@ -289,11 +312,13 @@ impl TabState {
         swap(&mut self.sql_panes, &mut to.sql_panes);
         swap(&mut self.sql_active_pane, &mut to.sql_active_pane);
         swap(&mut self.sql_ask_input, &mut to.sql_ask_input);
+        swap(&mut self.sql_ask_note, &mut to.sql_ask_note);
+        swap(&mut self.sql_ask_last, &mut to.sql_ask_last);
         swap(&mut self.sql_panel_open, &mut to.sql_panel_open);
         swap(&mut self.sql_target, &mut to.sql_target);
+        swap(&mut self.sql_libraries, &mut to.sql_libraries);
         swap(&mut self.sql_workspace, &mut to.sql_workspace);
         swap(&mut self.sql_job, &mut to.sql_job);
-        swap(&mut self.sql_import, &mut to.sql_import);
         swap(&mut self.sql_other_tabs, &mut to.sql_other_tabs);
         swap(&mut self.sql_auto_registered, &mut to.sql_auto_registered);
         swap(

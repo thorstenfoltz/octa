@@ -373,6 +373,14 @@ fn plot_rect() -> (f64, f64, f64, f64) {
     )
 }
 
+/// The X range of a category axis (bars, a line or scatter over text, boxes,
+/// the Pareto share): category `i` sits at the centre of slot `i`, with a half
+/// slot either side for the first and last label, whether or not they hold a
+/// value.
+fn category_range(count: usize) -> (f64, f64) {
+    (-0.5, count as f64 - 0.5)
+}
+
 fn project(x: f64, y: f64, xr: (f64, f64), yr: (f64, f64)) -> (f64, f64) {
     let (px, py, pw, ph) = plot_rect();
     let nx = (x - xr.0) / (xr.1 - xr.0);
@@ -420,7 +428,7 @@ fn emit_bars(
     if categories.is_empty() {
         return;
     }
-    let xr = (-0.5, categories.len() as f64 - 0.5);
+    let xr = category_range(categories.len());
     let max_y = series
         .iter()
         .flat_map(|s| s.points.iter().map(|p| p[1]))
@@ -452,18 +460,7 @@ fn emit_bars(
             );
         }
     }
-    // Category labels along X.
-    let (px, _py, pw, ph) = plot_rect();
-    for (i, name) in categories.iter().enumerate() {
-        let x = px + (i as f64 + 0.5) * pw / categories.len() as f64;
-        let _ = writeln!(
-            out,
-            r##"<text x="{x:.1}" y="{y:.1}" font-family="sans-serif" font-size="10" text-anchor="middle" fill="#444">{label}</text>"##,
-            x = x,
-            y = PAD_TOP + ph + 16.0,
-            label = escape_xml(name),
-        );
-    }
+    emit_x_axis_category_ticks(out, categories);
     emit_y_axis_ticks(out, yr, XAxisKind::Numeric);
 }
 
@@ -472,7 +469,7 @@ fn emit_bars(
 /// 100 scale over the same height, with its ticks on the right edge.
 fn emit_pareto_line(out: &mut String, share: &[f64]) {
     const COLOR: &str = "#d62728";
-    let xr = (-0.5, share.len() as f64 - 0.5);
+    let xr = category_range(share.len());
     let yr = (0.0, 100.0);
     let pts: Vec<String> = share
         .iter()
@@ -517,9 +514,12 @@ fn emit_lines(
 ) {
     let xs = series.iter().flat_map(|s| s.points.iter().map(|p| p[0]));
     let ys = series.iter().flat_map(|s| s.points.iter().map(|p| p[1]));
+    // Over categories the points take the slots their labels sit in; the
+    // values' own extent put the first and last point on the frame's edges.
     let xr = match categories {
-        None => default_x_range(x_axis_kind).unwrap_or_else(|| extent(xs)),
+        Some(cats) if !cats.is_empty() => category_range(cats.len()),
         Some(_) => extent(xs),
+        None => default_x_range(x_axis_kind).unwrap_or_else(|| extent(xs)),
     };
     let yr = extent(ys);
     for (si, ser) in series.iter().enumerate() {
@@ -561,17 +561,13 @@ fn emit_lines(
     }
 }
 
-/// Tick row for a categorical X axis (Line / Scatter / Bar). The renderer
-/// already emits its own bar / category labels for Bar; this one is reused
-/// by Line / Scatter when X is categorical and the bar emitter isn't in
-/// play.
+/// The labels of a categorical X axis (Bar, and Line / Scatter over text),
+/// each projected through [`category_range`] like the bar or point above it.
 fn emit_x_axis_category_ticks(out: &mut String, categories: &[String]) {
-    if categories.is_empty() {
-        return;
-    }
-    let (_px, _py, pw, ph) = plot_rect();
+    let xr = category_range(categories.len());
+    let (_px, _py, _pw, ph) = plot_rect();
     for (i, name) in categories.iter().enumerate() {
-        let x = PAD_LEFT + (i as f64 + 0.5) * pw / categories.len() as f64;
+        let (x, _) = project(i as f64, 0.0, xr, (0.0, 1.0));
         let _ = writeln!(
             out,
             r##"<text x="{x:.1}" y="{y:.1}" font-family="sans-serif" font-size="10" text-anchor="middle" fill="#444">{label}</text>"##,
@@ -591,7 +587,7 @@ fn emit_boxes(
     if boxes.is_empty() {
         return;
     }
-    let xr = (-0.5, boxes.len() as f64 - 0.5);
+    let xr = category_range(boxes.len());
     let yr = extent(
         boxes
             .iter()

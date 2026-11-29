@@ -12,15 +12,18 @@ This is a `value_counts()` equivalent. Results are ordered most-frequent first.
 
 ## Input schema
 
-| Parameter   | Type    | Required? | Default      | Description                                                                            |
-|-------------|---------|-----------|--------------|----------------------------------------------------------------------------------------|
-| `path`      | string  | yes       | (no default) | Path to the file                                                                       |
-| `column`    | string  | yes       | (no default) | Name of the column to count                                                            |
-| `table`     | string  | no        | (no default) | Specific table for multi-table sources                                                 |
-| `top_n`     | integer | no        | (all)        | Return only the N most frequent values / bins                                          |
-| `bin`       | boolean | no        | `false`      | Group a numeric column into Sturges bins instead of raw values                         |
-| `words`     | string  | no        | `off`        | `words` counts the words inside a text column, `pairs` the pairs of neighbouring words |
-| `unlimited` | boolean | no        | `false`      | Lift the 2,000,000-row file-loader cap so the counts include every row in the file     |
+| Parameter   | Type    | Required? | Default      | Description                                                                                                    |
+|-------------|---------|-----------|--------------|----------------------------------------------------------------------------------------------------------------|
+| `path`      | string  | no\*      | (no default) | Path to the file                                                                                               |
+| `open_tab`  | string  | no        | (no default) | Use an open GUI tab instead (name, or `@active`). Only in the Assistant: under `--mcp` there are no open tabs. |
+| `column`    | string  | yes       | (no default) | Name of the column to count                                                                                    |
+| `table`     | string  | no        | (no default) | Specific table for multi-table sources                                                                         |
+| `top_n`     | integer | no        | (all)        | Return only the N most frequent values / bins                                                                  |
+| `bin`       | boolean | no        | `false`      | Group a numeric column into Sturges bins instead of raw values                                                 |
+| `words`     | string  | no        | `off`        | `words` counts the words inside a text column, `pairs` the pairs of neighbouring words                         |
+| `unlimited` | boolean | no        | `false`      | Lift the 2,000,000-row file-loader cap so the counts include every row in the file                             |
+
+\* `path` or `open_tab` is required.
 
 ## Response shape
 

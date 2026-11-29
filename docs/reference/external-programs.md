@@ -106,13 +106,41 @@ Octa runs it, so a step that uses a tool starts the program once more.
 These come with the operating system. They are listed so that nothing Octa
 starts is a surprise.
 
-| What                              | Program                                                                              | When                                                                                                                 |
-|-----------------------------------|--------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------|
-| Open a link in your browser       | `xdg-open` (Linux), `open` (macOS), `cmd` (Windows)                                  | Help links, browser sign-in, **Open in default app**                                                                 |
-| Open a folder in the file manager | `xdg-open`, `open`, `explorer`                                                       | **Open folder** entries and buttons                                                                                  |
-| Install an update for all users   | `pkexec` (Linux only)                                                                | When you install an update into a folder that needs administrator rights. It shows the system's own password prompt. |
-| Refresh the desktop's icon cache  | `gtk-update-icon-cache`, `xdg-icon-resource`, `update-desktop-database` (Linux only) | After you change the app icon in Settings                                                                            |
-| Stop a local model server         | `pkill` (Linux, macOS), `taskkill` (Windows)                                         | When you stop Ollama from the assistant panel                                                                        |
+| What                              | Program                                                                                               | When                                                                                                                 |
+|-----------------------------------|-------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------|
+| Open a link in your browser       | `xdg-open` (Linux), `open` (macOS), the Windows shell itself (Windows)                                | Help links, browser sign-in, **Open in default app**, **Open file** on a file path in a cell                         |
+| Open a folder in the file manager | `xdg-open`, `open`, the Windows shell                                                                 | **Open folder** entries and buttons                                                                                  |
+| Show a file in its folder         | `dbus-send`, then `xdg-open` if no file manager answers (Linux), `open` (macOS), `explorer` (Windows) | **Show in file manager** on a file path in a cell, the debug report                                                  |
+| Install an update for all users   | `pkexec` (Linux only)                                                                                 | When you install an update into a folder that needs administrator rights. It shows the system's own password prompt. |
+| Refresh the desktop's icon cache  | `gtk-update-icon-cache`, `xdg-icon-resource`, `update-desktop-database` (Linux only)                  | After you change the app icon in Settings                                                                            |
+| Stop a local model server         | `pkill` (Linux, macOS), `taskkill` (Windows)                                                          | When you stop Ollama from the assistant panel                                                                        |
+
+## DuckDB add-ons Octa downloads
+
+Octa's SQL engine is DuckDB, which loads some of its parts as add-ons (DuckDB calls
+them extensions). The ones everyday work needs, for time zones, JSON and Parquet, are
+**built into Octa**. The others are downloaded the first time you use the feature:
+
+| Feature                                                                            | Add-on                 | Download    |
+|------------------------------------------------------------------------------------|------------------------|-------------|
+| Open a [Delta Lake](../getting-started/supported-formats.md) folder                | `delta`                | 23 to 31 MB |
+| Open an Iceberg folder                                                             | `iceberg`, `avro`      | 14 to 19 MB |
+| Open or save a [Lance](../getting-started/supported-formats.md#lance) dataset      | `lance`                | 74 to 93 MB |
+| A library over a PostgreSQL or Redshift connection, or copy a table from or to one | `postgres`             | 15 to 19 MB |
+| A library over a MySQL connection, or copy a table from or to one                  | `mysql`                | 14 to 19 MB |
+| A library over a SQLite file, `--sql-attach` or `run_sql`'s `attach`               | `sqlite`               | 13 to 17 MB |
+| A Delta or Iceberg table in a cloud library: S3 or Google Cloud                    | `httpfs`               | 6 to 17 MB  |
+| A Delta or Iceberg table in a cloud library: Azure                                 | `azure`                | 6 to 15 MB  |
+| A Delta or Iceberg table in a cloud library: S3 with a profile or SSO              | `aws`                  | 16 to 23 MB |
+| A query of yours that uses one, such as `read_xlsx` or an `https://` address       | `excel`, `httpfs`, ... | varies      |
+
+- They come from `extensions.duckdb.org`. The request names the DuckDB version and
+  your platform, and nothing about you or your data. DuckDB checks each add-on's
+  signature before it loads it.
+- They are kept in the `.duckdb` folder of your home directory and work offline from
+  then on. An Octa with a newer DuckDB downloads its own copy once.
+- Without a network, only the feature in the table fails, and the message says so.
+  A SQLite file's tables are then copied instead.
 
 ## Good to know
 
@@ -126,6 +154,3 @@ starts is a surprise.
   program's full path.
 - **Each program runs under its own terms and privacy policy.** What it sends
   and stores is described by its vendor, not by Octa.
-- Separate from these programs, a few readers download a DuckDB extension on
-  first use (Delta Lake, Iceberg, Lance). That is a download inside Octa, not
-  another program.

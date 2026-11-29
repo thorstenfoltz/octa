@@ -322,6 +322,21 @@ fn a_feature_inside_a_dialog_is_listed_under_its_own_name() {
         ("postcode", SA::OpenReferenceData),
         ("NUTS", SA::OpenReferenceData),
         ("Kreisschlüssel", SA::OpenReferenceData),
+        ("ticked tables", SA::OpenFile),
+        ("before the assistant uses", SA::OpenSettings),
+        ("change the order", SA::OpenSettings),
+        ("copy hidden columns", SA::OpenSettings),
+        ("test connection", SA::OpenSettings),
+        ("subfolders", SA::Libraries),
+        ("objects listed in a cloud folder", SA::OpenSettings),
+        ("one source", SA::OpenSettings),
+        ("keep a fetched table", SA::OpenSettings),
+        ("size limit for fetched tables", SA::OpenSettings),
+        ("folder for fetched tables", SA::OpenSettings),
+        ("keep fetched tables when octa closes", SA::OpenSettings),
+        ("example values", SA::OpenSettings),
+        ("questions ask remembers", SA::OpenSettings),
+        ("hmac", SA::OpenSettings),
     ] {
         let rows = app.command_rows(query);
         let row = rows
@@ -353,4 +368,47 @@ fn fit_columns_and_tab_colour_are_found_by_name() {
             "{query} finds nothing"
         );
     }
+}
+
+/// The cell menu's File entries (2026-11-26), found by what they do.
+#[test]
+fn the_cell_file_entries_are_found_by_name() {
+    let (app, _) = opened("");
+    for (query, action) in [
+        ("open file", SA::OpenCellFile),
+        ("file manager", SA::RevealCellFile),
+        ("file in new tab", SA::OpenCellFileInTab),
+        ("file path", SA::CopyCellFilePath),
+    ] {
+        assert!(
+            app.command_rows(query).iter().any(|r| r.action == action),
+            "{query} finds nothing"
+        );
+    }
+}
+
+/// Libraries (2026-11-27), found by its name and by what it is for.
+#[test]
+fn libraries_are_found_by_name() {
+    let (app, _) = opened("");
+    for query in ["libraries", "library"] {
+        assert!(
+            app.command_rows(query)
+                .iter()
+                .any(|r| r.action == SA::Libraries),
+            "{query} finds nothing"
+        );
+    }
+}
+
+/// The SQL panel's Libraries button (2026-11-27) is found by its name.
+#[test]
+fn the_libraries_button_is_found_by_name() {
+    let (app, _) = opened("");
+    assert!(
+        app.command_rows("libraries")
+            .iter()
+            .any(|r| r.action == SA::ToggleSqlLibraries),
+        "libraries finds nothing"
+    );
 }

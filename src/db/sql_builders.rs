@@ -152,6 +152,76 @@ pub fn select_sample_sql(
     }
 }
 
+/// The catalog query whose answer changes whenever `table`'s rows change,
+/// without touching the rows, so a library's copy of the table is reused only
+/// while it is current. `None` for an engine that cannot tell cheaply (Oracle,
+/// Trino, Athena) and for those a library reads live, never copied
+/// (Postgres, Redshift, MySQL, DuckDB and SQLite files). A table the query
+/// finds nothing for answers no row or NULL, which reads as "cannot tell".
+pub fn stamp_sql(
+    engine: DbEngine,
+    catalog: Option<&str>,
+    schema: &str,
+    table: &str,
+) -> Option<String> {
+    let lit = |s: &str| super::pushdown::dialect::str_lit(engine, s);
+    let (s, t) = (lit(schema), lit(table));
+    Some(match engine {
+        DbEngine::Snowflake => {
+            let tables = match catalog {
+                Some(c) => format!("{}.INFORMATION_SCHEMA.TABLES", engine.quote_ident(c)),
+                None => "INFORMATION_SCHEMA.TABLES".to_string(),
+            };
+            format!(
+                "SELECT TO_VARCHAR(LAST_ALTERED) FROM {tables} WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}"
+            )
+        }
+        // Delta tables only; anything else fails, which reads as "cannot tell".
+        DbEngine::Databricks => format!(
+            "DESCRIBE HISTORY {} LIMIT 1",
+            qualified_name(engine, catalog, schema, table)
+        ),
+        DbEngine::BigQuery => {
+            let dataset = qualified_name(engine, catalog, "", schema);
+            format!(
+                "SELECT CAST(last_modified_time AS STRING) FROM {dataset}.__TABLES__ WHERE table_id = {t}"
+            )
+        }
+        // MergeTree tables keep parts; a table with none (Memory, Log) cannot
+        // tell, so it answers NULL rather than a stamp that never changes.
+        DbEngine::ClickHouse => format!(
+            "SELECT if(count() = 0, NULL, concat(toString(max(modification_time)), '|', \
+             toString(sum(rows)), '|', toString(count()))) FROM system.parts \
+             WHERE database = {s} AND table = {t} AND active"
+        ),
+        // Usage stats start again at a restart, so the start time is part
+        // of the stamp. A table not written since then answers NULL.
+        DbEngine::Mssql => format!(
+            "SELECT CONVERT(varchar(33), MAX(last_user_update), 126) + '|' + \
+             CONVERT(varchar(33), (SELECT sqlserver_start_time FROM sys.dm_os_sys_info), 126) \
+             FROM sys.dm_db_index_usage_stats WHERE database_id = DB_ID() AND object_id = \
+             OBJECT_ID({})",
+            lit(&format!(
+                "{}.{}",
+                engine.quote_ident(schema),
+                engine.quote_ident(table)
+            ))
+        ),
+        DbEngine::Exasol => format!(
+            "SELECT TO_CHAR(LAST_COMMIT) FROM EXA_ALL_OBJECTS WHERE OBJECT_TYPE = 'TABLE' \
+             AND UPPER(ROOT_NAME) = UPPER({s}) AND UPPER(OBJECT_NAME) = UPPER({t})"
+        ),
+        DbEngine::Oracle
+        | DbEngine::Trino
+        | DbEngine::Athena
+        | DbEngine::Postgres
+        | DbEngine::Redshift
+        | DbEngine::MySql
+        | DbEngine::DuckDb
+        | DbEngine::Sqlite => return None,
+    })
+}
+
 /// Rows in a table, as one cell aliased `n`. Snowflake upper-cases the
 /// alias, so read it case-insensitively.
 pub fn count_sql(engine: DbEngine, catalog: Option<&str>, schema: &str, table: &str) -> String {

@@ -70,6 +70,15 @@ or `{'x': 1}`, also in SQL results. You can edit them there, and a value that
 no longer fits its column stops the save. Saved to another format, they are
 written as that text.
 
+A DuckDB `VARIANT` column, where every value has a type of its own, shows as text
+too, but **can only be read**. The text does not say which type a value had, so a
+save never writes the column: the values stay exactly as they are, and a new row
+has none. If one of its cells was changed all the same, for example by a paste, the
+save stops and says so. To edit such a column in a DuckDB file, change its type to
+Text first. On a [connection](../usage/database-connections.md) it stays read-only.
+Saved to another format, it is written as its text. A `VARIANT` column of a Parquet
+file reads the same way and can be edited, and saving the file stores it as text.
+
 Decimal columns keep every digit, and sort and sum as numbers. Parquet and Arrow
 files get a real decimal column, and the other formats hold the digits as they
 are. A value that does not fit the column, such as text typed into a cell or a
@@ -684,7 +693,8 @@ SQLite, DuckDB, GeoPackage and Microsoft Access can hold multiple tables,
 and so can a SAS transport file with several datasets. When you
 open such a file, Octa shows a **table picker** dialog listing the
 available tables with row counts and schemas, so you can pick one
-to load. Single-table databases auto-load without the picker. From
+to load, or tick several to open each in its own tab. Single-table
+databases auto-load without the picker. From
 the MCP or CLI side, [`list_tables`](../mcp/tools/list_tables.md)
 gives you the same enumeration, and every result-bearing MCP tool
 accepts a `table` argument to pick one.

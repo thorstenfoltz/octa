@@ -66,7 +66,8 @@ A source ending in `/` is a folder and the operation is recursive; the folder's
 shape is recreated under the destination.
 
 **Within one bucket** the provider copies server-side: no bytes pass through
-Octa, so a 100 GB object costs one API call. **Across buckets, accounts or
+Octa, so a 100 GB object costs one API call. An SFTP server has no copy of
+its own, so a copy within one is streamed too. **Across buckets, accounts or
 providers** the object is streamed in 8 MiB blocks into a multipart upload, so
 memory stays flat whatever the size. The command reports which path ran:
 
@@ -112,6 +113,11 @@ octa --add-connection 'kind=sqlite,name=app,file=/srv/app/app.sqlite,allow_write
 octa --remove-connection warehouse
 ```
 
+A spec whose name matches a saved connection, ignoring capitals, updates that
+connection. `--remove-connection` takes a name or an id. A name two saved
+connections share is refused and nothing is removed, so use the id that
+`--list-connections` prints.
+
 SFTP and WebDAV take their own keys. `auth=` is `agent` (the default),
 `password` or `key` (with `key=` naming the private key file); the secret
 variable then holds the password or the key's passphrase:
@@ -147,6 +153,11 @@ What the secret variable should hold:
 
 Any of them also accepts the JSON form Octa stores internally, for cases the
 shorthand does not cover.
+
+A GCS connection can also hold an HMAC key pair, which only Delta and Iceberg
+tables in a [library](../usage/libraries.md#delta-iceberg-and-lance-tables)
+use: give it as `ACCESS_ID:SECRET` in a variable named by `--hmac-env`. Like
+`--secret-env`, it never appears on the command line.
 
 ### Behaviour worth knowing
 

@@ -174,3 +174,30 @@ fn column_inference_resolves_by_majority_of_certainty() {
         NumberOutcome::Skip
     );
 }
+
+#[test]
+fn a_column_holding_a_zero_padded_code_is_never_read_as_numbers() {
+    // Without the code the decimal comma decides the column.
+    assert_eq!(
+        infer_column(&[Some("7"), Some("1,5")]),
+        NumberOutcome::Promote(NumberStyle::European)
+    );
+    assert_eq!(
+        infer_column(&[Some("0007"), Some("1,5")]),
+        NumberOutcome::Skip
+    );
+    assert_eq!(
+        infer_column(&[Some(" 01067 "), Some("1.234,56")]),
+        NumberOutcome::Skip
+    );
+}
+
+#[test]
+fn zero_padded_means_whole_digits_led_by_a_zero() {
+    for code in ["00", "01067", "0007", "000000", " 007 "] {
+        assert!(is_zero_padded(code), "{code}");
+    }
+    for other in ["0", "7", "10115", "0.5", "0,5", "-007", "0x1F", "", "0 7"] {
+        assert!(!is_zero_padded(other), "{other}");
+    }
+}

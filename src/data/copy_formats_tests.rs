@@ -151,3 +151,51 @@ fn the_insert_table_name_comes_from_the_database_then_the_file() {
     assert_eq!(insert_table_name(None, Some("/x/---.csv")), "data");
     assert_eq!(insert_table_name(Some(""), None), "data");
 }
+
+#[test]
+fn pasted_text_splits_on_tabs_and_line_breaks_and_reads_quoted_cells() {
+    let rows = |text: &str| parse_tsv(text);
+    // What a spreadsheet copies: CRLF rows, one closing line break.
+    assert_eq!(rows("a\tb\r\nc\td\r\n"), [["a", "b"], ["c", "d"]]);
+    assert_eq!(rows("a\n\nb"), [vec!["a"], vec![""], vec!["b"]]);
+    // A quoted cell keeps its tabs and line breaks; "" is one quote.
+    assert_eq!(
+        rows("\"two\nlines\"\t\"say \"\"hi\"\"\"\nx\t\"a\tb\""),
+        [["two\nlines", "say \"hi\""], ["x", "a\tb"]]
+    );
+    // Quotes that do not close right before a tab or line break are text.
+    assert_eq!(rows("\"5\" pipe\tx"), [["\"5\" pipe", "x"]]);
+    assert_eq!(rows("\"open\tx"), [["\"open", "x"]]);
+    // One cell with no tab or line break is pasted exactly as written.
+    assert_eq!(rows("\"id\""), [["\"id\""]]);
+    assert!(rows("").is_empty());
+}
+
+#[test]
+fn copied_text_quotes_only_the_cells_a_paste_would_misread() {
+    let mut t = table();
+    t.rows[0][0] = CellValue::String("two\nlines".into());
+    t.rows[0][2] = CellValue::String("\"quoted\" start".into());
+    let block = all(&t);
+    let tsv = to_tsv(&block);
+    assert_eq!(
+        tsv.lines().next(),
+        Some("\"two"),
+        "the line break sits inside quotes"
+    );
+    assert!(tsv.contains("\t\"\"\"quoted\"\" start\"\t"), "{tsv}");
+    assert!(tsv.contains("\t3\t"), "plain cells stay bare: {tsv}");
+    let back = parse_tsv(&tsv);
+    assert_eq!(back[0][0], "two\nlines");
+    assert_eq!(back[0][2], "\"quoted\" start");
+
+    // A lone cell is quoted only when it holds a tab or line break.
+    let lone = |r, c| Block {
+        table: &t,
+        cols: vec![c],
+        rows: vec![r],
+        only: None,
+    };
+    assert_eq!(to_tsv(&lone(0, 2)), "\"quoted\" start");
+    assert_eq!(to_tsv(&lone(0, 0)), "\"two\nlines\"");
+}

@@ -296,6 +296,10 @@ pub struct ToolbarAction {
     /// Ask mode is on and the user pressed Enter in the search box: turn the
     /// typed sentence into filters via the chosen assistant profile.
     pub ask_submitted: bool,
+    /// The button beside the question: clear it and what is said about it.
+    pub ask_cleared: bool,
+    /// **Clear questions** in the question history.
+    pub ask_history_clear: bool,
     /// The Filter/Highlight search-behaviour toggle was flipped this frame.
     pub search_result_mode_changed: bool,
     /// Jump to the next highlight-search match (`>` button or Enter).
@@ -613,4 +617,10 @@ pub struct AskControls<'a> {
     pub mode: &'a mut bool,
     /// Id of the profile that will answer. Edited in place.
     pub profile_id: &'a mut String,
+    /// The question, apart from the search text. It stays after the answer.
+    pub input: &'a mut String,
+    /// Questions asked before, most recent first.
+    pub history: &'a [String],
+    /// Whether Settings lets Ask send example values, for the tooltip.
+    pub sends_values: bool,
 }

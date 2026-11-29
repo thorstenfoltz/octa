@@ -76,3 +76,27 @@ fn a_workspace_qualified_sort_key_reads_bare() {
     let json = r#"[{"name":"TOP_N","children":[],"extra_info":{"Top":"3","Order By":"\"temp\".main.\"data\".b ASC"}}]"#;
     assert_eq!(parse(json).unwrap()[0].fact.as_deref(), Some("b ASC"));
 }
+
+/// DuckDB 2.0 puts an estimate of 0 on every LIMIT, which read as "~0 rows".
+#[test]
+fn a_limit_has_no_row_estimate() {
+    let steps = parse(
+        r#"[{"name": "STREAMING_LIMIT", "children": [{"name": "SEQ_SCAN", "children": [],
+            "extra_info": {"Table": "memory.main.data", "Estimated Cardinality": "5000"}}],
+            "extra_info": {"Limit": "3", "Estimated Cardinality": "0"}}]"#,
+    )
+    .unwrap();
+    assert_eq!((steps[0].kind, steps[0].estimated_rows), (Limit, None));
+    assert_eq!(steps[1].estimated_rows, Some(5000.0));
+}
+
+/// What `count(*)` plans as since DuckDB 2.0: a number it already had.
+#[test]
+fn a_count_that_reads_no_row_is_not_called_a_table_read() {
+    let steps = parse(
+        r#"[{"name": "COLUMN_DATA_SCAN", "children": [],
+            "extra_info": {"Estimated Cardinality": "1"}}]"#,
+    )
+    .unwrap();
+    assert_eq!(steps[0].kind, Other);
+}

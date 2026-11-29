@@ -1,19 +1,17 @@
 //! One-shot "turn this sentence into filters" request.
 //!
-//! Deliberately not the agent loop: no tools, no follow-up, one request and
-//! one reply, so typing in the search box can never turn into an autonomous
-//! session. The reply is parsed into ordinary filters the user can then edit
+//! Deliberately not the agent loop: no tools, one request and one reply (and
+//! one correction of a reply that could not be used), so typing in the search
+//! box can never turn into an autonomous session. The reply is parsed into ordinary filters the user can then edit
 //! or delete by hand, which is what makes a wrong guess repairable rather
 //! than mysterious.
-
-use std::sync::atomic::AtomicBool;
 
 use octa::data::ColumnInfo;
 use octa::data::conditional_format::CondOp;
 use octa::data::predicate_filter::PredicateFilter;
 
-use super::providers::{ChatProvider, ProviderConfig};
-use super::types::{ChatEvent, Message};
+use super::ask::{Asker, column_lines};
+use super::types::{ContentBlock, Message};
 
 /// What the model asked for, resolved against the real columns.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -26,18 +24,30 @@ pub struct AskResult {
     pub sort: Option<(usize, bool)>,
 }
 
+/// What the prompt says about the table.
+pub struct AskFilterFacts {
+    pub columns: Vec<ColumnInfo>,
+    pub row_count: usize,
+    /// Example values per column, empty while Settings sends none.
+    pub samples: Vec<Vec<String>>,
+    pub today: String,
+}
+
 /// The instruction sent as the system prompt. Short on purpose: one job, one
-/// output shape.
-pub fn build_prompt(columns: &[ColumnInfo], row_count: usize, question: &str) -> String {
-    let cols = columns
-        .iter()
-        .map(|c| format!("- {} ({})", c.name, c.data_type))
-        .collect::<Vec<_>>()
-        .join("\n");
+/// output shape. The question itself is the message that goes with it.
+pub fn build_prompt(facts: &AskFilterFacts) -> String {
+    let AskFilterFacts {
+        columns,
+        row_count,
+        samples,
+        today,
+    } = facts;
+    let cols = column_lines(columns, samples);
     format!(
         "You turn a question about a table into filters. Reply with JSON only, no prose.\n\
          \n\
          The table has {row_count} rows and these columns:\n{cols}\n\
+         Today is {today}.\n\
          \n\
          Reply shape:\n\
          {{\"predicates\":[{{\"column\":\"NAME\",\"op\":\"OP\",\"value\":\"V\"}}],\n\
@@ -47,9 +57,7 @@ pub fn build_prompt(columns: &[ColumnInfo], row_count: usize, question: &str) ->
          OP is one of: = != contains !contains > < >= <= empty !empty\n\
          Use \"predicates\" for comparisons, \"values\" for membership in a set.\n\
          Omit \"sort\" unless the question asks for an order.\n\
-         Use only the column names listed above, spelled exactly as given.\n\
-         \n\
-         Question: {question}"
+         Use only the column names listed above, spelled exactly as given."
     )
 }
 
@@ -160,37 +168,31 @@ pub fn parse_reply(reply: &str, columns: &[ColumnInfo]) -> Result<AskResult, Str
     Ok(out)
 }
 
-/// Run one request against `provider` and parse the reply. Blocking: callers
-/// run it on a worker thread, like every other network call in the app.
-/// `usage` accumulates what the provider says this request cost; see the note
-/// on [`super::ask_sql::ask`] for why it is an out-parameter.
+/// Ask for the filters, and once more when the reply could not be used: a
+/// misspelt column or operator is the usual reason, and the model puts it
+/// right when told.
 pub fn ask(
-    provider: &dyn ChatProvider,
-    cfg: &ProviderConfig,
-    columns: &[ColumnInfo],
-    row_count: usize,
+    asker: &Asker,
+    facts: &AskFilterFacts,
     question: &str,
-    cancel: &AtomicBool,
     usage: &mut (u32, u32),
 ) -> Result<AskResult, String> {
-    let system = build_prompt(columns, row_count, question);
-    let messages = vec![Message::user_text(question)];
-    let mut reply = String::new();
-    provider.stream_turn(cfg, &system, &messages, &[], cancel, &mut |ev| match ev {
-        ChatEvent::TextDelta(chunk) => reply.push_str(&chunk),
-        ChatEvent::Usage {
-            input_tokens,
-            output_tokens,
-        } => {
-            usage.0 = usage.0.saturating_add(input_tokens);
-            usage.1 = usage.1.saturating_add(output_tokens);
-        }
-        _ => {}
-    })?;
-    if reply.trim().is_empty() {
-        return Err(octa::i18n::t("errs.ask_nothing"));
-    }
-    parse_reply(&reply, columns)
+    let system = build_prompt(facts);
+    let mut messages = vec![Message::user_text(question)];
+    let reply = asker.send(&system, &messages, usage)?;
+    let first = parse_reply(&reply, &facts.columns);
+    let Err(why) = &first else {
+        return first;
+    };
+    messages.push(Message::assistant(vec![ContentBlock::text(reply)]));
+    messages.push(Message::user_text(format!(
+        "That could not be used: {why}\nReply again, with JSON only, in the shape asked for."
+    )));
+    asker
+        .send(&system, &messages, usage)
+        .and_then(|reply| parse_reply(&reply, &facts.columns))
+        // What was wrong at first is what the user can act on.
+        .or(first)
 }
 
 #[cfg(test)]

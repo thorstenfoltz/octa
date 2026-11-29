@@ -137,9 +137,7 @@ pub(crate) fn render_sheet_picker_dialog(app: &mut OctaApp, ctx: &egui::Context)
                 .filter(|&(_, &sel)| sel)
                 .map(|(name, _)| name.clone())
                 .collect();
-            for name in chosen {
-                app.load_table(path.clone(), name, None);
-            }
+            app.load_tables(path, chosen, None);
         }
     } else if close {
         app.pending_sheet_picker = None;

@@ -121,7 +121,7 @@ pub fn normalize(s: &str, opts: &NormalizeOpts) -> String {
 }
 
 /// Levenshtein edit distance (two-row DP) over chars.
-fn levenshtein(a: &[char], b: &[char]) -> usize {
+pub(crate) fn levenshtein(a: &[char], b: &[char]) -> usize {
     if a.is_empty() {
         return b.len();
     }

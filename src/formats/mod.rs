@@ -196,6 +196,28 @@ pub fn read_table_auto(
     table: Option<&str>,
     max_decompressed: u64,
 ) -> anyhow::Result<DataTable> {
+    let mut t = read_table_unpacked(path, table, max_decompressed)?;
+    partial_reads::note(path, &t);
+    // European-formatted numbers (1.234,56) are text to every reader, because
+    // Rust's f64 parser only accepts the bare English form. Promote the columns
+    // whose convention is unambiguous; ambiguous ones stay text, since there is
+    // nobody to ask on a headless surface (the GUI prompts instead).
+    // Clock times and durations come first, so `14:30` is never offered to
+    // the number pass (or, in the GUI, as a date layout).
+    crate::data::times::promote_columns(&mut t);
+    crate::data::num_parse::promote_certain_columns(&mut t);
+    crate::data::decimal::type_text_columns(&mut t);
+    Ok(t)
+}
+
+/// [`read_table_auto`] without its type passes: the reader's own table,
+/// through one `.gz` / `.zst` layer. Libraries keep a file's types as its
+/// reader gives them.
+pub fn read_table_unpacked(
+    path: &Path,
+    table: Option<&str>,
+    max_decompressed: u64,
+) -> anyhow::Result<DataTable> {
     let registry = FormatRegistry::new();
     let mut _tmp = None;
     let read_path = if let Some(codec) = compression::detect_codec(path) {
@@ -215,16 +237,6 @@ pub fn read_table_auto(
     };
     // Point provenance at the file the user named, not the temp.
     t.source_path = Some(path.to_string_lossy().to_string());
-    partial_reads::note(path, &t);
-    // European-formatted numbers (1.234,56) are text to every reader, because
-    // Rust's f64 parser only accepts the bare English form. Promote the columns
-    // whose convention is unambiguous; ambiguous ones stay text, since there is
-    // nobody to ask on a headless surface (the GUI prompts instead).
-    // Clock times and durations come first, so `14:30` is never offered to
-    // the number pass (or, in the GUI, as a date layout).
-    crate::data::times::promote_columns(&mut t);
-    crate::data::num_parse::promote_certain_columns(&mut t);
-    crate::data::decimal::type_text_columns(&mut t);
     Ok(t)
 }
 
@@ -450,6 +462,26 @@ pub trait FormatReader: Send + Sync {
         self.read_file(path)
     }
 
+    /// The tables [`Self::list_tables`] lists, as the names
+    /// [`Self::read_table`] takes, without columns or row counts. A reader
+    /// whose listing reads every table to its end (Excel counts each sheet's
+    /// rows) overrides this for callers that need only the names.
+    fn table_names(&self, path: &Path) -> Result<Option<Vec<String>>> {
+        Ok(self
+            .list_tables(path)?
+            .map(|tables| tables.iter().map(TableInfo::qualified_name).collect()))
+    }
+
+    /// Read several named tables, one result each, in order. The default
+    /// opens the source once per table; a reader whose open is itself costly
+    /// (Excel reads the text all sheets share) overrides it to open once.
+    fn read_tables(&self, path: &Path, names: &[String]) -> Vec<Result<DataTable>> {
+        names
+            .iter()
+            .map(|name| self.read_table(path, name))
+            .collect()
+    }
+
     /// Whether a multi-table source should open *all* its tables at once
     /// (each in its own tab) rather than prompting the user to pick a single
     /// one. Excel workbooks set this so every sheet opens; DB readers keep the
@@ -553,6 +585,23 @@ impl FormatRegistry {
     /// Find a reader that can handle the given file path based on extension.
     /// Falls back to the Text reader for unknown extensions.
     pub fn reader_for_path(&self, path: &Path) -> Option<&dyn FormatReader> {
+        self.known_reader_for_path(path)
+            .or_else(|| self.reader_by_name("Text"))
+    }
+
+    /// [`Self::known_reader_for_path`] through one `.gz` / `.zst` layer, as
+    /// [`read_table_auto`] reads: `orders.csv.gz` is a CSV.
+    pub fn known_reader_unpacked(&self, path: &Path) -> Option<&dyn FormatReader> {
+        match compression::detect_codec(path).and_then(|_| compression::inner_file_name(path)) {
+            Some(inner) => self.known_reader_for_path(Path::new(&inner)),
+            None => self.known_reader_for_path(path),
+        }
+    }
+
+    /// [`Self::reader_for_path`] without the Text fallback: `None` for a file
+    /// nothing recognises by extension, name or content (a `.part` download,
+    /// a lock file), so a folder listing does not turn it into a table.
+    pub fn known_reader_for_path(&self, path: &Path) -> Option<&dyn FormatReader> {
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
@@ -578,13 +627,7 @@ impl FormatRegistry {
         // the file by content before falling back to plain text. This catches
         // extension-less files and lets a real format (Parquet, SQLite, ...)
         // open through its proper reader.
-        if let Some(name) = sniff::sniff_format(path)
-            && let Some(reader) = self.reader_by_name(name)
-        {
-            return Some(reader);
-        }
-        // Fallback: use Text reader for unknown/missing extensions
-        self.reader_by_name("Text")
+        sniff::sniff_format(path).and_then(|name| self.reader_by_name(name))
     }
 
     /// Find a registered reader by its [`FormatReader::name`]. Used to map a

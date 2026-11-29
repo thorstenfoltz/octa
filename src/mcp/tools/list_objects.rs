@@ -50,7 +50,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
             json!({
                 "name": e.name,
                 "key": e.key,
-                "url": format!("{}://{}/{}", loc.kind.scheme(), loc.bucket, e.key),
+                "url": loc.url_for(&e.key),
                 "is_folder": e.is_prefix,
                 "size": e.size,
                 "modified": e.modified.map(|m| m.to_rfc3339()),

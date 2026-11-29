@@ -172,13 +172,14 @@ pub fn copy(
     parallel: usize,
 ) -> Result<TransferReport> {
     check_not_nested(same_store, src_key, dst_key)?;
+    let server_side = same_store && src.copies_on_server();
 
     if !is_prefix(src_key) {
         copy_one(src, src_key, dst, dst_key, same_store)?;
         return Ok(TransferReport {
             objects: 1,
             bytes: 0,
-            server_side: same_store,
+            server_side,
         });
     }
 
@@ -189,7 +190,7 @@ pub fn copy(
     Ok(TransferReport {
         objects,
         bytes,
-        server_side: same_store,
+        server_side,
     })
 }
 

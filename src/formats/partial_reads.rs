@@ -38,6 +38,17 @@ pub fn note(path: &Path, table: &DataTable) {
     });
 }
 
+/// Remember that `label` (a library table as a query writes it) was cut at
+/// `rows` by the row cap, for the same notes a cut file read gets.
+pub fn note_cut(label: &str, rows: usize) {
+    READS.with_borrow_mut(|reads| {
+        let path = PathBuf::from(label);
+        if reads.len() < MAX_REMEMBERED && !reads.iter().any(|r| r.path == path) {
+            reads.push(PartialRead { path, rows });
+        }
+    });
+}
+
 /// The reads remembered since the last call.
 pub fn take() -> Vec<PartialRead> {
     READS.take()

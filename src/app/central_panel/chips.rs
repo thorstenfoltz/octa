@@ -7,6 +7,26 @@ use octa::ui;
 use crate::app::state::OctaApp;
 
 impl OctaApp {
+    /// What the search bar's Ask is doing on this tab, or what became of its
+    /// last question, for as long as Ask is on.
+    pub(super) fn render_ask_line(&mut self, ui: &mut egui::Ui) {
+        let running = self
+            .ask_filter_job
+            .as_ref()
+            .filter(|job| job.tab_idx == self.active_tab)
+            .map(|job| crate::app::ask_box::AskRunning::from(&job.run));
+        let tab = &self.tabs[self.active_tab];
+        let note = tab.search_ask_note.as_ref().filter(|_| tab.search_ask_mode);
+        if running.is_none() && note.is_none() {
+            return;
+        }
+        let line = crate::app::ask_box::line(ui, running.as_ref(), note, false);
+        ui.add_space(4.0);
+        if line.cancel {
+            self.cancel_ask_filter();
+        }
+    }
+
     pub(super) fn render_filter_chips(&mut self, ui: &mut egui::Ui) {
         // --- The filter chip row --------------------------------
         //

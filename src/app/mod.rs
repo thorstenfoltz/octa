@@ -5,7 +5,9 @@
 
 pub(crate) mod api_browser;
 pub(crate) mod archives;
+pub(crate) mod ask_box;
 pub(crate) mod ask_filter_job;
+pub(crate) mod ask_history;
 pub(crate) mod ask_sql_job;
 pub(crate) mod auto_save;
 pub(crate) mod bg_rows;
@@ -42,6 +44,7 @@ pub(crate) mod hide;
 pub(crate) mod init;
 pub(crate) mod instance;
 pub(crate) mod large_file;
+pub(crate) mod libraries;
 pub(crate) mod live;
 pub(crate) mod mark_bookmark;
 pub(crate) mod multi_search;

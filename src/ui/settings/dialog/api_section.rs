@@ -14,7 +14,8 @@ use crate::ui::settings::api_secrets;
 use crate::ui::settings::app_settings::{ApiProbe, ApiTestSlot};
 use crate::ui::settings::secrets::KeyStorage;
 
-use super::{SecretPurge, SettingsDialog};
+use super::{SecretPurge, SettingsDialog, ask_box};
+use crate::ui::settings::ConsentKind;
 
 impl SettingsDialog {
     pub(super) fn api_section_body(&mut self, ui: &mut egui::Ui) {
@@ -34,38 +35,53 @@ impl SettingsDialog {
         }
         let mut edit: Option<usize> = None;
         let mut remove: Option<usize> = None;
+        let mut moved: Option<(usize, usize)> = None;
+        let len = self.draft.api_connections.len();
+        let lead = crate::ui::reorder::controls_width(ui);
         // A long address wraps in its own column instead of pushing Edit and
         // Remove out of view.
         let (edit_text, remove_text) = (t("api.edit"), t("api.remove"));
-        crate::ui::control_row::button_list_grid(ui, "api_conn_list", &[&edit_text, &remove_text])
-            .show(ui, |ui| {
-                for (i, c) in self.draft.api_connections.iter().enumerate() {
-                    crate::ui::control_row::control_row(ui, |ui| {
-                        ui.label(egui::RichText::new(&c.name).strong());
-                        ui.label(egui::RichText::new(&c.base_url).weak());
-                        ui.label(
-                            egui::RichText::new(t(ApiAuthKind::of(&c.auth).i18n_key()))
-                                .weak()
-                                .small(),
-                        );
-                    });
-                    if ui
-                        .button(&edit_text)
-                        .on_hover_text(t("api.edit_hint"))
-                        .clicked()
-                    {
-                        edit = Some(i);
-                    }
-                    if ui
-                        .button(&remove_text)
-                        .on_hover_text(t("api.remove_hint"))
-                        .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                    ui.end_row();
+        crate::ui::control_row::button_list_grid(
+            ui,
+            "api_conn_list",
+            lead,
+            &[&edit_text, &remove_text],
+        )
+        .show(ui, |ui| {
+            for (i, c) in self.draft.api_connections.iter().enumerate() {
+                let controls = crate::ui::reorder::RowControls::show(
+                    ui,
+                    crate::ui::reorder::ReorderList::Api,
+                    i,
+                    len,
+                );
+                crate::ui::control_row::control_row(ui, |ui| {
+                    ui.label(egui::RichText::new(&c.name).strong());
+                    ui.label(egui::RichText::new(&c.base_url).weak());
+                    ui.label(
+                        egui::RichText::new(t(ApiAuthKind::of(&c.auth).i18n_key()))
+                            .weak()
+                            .small(),
+                    );
+                });
+                if ui
+                    .button(&edit_text)
+                    .on_hover_text(t("api.edit_hint"))
+                    .clicked()
+                {
+                    edit = Some(i);
                 }
-            });
+                let last = ui.button(&remove_text).on_hover_text(t("api.remove_hint"));
+                if last.clicked() {
+                    remove = Some(i);
+                }
+                moved = moved.or(controls.end(ui, &last));
+                ui.end_row();
+            }
+        });
+        if let Some((from, to)) = moved {
+            crate::ui::reorder::move_item(&mut self.draft.api_connections, from, to);
+        }
         if let Some(i) = edit {
             self.load_api_form(i);
         }
@@ -75,6 +91,7 @@ impl SettingsDialog {
             // is a secret nobody can find to delete later.
             api_secrets::delete_api_secret(&c.id, &mut self.draft);
             self.purge_secret(SecretPurge::Api(c.id.clone()));
+            self.draft.set_assistant_asks(ConsentKind::Api, &c.id, true);
             if self.api_form_id == c.id {
                 self.clear_api_form();
             }
@@ -120,6 +137,7 @@ impl SettingsDialog {
         self.api_form_cursor_pointer = cursor_pointer;
         self.api_form_page_size = c.page_size.map(|n| n.to_string()).unwrap_or_default();
         self.api_form_timeout = c.timeout_secs.to_string();
+        self.api_form_skip_ask = !self.draft.assistant_asks(ConsentKind::Api, &c.id);
         // The secret is never read back out of the keyring into the form: an
         // empty box means "leave it alone", which is what Save does.
         self.api_form_secret.clear();
@@ -127,14 +145,17 @@ impl SettingsDialog {
     }
 
     /// Apply's turn, as for the cloud form: a connection still in the form
-    /// is saved as **Save** would save it. Saving cannot fail here.
-    pub(super) fn save_pending_api_form(&mut self) {
+    /// is saved as **Save** would save it. `false` when its name is taken,
+    /// which keeps the dialog open on the endpoint section.
+    pub(super) fn save_pending_api_form(&mut self) -> bool {
         let started = !self.api_form_id.is_empty()
             || !self.api_form_name.trim().is_empty()
             || !self.api_form_base_url.trim().is_empty();
-        if started {
-            self.save_api_form();
+        if !started || self.save_api_form() {
+            return true;
         }
+        self.focus_api_section = true;
+        false
     }
 
     pub(super) fn clear_api_form(&mut self) {
@@ -154,6 +175,7 @@ impl SettingsDialog {
         self.api_form_cursor_pointer.clear();
         self.api_form_page_size.clear();
         self.api_form_timeout.clear();
+        self.api_form_skip_ask = false;
         self.api_test_msg = None;
     }
 
@@ -329,6 +351,15 @@ impl SettingsDialog {
                 .on_hover_text(t("api.headers_hint"));
                 ui.end_row();
 
+                ui.label("");
+                ask_box(
+                    ui,
+                    &mut self.api_form_skip_ask,
+                    t("api.assistant_asks"),
+                    t("api.assistant_asks_hint"),
+                );
+                ui.end_row();
+
                 // --- records ---
                 field(
                     ui,
@@ -433,14 +464,23 @@ impl SettingsDialog {
     }
 
     fn api_form_buttons(&mut self, ui: &mut egui::Ui, editing: bool) {
-        let ready =
+        let taken = crate::ui::settings::named::name_taken(
+            &self.draft.api_connections,
+            &self.api_form_name,
+            &self.api_form_id,
+        );
+        // Test saves nothing, so a taken name greys only Save.
+        let filled =
             !self.api_form_name.trim().is_empty() && !self.api_form_base_url.trim().is_empty();
+        let ready = filled && !taken;
         let testing = self.api_test_result.is_some();
 
         crate::ui::control_row::control_line(ui, |ui| {
             let save = ui.add_enabled(ready, egui::Button::new(t("api.save")));
             let save = if ready {
                 save.on_hover_text(t("api.save_hint"))
+            } else if taken {
+                save.on_disabled_hover_text(t("api.name_taken"))
             } else {
                 save.on_disabled_hover_text(t("api.save_disabled_hint"))
             };
@@ -448,10 +488,10 @@ impl SettingsDialog {
                 self.save_api_form();
             }
 
-            let test = ui.add_enabled(ready && !testing, egui::Button::new(t("api.test")));
+            let test = ui.add_enabled(filled && !testing, egui::Button::new(t("api.test")));
             let test = if testing {
                 test.on_disabled_hover_text(t("api.test_running_hint"))
-            } else if ready {
+            } else if filled {
                 test.on_hover_text(t("api.test_hint"))
             } else {
                 test.on_disabled_hover_text(t("api.save_disabled_hint"))
@@ -486,7 +526,15 @@ impl SettingsDialog {
         }
     }
 
-    fn save_api_form(&mut self) {
+    fn save_api_form(&mut self) -> bool {
+        if crate::ui::settings::named::name_taken(
+            &self.draft.api_connections,
+            &self.api_form_name,
+            &self.api_form_id,
+        ) {
+            self.api_test_msg = Some((false, t("api.name_taken")));
+            return false;
+        }
         let id = if self.api_form_id.is_empty() {
             ApiConnection::fresh_id()
         } else {
@@ -513,8 +561,11 @@ impl SettingsDialog {
             Some(slot) => *slot = conn,
             None => self.draft.api_connections.push(conn),
         }
+        let asks = !self.api_form_skip_ask;
+        self.draft.set_assistant_asks(ConsentKind::Api, &id, asks);
         self.api_form_id = id;
         self.api_test_msg = Some((true, t("api.saved")));
+        true
     }
 
     /// Probe page one on a worker thread. Same throwaway-connection shape as
@@ -612,3 +663,7 @@ fn non_empty(s: &str, fallback: &str) -> String {
         t.to_string()
     }
 }
+
+#[cfg(test)]
+#[path = "api_section_tests.rs"]
+mod tests;

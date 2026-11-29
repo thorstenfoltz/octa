@@ -107,8 +107,8 @@ domain, [naturalearthdata.com](https://www.naturalearthdata.com/)).
 
 - **Feature count** shows the total number of features in the file.
 - **Tiles** / **Geometry only** radio:
-  - **Tiles** uses the slippy-map background (default).
-  - **Geometry only** paints shapes on a blank canvas. Useful
+    - **Tiles** uses the slippy-map background (default).
+    - **Geometry only** paints shapes on a blank canvas. Useful
       offline, or when you want to focus on the data without the map
       distraction.
 - **Reset view** drops the current pan/zoom and recentres on the

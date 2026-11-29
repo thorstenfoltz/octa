@@ -107,8 +107,8 @@ claude mcp add --scope user octa -- octa --mcp --mcp-tools core
 
 ## Advertising fewer tools
 
-Octa exposes 81 tools, and their descriptions and schemas come
-to roughly 45,000 tokens. An MCP client reads that list once and then
+Octa exposes 82 tools, and their descriptions and schemas come
+to roughly 48,000 tokens. An MCP client reads that list once and then
 carries it in every request to its model, so a server you only use for
 reading files is still paying for `fuzzy_join` and `detect_pii` on
 every message.
@@ -260,6 +260,10 @@ and the right-click **Copy** entry copies the raw Markdown source
 rather than the rendered text. Switch it off under **Settings > Chat /
 Assistant > Render Markdown in replies** to read the source.
 
+**Copy** at the top right of a code block copies that code and nothing
+else, exactly as the assistant wrote it. The same button stands on the
+code blocks of the Markdown preview, this Help and the book reader.
+
 ## Token count
 
 The panel header counts the tokens this session used, input and output,
@@ -290,14 +294,14 @@ turn a server said nothing about cannot be counted.
 
 Two things keep it from being worse.
 
-**Tools are loaded when they are needed.** Describing all 85 tools
-costs about 45,000 tokens on every request, used or not. So the core
-group goes out in full, about 7,000 tokens: reading, schemas,
+**Tools are loaded when they are needed.** Describing all 86 tools
+costs about 49,000 tokens on every request, used or not. So the core
+group goes out in full, about 6,700 tokens: reading, schemas,
 counting, search, profiling and SQL, which is what most questions
 need. The rest are listed for the assistant by name only, grouped, and
 it loads a group when a job calls for one. You see it happen: an
 `enable_tools` step, then the tool it wanted. One extra round trip on
-the questions that need it, about 36,000 tokens saved on every request
+the questions that need it, about 41,500 tokens saved on every request
 that does not.
 
 **Prompt caching.** The unchanging part of a request, the tool
@@ -364,10 +368,12 @@ and the profile uses the value from **Global options**, which the empty
 field shows in grey. Tool rounds go up to 1,000, here as in Global options, and
 its row limit has an **Unlimited** checkbox of its own.
 
-Supported backends: Anthropic, OpenAI, Google Gemini, any
+Supported backends: Anthropic, OpenAI, Google Gemini, xAI (Grok), Mistral,
+DeepSeek, OpenRouter, Groq, Moonshot AI (Kimi), Z.ai (GLM), any other
 OpenAI-compatible endpoint, local **Ollama** (no API key needed), and a
 subscription through the Claude, GitHub Copilot or Codex program (no API
-key either).
+key either). The vendors from xAI to Z.ai have their address filled in, so
+a key is all they take.
 
 What belongs in which field:
 
@@ -383,8 +389,9 @@ What belongs in which field:
   or nothing so the model decides.
 - **Pro mode** (OpenAI only): a tick for the slower, more thorough
   reasoning path. A model without it answers with an error.
-- **Base URL** (OpenAI-compatible and Ollama only): the address of the
-  endpoint.
+- **Base URL** (OpenAI-compatible, Ollama and the vendors from xAI to
+  Z.ai): the address of the endpoint. For a vendor, empty means its own
+  address, which the field shows in grey.
 - **Program** (subscription providers only): the path of the vendor's
   program, or nothing when it is on your PATH.
 - **Use its own API key**: a tick and a key when this profile should not
@@ -396,6 +403,12 @@ What belongs in which field:
   or nothing for the value from Global options. **Unlimited** beside the
   tokens lets this model use as many as it can, and beside the rows
   removes the cap.
+
+**Change the order** of profiles with the `::` handle in front of each one:
+drag it up or down, or click the arrows to move it one place. The Assistant
+panel and the Ask box list them in this order once you press **Apply** or
+**Save**. When no profile is chosen, or the chosen one is removed, the first
+profile in the list is used.
 
 ## Temperature (and turning it off)
 
@@ -575,9 +588,8 @@ temporary folder, hands it the question and reads the answer. The Claude
 program is started with all of its own tools switched off and without
 your own Claude Code settings, hooks, plugins and MCP servers. The
 Copilot program is given no permission to run commands or read files.
-The Codex program is started read-only, so it cannot change anything on
-your computer, though it may read files while working. A reply from
-Claude arrives word by word and is counted by the token meter. A reply
+The Codex program is started with its shell, apps, browser and other
+tools of its own switched off, and read-only on top. A reply from Claude arrives word by word and is counted by the token meter. A reply
 from Codex arrives in one piece when it is finished, and for Copilot and
 Codex the token meter stays empty.
 
@@ -619,7 +631,9 @@ removing the profile removes it.
 ## What it can access
 
 The assistant sees only your **open tabs** (and the other sheets/tables
-of an open workbook or database). It cannot read arbitrary files. It can
+of an open workbook or database). It cannot read arbitrary files. It reaches a
+saved database connection, cloud connection or API endpoint only after
+asking you, see **Connections ask first** below. It can
 also read and list **cloud objects** (s3://, az://, gs://, sftp://, davs://)
 in buckets you
 have saved as a connection under **Settings > Cloud storage**; unsaved
@@ -657,6 +671,34 @@ Global options has an **Unlimited** tick for every model, and each profile
 has its own **Unlimited** tick beside its **Max response tokens**, which
 lifts the limit for that model alone. With Ollama it also gives the model
 its whole context window, which takes more memory and can make it slower.
+
+### Connections ask first
+
+Before the assistant uses a saved database connection, cloud connection or
+API endpoint, Octa holds the call and asks you in a window: **Allow the
+Assistant to use this connection?** The window names the connection and where
+it points (engine and host or file, bucket, base address), and shows the tool
+that asked with its arguments, so you can see the query or path it wants.
+
+- **Allow in this chat** lets it use that connection until you start a new
+  chat or open another one from History. Nothing is saved.
+- **Don't allow**, the window's close button and Escape refuse this call. The
+  assistant is told that you declined. If it tries again, you are asked again.
+- **Cancel** in the panel ends the turn, and the question with it.
+
+While the window is open the panel reads **Waiting for your answer**. A
+library asks about the connection under it. These never ask: an open database
+tab (opening it was your choice), the lists of saved connections and libraries
+(they contact nothing), and libraries over a local folder or file.
+
+Every database connection, cloud connection and API endpoint has a box **Ask
+before the Assistant uses this connection** (on an endpoint, **this
+endpoint**), on for new connections and for those saved before. Untick it for
+a connection the assistant may use without asking. Writing still needs
+**Allow writes** on the profile and on the connection.
+
+The MCP server and the command line never ask: whoever runs
+them has already picked the connection.
 
 ### Your data is data, not orders
 
@@ -947,9 +989,8 @@ Two things follow from it:
   while that runs.
 - In the SQL editor, **Run on** the connection starts every run on a fresh
   connection, so a `TEMP` table or a `SET` does not survive into the next
-  run. Attach the file instead (**Attach connection** offers saved file
-  connections too, read-only and under the connection's name) when you need
-  a session.
+  run. Make the file a library instead (read-only, under the name you give
+  it) when you need a session.
 
 **Allow writes** off opens the file read-only, so the file itself refuses a
 write, not only Octa. A file that is not there is refused, never created;
@@ -1269,12 +1310,12 @@ and for command-line or MCP queries; browsing and open tabs keep one
 connection open. Run the forward in a loop that restarts it:
 `while true; do kubectl port-forward svc/mycluster-rw 5432:5432; done`.
 
-**Attach** in the SQL panel and the fast copy between servers go through
+A **library** over the connection and the fast copy between servers go through
 DuckDB, which follows the same SSL mode with two limits of its own: on
 PostgreSQL, verify-ca needs the CA file (verify-full without one checks
 your system's authorities), and on MySQL, verify_identity needs the CA file
 and DuckDB then checks who signed the certificate but not the name. When
-an Attach or a copy fails, DuckDB's error repeats the connection string,
+a library or a copy fails, DuckDB's error repeats the connection string,
 and Octa shows the password in it as `password=***`.
 
 **From the command line**, `--add-connection` takes the same three
@@ -1546,28 +1587,25 @@ default) opens the dialog for its schema. From the command line:
 
 The SQL panel has a **Run on** picker on every tab: a connection name
 runs the query on that server, in the engine's own SQL dialect, with
-every table there queryable by its real name and no attach needed;
+every table there queryable by its real name and no library needed;
 **local DuckDB** queries the loaded snapshot as usual. A database tab
 starts on its own connection. Server
 queries run in the background with a Cancel button that works on every
 engine (see "Cancelling a running query" below).
 
-The SQL workspace can also **Attach connection** to a saved database
-so its tables join against local files (`alias.schema.table`). The
-alias is the connection name lowercased with punctuation as `_`
-("Post-Test" becomes `post_test`); the **Attached connections** box
-next to the Inspector lists each alias with a one-click example query,
-and clicking an attached table offers Copy / Insert / Run. PostgreSQL,
-MySQL and Redshift attach natively through DuckDB extensions; a saved
-DuckDB or SQLite file attaches read-only under the connection's name; the other
-engines' tables are imported (row-capped) as plain workspace tables
-named after themselves, so their menu entry opens into the server's
-tree and you pick a table, a schema, or everything at that level.
-Double-click a table's name in the workspace list to rename it. The SQL
-panel
-also opens on an empty tab,
-so you can attach and query servers without opening any file first;
-results always show a row counter above the grid.
+To join a server's tables with local files, make the connection (or a
+catalog, schema or table of it) a **library**: **Add as library...** in
+the Databases sidebar, or Settings > Libraries. With the SQL panel's
+**Libraries** button on, every editor knows it by that name, read-only.
+PostgreSQL, MySQL and Redshift are read
+live through DuckDB add-ons; the other engines' tables are fetched the
+first time a query names them, with only the columns and conditions the
+query needs, and reused while the server says nothing changed. A library
+connects when a query that uses it runs, or when you open it in the
+workspace list to see its tables, never before. The SQL panel also
+opens on an empty tab, so you can query libraries without opening any file
+first; results always show a row counter above the grid. See
+**Libraries**.
 
 ## Names the server wants quoted
 
@@ -1634,6 +1672,22 @@ Every connection is **read-only by default**. Mutations (INSERT /
 UPDATE / DDL), the write-back target in the SQL panel, the CLI
 `--db-write-table`, and the MCP `write_db_table` tool are all refused
 until you switch on **Allow writes** for that connection.
+
+**Ask before the Assistant uses this connection**, on by default, makes the
+assistant ask you before it uses the connection, once per chat. Off, it
+uses the connection without asking. See **Connections ask first** in the
+**Assistant** section.
+
+**Change the order** of saved connections with the `::` handle in front of
+each one: drag it up or down, or click the arrows to move it one place. The
+Databases sidebar, the SQL editor's **Run on** list and every connection
+picker show them in this order once you press **Apply** or **Save**.
+
+Each connection needs its own name: Save is greyed while another connection
+has the same name, ignoring capitals. The command line and the assistant find
+a connection by its name or id, so a name that two connections share (only
+possible in a settings file from before this rule) is refused with both
+listed, rather than resolved by their order.
 
 A read-only connection only runs statements that start with `SELECT`,
 `WITH`, `SHOW`, `DESCRIBE` or `EXPLAIN` (or `VALUES`, `TABLE`, `USE`, `LIST`,
@@ -2066,6 +2120,15 @@ The form fields:
   (empty = your active `gcloud` project) and optionally the gcloud identity
   (email) if you have several logged-in accounts.
 
+**Test connection**, beside **Save connection**, connects with what the form
+holds now, saved or not, and saves nothing. It asks one short question
+where the connection starts, so it stays quick however big the bucket is: a
+bucket or its path prefix is asked for its first object, an SFTP or WebDAV
+folder is listed, and an account-level connection lists the account's
+buckets. It says **Connection OK**, or why it could not connect. A secret typed into the
+form is tried before the stored one. An SFTP test always signs in afresh, so
+a session the sidebar already holds never answers for a wrong password.
+
 ### Several accounts or projects
 
 An account-level connection lists one account/project at a time, because each
@@ -2086,7 +2149,10 @@ session, Azure CLI login, or Google application-default credentials).
 - **Azure**: save an account key or a **SAS token**, or sign in with the
   Azure CLI.
 - **GCS**: uses application-default credentials (`gcloud auth
-  application-default login`) or `GOOGLE_*` environment variables.
+  application-default login`) or `GOOGLE_*` environment variables. Its
+  **HMAC access ID** and **HMAC secret** are only for Delta and Iceberg
+  tables in a library: DuckDB reaches Google Cloud Storage with HMAC keys
+  alone. Google issues them under Cloud Storage settings, Interoperability.
 
 Saved secrets are stored in your operating system keyring when available,
 otherwise in `settings.toml`. **Clear secret** removes a stored secret.
@@ -2106,6 +2172,25 @@ Once saved they behave like a bucket in the sidebar: browse, open, save
 back, copy, move, delete, Union and "List contents as table". Writing still
 needs **Allow writes on this connection**.
 
+**Ask before the Assistant uses this connection**, on by default, makes the
+assistant ask you before it uses a cloud connection, once per chat. Off, it
+uses the connection without asking. See **Connections ask first** in the
+**Assistant** section.
+
+**Change the order** of saved connections with the `::` handle in front of
+each one: drag it up or down, or click the arrows to move it one place. The
+Cloud sidebar and every connection picker show them in this order once you
+press **Apply** or **Save**.
+
+When two saved connections cover the same address, the most specific one is
+used, whatever the order: a connection for the bucket over an account-level
+one, and of two for the same bucket the one with the longer folder. Its
+credentials, **Allow writes** and **Ask before the Assistant uses this
+connection** apply. Two that are equally specific, for example two
+connections to one bucket without a folder, or two account-level connections
+of one kind, are refused with both named: give one of them a **Path prefix**
+or remove one. Connection names are unique too, ignoring capitals.
+
 **SFTP** asks for the host, the port (22 unless told otherwise), your user
 name and how to sign in: your SSH agent, a private key file (with its
 passphrase if it has one) or a password. Passwords and passphrases go into
@@ -2116,9 +2201,11 @@ folder** is where the sidebar opens, for example `/home/anna`.
 
 Saving back writes a hidden `.octa-part` file next to the target first and
 swaps it in when the upload is complete, so a dropped connection never
-leaves a half-written file under the real name. Copying within one server
-moves the bytes through Octa (SFTP has no server-side copy); moving is the
-server's own rename.
+leaves a half-written file under the real name. On a server that offers it
+(OpenSSH does) the swap is one step, so the old file keeps its name until
+the new one replaces it. Other servers have the old file removed just
+before the swap. Copying within one server moves the bytes through Octa
+(SFTP has no server-side copy); moving is the server's own rename.
 
 **WebDAV** asks for the server address, your user name and an app password.
 For Nextcloud and ownCloud the address is
@@ -2223,7 +2310,8 @@ filename overwrite one another rather than being renamed.
 Once the operation has run, the **Cancel** button becomes **Done**.
 
 Within one bucket the provider copies **server-side**, so no bytes pass
-through Octa and a huge object costs one API call. Across buckets,
+through Octa and a huge object costs one API call. An SFTP server has no
+copy of its own, so there the bytes pass through Octa. Across buckets,
 accounts or providers (S3 to GCS, or a bucket to an SFTP server) the
 object is **streamed** in 8 MiB blocks into the destination, so memory
 does not grow with the object.
@@ -2269,7 +2357,10 @@ octa --list-connections
 never appears in the command line. Adding a name that already exists
 replaces it and keeps its stored secret; omitted keys revert to their
 defaults. Only password authentication fits in a spec; the other methods
-need this dialog's Settings form.
+need this dialog's Settings form. A Google Cloud connection's HMAC key pair,
+which only Delta and Iceberg tables in a library use, goes in a variable
+named by `--hmac-env` as `ACCESS_ID:SECRET`, which never appears on the
+command line either.
 
 Two environment variables matter when there is no desktop:
 `OCTA_CONFIG_DIR` says where `settings.toml` lives (a container sets no
@@ -2425,9 +2516,11 @@ Open **Help > Settings** (default **F3**). Categories are collapsible.
 Every text in the dialog can be marked and copied, and long descriptions
 wrap with the window.
 
-**Apply** also saves what a connection or profile form still holds (Cloud
-storage, Databases, API endpoints, Chat profiles), as that form's own Save
-button would. When one cannot be saved yet, for example because it has no
+**Apply** saves the settings and closes the window. **Save** does the same
+but keeps the window open, and says **Settings saved** beside the buttons
+(or why the file could not be written). Both also save what a connection or profile form
+still holds (Cloud storage, Databases, API endpoints, Chat profiles), as that
+form's own Save button would. When one cannot be saved yet, for example because it has no
 name, Settings stays open with the reason shown in that form.
 
 
@@ -2438,7 +2531,7 @@ The sections, in the order the dialog shows them:
   custom font,
   icon colour, **Window controls in toolbar** (Octa's own title bar, after
   a restart) and **Message timeout**. The chosen theme applies when you
-  press **Apply**.
+  press **Apply** or **Save**.
 - **Opening files**: everything that decides what happens when a file
   opens. How many recent files to list, extensions to open as plain text,
   what **Refresh** does, **Reopen last session** (plus cloud objects and
@@ -2461,7 +2554,8 @@ The sections, in the order the dialog shows them:
   alternating row colours, **Sort text** (letter by letter or natural),
   **Duration format** (Clock, Days or ISO 8601), thousand separators +
   number style (English / European), negative numbers in red, edit
-  highlight, cell line breaks, clickable web links, binary display mode
+  highlight, cell line breaks, clickable web links, whether a copy takes
+  hidden columns along (**Copy hidden columns**), binary display mode
   (Binary / Hex / Text), default mark colour, and what **Filter to
   marked** keeps for a marked cell.
 - **Panels**: where each dockable panel sits, including the cloud and the
@@ -2476,7 +2570,7 @@ The sections, in the order the dialog shows them:
   editors (Alt+click, Ctrl+click or Off; the caret keys are under
   **Shortcuts**), column colours in the raw CSV/TSV view, the warning
   before un-formatting the raw view, and where a notebook's output goes.
-- **SQL**, in six groups you open as needed:
+- **SQL**, in seven groups you open as needed:
   - **Panel**: open the SQL panel by default, **Keep the SQL editor open**
     (closing a tab or opening a file keeps the editor and your queries;
     on by default), **Ask before deleting a snippet** (on by default; off
@@ -2496,6 +2590,16 @@ The sections, in the order the dialog shows them:
     line (each explained with an example under its field; an empty clause
     width uses the list width), blank lines between statements, a closing
     semicolon. A live preview shows the result.
+  - **Libraries**: **Ask when libraries read from one source** (on by
+    default; off runs such a query at once), **Keep a fetched table for
+    minutes** when its source cannot tell whether it changed (0, fetch
+    again every query), **Keep fetched tables when Octa closes** (off; on,
+    the next session reuses them, with or without Reopen last session),
+    **Size
+    limit for fetched tables** (1 GB, in MB or GB, or **Unlimited**),
+    **Objects listed in a cloud folder at most** (100,000, or **Unlimited**,
+    past which a cloud library reading subfolders stops and says so) and
+    **Folder for fetched tables** (Choose folder / Use default).
 - **MCP**: default row limit (with **Unlimited** toggle) and per-cell
   byte cap for the `octa --mcp` server. Read at server startup, so
   changes require a restart.
@@ -2517,29 +2621,41 @@ The sections, in the order the dialog shows them:
   model, temperature, thinking, answer length, Pro mode, base URL or,
   for a subscription provider, the program's path, its own API key and
   **Allow writes**, and optionally its own tool iterations, response
-  tokens, result row limit and export folder, all per profile),
+  tokens, result row limit and export folder, all per profile; the `::`
+  handle and the arrows change their order),
   **Global options**
   (the preset model list, Ollama URL, and the defaults a profile uses
   where it sets nothing: max tool iterations, max response
   tokens, the result row limit with **Unlimited** and the export
   folder, then panel position, backups before modifying, Markdown in
-  replies, **Apply writing changes directly**, the tool-call audit log
-  and which tools the assistant may use)
+  replies, **Ask sends example values** (off by default), **Questions Ask
+  remembers** (50, and 0 keeps none), **Apply writing changes directly**,
+  the tool-call audit log and which tools the assistant may use)
   and **API keys**. See the **Assistant** section.
-- **Cloud storage**: the per-connection **Allow writes** switch and
-  your saved S3 / Azure / GCS / SFTP / WebDAV connections (with their
-  credentials). See the **Cloud Storage** section.
+- **Cloud storage**: the per-connection **Allow writes** and **Ask before
+  the Assistant uses this connection** switches and your saved S3 / Azure /
+  GCS / SFTP / WebDAV connections (with their credentials). The `::` handle
+  and the arrows change the order. See the **Cloud Storage** section.
 - **Databases**: your saved database connections and DuckDB / SQLite
   files: engine, host, port, database, user, sign-in, the jump host,
-  **Allow writes**, the query timeout and, for PostgreSQL, Redshift and
+  **Allow writes**, **Ask before the Assistant uses this connection**, the
+  query timeout and, for PostgreSQL, Redshift and
   MySQL, **SSL mode**, **CA file** and **Connect via**. **Confirm
   database write-back**, **Run analyses on the database** and **Refuse
   column changes in database files** are there too (the last one, on by
   default, refuses a save that adds or removes columns in a SQLite,
   DuckDB or GeoPackage file, in the app and for the MCP server), with the two minimum **Auto-refresh** intervals (5 s, and 60 s on
-  BigQuery, Athena and Snowflake). See the **Database Connections** section.
-- **API endpoints**: saved REST and JSON endpoints with their credentials
-  and a **Test** button. See the **API Endpoints** section.
+  BigQuery, Athena and Snowflake). The `::` handle and the arrows change the
+  order. See the **Database Connections** section.
+- **Libraries**: your saved libraries, with Edit and Remove, and the form:
+  name, source (a database connection and the part of it, a folder or file,
+  a cloud connection and a folder or object), **Fetch all rows**, the
+  **Write it as** preview and **Test connection**. The `::` handle and the
+  arrows change the order. See the **Libraries** section.
+- **API endpoints**: saved REST and JSON endpoints with their credentials,
+  **Ask before the Assistant uses this endpoint** and a **Test** button. The
+  `::` handle and the arrows change the order. See the **API Endpoints**
+  section.
 - **Map**: default mode (Tiles / Geometry only), tile URL template,
   fall-back-to-geometry toggle for offline / blocked tile fetches.
 - **Directory Tree**: sidebar position of the folder browser (left /
@@ -2642,8 +2758,9 @@ as three. A message that never expires would sit over the status bar until you
 restart Octa, with no way back.
 
 **Reset to defaults**, in the dialog footer, puts every setting back the way it
-shipped. Your content is kept: saved database and cloud connections, the keys
-stored for them, your chat profiles and your pinned tabs all survive it. Custom
+shipped. Your content is kept: saved database and cloud connections, API
+endpoints, libraries, the keys stored for them, your chat profiles and your
+pinned tabs all survive it. Custom
 keyboard shortcuts are settings, so those do go back to default. Nothing is
 written until you click Apply, so Cancel still undoes the reset.
 
@@ -3027,6 +3144,42 @@ starts is a surprise.
 | Refresh the desktop's icon cache | `gtk-update-icon-cache`, `xdg-icon-resource`, `update-desktop-database` (Linux only) | After you change the app icon in Settings |
 | Stop a local model server | `pkill` (Linux, macOS), `taskkill` (Windows) | When you stop Ollama from the assistant panel |
 
+## DuckDB add-ons Octa downloads
+
+Octa's SQL engine is DuckDB, which loads some of its parts as add-ons (DuckDB
+calls them extensions). The ones everyday work needs, for time zones, JSON and
+Parquet, are built into Octa. The others are downloaded the first time you use
+the feature:
+
+| Feature | Add-on | Download |
+|---|---|---|
+| Open a Delta Lake folder | `delta` | 23 to 31 MB |
+| Open an Iceberg folder | `iceberg`, `avro` | 14 to 19 MB |
+| Open or save a Lance dataset | `lance` | 74 to 93 MB |
+| A library over a PostgreSQL or Redshift connection, or copy a table from or to one | `postgres` | 15 to 19 MB |
+| A library over a MySQL connection, or copy a table from or to one | `mysql` | 14 to 19 MB |
+| A library over a SQLite file | `sqlite` | 13 to 17 MB |
+| A Delta or Iceberg table in a cloud library: S3 or Google Cloud | `httpfs` | 6 to 17 MB |
+| A Delta or Iceberg table in a cloud library: Azure | `azure` | 6 to 15 MB |
+| A Delta or Iceberg table in a cloud library: S3 with a profile or SSO | `aws` | 16 to 23 MB |
+| A query of yours that uses one, such as `read_xlsx` or an `https://` address | `excel`, `httpfs`, ... | varies |
+
+They come from `extensions.duckdb.org`. The request names the DuckDB version
+and your platform, and nothing about you or your data. DuckDB checks each
+add-on's signature before it loads it.
+
+They are kept in the `.duckdb` folder of your home directory and work offline
+from then on. An Octa with a newer DuckDB downloads its own copy once.
+
+Without a network, only the feature in the table fails, and the message says
+so. A SQLite file's tables are then copied instead.
+
+Credentials made with DuckDB's own command line (`CREATE PERSISTENT SECRET`, in
+`~/.duckdb/stored_secrets`) work in your own SQL, in the SQL panel and with
+`--sql`. Octa keeps them out of the SQL the assistant and the MCP server run,
+and out of its own reads of Delta, Iceberg and Lance tables, so an agent's SQL
+reaches no storage with them.
+
 ## Good to know
 
 Octa looks on your PATH. A program installed only inside WSL is not
@@ -3075,6 +3228,21 @@ Press **Test**. It fetches the first page and reports how many rows
 came back and what columns they make, without saving anything. It
 also lists every array of objects it found in the response, so you
 can pick which one holds the rows instead of typing a path.
+
+**Ask before the Assistant uses this endpoint**, on by default, makes the
+assistant ask you before it calls the endpoint, once per chat. Off, it
+calls the endpoint without asking.
+
+**Change the order** of saved endpoints with the `::` handle in front of
+each one: drag it up or down, or click the arrows to move it one place.
+Every list that offers endpoints shows them in this order once you press
+**Apply** or **Save**.
+
+Each endpoint needs its own name: Save is greyed while another endpoint has
+the same name, ignoring capitals. The command line and the assistant find an
+endpoint by its name or id, so a name that two endpoints share (only possible
+in a settings file from before this rule) is refused with both listed, rather
+than resolved by their order.
 
 ## Pagination
 

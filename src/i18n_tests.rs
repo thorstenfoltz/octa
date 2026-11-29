@@ -352,6 +352,7 @@ const OPENS_SOMETHING: &[&str] = &[
     "file_menu.save_cloud",        // dialog
     "cloud.save_here",             // dialog
     "binview.menu",                // binary viewer window
+    "context_menu.cell_file_tab",  // the cell's file in a new tab
     "header.delete_columns",       // Columns menu: column picker dialog
     "loadall.menu",                // count + confirm dialog
     "hashcols.menu",               // dialog
@@ -394,6 +395,9 @@ const OPENS_SOMETHING: &[&str] = &[
     "view_menu.compare_with",       // file picker
     "view_menu.compare_git",        // dialog
     "analyse_menu.chart",           // new tab
+    "command.libraries",            // Settings opens on Libraries
+    "library.new_button",           // Settings opens on Libraries
+    "library.add_as",               // Settings opens on Libraries
     "analyse_menu.describe",        // new tab
     "analyse_menu.quality",         // new tab
     "analyse_menu.file_internals",  // new tab
@@ -434,6 +438,11 @@ const OPENS_SOMETHING: &[&str] = &[
 /// Menu entries that just do the thing, in place: no tab, no window, nothing to
 /// fill in. An ellipsis on these is a broken promise.
 const JUST_EXECUTES: &[&str] = &[
+    // The cell menu's File entries hand the path to another program or the
+    // clipboard; nothing of Octa's opens.
+    "context_menu.cell_file_open",
+    "context_menu.cell_file_reveal",
+    "context_menu.cell_file_copy",
     "tiles.tile",
     "tiles.side_by_side",
     "tiles.stacked",

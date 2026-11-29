@@ -1,16 +1,5 @@
 use super::*;
 
-#[test]
-fn arrows_step_one_place_and_stop_at_the_ends() {
-    assert_eq!(step_target(2, 5, true), Some(1));
-    assert_eq!(step_target(2, 5, false), Some(3));
-    assert_eq!(step_target(0, 5, true), None);
-    assert_eq!(step_target(4, 5, false), None);
-    // A one-column table moves nowhere.
-    assert_eq!(step_target(0, 1, true), None);
-    assert_eq!(step_target(0, 1, false), None);
-}
-
 /// The panel must fill its dock or egui persists the body's rect and the
 /// panel snaps back to its content on the next frame. This pins the one
 /// line that prevents it, the same defect fixed for the SQL pane - but on

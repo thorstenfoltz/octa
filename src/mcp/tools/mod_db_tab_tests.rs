@@ -667,3 +667,13 @@ fn the_row_cap_of_one_thread_leaves_the_others_alone() {
     drop(limit);
     assert_eq!(octa::formats::initial_load_rows(), global);
 }
+
+#[test]
+fn consent_door_an_open_tab_asks_nothing() {
+    let (_dir, mut ctx) = fixture();
+    let (gate, asked) = super::consent_door_tests::answered_with(consent::ConsentAnswer::Refuse);
+    ctx.consent = Some(gate);
+    let count = count_rows::run(&ctx, &params(json!({"open_tab": "@active"}))).unwrap();
+    assert_eq!(count["row_count"], json!(ROWS));
+    assert!(asked.lock().unwrap().is_empty());
+}

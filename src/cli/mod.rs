@@ -44,6 +44,7 @@ pub mod hash_columns;
 pub mod head;
 pub mod impute;
 pub mod join;
+pub mod libraries;
 pub mod lookups;
 pub mod merge;
 pub mod outliers;

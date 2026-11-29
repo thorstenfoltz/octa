@@ -246,6 +246,12 @@ impl OctaApp {
         if cloud_action.close {
             self.cloud_browser.visible = false;
         }
+        if let Some((name, connection, key)) = cloud_action.add_library {
+            self.open_library_form_for(
+                &name,
+                octa::sql::library::LibrarySource::Cloud { connection, key },
+            );
+        }
         if cloud_action.add_connection {
             // `open` already clears the cloud form, so the Cloud section comes
             // up expanded with a blank connection ready to fill in.
@@ -335,6 +341,9 @@ impl OctaApp {
             self.settings_dialog.open(&self.settings);
             self.settings_dialog.focus_db_section = true;
         }
+        if let Some((name, source)) = db_action.add_library {
+            self.open_library_form_for(&name, source);
+        }
         if let Some((conn_id, schema)) = db_action.toggle {
             self.toggle_db_node(&ctx, conn_id, schema);
         }
@@ -389,6 +398,15 @@ impl OctaApp {
             self.add_folder_to_comparison(super::folder_compare::GuiFolderRoot::Local(dir));
         } else if let Some(dir) = tree_action.scan_schemas {
             super::dialogs::schema_drift::open_for_folder(self, &dir);
+        } else if let Some(path) = tree_action.add_library {
+            let name = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.open_library_form_for(
+                &name,
+                octa::sql::library::LibrarySource::Local { path, table: None },
+            );
         } else if let Some(dir) = tree_action.open_dataset {
             // Routes through load_file's `is_dir()` branch -> dataset /
             // lakehouse detection.

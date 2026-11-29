@@ -122,10 +122,16 @@ The search bar has an **Ask** toggle. With it on, what you type is not
 matched against the table: it is sent to a configured assistant, which
 turns it into filters.
 
-Turning Ask on retargets the search box: it empties, takes focus, and its
-placeholder changes to "Ask a question, then press Enter". While Ask is
-on, typing does not filter as you go, so a half-written question never
-empties the table; nothing happens until you press Enter.
+Turning Ask on retargets the search box: the search and its filter go,
+the box takes focus, and its placeholder changes to "Ask a question, then
+press Enter". While Ask is on, typing does not filter as you go, so a
+half-written question never empties the table; nothing happens until you
+press Enter.
+
+The question stays after the answer, when you pick another assistant, and
+when you switch Ask off and on again. The **x** beside it clears it, and
+**Questions** lists what you asked before: picking one puts it back into
+the box and sends nothing.
 
 Type something like "revenue over 1000 in Germany" and press Enter. The
 categorical part lands in the ordinary column filters, and comparisons
@@ -143,9 +149,15 @@ so a wrong interpretation can be corrected by hand rather than being a
 mystery.
 
 It is one request with no tools and no follow-up, so typing in the search
-box can never turn into an autonomous session. If the reply cannot be
-understood, or names a column that does not exist, nothing is applied and
-the status bar says why.
+box can never turn into an autonomous session. A line above the table
+shows who is asked and for how long, with **Cancel**. A reply that cannot
+be understood, or names a column that does not exist, goes back to the
+assistant once. If that fails too, nothing is applied and the line says
+why, until you ask again.
+
+The assistant gets the column names, their types, the row count and
+today's date. No values, unless **Ask sends example values** is on under
+**Settings > Chat / Assistant > Global options** (off by default).
 
 Only filters and an optional sort come back. Adding columns or changing
 data is the chat panel's job, not this one.

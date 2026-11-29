@@ -73,6 +73,9 @@ pub struct TreeAction {
     pub compare_folder: Option<PathBuf>,
     /// Folder whose files should be compared for schema drift.
     pub scan_schemas: Option<PathBuf>,
+    /// **Add as library...** on a folder or file: the Settings library form
+    /// opens with this path in it.
+    pub add_library: Option<PathBuf>,
     /// Directories drawn this frame whose git repository the app has not
     /// resolved yet. The app resolves them after the frame; a directory only
     /// appears here until it has been resolved once.
@@ -641,12 +644,21 @@ fn draw_dir(
         let mut open_dataset = false;
         let mut compare_folder = false;
         let mut scan_schemas = false;
+        let mut add_library = false;
         resp.context_menu(|ui| {
             if ui
                 .button(crate::i18n::t("context_menu.copy_name"))
                 .clicked()
             {
                 ui.ctx().copy_text(copy_name.clone());
+                ui.close();
+            }
+            if ui
+                .button(crate::i18n::t("library.add_as"))
+                .on_hover_text(crate::i18n::t("library.add_as_hint"))
+                .clicked()
+            {
+                add_library = true;
                 ui.close();
             }
             if is_dir {
@@ -737,6 +749,9 @@ fn draw_dir(
         }
         if scan_schemas {
             action.scan_schemas = Some(entry.clone());
+        }
+        if add_library {
+            action.add_library = Some(entry.clone());
         }
         if open_dataset {
             action.open_dataset = Some(entry.clone());

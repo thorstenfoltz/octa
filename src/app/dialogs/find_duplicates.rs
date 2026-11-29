@@ -408,25 +408,25 @@ pub(crate) fn drop_duplicates(app: &mut OctaApp, key_cols: &[usize], keep: KeepW
 }
 
 /// Clone the columns + the chosen rows out of `src` into a fresh
-/// `DataTable`. The new table has no source path so Save prompts for
-/// one - same convention as the Parse-in-new-tab and Smart-Paste
-/// flows. The format-name string carries a hint about how the tab was
-/// produced so the title is informative.
+/// `DataTable`, with the values on screen: `find_duplicate_rows` matched on
+/// them, pending edits included, so the stored rows alone would list values
+/// that are not duplicates at all. The new table has no source path so Save
+/// prompts for one - same convention as the Parse-in-new-tab flow. The
+/// format-name string carries a hint about how the tab was produced so the
+/// title is informative.
 fn build_duplicates_table(src: &DataTable, rows: &[usize], key_summary: &str) -> DataTable {
-    let mut copy = DataTable {
-        columns: src.columns.clone(),
-        rows: Vec::with_capacity(rows.len()),
+    DataTable {
         format_name: Some(format!(
             "{} {}",
             octa::i18n::t("dialog.fd_dup_by"),
             key_summary
         )),
-        ..DataTable::empty()
-    };
-    for &row_idx in rows {
-        if let Some(row) = src.rows.get(row_idx) {
-            copy.rows.push(row.clone());
-        }
+        source_path: None,
+        structural_changes: false,
+        ..src.clone_with_rows(rows)
     }
-    copy
 }
+
+#[cfg(test)]
+#[path = "find_duplicates_tests.rs"]
+mod tests;

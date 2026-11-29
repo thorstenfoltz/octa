@@ -688,6 +688,33 @@ fn test_parquet_dictionary_time_and_list_cells_read_as_values() {
     assert_eq!(again.rows[0][2], CellValue::Time(3_723_000_000_000));
 }
 
+/// An all-empty pandas column is stored with the type `Null`. Arrow reports none
+/// of its values as null, so each cell read as empty text.
+#[test]
+fn test_parquet_null_column_reads_as_missing() {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, true),
+        Field::new("empty", DataType::Null, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int64Array::from(vec![1, 2])),
+            Arc::new(NullArray::new(2)),
+        ],
+    )
+    .unwrap();
+    let f = tempfile::NamedTempFile::with_suffix(".parquet").unwrap();
+    let mut writer =
+        ArrowWriter::try_new(std::fs::File::create(f.path()).unwrap(), schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+
+    let t = ParquetReader.read_file(f.path()).unwrap();
+    assert_eq!(t.rows[0][1], CellValue::Null);
+    assert_eq!(t.rows[1][1], CellValue::Null);
+}
+
 #[test]
 fn time_and_duration_columns_round_trip_through_parquet() {
     use arrow::array::{

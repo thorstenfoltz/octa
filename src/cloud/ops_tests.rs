@@ -216,3 +216,48 @@ fn the_first_failure_stops_the_rest() {
     .unwrap_err();
     assert_eq!(err.to_string(), "refused k05");
 }
+
+/// A store whose own copy streams through Octa, like SFTP's.
+struct Streams(ObjectStoreProvider);
+
+impl CloudProvider for Streams {
+    fn list(&self, prefix: &str) -> Result<Vec<crate::cloud::ObjectEntry>> {
+        self.0.list(prefix)
+    }
+    fn list_recursive(
+        &self,
+        prefix: &str,
+        cap: usize,
+    ) -> Result<(Vec<crate::cloud::ObjectEntry>, bool)> {
+        self.0.list_recursive(prefix, cap)
+    }
+    fn get(&self, key: &str) -> Result<Vec<u8>> {
+        self.0.get(key)
+    }
+    fn put(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
+        self.0.put(key, bytes)
+    }
+    fn delete(&self, key: &str) -> Result<()> {
+        self.0.delete(key)
+    }
+    fn copy(&self, from: &str, to: &str) -> Result<()> {
+        self.0.copy(from, to)
+    }
+    fn copies_on_server(&self) -> bool {
+        false
+    }
+    fn put_streaming(&self, key: &str) -> Result<Box<dyn crate::cloud::CloudUpload + '_>> {
+        self.0.put_streaming(key)
+    }
+}
+
+#[test]
+fn a_copy_inside_a_store_without_server_copy_reports_streamed() {
+    let p = Streams(seeded());
+    let one = copy(&p, "other.txt", &p, "copied.txt", true, 1).unwrap();
+    assert!(!one.server_side);
+    let folder = copy(&p, "data/", &p, "backup/", true, 1).unwrap();
+    assert_eq!(folder.objects, 2);
+    assert!(!folder.server_side);
+    assert_eq!(p.get("backup/nested/b.csv").unwrap(), b"bb");
+}

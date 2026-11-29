@@ -11,14 +11,17 @@ the matching cells with their location and a context snippet.
 
 ## Input schema
 
-| Parameter   | Type    | Required? | Default        | Description                                                                      |
-|-------------|---------|-----------|----------------|----------------------------------------------------------------------------------|
-| `path`      | string  | yes       | (no default)   | Path to the file                                                                 |
-| `query`     | string  | yes       | (no default)   | Text or pattern to search for                                                    |
-| `mode`      | string  | no        | `plain`        | `plain`, `wildcard`, or `regex`                                                  |
-| `table`     | string  | no        | (no default)   | Specific table for multi-table sources                                           |
-| `limit`     | integer | no        | server default | Max hits to return in the response. `0` = unlimited.                             |
-| `unlimited` | bool    | no        | `false`        | Lift the 2,000,000-row file-loader cap so the search scans every row in the file |
+| Parameter   | Type    | Required? | Default        | Description                                                                                                    |
+|-------------|---------|-----------|----------------|----------------------------------------------------------------------------------------------------------------|
+| `path`      | string  | no\*      | (no default)   | Path to the file                                                                                               |
+| `open_tab`  | string  | no        | (no default)   | Use an open GUI tab instead (name, or `@active`). Only in the Assistant: under `--mcp` there are no open tabs. |
+| `query`     | string  | yes       | (no default)   | Text or pattern to search for                                                                                  |
+| `mode`      | string  | no        | `plain`        | `plain`, `wildcard`, or `regex`                                                                                |
+| `table`     | string  | no        | (no default)   | Specific table for multi-table sources                                                                         |
+| `limit`     | integer | no        | server default | Max hits to return in the response. `0` = unlimited.                                                           |
+| `unlimited` | bool    | no        | `false`        | Lift the 2,000,000-row file-loader cap so the search scans every row in the file                               |
+
+\* `path` or `open_tab` is required.
 
 ### Modes
 

@@ -103,6 +103,15 @@ pub struct RunDone {
     /// The query's outcome. `None`: no query asked, or the copy failed and
     /// the query was not run.
     pub query: Option<std::result::Result<PagedResult, String>>,
+    /// What the prepare did for each library the query names, for
+    /// [`SqlWorkspace::note_libraries`]. Empty when it named none.
+    pub libraries: Vec<crate::sql::library::LibraryLanded>,
+    /// What DuckDB ran in place of the query, when parts of it ran on their
+    /// servers: a later Explain or Write result to DB runs this too.
+    pub ran: Option<String>,
+    /// The workspace tables holding those servers' answers; the caller
+    /// drops them once nothing reads them ([`SqlWorkspace::drop_pushed`]).
+    pub pushed: Vec<String>,
 }
 
 impl SqlWorkspace {
@@ -132,15 +141,18 @@ impl SqlWorkspace {
         }
     }
 
-    /// Copy `data` from `feed` and then run `query`, both optional, as a job
-    /// for a worker on the runner connection, so neither holds up the window.
-    /// The copy builds the new `data` beside the old one and swaps it in
-    /// whole, so a query on the window's connection meanwhile sees the old
-    /// rows, never half of the new. The handle interrupts the query. Once
-    /// a copy landed, the caller calls [`Self::note_active_table`].
+    /// Copy `data` from `feed`, make the query's libraries reachable
+    /// (`prepare`), then run `query`, each optional, as a job for a worker on
+    /// the runner connection, so none holds up the window. The copy builds
+    /// the new `data` beside the old one and swaps it in whole, so a query on
+    /// the window's connection meanwhile sees the old rows, never half of the
+    /// new. The handle interrupts the query; the prepare's own `stop` stops
+    /// it. Once a copy landed, the caller calls [`Self::note_active_table`],
+    /// and [`Self::note_libraries`] with what the prepare did.
     pub fn run_job(
         &self,
         feed: Option<DataFeed>,
+        prepare: Option<crate::sql::library::Prepare>,
         query: Option<JobQuery>,
     ) -> Result<(
         impl FnOnce() -> RunDone + Send + 'static,
@@ -157,19 +169,43 @@ impl SqlWorkspace {
                     return RunDone {
                         copied: feed.map(|_| Err("the SQL worker stopped".to_string())),
                         query: None,
+                        libraries: Vec::new(),
+                        ran: None,
+                        pushed: Vec::new(),
                     };
                 };
                 let session = Session(&conn);
                 let copied = feed.map(|f| session.copy_data(f).map_err(|e| format!("{e:#}")));
-                let query = match (&copied, query) {
-                    (Some(Err(_)), _) | (_, None) => None,
-                    (_, Some(q)) => Some(
+                // Only a prepare that was stopped fails: a library that could
+                // not be used says so in its own entry, and the others work.
+                let prepared = match (&copied, prepare) {
+                    (Some(Err(_)), _) | (_, None) => Ok(None),
+                    (_, Some(p)) => p.run(&conn).map(Some).map_err(|e| format!("{e:#}")),
+                };
+                let (prepared, stopped) = match prepared {
+                    Ok(p) => (p, None),
+                    Err(e) => (None, Some(e)),
+                };
+                let (libraries, ran, pushed) = match prepared {
+                    Some(p) => (p.landed, p.query, p.pushed),
+                    None => (Vec::new(), None, Vec::new()),
+                };
+                let query = match (&copied, stopped, query) {
+                    (Some(Err(_)), _, _) | (_, _, None) => None,
+                    (_, Some(e), Some(_)) => Some(Err(e)),
+                    (_, None, Some(q)) => Some(
                         session
-                            .execute_paged(&q.sql, q.page_rows, q.slot)
+                            .execute_paged(ran.as_deref().unwrap_or(&q.sql), q.page_rows, q.slot)
                             .map_err(|e| format!("{e:#}")),
                     ),
                 };
-                RunDone { copied, query }
+                RunDone {
+                    copied,
+                    query,
+                    libraries,
+                    ran,
+                    pushed,
+                }
             },
             interrupt,
         ))

@@ -37,19 +37,20 @@ pub struct SqlAction {
     /// `tab.sql_panel_open` to false, hiding the panel until the user
     /// reopens it from **Analyse -> SQL**.
     pub close: bool,
-    /// User clicked **+ Add table...**. Opens a multi-file picker that
-    /// registers every chosen file under a sanitised, de-duplicated name.
-    pub add_tables: bool,
-    /// User clicked **Attach database...**. Opens a single-file picker
-    /// (DuckDB / SQLite) and ATTACHes the file under a default alias.
-    pub attach_db: bool,
+    /// User clicked **+ New library...**: Settings opens on Libraries with a
+    /// blank form.
+    pub new_library: bool,
+    /// **Sign in** on a library whose connection needs a browser sign-in
+    /// (the connection's id). A query never opens the browser by itself.
+    pub library_sign_in: Option<String>,
+    /// **Refresh** on a fetched library table: `(library, table as a query
+    /// writes it)`. Its copy is dropped, so the next query fetches it again.
+    pub refresh_library_table: Option<(String, String)>,
     /// User clicked **[refresh]** next to `data` (or wants the workspace
     /// to re-register the active tab's table from the live edited state).
     pub refresh_active: bool,
     /// User clicked **[×]** next to a registered table.
     pub remove_table: Option<String>,
-    /// User clicked **[detach]** next to an ATTACH-ed database.
-    pub detach_alias: Option<String>,
     /// User clicked **Write result to DB...**. The panel opens the write-back
     /// dialog which composes the actual `WriteTarget`.
     pub open_write_back: bool,
@@ -62,6 +63,12 @@ pub struct SqlAction {
     /// User pressed Ask with a question in the plain-language box. The panel
     /// fires one request; the answer is spliced into the editor, never run.
     pub ask: Option<String>,
+    /// Cancel on the line under the Ask box.
+    pub ask_cancel: bool,
+    /// Undo on that line: the editor as it was before the answer.
+    pub ask_undo: bool,
+    /// **Clear questions** in the Ask box's history.
+    pub ask_history_clear: bool,
     /// User selected a new entry in the workspace tree (or cleared the
     /// selection). The panel updates `tab.sql_inspector_selection` and
     /// triggers a fresh introspection fetch (cached on `TabState` so the
@@ -76,8 +83,8 @@ pub struct SqlAction {
     /// User clicked **Copy name**. The panel copies the qualified name to
     /// the system clipboard.
     pub copy_qualified: Option<String>,
-    /// User toggled the open/closed state of an attached schema group.
-    /// String is the tree key (`alias` or `alias::schema`).
+    /// User opened or closed a library in the workspace tree. The string
+    /// is the tree key (`lib:<name>`).
     pub toggle_tree_key: Option<String>,
     /// User picked a recent query from the History dropdown (the query text).
     pub recall_query: Option<String>,
@@ -107,18 +114,6 @@ pub struct SqlAction {
     pub open_snippets_window: bool,
     /// User clicked **Cancel** on an in-flight "Run on server" query.
     pub cancel_server: bool,
-    /// User picked what to attach from a saved live-database connection:
-    /// `(connection id, which part of the server)`. The scope is empty for a
-    /// whole two-level server and carries whatever the user drilled into.
-    pub attach_db_connection: Option<(String, octa::sql::AttachScope)>,
-    /// Node whose children the attach menu needs: `(connection id, path below
-    /// the connection root)`. Fetched in the background; the menu shows
-    /// "Loading..." until it lands.
-    pub list_db_node: Option<(String, Vec<String>)>,
-    /// Cloud connection whose object picker should open.
-    pub attach_cloud_connection: Option<String>,
-    /// User renamed a workspace table in place: `(current name, new name)`.
-    pub rename_table: Option<(String, String)>,
 }
 
 /// Persistent id of the SQL editor TextEdit. Exposed so the global keyboard
@@ -455,26 +450,29 @@ pub fn history_source_label(
     (scratch.clone(), scratch)
 }
 
-/// Filter keywords + column names by a case-insensitive prefix match. Column
-/// names win ties over keywords. Returns at most `max` entries.
-pub fn collect_suggestions(prefix: &str, columns: &[String], max: usize) -> Vec<String> {
-    if prefix.is_empty() {
+/// Keywords + column names that contain `typed`, ignoring case: first those
+/// that start with it, then those that hold it further in. Column names come
+/// before keywords in each. Returns at most `max` entries.
+pub fn collect_suggestions(typed: &str, columns: &[String], max: usize) -> Vec<String> {
+    if typed.is_empty() {
         return Vec::new();
     }
-    let pfx = prefix.to_lowercase();
-    let mut out: Vec<String> = Vec::new();
-    for col in columns {
-        if col.to_lowercase().starts_with(&pfx) {
-            out.push(col.clone());
+    let needle = typed.to_lowercase();
+    let (mut starts, mut inside): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let keywords = SQL_KEYWORDS
+        .iter()
+        .filter(|kw| !columns.iter().any(|c| c == *kw));
+    for name in columns.iter().map(String::as_str).chain(keywords.copied()) {
+        let lower = name.to_lowercase();
+        if lower.starts_with(&needle) {
+            starts.push(name.to_string());
+        } else if lower.contains(&needle) {
+            inside.push(name.to_string());
         }
     }
-    for kw in SQL_KEYWORDS {
-        if kw.to_lowercase().starts_with(&pfx) && !out.iter().any(|s| s == kw) {
-            out.push((*kw).to_string());
-        }
-    }
-    out.truncate(max);
-    out
+    starts.extend(inside);
+    starts.truncate(max);
+    starts
 }
 
 /// Lightweight view of one registered workspace table, passed to the SQL
@@ -491,35 +489,90 @@ pub struct WorkspaceRow {
     pub is_active: bool,
 }
 
-/// Lightweight view of one ATTACH-ed database, passed alongside
-/// [`WorkspaceRow`]s for the workspace section.
+/// One saved library as the workspace tree shows it. Built by the panel
+/// from Settings and what this workspace's queries did with it; nothing here
+/// connects.
 #[derive(Debug, Clone)]
-pub struct WorkspaceAttachment {
-    pub alias: String,
+pub struct LibraryRow {
+    pub name: String,
+    /// `database`, `folder`, `file` or `cloud`.
+    pub kind: &'static str,
+    /// What it maps, for the hover.
     pub source: String,
-    pub kind_label: &'static str,
-    /// Native ATTACH versus fallback-loaded-as-tables.
-    pub native: bool,
-    pub table_count: usize,
-    /// Per-schema groupings of the attached tables. Empty for fallback
-    /// attachments. Pre-computed in `workspace_snapshot` so the renderer
-    /// doesn't talk to the workspace directly.
-    pub schemas: Vec<WorkspaceAttachmentSchema>,
+    /// How a query writes its tables, `None` when it cannot be used.
+    pub write_as: Option<String>,
+    pub state: LibraryRowState,
+    /// What it shows below its row when opened.
+    pub tree: LibraryTree,
 }
 
-/// Inner-table grouping inside a [`WorkspaceAttachment`].
-#[derive(Debug, Clone)]
-pub struct WorkspaceAttachmentSchema {
-    pub schema: String,
-    pub tables: Vec<WorkspaceAttachmentTable>,
+/// What an opened library, or one schema of it, shows below its row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LibraryTree {
+    /// Nothing listed yet and nothing asked for: its tables show once it is
+    /// opened (or after the first query that uses it).
+    AfterQuery,
+    Loading,
+    /// The listing failed; the text says why.
+    Error(String),
+    /// The listing needs a browser sign-in (the connection's id).
+    SignIn(String),
+    Tables(Vec<LibraryTableRow>),
+    Schemas(Vec<LibrarySchemaRow>),
 }
 
-/// Single attached-database table shown in the workspace tree.
-#[derive(Debug, Clone)]
-pub struct WorkspaceAttachmentTable {
-    pub schema: String,
-    pub table: String,
-    pub row_count: Option<usize>,
+/// One schema of a whole-database library.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibrarySchemaRow {
+    pub name: String,
+    /// The tree key that opens it: `lib:<library>\x1f<schema>`.
+    pub key: String,
+    pub open: bool,
+    pub tables: LibraryTree,
+}
+
+impl LibraryRow {
+    /// Every table the tree knows, the schemas' tables included (for
+    /// autocomplete).
+    pub fn known_tables(&self) -> Vec<&LibraryTableRow> {
+        fn walk<'a>(t: &'a LibraryTree, out: &mut Vec<&'a LibraryTableRow>) {
+            match t {
+                LibraryTree::Tables(ts) => out.extend(ts),
+                LibraryTree::Schemas(ss) => ss.iter().for_each(|s| walk(&s.tables, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.tree, &mut out);
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LibraryRowState {
+    /// No query of this workspace used it yet.
+    NotUsed,
+    Ready,
+    /// It cannot be used, or the last query that used it failed. The text
+    /// says why; the next query that uses it tries again.
+    Error(String),
+    /// Its connection needs a browser sign-in (the connection's id).
+    SignIn(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryTableRow {
+    /// The parts a query writes, the library's name first.
+    pub parts: Vec<String>,
+    /// How long ago its copy was fetched, for a fetched table.
+    pub fetched_secs_ago: Option<u64>,
+}
+
+impl LibraryTableRow {
+    /// As a query writes it: `sales.orders`.
+    pub fn written(&self) -> String {
+        self.parts.join(".")
+    }
 }
 
 /// Bundle of every per-call parameter that doesn't fit on the renderer's
@@ -532,7 +585,7 @@ pub struct SqlViewContext<'a> {
     pub partial_rows: Option<(usize, usize)>,
     pub editor_font: octa::ui::settings::SqlEditorFont,
     pub workspace_tables: &'a [WorkspaceRow],
-    pub workspace_attachments: &'a [WorkspaceAttachment],
+    pub workspace_libraries: &'a [LibraryRow],
     /// Currently selected inspector target. Drives both the highlight in the
     /// workspace tree on the left and the detail pane on the right.
     pub inspector_selection: Option<&'a crate::app::sql_panel::InspectorTarget>,
@@ -545,9 +598,9 @@ pub struct SqlViewContext<'a> {
     /// Whether a "Run on server" query, or a local query of this tab, is
     /// currently in flight.
     pub server_running: bool,
-    /// Saved live-database connections, for the attach menu.
+    /// Saved live-database connections, for history labels and Explain.
     pub db_connections: Vec<DbAttachEntry>,
-    /// Saved cloud connections as (id, name), for the cloud attach menu.
+    /// Saved cloud connections as (id, name), for history labels.
     pub cloud_connections: Vec<(String, String)>,
     /// Names the panel auto-registered the other open tabs under, and
     /// whether the note explaining that has still to be shown.
@@ -558,6 +611,12 @@ pub struct SqlViewContext<'a> {
     pub chat_profile_available: bool,
     /// Configured chat profiles as (id, name), for the Ask box's picker.
     pub ask_profiles: Vec<(String, String)>,
+    /// The question of this tab's Ask box that is out, if any.
+    pub ask_running: Option<crate::app::ask_box::AskRunning>,
+    /// Questions asked in this box before, most recent first.
+    pub ask_history: &'a [String],
+    /// Whether Settings lets Ask send example values, for the tooltip.
+    pub ask_sends_values: bool,
     /// More names for autocomplete that the workspace cannot see: the
     /// catalogs, schemas and tables of the live server a DB tab queries.
     pub extra_identifiers: &'a [String],
@@ -567,40 +626,13 @@ pub struct SqlViewContext<'a> {
     pub number_style: octa::data::num_format::SeparatorStyle,
 }
 
-/// One saved live-database connection as the attach menu needs it.
+/// One saved live-database connection, for history labels and Explain.
 #[derive(Clone)]
 pub struct DbAttachEntry {
     pub id: String,
     pub name: String,
     /// The connection's engine, so Explain can say whether it can answer.
     pub engine: octa::db::DbEngine,
-    /// `None` for an engine DuckDB attaches natively (Postgres, MySQL,
-    /// Redshift): one click attaches the whole server and nothing is copied.
-    /// `Some` for the import engines, where every attached table is fetched
-    /// and the menu therefore drills `[catalog ->] schema -> table` so only
-    /// the picked part is imported - see `SqlWorkspace::attach_db`.
-    pub drill: Option<DrillMenu>,
-}
-
-/// What the attach menu needs to walk one import connection's tree.
-#[derive(Clone)]
-pub struct DrillMenu {
-    /// Three-level engine (Trino, Snowflake, Databricks, BigQuery): the first
-    /// level is catalogs, not schemas.
-    pub has_catalogs: bool,
-    /// Listings by node path below the connection root (`[]` = the root),
-    /// mirrored from the sidebar's shared cache so the menu reuses the same
-    /// background fetch instead of blocking the interface thread on a network
-    /// call. A path that is absent has not been asked for yet.
-    pub nodes: std::collections::HashMap<Vec<String>, NodeListing>,
-}
-
-/// State of one node's listing in [`DrillMenu::nodes`].
-#[derive(Clone)]
-pub enum NodeListing {
-    Loading,
-    Ready(Vec<String>),
-    Failed(String),
 }
 
 /// Row-counter text for a result grid.
@@ -649,6 +681,9 @@ enum Pane {
     Result,
 }
 
+/// From this width on, the Ask box and its controls share one line.
+const ASK_ROW_WIDE: f32 = 560.0;
+
 /// Width for the Ask box: the row it now has to itself, less the Ask button
 /// and (when there is a choice to make) the profile combo beside it.
 ///
@@ -656,7 +691,8 @@ enum Pane {
 /// need, and the subtraction goes negative there; a panel across a wide screen
 /// would otherwise hand a single question a 2000px box.
 fn ask_box_width(available: f32, has_profile_combo: bool) -> f32 {
-    let reserved = if has_profile_combo { 230.0 } else { 96.0 };
+    // Ask, Questions and the clear button, and the picker where there is one.
+    let reserved = if has_profile_combo { 360.0 } else { 226.0 };
     (available - reserved).clamp(160.0, 640.0)
 }
 
@@ -684,7 +720,7 @@ pub fn render_sql_view(
         partial_rows,
         editor_font,
         workspace_tables,
-        workspace_attachments,
+        workspace_libraries,
         inspector_selection,
         inspector_entry,
         history,
@@ -695,6 +731,9 @@ pub fn render_sql_view(
         show_auto_register_notice,
         chat_profile_available,
         ask_profiles,
+        ask_running,
+        ask_history,
+        ask_sends_values,
         extra_identifiers,
         thousands_separators,
         number_style,
@@ -778,18 +817,15 @@ pub fn render_sql_view(
                         None => octa::i18n::t("sql.run_local_hint"),
                     };
                     ui.add_enabled_ui(!server_running, |ui| {
+                        let mut target = tab.sql_target.clone();
                         egui::ComboBox::from_id_salt("sql_run_on")
                             .selected_text(selected)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut tab.sql_target, None, local)
+                                ui.selectable_value(&mut target, None, local)
                                     .on_hover_text(octa::i18n::t("sql.run_local_hint"));
                                 for c in &db_connections {
-                                    ui.selectable_value(
-                                        &mut tab.sql_target,
-                                        Some(c.id.clone()),
-                                        &c.name,
-                                    )
-                                    .on_hover_text(octa::i18n::t("sql.run_on_server_hint"));
+                                    ui.selectable_value(&mut target, Some(c.id.clone()), &c.name)
+                                        .on_hover_text(octa::i18n::t("sql.run_on_server_hint"));
                                 }
                             })
                             .response
@@ -798,6 +834,19 @@ pub fn render_sql_view(
                                 octa::i18n::t("sql.run_on_hint")
                             ))
                             .on_disabled_hover_text(octa::i18n::t("sql.run_on_busy"));
+                        // A server switches the Libraries button off.
+                        if target != tab.sql_target {
+                            tab.set_sql_target(target);
+                        }
+                        let on = tab.sql_libraries;
+                        if ui
+                            .add(egui::Button::new(octa::i18n::t("library.button")).selected(on))
+                            .on_hover_text(octa::i18n::t("library.button_hint"))
+                            .on_disabled_hover_text(octa::i18n::t("sql.run_on_busy"))
+                            .clicked()
+                        {
+                            tab.set_sql_libraries(!on);
+                        }
                     });
                     ui.add_space(4.0);
                     if server_running {
@@ -1026,19 +1075,18 @@ pub fn render_sql_view(
     let ask_enabled = chat_profile_available;
     let ask_reason = if !chat_profile_available {
         octa::i18n::t("sql.ask_needs_profile")
-    } else if !crate::app::sql_panel::ask_table_chosen(tab) {
-        format!(
-            "{}\n\n{}\n\n{}",
-            octa::i18n::t("sql.ask_hint"),
-            octa::i18n::t("sql.ask_no_table_hint"),
-            octa::i18n::t("sql.ask_keys")
-        )
     } else {
-        format!(
-            "{}\n\n{}",
-            octa::i18n::t("sql.ask_hint"),
-            octa::i18n::t("sql.ask_keys")
-        )
+        let mut parts = vec![octa::i18n::t("sql.ask_hint")];
+        if !crate::app::sql_panel::ask_table_chosen(tab) {
+            parts.push(octa::i18n::t("sql.ask_no_table_hint"));
+        }
+        parts.push(octa::i18n::t(if ask_sends_values {
+            "sql.ask_sends_values"
+        } else {
+            "sql.ask_sends_names"
+        }));
+        parts.push(octa::i18n::t("sql.ask_keys"));
+        parts.join("\n\n")
     };
     // Its own row, and the box goes in first, for one reason: a horizontal
     // layout centres each widget against the row height *known when that
@@ -1050,69 +1098,118 @@ pub fn render_sql_view(
     // visibly lower than Run, Clear, History and Snippets before it. Nothing
     // is added ahead of the box here, so there is nothing left to stagger,
     // and the box may grow as the question wraps without moving anything.
-    octa::ui::control_row::control_line(ui, |ui| {
-        ui.add_enabled_ui(ask_enabled, |ui| {
-            // Multiline, one row tall to start: a question longer than the box
-            // used to scroll sideways behind itself, unreadable while typing
-            // it. It grows downwards as the text wraps. Width comes from the row
-            // now that it has one to itself, less what the controls beside it
-            // need.
-            let box_width = ask_box_width(ui.available_width(), ask_profiles.len() > 1);
-            let pad = ui.spacing().button_padding.y.round() as i8;
-            let box_resp = ui
-                .add(
-                    egui::TextEdit::multiline(&mut tab.sql_ask_input)
-                        .desired_rows(1)
-                        .margin(egui::Margin::symmetric(4, pad))
-                        .desired_width(box_width)
-                        .hint_text(octa::i18n::t("sql.ask_placeholder")),
-                )
-                .on_hover_text(ask_reason.clone())
-                .on_disabled_hover_text(ask_reason.clone());
-            // Enter sends, Shift+Enter breaks the line - the chord the chat
-            // panel already uses. A multiline box keeps focus on Enter, so
-            // the old `lost_focus()` test would never fire again.
-            let submitted = box_resp.has_focus()
-                && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
-            let clicked = ui
-                .button(octa::i18n::t("sql.ask"))
-                .on_hover_text(ask_reason.clone())
-                .on_disabled_hover_text(ask_reason)
-                .clicked();
-            // Which assistant answers, chosen per tab. The same control the
-            // search bar's Ask already has; without it this box could only
-            // ever use whatever the chat panel happened to be set to. One
-            // configured profile means no choice to make, so no combo.
-            if ask_profiles.len() > 1 {
-                let selected = ask_profiles
-                    .iter()
-                    .find(|(id, _)| id == &tab.sql_ask_profile)
-                    .map(|(_, name)| name.clone())
-                    .unwrap_or_default();
-                egui::ComboBox::from_id_salt("sql_ask_profile")
-                    .width(130.0)
-                    .selected_text(selected)
-                    .show_ui(ui, |ui| {
-                        for (id, name) in &ask_profiles {
-                            ui.selectable_value(&mut tab.sql_ask_profile, id.clone(), name);
-                        }
-                    })
-                    .response
-                    .on_hover_text(octa::i18n::t("sql.ask_profile_hint"));
+    //
+    // A panel docked at the side may be narrower than the controls beside the
+    // box. There the row wraps instead, the box on a line of its own: cut off
+    // at the panel's edge, the last buttons could not be reached.
+    let available = ui.available_width();
+    let wide = available >= ASK_ROW_WIDE;
+    let mut ask_row = |ui: &mut egui::Ui| {
+        // Multiline, one row tall to start: a question longer than the box
+        // used to scroll sideways behind itself, unreadable while typing
+        // it. It grows downwards as the text wraps. Width comes from the row
+        // now that it has one to itself, less what the controls beside it
+        // need.
+        let box_width = if wide {
+            ask_box_width(available, ask_profiles.len() > 1)
+        } else {
+            (available - 8.0).max(120.0)
+        };
+        let pad = ui.spacing().button_padding.y.round() as i8;
+        let box_resp = ui
+            .add_enabled(
+                ask_enabled,
+                egui::TextEdit::multiline(&mut tab.sql_ask_input)
+                    .desired_rows(1)
+                    .margin(egui::Margin::symmetric(4, pad))
+                    .desired_width(box_width)
+                    .hint_text(octa::i18n::t("sql.ask_placeholder")),
+            )
+            .on_hover_text(ask_reason.clone())
+            .on_disabled_hover_text(ask_reason.clone());
+        // Enter sends, Shift+Enter breaks the line - the chord the chat
+        // panel already uses. A multiline box keeps focus on Enter, so
+        // the old `lost_focus()` test would never fire again.
+        let submitted = box_resp.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+        // Each control disabled on its own, not inside an `add_enabled_ui`
+        // scope: in a wrapping row a scope is one child, laid out in what is
+        // left of the line.
+        let clicked = ui
+            .add_enabled(ask_enabled, egui::Button::new(octa::i18n::t("sql.ask")))
+            .on_hover_text(ask_reason.clone())
+            .on_disabled_hover_text(ask_reason.clone())
+            .clicked();
+        // Which assistant answers, chosen per tab. The same control the
+        // search bar's Ask already has; without it this box could only
+        // ever use whatever the chat panel happened to be set to. One
+        // configured profile means no choice to make, so no combo.
+        if ask_profiles.len() > 1 {
+            let selected = ask_profiles
+                .iter()
+                .find(|(id, _)| id == &tab.sql_ask_profile)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_default();
+            egui::ComboBox::from_id_salt("sql_ask_profile")
+                .width(130.0)
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    for (id, name) in &ask_profiles {
+                        ui.selectable_value(&mut tab.sql_ask_profile, id.clone(), name);
+                    }
+                })
+                .response
+                .on_hover_text(octa::i18n::t("sql.ask_profile_hint"));
+        }
+        if let Some(question) =
+            octa::ui::ask_history::history_menu(ui, ask_history, &mut action.ask_history_clear)
+        {
+            tab.sql_ask_input = question;
+        }
+        // Starts the box again. The editor is the user's and stays.
+        let something = !tab.sql_ask_input.is_empty() || tab.sql_ask_note.is_some();
+        if ui
+            .add_enabled(something, egui::Button::new("x"))
+            .on_hover_text(octa::i18n::t("sql.ask_clear_hint"))
+            .on_disabled_hover_text(octa::ui::menu_entry::disabled_tip(
+                &octa::i18n::t("sql.ask_clear_hint"),
+                &octa::i18n::t("sql.ask_clear_empty"),
+            ))
+            .clicked()
+        {
+            tab.sql_ask_input.clear();
+            tab.sql_ask_note = None;
+        }
+        if submitted || clicked {
+            // The Enter that sent this reached the box first and left its
+            // newline behind. Take it back out: the question stays in the
+            // box, and it should stay exactly as it was typed rather than a
+            // line taller.
+            let question = tab.sql_ask_input.trim().to_string();
+            if !question.is_empty() {
+                tab.sql_ask_input.clone_from(&question);
+                action.ask = Some(question);
             }
-            if submitted || clicked {
-                // The Enter that sent this reached the box first and left its
-                // newline behind. Take it back out: a question the assistant
-                // could not answer stays in the box, and it should stay
-                // exactly as it was typed rather than a line taller.
-                let question = tab.sql_ask_input.trim().to_string();
-                if !question.is_empty() {
-                    tab.sql_ask_input.clone_from(&question);
-                    action.ask = Some(question);
-                }
-            }
-        });
-    });
+        }
+    };
+    if wide {
+        octa::ui::control_row::control_line(ui, &mut ask_row);
+    } else {
+        octa::ui::control_row::control_row(ui, &mut ask_row);
+    }
+    let can_undo = tab
+        .sql_ask_note
+        .as_ref()
+        .and_then(|n| n.undo.as_ref())
+        .is_some_and(|(_, after)| *after == tab.sql.query);
+    let line = crate::app::ask_box::line(
+        ui,
+        ask_running.as_ref(),
+        tab.sql_ask_note.as_ref(),
+        can_undo,
+    );
+    action.ask_cancel = line.cancel;
+    action.ask_undo = line.undo;
 
     // One-time note naming what the panel registered on the user's behalf.
     // It explains a behaviour nobody asked for, so it says what happened, what
@@ -1161,9 +1258,7 @@ pub fn render_sql_view(
 
     let workspace_data = WorkspaceData {
         tables: workspace_tables,
-        attachments: workspace_attachments,
-        db_connections: &db_connections,
-        cloud_connections: &cloud_connections,
+        libraries: workspace_libraries,
     };
     let workspace_open = render_workspace_section(ui, tab, &workspace_data);
     ui.add_space(4.0);
@@ -1435,7 +1530,6 @@ pub fn render_sql_view(
             ),
             Pane::Inspector => workspace::render_inspector_pane(
                 ui,
-                &workspace_data,
                 inspector_selection,
                 inspector_entry,
                 &mut action,

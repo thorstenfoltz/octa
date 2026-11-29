@@ -235,6 +235,16 @@ pub fn parse_number_relaxed(s: &str) -> Option<f64> {
     }
 }
 
+/// Whole digits led by a zero (`01067`, `0007`): a postcode, part number or
+/// other code, never a number, since reading it as one loses the zeros.
+/// Spaces round it are ignored. Every place that guesses a type from text
+/// asks this first: the CSV cell guess, the column type, the number pass and
+/// the log readers.
+pub fn is_zero_padded(text: &str) -> bool {
+    let t = text.trim();
+    t.len() > 1 && t.starts_with('0') && t.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// A column worth scanning: a text column. Typed columns (`Float64`, `Date32`,
 /// ...) are already numbers or dates and must not be touched.
 pub fn column_is_candidate(table: &DataTable, col: usize) -> bool {
@@ -354,6 +364,10 @@ pub fn infer_column(values: &[Option<&str>]) -> NumberOutcome {
     for v in values.iter().flatten() {
         if v.trim().is_empty() {
             continue;
+        }
+        if is_zero_padded(v) {
+            // A code: a decimal comma elsewhere must not turn it into 7.
+            return NumberOutcome::Skip;
         }
         seen_any = true;
         match classify_value(v) {

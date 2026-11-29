@@ -26,12 +26,15 @@ until requested.
 
 ## Input schema
 
-| Parameter       | Type   | Required? | Default      | Description                             |
-|-----------------|--------|-----------|--------------|-----------------------------------------|
-| `path`          | string | yes       | (no default) | Path to the file being validated.       |
-| `table`         | string | no        | (no default) | Specific table for multi-table sources. |
-| `schema_path`   | string | one-of    | (no default) | Path to a JSON Schema file.             |
-| `schema_inline` | string | one-of    | (no default) | Inline JSON Schema text.                |
+| Parameter       | Type   | Required? | Default      | Description                                                                                                    |
+|-----------------|--------|-----------|--------------|----------------------------------------------------------------------------------------------------------------|
+| `path`          | string | no\*      | (no default) | Path to the file being validated.                                                                              |
+| `open_tab`      | string | no        | (no default) | Use an open GUI tab instead (name, or `@active`). Only in the Assistant: under `--mcp` there are no open tabs. |
+| `table`         | string | no        | (no default) | Specific table for multi-table sources.                                                                        |
+| `schema_path`   | string | one-of    | (no default) | Path to a JSON Schema file.                                                                                    |
+| `schema_inline` | string | one-of    | (no default) | Inline JSON Schema text.                                                                                       |
+
+\* `path` or `open_tab` is required.
 
 Exactly one of `schema_path` and `schema_inline` must be supplied.
 

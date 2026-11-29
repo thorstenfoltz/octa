@@ -58,15 +58,7 @@ pub(crate) fn bind_bucket(
     conn: &octa::cloud::CloudConnection,
     key: &str,
 ) -> (octa::cloud::CloudConnection, String) {
-    if conn.account_level {
-        let (bucket, sub) = key.split_once('/').unwrap_or((key, ""));
-        let mut c = conn.clone();
-        c.bucket = bucket.to_string();
-        c.account_level = false;
-        (c, sub.to_string())
-    } else {
-        (conn.clone(), key.to_string())
-    }
+    octa::cloud::bind_bucket(conn, key)
 }
 
 /// The folder `key` sits in, as the tree keys it: `a/b/` for `a/b/c.csv`,
@@ -225,17 +217,6 @@ pub(crate) enum CloudOpenResult {
     /// selected files..."). `skipped` counts the ones that could not be read.
     UnionReady {
         files: Vec<(PathBuf, String)>,
-        skipped: usize,
-    },
-    /// Objects picked in the SQL workspace's cloud picker, downloaded and
-    /// waiting to be registered as workspace tables. `skipped` counts the ones
-    /// that could not be read.
-    WorkspaceReady {
-        /// `(temp file, workspace table name)` in pick order.
-        files: Vec<(PathBuf, String)>,
-        /// Register the lot as ONE table instead of one table each. The picker
-        /// leaves this off: combining is the user's call, not a default.
-        combine: bool,
         skipped: usize,
     },
     /// A finished recursive inventory listing ("List contents as table...").
@@ -429,27 +410,6 @@ impl OctaApp {
             .cloned()
     }
 
-    /// Populate a cloud node's listing if nobody has yet, leaving the sidebar's
-    /// expansion state alone. The SQL workspace's object picker browses through
-    /// this so it shares the sidebar's cache and its worker.
-    pub(crate) fn ensure_cloud_listing(
-        &mut self,
-        ctx: &egui::Context,
-        conn_id: String,
-        prefix: String,
-    ) {
-        let key = (conn_id.clone(), prefix.clone());
-        let cached = self
-            .cloud_browser
-            .listings
-            .lock()
-            .map(|m| m.contains_key(&key))
-            .unwrap_or(false);
-        if !cached {
-            self.start_cloud_list(ctx, conn_id, prefix);
-        }
-    }
-
     /// Expand (and lazily list) or collapse a cloud node.
     pub(crate) fn toggle_cloud_node(
         &mut self,
@@ -472,6 +432,91 @@ impl OctaApp {
         if !cached {
             self.start_cloud_list(ctx, conn_id, prefix);
         }
+    }
+
+    /// Populate a node's listing if nobody has yet, without touching the
+    /// sidebar's expansion state: the SQL workspace's cloud libraries read
+    /// the same cache.
+    pub(crate) fn ensure_cloud_listing(
+        &mut self,
+        ctx: &egui::Context,
+        conn_id: String,
+        prefix: String,
+    ) {
+        let key = (conn_id.clone(), prefix.clone());
+        let cached = self
+            .cloud_browser
+            .listings
+            .lock()
+            .map(|m| m.contains_key(&key))
+            .unwrap_or(false);
+        if !cached {
+            self.start_cloud_list(ctx, conn_id, prefix);
+        }
+    }
+
+    /// Start, once, the recursive listing of `prefix` a cloud library with
+    /// subfolders shows in the SQL workspace tree. Kept in the listing cache
+    /// under [`octa::sql::library::assign::tree_listing_key`], keys as the
+    /// one-level listing writes them (an account-level connection's start
+    /// with the bucket).
+    pub(crate) fn ensure_cloud_tree_listing(
+        &mut self,
+        ctx: &egui::Context,
+        conn_id: String,
+        prefix: String,
+    ) {
+        let key = (
+            conn_id.clone(),
+            octa::sql::library::assign::tree_listing_key(&prefix),
+        );
+        let listings = self.cloud_browser.listings.clone();
+        if listings
+            .lock()
+            .map(|m| m.contains_key(&key))
+            .unwrap_or(true)
+        {
+            return;
+        }
+        let Some(conn) = self.find_cloud_conn(&conn_id) else {
+            return;
+        };
+        if let Ok(mut m) = listings.lock() {
+            m.insert(key.clone(), ListState::Loading);
+        }
+        let settings = self.settings.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> anyhow::Result<Vec<ObjectEntry>> {
+                let (bconn, sub) = bind_bucket(&conn, &prefix);
+                let creds = resolve_creds(&bconn, &settings);
+                let provider = cloud::build_provider(&bconn, &creds)?;
+                let cap = settings.library_list_cap();
+                let (entries, cut) = provider.list_recursive(&sub, cap)?;
+                if cut {
+                    anyhow::bail!(octa::sql::library::assign::too_many_objects(cap));
+                }
+                Ok(if conn.account_level {
+                    entries
+                        .into_iter()
+                        .map(|mut e| {
+                            e.key = format!("{}/{}", bconn.bucket, e.key);
+                            e
+                        })
+                        .collect()
+                } else {
+                    entries
+                })
+            })();
+            let state = match result {
+                Ok(entries) => ListState::Ready(entries),
+                Err(e) => ListState::Error(format!("{e:#}")),
+            };
+            if let Ok(mut m) = listings.lock() {
+                m.insert(key, state);
+            }
+            ctx.request_repaint();
+        });
     }
 
     /// Expand the tree down to the folder `key` (a folder search hit),
@@ -1249,14 +1294,6 @@ impl OctaApp {
                     // Same dialog, same reconciliation plan as the local
                     // directory tree: the files just came from a bucket.
                     self.open_union_for_files(files);
-                }
-                CloudOpenResult::WorkspaceReady {
-                    files,
-                    combine,
-                    skipped,
-                } => {
-                    self.union_progress = None;
-                    self.workspace_add_cloud_files(ctx, files, combine, skipped);
                 }
                 CloudOpenResult::InventoryReady {
                     table,

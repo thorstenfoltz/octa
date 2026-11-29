@@ -37,15 +37,7 @@ fn author_names(raw: &str) -> String {
 /// some platforms ignores the `mailto:` scheme and falls back to opening
 /// the address as a web URL - so we shell out to the OS handler directly.
 fn open_mailto(email: &str) {
-    let url = format!("mailto:{}", email);
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(&url).spawn();
-    #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", &url])
-        .spawn();
+    let _ = octa::platform::open_with_system(&format!("mailto:{email}"));
 }
 
 /// Easter egg: clicking the "Octa" title eight times (one per tentacle)

@@ -277,10 +277,11 @@ impl OctaApp {
                 .and_then(|cs| cs.task.as_ref())
                 .map(|s| &s.load)
         }))
+        // A query reaching its libraries: a connection or a fetch.
         .chain(
             self.tabs
                 .iter()
-                .filter_map(|t| t.sql_import.as_ref().map(|i| &i.task.load)),
+                .filter_map(|t| t.sql_job.as_ref().and_then(|j| j.library_task())),
         )
         .collect()
     }

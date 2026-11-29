@@ -398,6 +398,18 @@ column's type still applies. On a database tab they become pending changes.
 **Ctrl+C** copies the current selection (single cell, row block, column
 block, or free multi-cell selection) as tab-separated values.
 
+A copy takes the rows the table shows. Rows the current filter or search
+hides and rows you hid stay behind, so a selected column copies only the rows
+on screen, and a block of cells across a filtered table comes out without
+blank lines for the rows in between. Hidden columns come along, as in a
+spreadsheet, unless you switch off **Copy hidden columns** under **Settings >
+Table View**. **Ctrl+X** empties exactly the cells it copied, and one Ctrl+Z
+puts them all back. The same rule holds for every **Copy as** format below.
+
+A cell holding a tab or a line break is copied in quotes, the way a
+spreadsheet copies it, so it pastes back as one cell, in Octa or in a
+spreadsheet. Pasting reads such quoted cells too.
+
 **Ctrl+V** pastes tab-separated text starting at the selected cell, and one
 Ctrl+Z takes the whole paste back. When the block has more rows or columns
 than the table, the table grows to fit it, as a spreadsheet does: new rows
@@ -415,8 +427,7 @@ selection in another format:
 - **IN list**: a SQL list such as `('A-17', 'B-22')`, ready to paste after
   `WHERE id IN`. Empty cells and repeats are left out. Text is quoted with
   inner `'` doubled; numbers stay bare only when every value is a number, so
-  a code column holding `007` keeps its leading zero. A whole selected column
-  copies only the rows the current filter shows.
+  a code column holding `007` keeps its leading zero.
 - **JSON**: an array with one object per row, keyed by column name. Numbers
   and true or false stay typed, empty cells become `null`, and a repeated
   column name gets `_2`, `_3` and so on.
@@ -540,6 +551,11 @@ four in a European file and one point two three four in an English one.
 Groups after the first must be exactly three digits, which is why
 `31.12.2024` is never read as a number: it stays text, or becomes a
 date with **Detect dates on load** on.
+
+A whole number written with a leading zero, such as the postcode `01067` or
+the part number `0007`, is a code, not a number: its column stays text, so
+the zeros survive a save or a conversion to Parquet or Excel. A lone `0` and
+`0.5` are still numbers.
 
 Saving an edited file is described under **Saving**.
 "#;
@@ -681,7 +697,9 @@ on window focus and every ten seconds while the sidebar is visible (a
 setting; 0 leaves only open and save), always on a worker thread.
 
 For multi-table databases (SQLite, DuckDB), a picker dialog lists tables and
-their row counts before any data loads.
+their row counts before any data loads. Click a table to see its columns.
+**Open table** or a double-click on its name opens that one; tick several (or
+press **All**) and **Open ticked tables** opens each in its own tab.
 
 ## Files opened from outside Octa
 
@@ -692,6 +710,12 @@ front of what you are doing (Windows and Wayland sometimes refuse), its
 taskbar entry flashes instead. Starting Octa without a file still opens a
 second window. **Settings > Window > Open files in the running Octa** turns
 this off; it takes effect at the next start.
+
+On macOS, Finder lists Octa under **Open With** for the data formats it
+reads, without making it the default app. Opening a file from there, double
+clicking one Octa is the default for, or dropping one on Octa's Dock icon
+opens it in a tab, also when Octa was not running yet. Finder always hands
+the file to the Octa already open, whatever the setting says.
 "#;
 
 pub const REFRESH_TAB: &str = r#"# Refresh a Tab
@@ -920,14 +944,15 @@ Files that no longer exist on disk are silently dropped from the
 list. Scratch tabs (no source path) cannot be pinned; the menu
 entry is greyed out for them.
 
-## Unsaved changes are NOT auto-saved
+## Pinning does not save a tab
 
 Pinning does not change save semantics in any way. Closing the
 application or closing the tab with unsaved changes still runs the
 standard Save / Don't Save / Cancel dialog. The pinned tab reopens
-on next launch with whatever is on disk - any unsaved edits from
+on next launch with whatever is on disk, so any unsaved edits from
 the previous session are gone if you didn't save them. Save with
-Ctrl+S (or Save as) before quitting.
+Ctrl+S (or Save as) before quitting, or turn on Auto-save (see
+Saving).
 
 ## Reopen last session
 
@@ -939,7 +964,7 @@ Moved or deleted files are skipped, and tabs without a file behind them
 SQL editors come back too, with their text whether it was saved or not and
 their `.sql` file, on the tab they were on, or on a blank tab when that tab
 stays closed. Bringing an editor back connects to nothing and fetches nothing,
-so results, attached databases and the **Run on** choice stay behind. A SQL
+so results, libraries a query set up and the **Run on** choice stay behind. A SQL
 panel you closed first does not come back, and with **Settings > SQL > Keep the SQL
 editor open** off the editors end with Octa.
 
@@ -947,9 +972,11 @@ Cloud objects and database / API tabs need their own switch on top:
 **Also reopen cloud objects** downloads each object again at every start
 (time, and possibly data transfer costs), and **Also reopen database and API
 tabs** queries each server again at every start, which can wake a warehouse
-and cost money, or ask you to sign in again. The list and the editors' text
-are kept in `session.toml` in the settings folder, readable only by your user;
-turning the setting off deletes it.
+and cost money, or ask you to sign in again. Fetched library tables are kept
+by a switch of their own, **Keep fetched tables when Octa closes** under
+**Settings > SQL > Libraries**, which needs no Reopen last session. The list
+and the editors' text are kept in `session.toml` in the settings folder,
+readable only by your user; turning the setting off deletes it.
 "#;
 
 pub const PDF_EXPORT: &str = r#"# Export to PDF
@@ -1072,6 +1099,15 @@ pub const SAVING: &str = r#"# Saving
   or `{'x': 1}`, also in SQL results. You can edit them there, and a value that
   no longer fits its column stops the save. Saved to another format, they are
   written as that text.
+- A DuckDB `VARIANT` column, where every value has a type of its own, shows as
+  text too, but can only be read. The text does not say which type a value had,
+  so a save never writes the column: the values stay exactly as they are, and a
+  new row has none. If one of its cells was changed all the same, for example
+  by a paste, the save stops and says so. To edit such a column in a DuckDB
+  file, change its type to Text first. On a connection it stays read-only.
+  Saved to another format, it is written as its text. A `VARIANT` column of a
+  Parquet file reads the same way and can be edited, and saving the file stores
+  it as text.
 - Decimal columns keep every digit, and sort and sum as numbers. Parquet and
   Arrow files get a real decimal column, and the other formats hold the digits
   as they are. A value that does not fit the column stops a save to Parquet or
@@ -1201,7 +1237,7 @@ in Octa.
 **Auto-save.** Turn on **Settings > Saving files > Auto-save** and set an interval in
 minutes (minimum 1). Every interval, Octa writes each open tab that has unsaved
 changes and already lives as a file on disk. It is off by default. It never
-interrupts you: tabs never saved to disk, cloud tabs when cloud writing is off,
+interrupts you: tabs never saved to disk, cloud tabs whose connection does not allow writes,
 and saves that would normally ask a question (a rounding format, an `.xlsx` tab
 carrying formatting, or a database schema change) are skipped quietly. When it writes something, the status bar
 shows a brief "Auto-saved N files" note.
@@ -1278,4 +1314,26 @@ column names to snake_case. A single Undo reverts the whole thing.
 as an underlined link. **Ctrl+click** opens it in your browser; a plain click
 still selects the cell. Turn this off with **Settings > Table View > Clickable
 web links**.
+
+**File paths in cells.** When a cell's whole text is the path of a file or
+folder on this computer, right-click it and choose **File**:
+
+- **Open file** hands it to the app your system uses for that kind of file (a
+  picture to the image viewer, a folder to the file manager).
+- **Show in file manager** shows it in its folder, selected. On Linux that
+  needs a file manager that offers the freedesktop interface for it (Files,
+  Dolphin, Nemo, Thunar, Caja and others); with none, the folder opens.
+- **Open file in new tab...** reads it into Octa, like any file you open.
+- **Copy file path** puts the full path on the clipboard.
+
+A path counts when it is absolute (`/data/report.pdf`, `C:\data\sales.csv`),
+starts with `~/` or `file://`, or is a name relative to the folder of the file
+the table came from: a CSV that lists `images/photo.png` finds the picture
+beside it. A path in quotes, as Windows' **Copy as path** puts it, counts too.
+The cell's whole text must be the path, so a sentence that mentions one or a
+number such as `3.14` never counts, and a relative name in a table read from
+cloud storage or a web address names no file. When the cell names no file, the
+**File** entry is greyed and says so; when the file is missing, everything but
+**Copy file path** is greyed. Each entry also has a shortcut, unbound until you
+give it one under **Settings > Shortcuts**, that acts on the selected cell.
 "#;

@@ -25,11 +25,17 @@ pub fn find_connection_pub(name: &str) -> Result<(DbConnection, AppSettings)> {
 
 fn find_connection(name: &str) -> Result<(DbConnection, AppSettings)> {
     let settings = AppSettings::load();
-    let found = settings
-        .db_connections
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case(name) || c.id == name)
-        .cloned();
+    use octa::ui::settings::named::{Named, describe_ambiguous, find_named};
+    let found = match find_named(&settings.db_connections, name) {
+        Named::Found(c) => Some(c.clone()),
+        Named::Ambiguous(found) => {
+            bail!(
+                "{}",
+                describe_ambiguous("database connection", name, &found)
+            )
+        }
+        Named::Missing => None,
+    };
     match found {
         Some(c) => Ok((c, settings)),
         None => {

@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 const EXEMPT: &[(&str, usize, &str)] = &[
     // Read from their own state in `long_task_label` (or the status bar's
     // busy hint, which it asks first).
+    (
+        "app/ask_box.rs",
+        1,
+        "the database read inside an Ask job (busy hint)",
+    ),
     ("app/ask_filter_job.rs", 1, "status bar busy hint"),
     ("app/ask_sql_job.rs", 1, "status bar busy hint"),
     (
@@ -45,14 +50,9 @@ const EXEMPT: &[(&str, usize, &str)] = &[
     ("app/sql_panel/render.rs", 1, "SQL run"),
     ("app/sql_panel/server.rs", 1, "SQL run on the server"),
     (
-        "app/sql_panel/workspace.rs",
-        1,
-        "union progress (busy hint)",
-    ),
-    (
         "app/cloud_browser.rs",
-        4,
-        "folder listing, sign-in, union (busy hint) x2",
+        5,
+        "folder listing x2 (sidebar, SQL workspace tree), sign-in, union (busy hint) x2",
     ),
     // Not a task anyone waits on.
     (
@@ -94,13 +94,18 @@ const EXEMPT: &[(&str, usize, &str)] = &[
     ),
     (
         "ui/settings/dialog/cloud_section.rs",
-        1,
-        "Settings: test a connection",
+        2,
+        "Settings: browser sign-in and test a connection",
     ),
     (
         "ui/settings/dialog/db_section.rs",
         2,
         "Settings: test a connection",
+    ),
+    (
+        "ui/settings/dialog/library_section.rs",
+        1,
+        "Settings: test a library (Test connection)",
     ),
     (
         "ui/settings/dialog/jev_section.rs",

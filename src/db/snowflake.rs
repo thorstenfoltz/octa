@@ -316,7 +316,11 @@ fn resolve_bearer(
             if let Some(t) = super::auth::cached_browser_token(&conn.id) {
                 return Ok((t.access_token, "OAUTH"));
             }
-            let tok = super::auth::snowflake_sso_token(account, &conn.username, open_browser)?;
+            let tok = super::auth::snowflake_sso_token(
+                account,
+                &conn.username,
+                crate::auth::oauth_browser::open_url_in_browser,
+            )?;
             super::auth::cache_browser_token(&conn.id, tok.clone());
             Ok((tok.access_token, "OAUTH"))
         }
@@ -326,17 +330,6 @@ fn resolve_bearer(
             other.kind()
         ),
     }
-}
-
-/// Best-effort OS browser open for the SSO flow.
-fn open_browser(url: &str) {
-    #[cfg(target_os = "linux")]
-    let (bin, args): (&str, &[&str]) = ("xdg-open", &[]);
-    #[cfg(target_os = "macos")]
-    let (bin, args): (&str, &[&str]) = ("open", &[]);
-    #[cfg(target_os = "windows")]
-    let (bin, args): (&str, &[&str]) = ("cmd", &["/C", "start", ""]);
-    let _ = std::process::Command::new(bin).args(args).arg(url).spawn();
 }
 
 /// Map a Snowflake column type name to an Arrow type-name string.

@@ -99,3 +99,21 @@ fn tab_label_names_the_path() {
     };
     assert_eq!(bare.tab_label(None), "Orders");
 }
+
+#[test]
+fn a_name_two_endpoints_share_is_refused() {
+    let a = ApiConnection {
+        id: "api-1".into(),
+        name: "Orders".into(),
+        ..conn()
+    };
+    let b = ApiConnection {
+        id: "api-2".into(),
+        name: "orders".into(),
+        ..conn()
+    };
+    let err = find_connection(&[a.clone(), b.clone()], "ORDERS").unwrap_err();
+    let text = format!("{err:#}");
+    assert!(text.contains("api-1") && text.contains("api-2"), "{text}");
+    assert_eq!(find_connection(&[a, b], "api-2").unwrap().id, "api-2");
+}

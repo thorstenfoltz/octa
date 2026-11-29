@@ -72,9 +72,17 @@ fn empty_result_is_an_error() {
 
 #[test]
 fn prompt_lists_the_columns_and_their_types() {
-    let p = build_prompt(&cols(), 42, "big German orders");
-    assert!(p.contains("amount (Int64)"), "{p}");
-    assert!(p.contains("country (Utf8)"), "{p}");
+    let mut facts = AskFilterFacts {
+        columns: cols(),
+        row_count: 42,
+        samples: vec![],
+        today: "2026-11-24".into(),
+    };
+    let p = build_prompt(&facts);
+    assert!(p.contains("amount (Int64)\n"), "{p}");
+    assert!(p.contains("country (Utf8)\n"), "{p}");
     assert!(p.contains("42 rows"), "{p}");
-    assert!(p.contains("big German orders"), "{p}");
+    assert!(p.contains("Today is 2026-11-24."), "{p}");
+    facts.samples = vec![vec![], vec!["DE".into()]];
+    assert!(build_prompt(&facts).contains("country (Utf8), for example \"DE\""));
 }

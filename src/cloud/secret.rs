@@ -28,6 +28,9 @@ pub enum CloudSecret {
     GcsOAuthClientSecret(String),
     /// SFTP password or key passphrase, or a WebDAV (app) password.
     Password(String),
+    /// A GCS HMAC key pair, kept in an entry of its own beside the
+    /// connection's secret: only DuckDB's Delta and Iceberg reads use it.
+    GcsHmac { access_id: String, secret: String },
 }
 
 impl CloudSecret {
@@ -49,6 +52,8 @@ impl CloudSecret {
             // yields the real bearer token. Fall back to ambient otherwise.
             CloudSecret::GcsOAuthClientSecret(_) => ProviderCreds::Ambient,
             CloudSecret::Password(p) => ProviderCreds::Password(p.clone()),
+            // Not a credential the object store client takes.
+            CloudSecret::GcsHmac { .. } => ProviderCreds::Ambient,
         }
     }
 

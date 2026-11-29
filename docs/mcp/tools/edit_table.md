@@ -29,6 +29,7 @@ columns use [`transform_columns`](transform_columns.md).
 | Parameter     | Type   | Required? | Default      | Description                                                                    |
 |---------------|--------|-----------|--------------|--------------------------------------------------------------------------------|
 | `path`        | string | yes       | (no default) | File to edit, in place                                                         |
+| `open_tab`    | string | no        | (no default) | Reserved: an open GUI tab is refused with an error here. Use `path`.           |
 | `table`       | string | no        | (no default) | For multi-table sources (SQLite, DuckDB, GeoPackage, Excel), which table       |
 | `set`         | array  | no        | `[]`         | Cell edits: `{ "row": int, "col": int \| string, "value": any }`               |
 | `insert_rows` | array  | no        | `[]`         | Rows to insert: `{ "at"?: int, "values": [...] }`                              |

@@ -12,14 +12,17 @@ file extension, both routed through Octa's `FormatRegistry`.
 
 ## Input schema
 
-| Parameter   | Type   | Required? | Default      | Description                                                                   |
-|-------------|--------|-----------|--------------|-------------------------------------------------------------------------------|
-| `input`     | string | yes       | (no default) | Source file path. Format inferred from extension                              |
-| `output`    | string | yes       | (no default) | Destination file path. Format inferred from extension                         |
-| `table`     | string | no        | (no default) | For multi-table input sources, which table to export                          |
-| `unlimited` | bool   | no        | `false`      | Lift the 2,000,000-row file-loader cap so the entire source file is converted |
-| `sort`      | array  | no        | none         | Sort the rows before writing: `[{column, descending}]`, first key first       |
-| `natural`   | bool   | no        | `false`      | Sort text naturally (`file2` before `file10`)                                 |
+| Parameter   | Type   | Required? | Default      | Description                                                                             |
+|-------------|--------|-----------|--------------|-----------------------------------------------------------------------------------------|
+| `input`     | string | no\*      | (no default) | Source file path. Format inferred from extension                                        |
+| `open_tab`  | string | no        | (no default) | Convert an open GUI tab instead of `input` (name, or `@active`). Only in the Assistant. |
+| `output`    | string | yes       | (no default) | Destination file path. Format inferred from extension                                   |
+| `table`     | string | no        | (no default) | For multi-table input sources, which table to export                                    |
+| `unlimited` | bool   | no        | `false`      | Lift the 2,000,000-row file-loader cap so the entire source file is converted           |
+| `sort`      | array  | no        | none         | Sort the rows before writing: `[{column, descending}]`, first key first                 |
+| `natural`   | bool   | no        | `false`      | Sort text naturally (`file2` before `file10`)                                           |
+
+\* `input` or `open_tab` is required.
 
 `sort` orders the rows before they are written. A column the source
 does not have is refused with a message naming it.
