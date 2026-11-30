@@ -20,7 +20,9 @@ Source and destination may be different buckets, different accounts, or
 different providers. Which path runs is decided from the URLs:
 
 - **Same provider and bucket**: the backend copies server-side. No bytes travel
-  through the server, so object size costs nothing.
+  through the server, so object size costs nothing. SFTP has no copy of its
+  own, so a copy within one SFTP server is streamed and says
+  `"server_side": false`.
 - **Anything else**: the object is streamed in 8 MiB blocks into a multipart
   upload on the destination. Memory stays flat regardless of object size.
 

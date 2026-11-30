@@ -19,6 +19,8 @@ mod db_section;
 mod diagnostics_section;
 mod directory_tree_section;
 mod jev_section;
+mod library_section;
+pub use library_section::{LibraryDrills, LibraryForm, LibraryFormKind};
 mod map_section;
 mod mcp_section;
 mod online_data_section;
@@ -175,6 +177,13 @@ pub struct SettingsDialog {
     /// as the syntax-highlight pair above. Parsed on Apply.
     large_file_min_bytes_buf: String,
     large_file_size_unit: SizeUnit,
+    /// Settings > SQL > Libraries: the reuse minutes and the cache size
+    /// limit as typed, parsed on Apply; the limit in `library_cache_unit`
+    /// (MB or GB).
+    library_reuse_minutes_buf: String,
+    library_list_buf: String,
+    library_cache_size_buf: String,
+    library_cache_unit: SizeUnit,
     /// Buffer backing the initial-load-rows text input. Holds a comma-
     /// separated integer (e.g. "1,000,000"). Parsed on Apply.
     initial_load_rows_buf: String,
@@ -246,6 +255,8 @@ pub struct SettingsDialog {
     /// Buffer backing the search-history-size input (text, not a DragValue, so
     /// Settings shows no horizontal-drag cursor). Parsed on Apply.
     search_history_limit_buf: String,
+    /// Buffer backing the number of questions an Ask box remembers.
+    ask_history_limit_buf: String,
     /// Buffer backing the auto-save interval input (minutes). Parsed + clamped
     /// to >= 1 on Apply. Only used when `auto_save_enabled`.
     auto_save_interval_buf: String,
@@ -366,9 +377,6 @@ pub struct SettingsDialog {
     secret_purges: Vec<SecretPurge>,
     /// Whether the "Reset to defaults" confirmation modal is currently shown.
     show_reset_confirm: bool,
-    /// Index of the connection currently loaded into the cloud form (edit
-    /// mode); `None` = the form adds a new connection.
-    cloud_editing: Option<usize>,
     /// Id of the connection being edited (empty = new); keeps the stable id
     /// across the form so its keyring secret stays addressable.
     cloud_form_id: String,
@@ -389,6 +397,9 @@ pub struct SettingsDialog {
     /// writes switch). Defaults false: a new connection is read-only until
     /// the user opts it in.
     cloud_form_allow_writes: bool,
+    /// The "Ask before the Assistant uses this connection" box, unticked.
+    /// Kept inverted so a default form asks.
+    cloud_form_skip_ask: bool,
     /// Optional key prefix to confine the connection to a folder in the bucket.
     cloud_form_prefix: String,
     /// The connection's own Parallel connections number; empty = Settings.
@@ -425,6 +436,14 @@ pub struct SettingsDialog {
     cloud_signin_result: Option<DbTestSlot>,
     /// Last finished cloud browser sign-in outcome (ok flag + message).
     cloud_signin_msg: Option<(bool, String)>,
+    /// A GCS connection's HMAC key pair as typed; never filled from the
+    /// keyring, like the secret.
+    cloud_form_hmac_id: String,
+    cloud_form_hmac_secret: String,
+    /// In-flight cloud "Test connection" slot, drained per frame.
+    cloud_test_result: Option<CloudTestSlot>,
+    /// Last finished cloud connection test (ok flag + message).
+    cloud_test_msg: Option<(bool, String)>,
     /// Set by the sidebar's Databases "+ Add" button so the Databases section
     /// opens expanded; consumed (reset) once the dialog has honoured it.
     pub focus_db_section: bool,
@@ -480,6 +499,8 @@ pub struct SettingsDialog {
     /// `DbConnection.oauth_tenant`.
     db_form_oauth_tenant: String,
     db_form_allow_writes: bool,
+    /// As `cloud_form_skip_ask`.
+    db_form_skip_ask: bool,
     /// SSH-tunnel buffers: whether this connection goes through a jump host,
     /// and where it is. Mapped to `DbConnection.ssh` on Save.
     db_form_ssh_on: bool,
@@ -510,6 +531,16 @@ pub struct SettingsDialog {
     db_signin_result: Option<DbTestSlot>,
     /// Last finished browser sign-in outcome (ok flag + message).
     db_signin_msg: Option<(bool, String)>,
+    /// Open the Libraries section when Settings opens.
+    pub focus_library_section: bool,
+    /// The library form (`library_section`).
+    library_form: LibraryForm,
+    /// A Test connection running on a worker.
+    library_test: Option<library_section::LibraryTestSlot>,
+    /// The last Test connection's outcome (ok flag + message).
+    library_test_msg: Option<(bool, String)>,
+    /// The picker's listings, fed by the app, and the levels it asks for.
+    pub library_drills: LibraryDrills,
     /// Open the API-endpoints section when Settings opens.
     pub focus_api_section: bool,
     /// Id of the API connection being edited (empty = new); keeps the stable
@@ -534,6 +565,8 @@ pub struct SettingsDialog {
     api_form_cursor_pointer: String,
     api_form_page_size: String,
     api_form_timeout: String,
+    /// As `cloud_form_skip_ask`.
+    api_form_skip_ask: bool,
     /// Extra headers, one `Name: value` per line. A textarea rather than a
     /// row-per-header grid: it is a rare field, and pasting what an API's docs
     /// print is the common way to fill it.
@@ -549,6 +582,9 @@ pub struct SettingsDialog {
     /// Persists across re-opens within the same app session - closing and
     /// reopening Settings keeps the size choice the user last picked.
     size: DialogSize,
+    /// What the last Save wrote, and when: "Settings saved" shows for the
+    /// message timeout, an error until the next Save.
+    save_note: Option<(Result<(), String>, std::time::Instant)>,
 }
 
 impl SettingsDialog {
@@ -573,6 +609,9 @@ impl SettingsDialog {
         // Every form starts empty: Apply saves what a form holds, so one left
         // over from an earlier visit must not come back as an edit.
         self.clear_api_form();
+        self.library_form = LibraryForm::default();
+        self.library_test_msg = None;
+        self.focus_library_section = false;
         self.clear_chat_profile_form();
         // Reset here; the chat panel re-sets it to true right after calling
         // open() so the Chat section starts expanded only when launched there.
@@ -589,6 +628,7 @@ impl SettingsDialog {
         self.shortcut_conflict = None;
         self.shortcut_takeover = None;
         self.show_reset_confirm = false;
+        self.save_note = None;
         self.open = true;
     }
 
@@ -614,10 +654,11 @@ impl SettingsDialog {
 
     /// Put the draft back to defaults, keeping the user's content.
     ///
-    /// Saved connections, stored secrets, chat profiles and pinned tabs are
-    /// work the user did, not values this dialog owns - and wiping the secrets
-    /// here also orphaned their keyring entries, which no later Cancel could
-    /// put back. Everything else, shortcuts included, goes back to default.
+    /// Saved connections (database, cloud, API), libraries, stored secrets,
+    /// chat profiles and pinned tabs are work the user did, not values this
+    /// dialog owns - and wiping the secrets here also orphaned their keyring
+    /// entries, which no later Cancel could put back. Everything else,
+    /// shortcuts included, goes back to default.
     pub(crate) fn reset_draft(&mut self) {
         let kept = std::mem::take(&mut self.draft);
         self.draft = AppSettings {
@@ -625,10 +666,14 @@ impl SettingsDialog {
             db_connections: kept.db_connections,
             cloud_secrets: kept.cloud_secrets,
             db_secrets: kept.db_secrets,
+            api_connections: kept.api_connections,
+            api_secrets: kept.api_secrets,
+            libraries: kept.libraries,
             chat_api_keys: kept.chat_api_keys,
             chat_profiles: kept.chat_profiles,
             chat_active_profile: kept.chat_active_profile,
             pinned_tabs: kept.pinned_tabs,
+            assistant_without_asking: kept.assistant_without_asking,
             last_release_notes_version: kept.last_release_notes_version,
             ..AppSettings::default()
         };
@@ -672,6 +717,16 @@ impl SettingsDialog {
         let d = &self.draft;
         self.syntax_highlight_max_bytes_buf =
             crate::ui::status_bar::format_number(d.syntax_highlight_max_bytes / unit_factor);
+        self.library_reuse_minutes_buf = d.library_reuse_minutes.to_string();
+        self.library_list_buf = crate::ui::status_bar::format_number(d.library_list_max_objects);
+        // Only MB and GB are offered: a cache is never sized in bytes.
+        self.library_cache_unit = match SizeUnit::best_fit(d.library_cache_max_bytes as usize) {
+            SizeUnit::GB => SizeUnit::GB,
+            _ => SizeUnit::MB,
+        };
+        self.library_cache_size_buf = crate::ui::status_bar::format_number(
+            d.library_cache_max_bytes as usize / self.library_cache_unit.factor(),
+        );
         self.large_file_size_unit = SizeUnit::best_fit(d.large_file_min_bytes);
         self.large_file_min_bytes_buf = crate::ui::status_bar::format_number(
             d.large_file_min_bytes / self.large_file_size_unit.factor(),
@@ -708,6 +763,7 @@ impl SettingsDialog {
         self.excel_max_auto_sheets_buf =
             crate::ui::status_bar::format_number(d.excel_max_auto_sheets);
         self.search_history_limit_buf = d.search_history_limit.to_string();
+        self.ask_history_limit_buf = d.ask_history_limit.to_string();
         self.auto_save_interval_buf = d.auto_save_interval_minutes.to_string();
         self.versions_per_file_buf = d.versions_per_file.to_string();
         self.versions_total_mb_buf = d.versions_total_mb.to_string();
@@ -764,7 +820,22 @@ impl SettingsDialog {
         keep_live!(zoom_percent);
     }
 
-    /// Draw the dialog. Returns `Some(settings)` when the user clicks Apply.
+    /// After Save, which leaves the window open: carry on from what was just
+    /// committed. Without it the next Save compared against the old seed, so
+    /// it reverted fields written elsewhere since, and re-applied an icon
+    /// (a Random one rolled again), font or theme nobody touched. `saved` is
+    /// whether the settings file was written, which the window then says.
+    pub fn rebase(&mut self, committed: &AppSettings, saved: Result<(), String>) {
+        self.save_note = Some((saved, std::time::Instant::now()));
+        self.draft = committed.clone();
+        self.seed = committed.clone();
+        self.icon_changed = false;
+        self.font_changed = false;
+        self.theme_changed = false;
+    }
+
+    /// Draw the dialog. Returns `Some(settings)` when the user clicks Apply
+    /// or Save; only Save leaves `open` set.
     /// `logo` is an optional texture (the app icon) rendered as a header; passing
     /// `None` omits it and shows just the title.
     pub fn show(
@@ -843,9 +914,13 @@ impl SettingsDialog {
                 .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(0, 8)))
                 .show(ui, |ui| {
                     crate::ui::control_row::control_line(ui, |ui| {
-                        if ui.button(crate::i18n::t("common.apply")).clicked()
-                            && self.save_pending_forms()
-                        {
+                        let apply = ui.button(crate::i18n::t("common.apply")).clicked();
+                        // Save is Apply without closing the window.
+                        let save = ui
+                            .button(crate::i18n::t("common.save"))
+                            .on_hover_text(crate::i18n::t("settings.save_hint"))
+                            .clicked();
+                        if (apply || save) && self.save_pending_forms() {
                             if let Ok(n) = parse_comma_number(&self.sql_row_limit_buf)
                                 && n >= 1
                             {
@@ -881,6 +956,21 @@ impl SettingsDialog {
                             if let Ok(n) = parse_comma_number(&self.large_file_min_bytes_buf) {
                                 let unit_factor = self.large_file_size_unit.factor();
                                 self.draft.large_file_min_bytes = n.saturating_mul(unit_factor);
+                            }
+                            if let Ok(n) = parse_comma_number(&self.library_reuse_minutes_buf) {
+                                self.draft.library_reuse_minutes =
+                                    u32::try_from(n).unwrap_or(u32::MAX);
+                            }
+                            if let Ok(n) = parse_comma_number(&self.library_list_buf)
+                                && n >= 1
+                            {
+                                self.draft.library_list_max_objects = n;
+                            }
+                            if let Ok(n) = parse_comma_number(&self.library_cache_size_buf)
+                                && n >= 1
+                            {
+                                self.draft.library_cache_max_bytes =
+                                    n.saturating_mul(self.library_cache_unit.factor()) as u64;
                             }
                             if let Ok(n) = parse_comma_number(&self.initial_load_rows_buf)
                                 && n >= 1
@@ -985,6 +1075,10 @@ impl SettingsDialog {
                             if let Ok(n) = parse_comma_number(&self.search_history_limit_buf) {
                                 self.draft.search_history_limit = n;
                             }
+                            // 0 is valid here too.
+                            if let Ok(n) = parse_comma_number(&self.ask_history_limit_buf) {
+                                self.draft.ask_history_limit = n;
+                            }
                             // Auto-save interval: minutes, clamped to >= 1.
                             if let Ok(n) = parse_comma_number(&self.status_message_secs_buf) {
                                 // Floored again at read time by
@@ -1040,10 +1134,26 @@ impl SettingsDialog {
                             // always comes back to a usable model.
                             crate::ui::settings::chat_profiles::ensure_profiles(&mut self.draft);
                             applied = Some(self.draft.clone());
-                            self.open = false;
+                            if apply {
+                                self.open = false;
+                            }
                         }
                         if ui.button(crate::i18n::t("common.cancel")).clicked() {
                             self.open = false;
+                        }
+                        if let Some((Ok(()), at)) = &self.save_note {
+                            let left = self
+                                .draft
+                                .status_message_duration()
+                                .saturating_sub(at.elapsed());
+                            if !left.is_zero() {
+                                crate::ui::settings::draw_result_message(
+                                    ui,
+                                    true,
+                                    &crate::i18n::t("settings.saved"),
+                                );
+                                ui.ctx().request_repaint_after(left);
+                            }
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let label =
@@ -1054,6 +1164,11 @@ impl SettingsDialog {
                             }
                         });
                     });
+                    // Own row and wrapped: a write error names a path. It
+                    // stays until the next Save, so it can be read and copied.
+                    if let Some((Err(e), _)) = &self.save_note {
+                        crate::ui::settings::draw_result_message(ui, false, e);
+                    }
                 });
 
             egui::CentralPanel::default()
@@ -1082,9 +1197,10 @@ impl SettingsDialog {
     fn save_pending_forms(&mut self) -> bool {
         let cloud = self.save_pending_cloud_form();
         let db = self.save_pending_db_form();
-        self.save_pending_api_form();
+        let api = self.save_pending_api_form();
+        let library = self.save_pending_library_form();
         let chat = self.save_pending_chat_profile_form();
-        cloud && db && chat
+        cloud && db && api && library && chat
     }
 
     /// Render the "Reset to defaults?" confirmation modal. On confirm, the
@@ -1507,6 +1623,18 @@ impl SettingsDialog {
             self.db_section_body(ui);
         });
 
+        // ── Libraries ──
+        egui::CollapsingHeader::new(
+            egui::RichText::new(crate::i18n::t("settings.sec_libraries"))
+                .strong()
+                .size(13.0),
+        )
+        .id_salt("settings_section_libraries")
+        .default_open(std::mem::take(&mut self.focus_library_section))
+        .show(ui, |ui| {
+            self.library_section_body(ui);
+        });
+
         // ── API endpoints ──
         egui::CollapsingHeader::new(
             egui::RichText::new(crate::i18n::t("settings.sec_api"))
@@ -1609,6 +1737,14 @@ impl SettingsDialog {
             self.diagnostics_section_body(ui);
         });
     }
+}
+
+/// A connection form's "Ask before the Assistant uses this connection" box,
+/// drawn ticked while `skip` is false.
+fn ask_box(ui: &mut egui::Ui, skip: &mut bool, label: String, hint: String) {
+    let mut asks = !*skip;
+    ui.checkbox(&mut asks, label).on_hover_text(hint);
+    *skip = !asks;
 }
 
 #[cfg(test)]

@@ -151,8 +151,10 @@ breaks nothing, for pasting into a log or a program. **Format SQL** can also be 
 ### Autocomplete
 
 While you type a word, Octa shows a row of chip-style suggestions
-beneath the editor, listing matching column names, table, schema and
-catalog names, and SQL keywords. The list belongs to typing: moving the
+beneath the editor, listing the column names, table, schema and
+catalog names, and SQL keywords that contain what you typed, anywhere in
+the name: `se` finds `session`, `house` and `user_id`. Names that start
+with it come first. The list belongs to typing: moving the
 caret any other way (a click, the arrow keys, Home or End) closes it, and
 it never opens for marked text, so marking a column name and pressing
 **Enter** or **Tab** does what it does anywhere else. Each part of
@@ -195,7 +197,7 @@ becomes real text, ready for **Ctrl+Enter**.
   dialect, where every table is queryable by its real name. Nothing is
   attached or copied, so this is the fast way to query a database from
   an empty SQL editor. A tab opened from a database starts on its own
-  connection. Attach connection (below) is still there for the one thing
+  connection. A [library](libraries.md) is there for the one thing
   direct mode cannot do: joining a server's tables with local files.
 - **While a query runs**, the result area shows a spinner and how long
   it has been running, in place of the previous result. A query on a
@@ -245,13 +247,14 @@ first rows; drag a column's edge to change one by hand. The
 [Auto-fit SQL result columns](../reference/shortcuts.md#sql-panel) shortcut
 does the same and is unbound by default.
 
-Each tab owns a **persistent DuckDB workspace**: added tables and
-attached databases survive across runs and are dropped when the tab
-closes. See [The workspace](#the-workspace) below.
+Each tab owns a **persistent DuckDB workspace**: what a query set up
+there (the other tabs' copies, the libraries it reached) survives across
+runs and is dropped when the tab closes. See
+[The workspace](#the-workspace) below.
 
 ## The workspace
 
-![SQL workspace with two attached connections](../assets/screenshots/sql-workspace-attachments.png){ .screenshot-placeholder }
+![SQL workspace with libraries](../assets/screenshots/sql-workspace-attachments.png){ .screenshot-placeholder }
 
 The collapsible **Workspace** section above the editor lists everything
 your queries can reach:
@@ -279,101 +282,23 @@ your queries can reach:
   already reachable by its real name, so a join between two tables of the
   same database happens where the data lives rather than after copying
   both into DuckDB. The panel says so above the workspace list.
-- **+ Add table...** loads additional files (any readable format) as
-  extra tables for cross-file JOINs. The files are read in the
-  background: the status bar counts them, and its **Cancel** stops
-  between two files and takes back the ones already added. Cloud objects
-  picked with **Attach cloud** are added the same way.
-- **Attach database...** ATTACHes a DuckDB or SQLite *file*; its inner
-  tables are addressed as `alias.schema.table`. It runs in the
-  background. If the SQLite add-on cannot be loaded, every table is
-  copied instead (as `alias__table`); the status bar's **Cancel** stops
-  that copy and takes back what it made.
-- **Attach connection** ATTACHes a saved
-  [live database connection](database-connections.md) read-only
-  (PostgreSQL / MySQL natively via DuckDB extensions; a saved DuckDB or
-  SQLite file connection attaches read-only under the connection's name;
-  SQL Server,
-  Oracle and the warehouses have no DuckDB extension, so their tables
-  are imported as plain workspace tables, and their menu entry opens
-  into the tree so you can pick how much to import: see [Picking what
-  to attach](#picking-what-to-attach)). For a native ATTACH the
-  **alias** you use in SQL is
-  the connection name lowercased with spaces and punctuation as `_`
-  ("Post-Test" becomes `post_test`). You never have to guess it: the
-  **Attached connections** box next to the Inspector lists every alias
-  with a one-click example query, and clicking any attached table in
-  the tree offers **Copy / Insert / Run** for its qualified name.
-- **Attach cloud** picks objects out of a saved
-  [cloud connection](cloud-storage.md) and registers each as a
-  workspace table. See [Cloud objects as workspace
-  tables](#cloud-objects-as-workspace-tables) below.
-
-### Picking what to attach
-
-PostgreSQL, MySQL and Redshift attach natively: one click takes the
-whole server, nothing is copied, and every table stays queryable as
-`alias.schema.table`.
-
-Every other engine (SQL Server, Oracle, ClickHouse, Exasol, Snowflake,
-Databricks, BigQuery, Trino) has no DuckDB extension, so an attach
-*fetches* the tables it covers. Their entry under **Attach connection**
-therefore opens into the server's tree instead of attaching straight
-away, and you say how much you want:
-
-- a **single table** - the fastest and the usual answer,
-- a **schema**, which brings in the tables under it, or
-- **Attach everything here**, which takes the whole level you are
-  standing on.
-
-Trino, Snowflake, Databricks and BigQuery put a **catalog** above the
-schema, so their tree starts one level higher: catalog, then schema,
-then table. "The schemas of this server" is not a question those
-engines can answer, so their root has no **Attach everything here**;
-pick a catalog first.
-
-An imported table is named after **itself**: pick `orders` out of a
-Databricks catalog and you write `SELECT * FROM orders`. It joins the
-workspace as an ordinary table (not as an attachment, since nothing
-stays connected once the rows are copied), and where it came from is on
-the row: hover it to see `warehouse main.sales.orders`. A name the
-workspace already uses takes a `_2` suffix.
-
-**Double-click a table's name to rename it**, so a `FROM` clause says
-whatever you want it to. Names are lowercased with spaces and
-punctuation turned into `_`, the same as everywhere else in the
-workspace, and a name another table holds is refused rather than
-silently overwriting it. `data` is the one name you cannot change: the
-refresh button and the edit path both address the active tab by it.
-
-An import takes any number of tables. It runs in the background: the
-status bar counts the tables done, and its **Cancel** stops the import.
-It is all or nothing: a cancelled or failed import takes back the tables
-it already brought in, so no table is ever silently left out of an
-attachment. Each table holds at most the **maximum rows loaded on open**
-setting; for more, query the server directly with **Run on server**.
-
-### Cloud objects as workspace tables
-
-**Attach cloud** lists your saved [cloud connections](cloud-storage.md)
-and opens a picker on the one you choose. Browse the folders, tick the
-objects you want, and **Add to workspace** downloads each and registers
-it as a table named after the file. Only files a reader can open are
-offered, so you cannot tick something that would fail on download.
-
-Ticking several objects gives you several tables. **Combine the picked
-objects into one table** unions them into a single table instead, and it
-starts off on purpose: a union reconciles differing schemas, and Octa
-does not do that to your data unless you ask. A column missing from one
-file comes back empty for that file's rows, exactly as in
-[Union tables](union-tables.md).
+- **Your libraries**: every database, schema, table, folder, file or
+  cloud folder you gave a name under **Settings > Libraries**. With the
+  **Libraries** button beside **Run on** switched on, a query uses them
+  by that name (`FROM sales.orders`, `FROM raw.events`), together and
+  with `data` and your tabs; switched off, they are greyed and a query
+  naming one is not run. Opening a library's triangle lists its schemas
+  and tables, as the Databases sidebar does, and is the only thing in
+  the list that connects. Each library's row says whether a query used
+  it yet. **+ New library...** opens the form. See
+  [Libraries](libraries.md).
 
 Clicking a table in the list opens it in the **Inspector**: columns,
 types, and a sample of rows.
 
 The workspace also works with **no table open at all**: open the panel
-via **Analyse > SQL** on an empty tab, attach your connections, and
-query the servers directly (cross-server JOINs and UNIONs included);
+via **Analyse > SQL** on an empty tab and query your libraries directly
+(joins and UNIONs across servers, folders and cloud objects included);
 there is simply no `data` table until you open a file.
 
 ## History and snippets
@@ -450,7 +375,7 @@ other save.
 ## Ask
 
 Under the toolbar there is an **Ask** box, on a row of its own with the Ask
-button and the assistant picker. Type what you want in plain words
+button, the assistant picker, the **Questions** menu and a clear button. Type what you want in plain words
 ("revenue per country, biggest first") and Octa writes the SQL into the editor
 at your cursor. The rest of the editor is left alone, so you can ask for one
 piece of a query you are already writing.
@@ -466,9 +391,34 @@ panel. It only appears when more than one profile is configured, since with one
 there is no choice to make.
 
 The query is **never run for you**. Read it, change it if you like, then
-press Run. Only a single SELECT is ever produced: a reply containing a
-second statement, or anything that is not a SELECT (or a leading `WITH`),
-is rejected and nothing is inserted.
+press Run. Only one statement that reads is ever produced (a SELECT, WITH,
+VALUES or DuckDB's FROM, with as many `UNION ALL` parts as it takes). A reply
+with a second statement, or one that writes anywhere in it, is rejected and
+nothing is inserted.
+
+**Your question stays in the box** after the answer, after an error and when you
+pick another assistant, so you can change it and ask again. The next answer then
+takes the place of the query Ask wrote before, as long as you have not changed
+that query. Otherwise it goes in at the cursor. **Undo** in the line under the
+box puts the editor back to how it was before the answer. Ask sees what the
+editor holds and the question before, so *now only 2024* works.
+
+- The **x** button clears the question and the message under it. The editor
+  stays as it is.
+- **Questions** lists what you asked here before, the latest first. Picking one
+  puts it back into the box and sends nothing. **Clear questions** forgets them.
+  How many are kept is set under **Settings > Chat / Assistant > Global options >
+  Questions Ask remembers** (50, and 0 keeps none).
+- **The line under the box** shows who is asked and for how long, with
+  **Cancel**. Afterwards it says what came of it. An error stays there, to read
+  and copy, until the next question.
+
+**Checked before you see it.** For a query on your local tables, Octa lets DuckDB
+check the query against empty copies of them, without running it. If DuckDB would
+refuse it, the assistant is told why and corrects it once. If it still fails, the
+query is inserted all the same and DuckDB's reason stands under the box. A query
+for a database server is not checked, and neither is one while a library's
+`name.table` tables are part of the workspace.
 
 **Ask never picks a table for you.** The table of the tab counts as chosen, and
 so does any table you name in your question. With neither, it writes a
@@ -477,13 +427,17 @@ the data you ask for with VALUES or generate_series.
 
 With a table in the tab, Ask sends its column names, their types and the row
 count to the chat profile configured under
-**Settings > Chat / Assistant**. It does not send the data itself.
+**Settings > Chat / Assistant**, with the text in the editor, the question
+before and today's date. It does not send the data itself, unless you switch on
+**Ask sends example values** there (off by default): then up to five different
+values of each column go along, from the rows already loaded, so that *Germany*
+can become `DE`. Hover the box to see which of the two applies.
 
 It also sends the **workspace**: every table registered from another tab
-and every attachment's tables, with their columns, so it can write a join
-across them and call each one by its real name. The list is capped at 12
-tables and 40 columns apiece to keep the request small; attachment tables
-come from the cached listing, so no extra query goes to the server.
+and every table of a library a query in this editor already used, with
+their columns, so it can write a join across them and call each one by its
+real name. The list is capped at 12 tables and 40 columns apiece to keep
+the request small. A library no query used yet is not reached for this.
 
 On a tab with no table of its own, or one set to run on a connection it has no
 table on, Ask describes only the tables your question names: the whole name in
@@ -496,7 +450,9 @@ to the assistant.
 When the panel is set to run on a server, the query is written in that
 database's dialect against the real `schema.table` name instead of
 `data`, and the row count is the table's own, not the size of the page
-currently on screen.
+currently on screen. The foreign keys the database declares are read first.
+When the connection is busy or slow, Ask waits five seconds for them and then
+goes on without.
 
 Ask is greyed out only when no chat profile is set up. Hover it to see whether
 a table is chosen.
@@ -519,6 +475,24 @@ limit is configurable under
 [**Settings → SQL → Default row limit**](../reference/settings.md#sql)).
 This is only a hint; your editor field is actually empty, so type to
 replace.
+
+### Queries from DuckDB 1.x
+
+Octa's SQL engine is **DuckDB 2.0**. A query written for an older version
+runs the same, apart from these:
+
+| In the query                        | Before                      | Now                                                                                                  |
+|-------------------------------------|-----------------------------|------------------------------------------------------------------------------------------------------|
+| `list_transform(l, x -> x + 1)`     | accepted                    | an error, write `lambda x: x + 1`                                                                    |
+| `a // b` and `a % b` where `b` is 0 | NULL                        | an error, `TRY(a // b)` gives NULL again                                                             |
+| `text ~ 'pattern'`                  | the whole text has to match | a match anywhere in the text is enough, `regexp_full_match(text, 'pattern')` asks for the whole text |
+| `X'41'`                             | text                        | bytes                                                                                                |
+
+`a / b` still gives infinity where `b` is 0.
+
+Files are safe to hand on. A `.duckdb` file Octa makes opens in DuckDB 1.0 and
+later (1.5 and later when it holds a `VARIANT` column), and a file that was there
+before keeps the format it has.
 
 ## Result rendering
 
@@ -587,8 +561,8 @@ The table is handed over rather than kept: after the statement, `people`
 is no longer queryable from the original panel. Switch to the new tab and
 it is `data` there. `CREATE OR REPLACE` of a table that already exists
 (`data` included) is an ordinary mutation of that table, and a `CREATE`
-inside an attached database is left to that database (attachments are
-read-only, so DuckDB refuses it).
+inside a library is left to its source (libraries are read-only, so
+DuckDB refuses it).
 
 On the command line, `octa --sql file -q "CREATE TABLE ..."` prints the
 created table; the `run_sql` MCP tool returns it as `result` with
@@ -677,9 +651,11 @@ DESCRIBE data;
 - **No DDL persistence.** `CREATE TABLE other AS SELECT ...`
   succeeds but the new table dies with the connection on the next
   Ctrl+Enter.
-- **No extensions yet.** DuckDB has powerful extensions
-  (`spatial`, `postgres_scanner`, `sqlite_scanner`, etc.), but
-  they are not auto-loaded by the SQL panel.
+- **Add-ons need a network once.** DuckDB downloads most of its add-ons by itself
+  the first time a query needs one, such as `excel` for `read_xlsx`. A few, such as
+  `spatial`, you load yourself with `INSTALL spatial; LOAD spatial;`. [Which Octa
+  downloads](../reference/external-programs.md#duckdb-add-ons-octa-downloads) lists
+  the ones its own features use.
 
 For multi-file analysis the CLI's
 [`octa --sql FILE -q 'SELECT ...'`](../cli/sql.md) is a good

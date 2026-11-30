@@ -147,3 +147,116 @@ fn a_cloud_connection_takes_its_own_parallel_number() {
         assert!(err.to_string().contains("parallel"), "{bad}: {err}");
     }
 }
+
+fn db(id: &str, name: &str) -> DbConnection {
+    DbConnection::file(id.into(), name, DbEngine::DuckDb, "/tmp/x.duckdb", false)
+}
+
+#[test]
+fn a_name_matches_ignoring_case_and_a_shared_one_is_refused() {
+    let one = [db("a", "Prod")];
+    assert_eq!(
+        existing_by_name(&one, "prod", "database connection").unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        existing_by_name(&one, "dev", "database connection").unwrap(),
+        None
+    );
+    let two = [db("a", "Prod"), db("b", "prod")];
+    let err = existing_by_name(&two, "PROD", "database connection")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("id a") && err.contains("id b"), "{err}");
+}
+
+#[test]
+fn remove_refuses_a_shared_name_and_takes_one_by_id() {
+    let s = AppSettings {
+        db_connections: vec![db("a", "Prod"), db("b", "prod")],
+        ..Default::default()
+    };
+    let err = removal_targets(&s, "PROD").unwrap_err().to_string();
+    assert!(err.contains("id a") && err.contains("id b"), "{err}");
+    assert_eq!(
+        removal_targets(&s, "b").unwrap(),
+        (None, Some("b".to_string()))
+    );
+    assert_eq!(removal_targets(&s, "none").unwrap(), (None, None));
+}
+
+/// `--add-connection name=prod` with a saved `Prod` updates that entry: one
+/// entry, the same id, the name as typed. Called on an in-memory settings
+/// value, so nothing is saved and no keyring is reached (no secret given).
+#[test]
+fn adding_a_name_saved_in_another_case_updates_that_entry() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path().to_str().unwrap();
+    let mut settings = AppSettings {
+        db_connections: vec![DbConnection::file(
+            "db-1".into(),
+            "Prod",
+            DbEngine::DuckDb,
+            path,
+            false,
+        )],
+        ..Default::default()
+    };
+    let spec = parse_spec(&format!("kind=duckdb,name=prod,file={path}")).unwrap();
+    add_db(&mut settings, DbEngine::DuckDb, "prod", &spec, None).unwrap();
+    assert_eq!(settings.db_connections.len(), 1);
+    assert_eq!(settings.db_connections[0].id, "db-1");
+    assert_eq!(settings.db_connections[0].name, "prod");
+
+    let spec = parse_spec("kind=s3,name=Lake,bucket=b").unwrap();
+    add_cloud(&mut settings, CloudKind::S3, "Lake", &spec, None).unwrap();
+    let id = settings.cloud_connections[0].id.clone();
+    let spec = parse_spec("kind=s3,name=LAKE,bucket=c").unwrap();
+    add_cloud(&mut settings, CloudKind::S3, "LAKE", &spec, None).unwrap();
+    assert_eq!(settings.cloud_connections.len(), 1);
+    assert_eq!(settings.cloud_connections[0].id, id);
+    assert_eq!(settings.cloud_connections[0].name, "LAKE");
+    assert_eq!(settings.cloud_connections[0].bucket, "c");
+}
+
+fn cloud(id: &str, name: &str) -> CloudConnection {
+    CloudConnection {
+        id: id.into(),
+        name: name.into(),
+        ..Default::default()
+    }
+}
+
+/// One cloud and one database connection sharing a name are both removed, as
+/// before; a cloud name two entries share refuses the whole removal, even
+/// though the database list alone would resolve.
+#[test]
+fn remove_takes_both_lists_and_refuses_if_either_is_shared() {
+    let s = AppSettings {
+        cloud_connections: vec![cloud("c1", "Prod")],
+        db_connections: vec![db("a", "prod")],
+        ..Default::default()
+    };
+    assert_eq!(
+        removal_targets(&s, "PROD").unwrap(),
+        (Some("c1".to_string()), Some("a".to_string()))
+    );
+    let s = AppSettings {
+        cloud_connections: vec![cloud("c1", "Prod"), cloud("c2", "prod")],
+        db_connections: vec![db("a", "prod")],
+        ..Default::default()
+    };
+    let err = removal_targets(&s, "prod").unwrap_err().to_string();
+    assert!(err.contains("id c1") && err.contains("id c2"), "{err}");
+}
+
+#[test]
+fn hmac_keys_are_an_access_id_and_a_secret() {
+    assert_eq!(
+        parse_hmac(" GOOG1ID : hsecret ").unwrap(),
+        ("GOOG1ID".to_string(), "hsecret".to_string())
+    );
+    for bad in ["GOOG1ID", ":secret", "id:", ""] {
+        assert!(parse_hmac(bad).is_err(), "{bad:?}");
+    }
+}

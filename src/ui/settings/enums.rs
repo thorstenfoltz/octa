@@ -197,6 +197,22 @@ pub enum ChatProviderKind {
     OpenAiCompatible,
     /// Google Gemini generateContent API.
     Gemini,
+    /// xAI (Grok). Like the six below it speaks the OpenAI dialect at a fixed
+    /// address ([`Self::api_address`]); what differs from vendor to vendor is
+    /// in `providers/<vendor>.rs`.
+    XAi,
+    /// Mistral's API.
+    Mistral,
+    /// DeepSeek's API.
+    DeepSeek,
+    /// OpenRouter, a gateway to many vendors' models.
+    OpenRouter,
+    /// Groq, fast hosting of open models.
+    Groq,
+    /// Moonshot AI (Kimi).
+    Moonshot,
+    /// Z.ai (GLM).
+    ZAi,
     /// Local Ollama server. Speaks the OpenAI dialect at `/v1`; Octa can
     /// start it in the background and list the models installed locally.
     Ollama,
@@ -220,6 +236,13 @@ impl ChatProviderKind {
         Self::OpenAi,
         Self::OpenAiCompatible,
         Self::Gemini,
+        Self::XAi,
+        Self::Mistral,
+        Self::DeepSeek,
+        Self::OpenRouter,
+        Self::Groq,
+        Self::Moonshot,
+        Self::ZAi,
         Self::ClaudeCli,
         Self::CopilotCli,
         Self::CodexCli,
@@ -233,6 +256,13 @@ impl ChatProviderKind {
             Self::OpenAi => "openai",
             Self::OpenAiCompatible => "openai_compat",
             Self::Gemini => "gemini",
+            Self::XAi => "xai",
+            Self::Mistral => "mistral",
+            Self::DeepSeek => "deepseek",
+            Self::OpenRouter => "openrouter",
+            Self::Groq => "groq",
+            Self::Moonshot => "moonshot",
+            Self::ZAi => "zai",
             Self::Ollama => "ollama",
             Self::CopilotCli => "copilot_cli",
             Self::CodexCli => "codex_cli",
@@ -247,6 +277,13 @@ impl ChatProviderKind {
             Self::OpenAi => "OpenAI",
             Self::OpenAiCompatible => "OpenAI-compatible",
             Self::Gemini => "Google Gemini",
+            Self::XAi => "xAI (Grok)",
+            Self::Mistral => "Mistral",
+            Self::DeepSeek => "DeepSeek",
+            Self::OpenRouter => "OpenRouter",
+            Self::Groq => "Groq",
+            Self::Moonshot => "Moonshot AI (Kimi)",
+            Self::ZAi => "Z.ai (GLM)",
             Self::Ollama => "Ollama (local)",
             Self::CopilotCli => "GitHub Copilot (subscription)",
             Self::CodexCli => "ChatGPT via Codex (subscription)",
@@ -264,7 +301,16 @@ impl ChatProviderKind {
             Self::CodexCli => "gui.provider_codex",
             Self::ClaudeCli => "gui.provider_claude_sub",
             // Brand names, the same in every language.
-            Self::Anthropic | Self::OpenAi | Self::Gemini => return self.label().to_string(),
+            Self::Anthropic
+            | Self::OpenAi
+            | Self::Gemini
+            | Self::XAi
+            | Self::Mistral
+            | Self::DeepSeek
+            | Self::OpenRouter
+            | Self::Groq
+            | Self::Moonshot
+            | Self::ZAi => return self.label().to_string(),
         };
         crate::i18n::t(key)
     }
@@ -276,6 +322,13 @@ impl ChatProviderKind {
             Self::OpenAi => "OPENAI_API_KEY",
             Self::OpenAiCompatible => "OCTA_OPENAI_COMPAT_API_KEY",
             Self::Gemini => "GEMINI_API_KEY",
+            Self::XAi => "XAI_API_KEY",
+            Self::Mistral => "MISTRAL_API_KEY",
+            Self::DeepSeek => "DEEPSEEK_API_KEY",
+            Self::OpenRouter => "OPENROUTER_API_KEY",
+            Self::Groq => "GROQ_API_KEY",
+            Self::Moonshot => "MOONSHOT_API_KEY",
+            Self::ZAi => "ZAI_API_KEY",
             Self::Ollama => "OLLAMA_API_KEY",
             // Never read: these run on the program's own sign-in.
             Self::CopilotCli => "OCTA_COPILOT_CLI_API_KEY",
@@ -288,6 +341,22 @@ impl ChatProviderKind {
     /// not, so the panel treats it as always ready.
     pub fn needs_api_key(self) -> bool {
         !matches!(self, Self::Ollama) && self.cli_program().is_none()
+    }
+
+    /// Where the API of a vendor that speaks the OpenAI dialect is, or `None`
+    /// for every other kind. A profile may name another address (a vendor's
+    /// EU endpoint, say); the global OpenAI-compatible URL never applies.
+    pub fn api_address(self) -> Option<&'static str> {
+        match self {
+            Self::XAi => Some("https://api.x.ai/v1"),
+            Self::Mistral => Some("https://api.mistral.ai/v1"),
+            Self::DeepSeek => Some("https://api.deepseek.com"),
+            Self::OpenRouter => Some("https://openrouter.ai/api/v1"),
+            Self::Groq => Some("https://api.groq.com/openai/v1"),
+            Self::Moonshot => Some("https://api.moonshot.ai/v1"),
+            Self::ZAi => Some("https://api.z.ai/api/paas/v4"),
+            _ => None,
+        }
     }
 
     /// The program this kind starts instead of calling an API, or `None` for
@@ -325,6 +394,17 @@ impl ChatProviderKind {
             Self::OpenAi | Self::CodexCli => Some("https://openai.com/form/report-content/"),
             Self::CopilotCli => Some("https://support.github.com/"),
             Self::Gemini => Some("https://support.google.com/gemini/"),
+            Self::XAi => Some("https://x.ai/legal/acceptable-use-policy"),
+            Self::Mistral => Some("https://help.mistral.ai/"),
+            // Its contact section; DeepSeek has no page of its own for this.
+            Self::DeepSeek => {
+                Some("https://cdn.deepseek.com/policies/en-US/deepseek-terms-of-use.html")
+            }
+            Self::OpenRouter => Some("https://openrouter.ai/support"),
+            Self::Groq => Some("https://groq.com/contact"),
+            Self::Moonshot => Some("https://www.kimi.ai/help/others/contact-support"),
+            // Its section on reporting generated content.
+            Self::ZAi => Some("https://docs.z.ai/legal-agreement/terms-of-use"),
             Self::OpenAiCompatible | Self::Ollama => None,
         }
     }
@@ -338,6 +418,13 @@ impl ChatProviderKind {
             Self::OpenAi => "gpt-6.1-terra",
             Self::OpenAiCompatible => "deepseek/deepseek-v4-flash",
             Self::Gemini => "gemini-3.8-flash",
+            Self::XAi => "grok-4.7",
+            Self::Mistral => "mistral-small-2603",
+            Self::DeepSeek => "deepseek-flash",
+            Self::OpenRouter => "deepseek/deepseek-v4-flash",
+            Self::Groq => "openai/gpt-oss-20b",
+            Self::Moonshot => "kimi-k3",
+            Self::ZAi => "glm-5.3-flash",
             Self::Ollama => "llama3.2",
             // Empty: the program uses the model its own settings name.
             Self::CopilotCli | Self::CodexCli | Self::ClaudeCli => "",
@@ -422,7 +509,8 @@ impl ChatProviderKind {
             // v4 Flash (Jul 31, GA after an April preview), K3 (Jul 16),
             // GLM-5.2 (Jun 13), K2.7 Code (Jun 12), M3 (Jun 1), Nemotron 3
             // (Apr 28), v4 Pro (Apr 24), Gemma 4 (Apr 2), gpt-oss (Aug 2025).
-            Self::OpenAiCompatible => &[
+            // OpenRouter's own names, so the OpenRouter profile shows them too.
+            Self::OpenAiCompatible | Self::OpenRouter => &[
                 "moonshotai/kimi-k3.1-pro",
                 "minimax/minimax-m3.1-flash",
                 "nvidia/nemotron-3.5-super-vl",
@@ -440,6 +528,38 @@ impl ChatProviderKind {
                 "deepseek/deepseek-v4-pro",
                 "google/gemma-4-31b-it",
                 "openai/gpt-oss-120b",
+            ],
+            // Each vendor's own model page, read on 2026-11-24. The pages of
+            // xAI and Z.ai give no dates, so those two go by version.
+            Self::XAi => &["grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3"],
+            // By Mistral's version column: 26.10, 26.04, 26.03.
+            Self::Mistral => &[
+                "mistral-large-4-0",
+                "mistral-medium-3-5",
+                "mistral-small-2603",
+            ],
+            // V4.1 Flash of 17 October behind the first, V4 Pro of 13 August
+            // behind the second.
+            Self::DeepSeek => &["deepseek-flash", "deepseek-v4-pro"],
+            // Chat models only. The first three are previews.
+            Self::Groq => &[
+                "meta-models/muse-spark-open",
+                "qwen/qwen3.8-27b",
+                "minimaxai/minimax-m2.7",
+                "openai/gpt-oss-120b",
+                "openai/gpt-oss-20b",
+                "llama-3.3-70b-versatile",
+                "llama-3.1-8b-instant",
+            ],
+            Self::Moonshot => &["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"],
+            Self::ZAi => &[
+                "glm-5.3",
+                "glm-5.3-flash",
+                "glm-5.2",
+                "glm-5.1",
+                "glm-5",
+                "glm-4.7",
+                "glm-4.6",
             ],
             Self::Ollama | Self::CopilotCli | Self::CodexCli | Self::ClaudeCli => &[],
         }
@@ -467,6 +587,13 @@ impl ChatProviderKind {
             ],
             // Hosted only: Alibaba publishes no weights for the Plus tier.
             Self::OpenAiCompatible => &["qwen/qwen3.7-plus"],
+            Self::XAi
+            | Self::Mistral
+            | Self::DeepSeek
+            | Self::OpenRouter
+            | Self::Groq
+            | Self::Moonshot
+            | Self::ZAi => &[],
             Self::Ollama | Self::CopilotCli | Self::CodexCli | Self::ClaudeCli => &[],
         }
     }

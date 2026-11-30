@@ -112,7 +112,9 @@ impl OctaApp {
             cloud_settings: Some(self.settings.clone()),
             db_connections: self.settings.db_connections.clone(),
             api_connections: self.settings.api_connections.clone(),
+            libraries: self.settings.libraries.clone(),
             read_only: !allow_writes,
+            consent: None,
         }
     }
 

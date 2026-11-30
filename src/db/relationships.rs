@@ -349,13 +349,13 @@ pub fn schema_columns_sql(
     match engine {
         DbEngine::Oracle => vec![format!(
             "SELECT owner AS TABLE_SCHEMA, table_name AS TABLE_NAME, \
-             column_name AS COLUMN_NAME FROM all_tab_columns \
+             column_name AS COLUMN_NAME, data_type AS COLUMN_TYPE FROM all_tab_columns \
              WHERE owner IN ({list}){} ORDER BY owner, table_name, column_id",
             only("table_name")
         )],
         DbEngine::Exasol => vec![format!(
             "SELECT COLUMN_SCHEMA AS TABLE_SCHEMA, COLUMN_TABLE AS TABLE_NAME, \
-             COLUMN_NAME AS COLUMN_NAME FROM SYS.EXA_ALL_COLUMNS \
+             COLUMN_NAME AS COLUMN_NAME, COLUMN_TYPE AS COLUMN_TYPE FROM SYS.EXA_ALL_COLUMNS \
              WHERE COLUMN_SCHEMA IN ({list}){} \
              ORDER BY COLUMN_SCHEMA, COLUMN_TABLE, COLUMN_ORDINAL_POSITION",
             only("COLUMN_TABLE")
@@ -370,7 +370,7 @@ pub fn schema_columns_sql(
                     _ => engine.quote_ident(s),
                 };
                 format!(
-                    "SELECT table_schema, table_name, column_name \
+                    "SELECT table_schema, table_name, column_name, data_type AS column_type \
                      FROM {p}.INFORMATION_SCHEMA.COLUMNS WHERE TRUE{} \
                      ORDER BY table_name, ordinal_position",
                     only("table_name")
@@ -381,7 +381,8 @@ pub fn schema_columns_sql(
             .iter()
             .map(|s| {
                 format!(
-                    "SELECT {l} AS table_schema, m.name AS table_name, p.name AS column_name \
+                    "SELECT {l} AS table_schema, m.name AS table_name, p.name AS column_name, \
+                     p.type AS column_type \
                      FROM {q}.sqlite_master m JOIN pragma_table_info(m.name, {l}) p \
                      WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite_%'{} \
                      ORDER BY m.name, p.cid",
@@ -394,7 +395,7 @@ pub fn schema_columns_sql(
         _ => {
             let p = catalog_prefix(engine, catalog);
             vec![format!(
-                "SELECT table_schema, table_name, column_name \
+                "SELECT table_schema, table_name, column_name, data_type AS column_type \
                  FROM {p}information_schema.columns \
                  WHERE table_schema IN ({list}){} \
                  ORDER BY table_schema, table_name, ordinal_position",
@@ -430,6 +431,20 @@ pub fn scan_columns(
     schemas: &[String],
     table: Option<&str>,
 ) -> anyhow::Result<Vec<ColumnRow>> {
+    Ok(scan_typed(c, catalog, schemas, table)?
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect())
+}
+
+/// [`scan_columns`] with the type the server declares for each column, as
+/// its catalog spells it (`varchar(20)`, `NUMBER`, `Nullable(Int64)`).
+pub fn scan_typed(
+    c: &mut dyn DbConnector,
+    catalog: Option<&str>,
+    schemas: &[String],
+    table: Option<&str>,
+) -> anyhow::Result<Vec<(ColumnRow, String)>> {
     let engine = c.engine();
     crate::db::reject_catalog(engine, catalog)?;
     let mut columns = Vec::new();
@@ -442,11 +457,15 @@ pub fn scan_columns(
         ) else {
             anyhow::bail!("column listing returned an unexpected shape");
         };
+        let ty = col_index(&res, "column_type");
         for row in 0..res.row_count() {
             columns.push((
-                cell_text(&res, row, s),
-                cell_text(&res, row, t),
-                cell_text(&res, row, col),
+                (
+                    cell_text(&res, row, s),
+                    cell_text(&res, row, t),
+                    cell_text(&res, row, col),
+                ),
+                ty.map(|i| cell_text(&res, row, i)).unwrap_or_default(),
             ));
         }
     }

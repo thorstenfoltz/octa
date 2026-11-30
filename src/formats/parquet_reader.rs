@@ -4,10 +4,11 @@ use anyhow::{Result, anyhow};
 use arrow::array::*;
 use arrow::datatypes::{
     ArrowPrimitiveType, DataType, Field, Int8Type, Int16Type, Int32Type, Int64Type, IntervalUnit,
-    Schema, TimeUnit, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+    Metadata, Schema, TimeUnit, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::basic::LogicalType;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::Path;
@@ -30,7 +31,7 @@ const PANDAS_DEFAULT_INDEX_NAMES: &[&str] = &["__index_level_0__"];
 /// metadata, no Arrow column). The defaults at
 /// [`PANDAS_DEFAULT_INDEX_NAMES`] are always included so missing /
 /// malformed metadata doesn't leak `__index_level_0__`.
-fn pandas_index_columns(metadata: &HashMap<String, String>) -> HashSet<String> {
+fn pandas_index_columns(metadata: &Metadata) -> HashSet<String> {
     let mut out: HashSet<String> = PANDAS_DEFAULT_INDEX_NAMES
         .iter()
         .map(|s| (*s).to_string())
@@ -80,13 +81,18 @@ impl FormatReader for ParquetReader {
         };
         let schema = builder.schema();
         let drop_names = pandas_index_columns(schema.metadata());
+        let variants = variant_columns(builder.parquet_schema().root_schema());
         Ok(schema
             .fields()
             .iter()
-            .filter(|f| !drop_names.contains(f.name()))
-            .map(|f| ColumnInfo {
+            .enumerate()
+            .filter(|(_, f)| !drop_names.contains(f.name()))
+            .map(|(i, f)| ColumnInfo {
                 name: f.name().clone(),
-                data_type: arrow_type_name(f.data_type()),
+                data_type: match variants.contains(&i) {
+                    true => "VARIANT".to_string(),
+                    false => arrow_type_name(f.data_type()),
+                },
             })
             .collect())
     }
@@ -133,6 +139,77 @@ impl FormatReader for ParquetReader {
     }
 }
 
+/// Whether a Parquet field is a `VARIANT` or holds one.
+fn holds_variant(field: &parquet::schema::types::Type) -> bool {
+    matches!(
+        field.get_basic_info().logical_type_ref(),
+        Some(LogicalType::Variant(_))
+    ) || (field.is_group() && field.get_fields().iter().any(|f| holds_variant(f)))
+}
+
+/// The top-level columns that are a `VARIANT` or hold one. `root` is the file's
+/// Parquet schema, whose fields are the Arrow columns in the same order.
+fn variant_columns(root: &parquet::schema::types::Type) -> Vec<usize> {
+    let fields = root.get_fields().iter().enumerate();
+    fields
+        .filter_map(|(i, field)| holds_variant(field).then_some(i))
+        .collect()
+}
+
+/// The cells of a file's `VARIANT` columns, by column, for `len` rows from `skip`.
+/// The native reader has only their encoded bytes; DuckDB decodes them to the text
+/// it shows itself. Empty for a file without any, where nothing is opened, and for
+/// one DuckDB cannot decode, whose cells then show the encoded parts.
+pub fn variant_cells(
+    path: &Path,
+    root: &parquet::schema::types::Type,
+    skip: usize,
+    len: usize,
+) -> HashMap<usize, Vec<CellValue>> {
+    read_variant_cells(path, root, skip, len).unwrap_or_default()
+}
+
+fn read_variant_cells(
+    path: &Path,
+    root: &parquet::schema::types::Type,
+    skip: usize,
+    len: usize,
+) -> Result<HashMap<usize, Vec<CellValue>>> {
+    let variants = variant_columns(root);
+    if variants.is_empty() {
+        return Ok(HashMap::new());
+    }
+    // By position: DuckDB renames a column whose name only differs in case.
+    let slots: Vec<String> = (0..root.get_fields().len())
+        .map(|i| format!("c{i}"))
+        .collect();
+    let list: Vec<String> = variants
+        .iter()
+        .map(|&i| format!("CAST({} AS VARCHAR)", slots[i]))
+        .collect();
+    let sql = format!(
+        "SELECT {} FROM read_parquet({}) AS t({}) LIMIT {} OFFSET {skip}",
+        list.join(", "),
+        quote_sql_literal(&path.to_string_lossy()),
+        slots.join(", "),
+        i64::try_from(len).unwrap_or(i64::MAX),
+    );
+    let conn = duckdb::Connection::open_in_memory()?;
+    let mut cells: HashMap<usize, Vec<CellValue>> =
+        variants.iter().map(|&i| (i, Vec::new())).collect();
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        for (n, column) in variants.iter().enumerate() {
+            let text: Option<String> = row.get(n)?;
+            if let Some(cells) = cells.get_mut(column) {
+                cells.push(text.map_or(CellValue::Null, CellValue::String));
+            }
+        }
+    }
+    Ok(cells)
+}
+
 /// Native arrow-parquet path. Honoured first because it preserves Arrow types
 /// faithfully and is the fast path for well-formed files.
 fn read_via_arrow(path: &Path) -> Result<DataTable> {
@@ -153,6 +230,7 @@ fn read_via_arrow(path: &Path) -> Result<DataTable> {
     // scrolls toward the bottom.
     let max_rows = super::initial_load_rows();
     let truncated = total_file_rows > max_rows;
+    let variants = variant_cells(path, builder.parquet_schema().root_schema(), 0, max_rows);
 
     let reader = builder.with_batch_size(8192).build()?;
 
@@ -176,7 +254,10 @@ fn read_via_arrow(path: &Path) -> Result<DataTable> {
             let f = schema.field(i);
             ColumnInfo {
                 name: f.name().clone(),
-                data_type: arrow_type_name(f.data_type()),
+                data_type: match variants.contains_key(&i) {
+                    true => "VARIANT".to_string(),
+                    false => arrow_type_name(f.data_type()),
+                },
             }
         })
         .collect();
@@ -195,7 +276,10 @@ fn read_via_arrow(path: &Path) -> Result<DataTable> {
             let mut row = Vec::with_capacity(keep_indices.len());
             for &col_idx in &keep_indices {
                 let array = batch.column(col_idx);
-                let value = arrow_value_to_cell(array, row_idx);
+                let value = match variants.get(&col_idx) {
+                    Some(cells) => cells.get(loaded).cloned().unwrap_or(CellValue::Null),
+                    None => arrow_value_to_cell(array, row_idx),
+                };
                 row.push(value);
             }
             rows.push(row);
@@ -390,6 +474,8 @@ pub fn arrow_value_to_cell(array: &dyn Array, idx: usize) -> CellValue {
     }
 
     match array.data_type() {
+        // A column without a single value, and Arrow says none of them are null.
+        DataType::Null => CellValue::Null,
         DataType::Boolean => {
             let arr = array.as_any().downcast_ref::<BooleanArray>().unwrap();
             CellValue::Bool(arr.value(idx))

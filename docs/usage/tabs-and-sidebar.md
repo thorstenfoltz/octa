@@ -20,13 +20,13 @@ even when only one tab is open. Each tab shows the filename and an
 - **Hover** a tab to see its full file path in a tooltip, useful
   when several tabs share a filename.
 - **Right-click** a tab for the context menu:
-  - Refresh reads the tab's file, database table, cloud object or endpoint
-    again. See [Refresh a Tab](refresh-tab.md).
-  - Pin tab
-  - Compare with active tab
-  - Rename tab... (or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd>) sets a display-only label;
-    the file path and name on disk are unchanged, and hovering still shows the
-    full path. Clear the name to revert to the file name.
+    - Refresh reads the tab's file, database table, cloud object or endpoint
+      again. See [Refresh a Tab](refresh-tab.md).
+    - Pin tab
+    - Compare with active tab
+    - Rename tab... (or <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd>) sets a display-only label;
+      the file path and name on disk are unchanged, and hovering still shows the
+      full path. Clear the name to revert to the file name.
 - **Ctrl-click** a non-active tab to add it to a multi-selection
   set (visualised as a soft accent tint). Currently used by the
   [Compare view](view-modes/compare.md)'s "Compare selected tabs"
@@ -69,8 +69,8 @@ most-recently-loaded file.
 If a file has a multi-table source (SQLite, DuckDB, GeoPackage), the
 [table picker dialog](../getting-started/supported-formats.md#multi-table-files)
 appears before the file loads. The multi-file open queue pauses
-while the picker is up; pick a table, and the next queued file
-proceeds.
+while the picker is up; pick a table (or tick several), and the next
+queued file proceeds.
 
 ### Files opened from outside Octa
 
@@ -81,6 +81,12 @@ front of what you are doing (Windows and Wayland sometimes refuse), its
 taskbar entry flashes instead. Starting Octa without a file still opens a
 second window. **Settings > Window > Open files in the running Octa** turns
 this off; it takes effect at the next start.
+
+On macOS, Finder lists Octa under **Open With** for the data formats it
+reads, without making it the default app. Opening a file from there, double
+clicking one Octa is the default for, or dropping one on Octa's Dock icon
+opens it in a tab, also when Octa was not running yet. Finder always hands
+the file to the Octa already open, whatever the setting says.
 
 ## Pinned tabs
 
@@ -100,14 +106,15 @@ field and reopened on next launch. Files that no longer exist on
 disk are silently dropped from the list. Scratch tabs (no source
 path) cannot be pinned; the menu entry is greyed out for them.
 
-!!! warning "Unsaved changes in pinned tabs are NOT auto-saved"
+!!! warning "Pinning does not save a tab"
 
     Pinning does **not** change save semantics. Closing the
     application or closing the tab with unsaved changes still runs
     the standard Save / Don't Save / Cancel dialog. The pinned tab
     reopens on next launch with whatever is on disk. Any unsaved
     edits from the previous session are lost if you didn't save
-    them. Save with **Ctrl+S** (or **Save as**) before quitting.
+    them. Save with **Ctrl+S** (or **Save as**) before quitting, or
+    turn on [Auto-save](auto-save.md).
 
 ## Reopen last session
 
@@ -165,8 +172,8 @@ it, including all the way down narrow so the table gets the full width.
 - Long filenames are truncated with an ellipsis, so the row never
   exceeds the panel width.
 - **Right-click a file row** for the context menu:
-  - Copy name (basename only)
-  - Union selected files... (see below)
+    - Copy name (basename only)
+    - Union selected files... (see below)
 
 ### Git marks
 
@@ -247,7 +254,11 @@ loads:
 ![Table picker dialog](../assets/screenshots/table-picker.png){ .screenshot-placeholder }
 
 - Click a table to select it; the right pane previews the schema.
-- Click **Open** to load it in a new tab.
+- Click **Open table** to load it in a new tab, or double-click its name.
+- To open several, tick them (**All** ticks every table, **None** clears
+  the ticks) and click **Open ticked tables**: each opens in its own tab.
+  They are read one after another, so ticking many big tables takes a while.
+  A double-click on a name still opens just that table.
 - Click **Cancel** to back out of the file open.
 
 The dialog opens at a fit-to-content height: with a handful of tables

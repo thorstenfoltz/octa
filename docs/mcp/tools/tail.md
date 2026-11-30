@@ -12,12 +12,15 @@ table.
 
 ## Input schema
 
-| Parameter   | Type   | Required? | Default               | Description                                                       |
-|-------------|--------|-----------|-----------------------|-------------------------------------------------------------------|
-| `path`      | string | yes       | (no default)          | Absolute or working-directory-relative path to the file           |
-| `limit`     | int    | no        | server default (1000) | Number of trailing rows to return. `0` = the whole loaded window  |
-| `table`     | string | no        | (no default)          | Specific table to read for multi-table sources                    |
-| `unlimited` | bool   | no        | `false`               | Lift the 2,000,000-row file-loader cap so the true end is reached |
+| Parameter   | Type   | Required? | Default               | Description                                                                                                    |
+|-------------|--------|-----------|-----------------------|----------------------------------------------------------------------------------------------------------------|
+| `path`      | string | no\*      | (no default)          | Absolute or working-directory-relative path to the file                                                        |
+| `open_tab`  | string | no        | (no default)          | Use an open GUI tab instead (name, or `@active`). Only in the Assistant: under `--mcp` there are no open tabs. |
+| `limit`     | int    | no        | server default (1000) | Number of trailing rows to return. `0` = the whole loaded window                                               |
+| `table`     | string | no        | (no default)          | Specific table to read for multi-table sources                                                                 |
+| `unlimited` | bool   | no        | `false`               | Lift the 2,000,000-row file-loader cap so the true end is reached                                              |
+
+\* `path` or `open_tab` is required.
 
 ## Response shape
 

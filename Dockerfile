@@ -7,12 +7,12 @@
 #   * builder  - full Rust toolchain + the GUI dev headers the crate needs to
 #                *compile* (gtk-sys / rfd / x11 bindings resolve at build time
 #                even though they are never dlopen'd in headless mode).
-#   * runtime  - gcr.io/distroless/cc-debian12: glibc + libstdc++ + libgcc only.
+#   * runtime  - gcr.io/distroless/cc-debian13: glibc + libstdc++ + libgcc only.
 #
 # Podman builds and runs this unchanged: `podman build` / `podman run`.
 
 # ---- builder ----------------------------------------------------------------
-FROM rust:1-bookworm AS builder
+FROM rust:1-trixie AS builder
 
 # build-essential: g++/make for the bundled DuckDB and rusqlite C/C++ sources.
 # The libgtk/xcb/xkb/fontconfig/freetype/ssl -dev packages satisfy the GUI
@@ -86,7 +86,7 @@ RUN set -eux; \
 # Tagged `nonroot` rather than left untagged: an untagged base means `latest`,
 # which makes the build unreproducible from one day to the next. The tag also
 # matches how the image is run - as uid 65532, set below.
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian13:nonroot
 
 # Single copy of the pre-assembled tree (binary + liblzma + licenses + the
 # octa user's passwd/group/home). COPY --from preserves the builder's uid/gid,

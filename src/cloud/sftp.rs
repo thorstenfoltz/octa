@@ -64,6 +64,12 @@ impl SftpProvider {
         }
     }
 
+    /// Drop the cached session this provider would use, so the next call
+    /// signs in again.
+    pub fn forget_session(&self) {
+        sessions().lock().unwrap().remove(&self.key);
+    }
+
     fn live(&self) -> Result<Arc<Live>> {
         if let Some(live) = sessions().lock().unwrap().get(&self.key) {
             return Ok(Arc::clone(live));
@@ -195,13 +201,19 @@ async fn mkdir_p(s: &SftpSession, dir: &str) -> Result<()> {
     Ok(())
 }
 
-/// Replace `target` with `part`. SFTP v3 `rename` refuses an existing target
-/// and russh-sftp 3 has no `posix-rename@openssh.com`.
-///
-/// ponytail: remove-then-rename leaves a moment with no file under the name;
-/// send the posix-rename extension through `RawSftpSession` if that window
-/// ever matters.
+/// Replace `target` with `part`. In one step where the server offers
+/// `posix-rename@openssh.com` (OpenSSH does), so the old file keeps its name
+/// until the new one takes it: a connection lost halfway loses nothing.
+/// Otherwise plain SFTP v3 `rename`, which refuses an existing target, so the
+/// target is removed first and for a moment there is no file under its name.
 async fn replace(s: &SftpSession, part: &str, target: &str) -> Result<()> {
+    match s.posix_rename(part.to_string(), target.to_string()).await {
+        Ok(true) => return Ok(()),
+        // Not offered, or refused although offered (OpenSSH's `sftp-server
+        // -P` denies requests it still advertises): the plain way below.
+        Ok(false) | Err(russh_sftp::client::error::Error::Status(_)) => {}
+        Err(e) => return Err(e).with_context(|| format!("renaming {part} to {target}")),
+    }
     if s.try_exists(target.to_string()).await? {
         s.remove_file(target.to_string())
             .await
@@ -294,6 +306,10 @@ impl CloudProvider for SftpProvider {
     /// SFTP has no server-side copy: the bytes travel through Octa in blocks.
     fn copy(&self, from: &str, to: &str) -> Result<()> {
         copy_across(self, from, self, to)
+    }
+
+    fn copies_on_server(&self) -> bool {
+        false
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<()> {

@@ -23,7 +23,7 @@ pub use credentials::{
 };
 
 mod connection;
-pub use connection::CloudConnection;
+pub use connection::{CloudConnection, bind_bucket, covering, covering_tie_message};
 
 mod parallel;
 pub use parallel::run_in_parallel;
@@ -60,7 +60,10 @@ mod login;
 pub use login::{cli_available, cli_binary, interactive_login, login_command};
 
 mod factory;
-pub use factory::{ProviderCreds, build_provider, resolve_ambient_creds};
+pub use factory::{ProviderCreds, build_provider, resolve_ambient_creds, test_connection};
+
+#[cfg(test)]
+pub(crate) mod testing;
 
 mod fetch;
 pub use fetch::{

@@ -244,19 +244,42 @@ pub fn draw_toolbar(ui: &mut Ui, cx: ToolbarCtx<'_>, search: SearchControls<'_>)
                             }
                         };
                         let search_id = ui.id().with("toolbar_search");
+                        // Two texts in one place: a question is not a search,
+                        // and each stays what it was when the mode changes.
+                        let text = if asking {
+                            &mut *ask.input
+                        } else {
+                            &mut *search_text
+                        };
                         let response = ui.add(
-                            egui::TextEdit::singleline(search_text)
+                            egui::TextEdit::singleline(text)
                                 .id(search_id)
                                 .desired_width(if asking { 340.0 } else { 200.0 })
                                 .hint_text(hint.as_str()),
                         );
+                        if asking {
+                            let hint = crate::i18n::t("search.ask_clear_hint");
+                            if ui
+                                .add_enabled(!ask.input.is_empty(), egui::Button::new("x"))
+                                .on_hover_text(&hint)
+                                .on_disabled_hover_text(crate::ui::menu_entry::disabled_tip(
+                                    &hint,
+                                    &crate::i18n::t("sql.ask_clear_empty"),
+                                ))
+                                .clicked()
+                            {
+                                ask.input.clear();
+                                action.ask_cleared = true;
+                                response.request_focus();
+                            }
+                        }
                         // A half-typed question is not a filter: while asking,
                         // typing must not narrow the table to nothing.
                         if response.changed() && !asking {
                             action.search_changed = true;
                         }
                         // Record a completed query when the box loses focus.
-                        if response.lost_focus() && !search_text.is_empty() {
+                        if response.lost_focus() && !asking && !search_text.is_empty() {
                             action.commit_search_history = true;
                         }
                         if search_focus_requested {
@@ -333,10 +356,16 @@ pub fn draw_toolbar(ui: &mut Ui, cx: ToolbarCtx<'_>, search: SearchControls<'_>)
                                 .find(|(id, _)| id == ask.profile_id)
                                 .map(|(_, name)| name.clone())
                                 .unwrap_or_default();
-                            ask_resp.on_hover_text(
+                            ask_resp.on_hover_text(format!(
+                                "{}\n\n{}",
                                 crate::i18n::t("search.ask_hint")
                                     .replace("{profile}", &profile_name),
-                            )
+                                crate::i18n::t(if ask.sends_values {
+                                    "search.ask_sends_values"
+                                } else {
+                                    "search.ask_sends_names"
+                                })
+                            ))
                         } else {
                             // A disabled control must say why, not repeat its label.
                             ask_resp
@@ -344,10 +373,11 @@ pub fn draw_toolbar(ui: &mut Ui, cx: ToolbarCtx<'_>, search: SearchControls<'_>)
                         };
                         if ask_resp.clicked() {
                             *ask.mode = !*ask.mode;
-                            // Switching modes changes what the box means, so it
-                            // starts empty either way, and any filter the old
-                            // text was applying is dropped. Focus jumps to the
-                            // box so there is somewhere obvious to type.
+                            // The search text leaves the screen, so the filter
+                            // it applied goes with it. The question has a text
+                            // of its own and is still there the next time.
+                            // Focus jumps to the box so there is somewhere
+                            // obvious to type.
                             if !search_text.is_empty() {
                                 search_text.clear();
                                 action.search_changed = true;
@@ -375,30 +405,42 @@ pub fn draw_toolbar(ui: &mut Ui, cx: ToolbarCtx<'_>, search: SearchControls<'_>)
                                 .on_hover_text(crate::i18n::t("search.ask_profile_hint"));
                         }
 
-                        // Recent-queries dropdown. Picking one fills the search box.
-                        ui.menu_button(crate::i18n::t("search.history_btn"), |ui| {
-                            ui.set_min_width(160.0);
-                            ui.label(
-                                RichText::new(crate::i18n::t("search.history"))
-                                    .size(10.0)
-                                    .color(colors.text_secondary),
-                            );
-                            if search_history.is_empty() {
-                                ui.add_enabled(
-                                    false,
-                                    egui::Button::new(crate::i18n::t("greyed.none")),
+                        // Recent-queries dropdown. Picking one fills the search
+                        // box; while asking it holds the questions instead.
+                        if *ask.mode && ask.enabled {
+                            if let Some(question) = crate::ui::ask_history::history_menu(
+                                ui,
+                                ask.history,
+                                &mut action.ask_history_clear,
+                            ) {
+                                *ask.input = question;
+                                response.request_focus();
+                            }
+                        } else {
+                            ui.menu_button(crate::i18n::t("search.history_btn"), |ui| {
+                                ui.set_min_width(160.0);
+                                ui.label(
+                                    RichText::new(crate::i18n::t("search.history"))
+                                        .size(10.0)
+                                        .color(colors.text_secondary),
                                 );
-                            }
-                            for entry in search_history {
-                                if ui.button(entry).clicked() {
-                                    *search_text = entry.clone();
-                                    action.search_changed = true;
-                                    ui.close();
+                                if search_history.is_empty() {
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Button::new(crate::i18n::t("greyed.none")),
+                                    );
                                 }
-                            }
-                        })
-                        .response
-                        .on_hover_text(crate::i18n::t("search.history_hint"));
+                                for entry in search_history {
+                                    if ui.button(entry).clicked() {
+                                        *search_text = entry.clone();
+                                        action.search_changed = true;
+                                        ui.close();
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text(crate::i18n::t("search.history_hint"));
+                        }
 
                         // Bookmarks dropdown: jump to a named row/cell, delete one, or add a
                         // bookmark at the current selection. Session-only per tab.
@@ -446,7 +488,7 @@ pub fn draw_toolbar(ui: &mut Ui, cx: ToolbarCtx<'_>, search: SearchControls<'_>)
 
                         // With Ask on, Enter sends the sentence to the assistant
                         // rather than stepping through matches.
-                        if *ask.mode && ask.enabled && !search_text.is_empty() {
+                        if *ask.mode && ask.enabled && !ask.input.is_empty() {
                             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                             if enter && (response.lost_focus() || response.has_focus()) {
                                 action.ask_submitted = true;

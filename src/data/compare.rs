@@ -80,6 +80,10 @@ pub struct CompareResult {
     pub unchanged: usize,
     /// Cells that differ exactly but count as the same under the options.
     pub within_tolerance: usize,
+    /// For a keyed comparison, where each column of A is in B, matched by
+    /// name like the comparison itself (`None` inside: B has no such
+    /// column). `None` for an ordered one, whose sides line up by position.
+    pub b_columns: Option<Vec<Option<usize>>>,
 }
 
 /// How forgiving a comparison is. `Default` is exact, and every caller that
@@ -387,7 +391,10 @@ pub fn compare_join(
     // Track which b rows got matched so leftovers become only_in_b.
     let mut b_matched = vec![false; b.row_count()];
 
-    let mut result = CompareResult::default();
+    let mut result = CompareResult {
+        b_columns: Some(a.columns.iter().map(|ci| col_index(b, &ci.name)).collect()),
+        ..CompareResult::default()
+    };
     for ra in 0..a.row_count() {
         let key = join_key(a, ra, &a_keys, opts);
         let matched_rb = b_groups.get_mut(&key).and_then(|q| {
@@ -449,9 +456,15 @@ pub fn subset(table: &DataTable, indices: &[usize]) -> DataTable {
 /// * each [`RowChange`] -> two rows, `changed_a` (A's cells) and `changed_b`
 ///   (B's cells), both naming the differing columns - so the before/after sit
 ///   adjacent.
+///
+/// B's cells go under the heading the comparison matched them to: by name
+/// after a keyed comparison ([`CompareResult::b_columns`], a column B lacks
+/// stays empty), by position after an ordered one.
 pub fn build_compare_table(a: &DataTable, b: &DataTable, result: &CompareResult) -> DataTable {
     let canonical = if a.col_count() > 0 { a } else { b };
     let ncols = canonical.col_count();
+    let in_a: Vec<Option<usize>> = (0..ncols).map(Some).collect();
+    let in_b = result.b_columns.as_ref().unwrap_or(&in_a);
 
     let mut columns = Vec::with_capacity(ncols + 2);
     columns.push(ColumnInfo {
@@ -465,26 +478,29 @@ pub fn build_compare_table(a: &DataTable, b: &DataTable, result: &CompareResult)
     columns.extend(canonical.columns.iter().cloned());
 
     let mut rows: Vec<Vec<CellValue>> = Vec::new();
-    let mut push = |table: &DataTable, r: usize, status: &str, changed: &str| {
-        let mut row = Vec::with_capacity(ncols + 2);
-        row.push(CellValue::String(status.to_string()));
-        row.push(CellValue::String(changed.to_string()));
-        for c in 0..ncols {
-            row.push(table.get(r, c).cloned().unwrap_or(CellValue::Null));
-        }
-        rows.push(row);
-    };
+    let mut push =
+        |table: &DataTable, cols: &[Option<usize>], r: usize, status: &str, changed: &str| {
+            let mut row = Vec::with_capacity(ncols + 2);
+            row.push(CellValue::String(status.to_string()));
+            row.push(CellValue::String(changed.to_string()));
+            row.extend(cols.iter().map(|c| {
+                c.and_then(|c| table.get(r, c))
+                    .cloned()
+                    .unwrap_or(CellValue::Null)
+            }));
+            rows.push(row);
+        };
 
     for &r in &result.only_in_a {
-        push(a, r, "only_in_a", "");
+        push(a, &in_a, r, "only_in_a", "");
     }
     for &r in &result.only_in_b {
-        push(b, r, "only_in_b", "");
+        push(b, in_b, r, "only_in_b", "");
     }
     for ch in &result.changed {
         let cols = ch.changed_columns.join(", ");
-        push(a, ch.row_a, "changed_a", &cols);
-        push(b, ch.row_b, "changed_b", &cols);
+        push(a, &in_a, ch.row_a, "changed_a", &cols);
+        push(b, in_b, ch.row_b, "changed_b", &cols);
     }
 
     let mut out = DataTable::empty();

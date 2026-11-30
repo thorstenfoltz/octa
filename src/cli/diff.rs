@@ -122,11 +122,17 @@ fn build_set_table(
 /// the caller's summary line says so.
 fn read_db_side(conn_name: &str, spec: &str) -> anyhow::Result<octa::data::DataTable> {
     let settings = octa::ui::settings::AppSettings::load();
-    let conn = settings
-        .db_connections
-        .iter()
-        .find(|c| c.name == conn_name)
-        .ok_or_else(|| anyhow::anyhow!("no saved database connection named '{conn_name}'"))?;
+    use octa::ui::settings::named::{Named, describe_ambiguous, find_named};
+    let conn = match find_named(&settings.db_connections, conn_name) {
+        Named::Found(c) => c,
+        Named::Ambiguous(found) => {
+            anyhow::bail!(
+                "{}",
+                describe_ambiguous("database connection", conn_name, &found)
+            )
+        }
+        Named::Missing => anyhow::bail!("no saved database connection named '{conn_name}'"),
+    };
     let secret = octa::ui::settings::db_secrets::get_db_secret(&conn.id, &settings);
     let ssh_secret = octa::ui::settings::db_secrets::get_ssh_secret(&conn.id, &settings);
     let (catalog, schema, table) = octa::db::fetch_table::split_qualified(spec);

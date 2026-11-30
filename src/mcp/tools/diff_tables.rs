@@ -132,18 +132,12 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     let a = ctx.resolve(&source_from(&p.open_tab_a, &p.path_a, &p.table_a))?;
     let b = match &p.b_db {
         Some(side) => {
-            let conn = ctx
-                .db_connections
-                .iter()
-                .find(|c| c.name == side.connection)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("no saved database connection named '{}'", side.connection)
-                })?;
-            let secret = ctx.db_secret(conn);
-            let ssh_secret = ctx.db_ssh_secret(conn);
+            let conn = ctx.find_db_connection(&side.connection)?;
+            let secret = ctx.db_secret(&conn);
+            let ssh_secret = ctx.db_ssh_secret(&conn);
             let (catalog, schema, table) = octa::db::fetch_table::split_qualified(&side.table);
             octa::db::fetch_table::fetch_table(
-                conn,
+                &conn,
                 secret.as_deref(),
                 ssh_secret.as_deref(),
                 catalog.as_deref(),

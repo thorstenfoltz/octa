@@ -4297,3 +4297,208 @@ fn decimal_sums_are_exact_on_a_server_live() {
         c.execute(&format!("DROP TABLE {table}")).ok();
     }
 }
+
+/// A server attached to the SQL panel's DuckDB as a library, through the
+/// extensions a new DuckDB brings a new build of. Read, joined with a local
+/// table, and never written, whatever a statement looks like.
+#[test]
+fn an_attached_server_reads_and_is_never_written_live() {
+    use octa::sql::SqlWorkspace;
+    use octa::sql::library::{Library, LibraryEnv, LibrarySource, LibraryState};
+
+    for (engine, var, schema) in [
+        (DbEngine::Postgres, "OCTA_TEST_POSTGRES_URL", "public"),
+        (DbEngine::MySql, "OCTA_TEST_MYSQL_URL", "octa_attach_db"),
+    ] {
+        let Some((conn, pass)) = conn_from_env(var, engine) else {
+            eprintln!("skipped: {var} not set");
+            continue;
+        };
+        let mut server = connect(&conn, Some(&pass), None).expect("connect");
+        if engine == DbEngine::MySql {
+            server
+                .execute("CREATE DATABASE IF NOT EXISTS octa_attach_db")
+                .expect("create db");
+        }
+        let table = format!("{schema}.octa_attached");
+        server
+            .execute(&format!("DROP TABLE IF EXISTS {table}"))
+            .expect("pre-clean");
+        server
+            .execute(&format!(
+                "CREATE TABLE {table} (id BIGINT PRIMARY KEY, name VARCHAR(50), n DECIMAL(10,2))"
+            ))
+            .expect("create");
+        server
+            .execute(&format!(
+                "INSERT INTO {table} VALUES (1, 'ada', 1.50), (2, 'o''hara', NULL), (3, '列', -2.25)"
+            ))
+            .expect("seed");
+
+        let mut ws = SqlWorkspace::new().unwrap();
+        ws.set_active_table(&sample_table()).unwrap();
+        let lib = Library::new(
+            "srv",
+            LibrarySource::Db {
+                connection: conn.id.clone(),
+                catalog: None,
+                schema: Some(schema.to_string()),
+                table: None,
+            },
+        );
+        let env = LibraryEnv {
+            libraries: vec![lib],
+            db: vec![conn.clone()],
+            cloud: Vec::new(),
+            db_secrets: [(conn.id.clone(), (Some(pass.clone()), None))].into(),
+            cloud_creds: Default::default(),
+            cloud_hmac: Default::default(),
+            row_cap: usize::MAX,
+            reuse_minutes: 0,
+            list_cap: usize::MAX,
+            parquet: Default::default(),
+            gui: false,
+            connect: None,
+        };
+        let notes = ws
+            .use_libraries(env, "SELECT * FROM srv.octa_attached")
+            .expect("attach")
+            .notes;
+        assert!(notes.is_empty(), "{engine:?} {notes:?}");
+        assert_eq!(
+            ws.libraries()["srv"].state,
+            LibraryState::Ready,
+            "{engine:?}"
+        );
+        let attached = "srv.octa_attached".to_string();
+        let rows = |ws: &mut SqlWorkspace, sql: &str| -> Vec<Vec<String>> {
+            let t = ws.execute(sql).expect(sql).table;
+            (0..t.row_count())
+                .map(|r| {
+                    (0..t.col_count())
+                        .map(|c| t.get(r, c).map(|v| v.to_string()).unwrap_or_default())
+                        .collect()
+                })
+                .collect()
+        };
+        assert_eq!(
+            rows(
+                &mut ws,
+                &format!("SELECT id, name, n FROM {attached} WHERE id <> 2 ORDER BY id DESC")
+            ),
+            [["3", "列", "-2.25"], ["1", "ada", "1.50"]],
+            "{engine:?}"
+        );
+        // One query over the server and a local table.
+        assert_eq!(
+            rows(
+                &mut ws,
+                &format!("SELECT count(*), sum(s.n) FROM data d JOIN {attached} s ON s.id = d.id")
+            )[0][0],
+            rows(
+                &mut ws,
+                &format!("SELECT count(*) FROM data WHERE id IN (SELECT id FROM {attached})")
+            )[0][0],
+            "{engine:?}"
+        );
+        for write in [
+            format!("DELETE FROM {attached}"),
+            format!("UPDATE {attached} SET name = 'x'"),
+            format!("INSERT INTO {attached} VALUES (9, 'x', 0)"),
+            format!("DROP TABLE {attached}"),
+            // DuckDB 2.0 lets a WITH change data.
+            format!("WITH g AS (DELETE FROM {attached} RETURNING id) SELECT * FROM g"),
+        ] {
+            assert!(ws.execute(&write).is_err(), "{engine:?} {write}");
+        }
+        drop(ws);
+        assert_eq!(
+            server
+                .query(&format!("SELECT id FROM {table}"))
+                .unwrap()
+                .row_count(),
+            3,
+            "{engine:?}"
+        );
+        server
+            .execute(&format!("DROP TABLE {table}"))
+            .expect("clean up");
+    }
+}
+
+/// Libraries over live servers are ATTACHed, never copied: a schema reads
+/// as `lib.table`, a whole database as `lib.schema.table`, a single table by
+/// the library's own name, and a MySQL connection's database is its schema.
+#[test]
+fn libraries_attach_postgres_and_mysql_live() {
+    use octa::sql::SqlWorkspace;
+    use octa::sql::library::{Library, LibraryEnv, LibrarySource};
+    let cases = [
+        (DbEngine::Postgres, "OCTA_TEST_POSTGRES_URL"),
+        (DbEngine::MySql, "OCTA_TEST_MYSQL_URL"),
+    ];
+    for (engine, var) in cases {
+        let Some((conn, pass)) = conn_from_env(var, engine) else {
+            eprintln!("skipped: {var} not set");
+            continue;
+        };
+        let mut c = connect(&conn, Some(&pass), None).unwrap();
+        let (schema, setup) = match engine {
+            DbEngine::Postgres => (
+                "octa_lib_s",
+                "DROP SCHEMA IF EXISTS octa_lib_s CASCADE; CREATE SCHEMA octa_lib_s; \
+                 CREATE TABLE octa_lib_s.orders(id int); INSERT INTO octa_lib_s.orders VALUES (1),(2)",
+            ),
+            _ => (
+                conn.database.as_str(),
+                "DROP TABLE IF EXISTS orders; CREATE TABLE orders(id int); INSERT INTO orders VALUES (1),(2)",
+            ),
+        };
+        for stmt in setup.split("; ") {
+            c.execute(stmt).unwrap();
+        }
+        let db =
+            |catalog: Option<&str>, schema: Option<&str>, table: Option<&str>| LibrarySource::Db {
+                connection: conn.id.clone(),
+                catalog: catalog.map(str::to_string),
+                schema: schema.map(str::to_string),
+                table: table.map(str::to_string),
+            };
+        let libs = match engine {
+            DbEngine::Postgres => vec![
+                Library::new("s", db(None, Some(schema), None)),
+                Library::new("whole", db(None, None, None)),
+                Library::new("just", db(None, Some(schema), Some("orders"))),
+            ],
+            _ => vec![
+                Library::new("s", db(None, None, None)),
+                Library::new("just", db(None, None, Some("orders"))),
+            ],
+        };
+        let env = LibraryEnv {
+            libraries: libs,
+            db: vec![conn.clone()],
+            cloud: Vec::new(),
+            db_secrets: [(conn.id.clone(), (Some(pass.clone()), None))].into(),
+            cloud_creds: Default::default(),
+            cloud_hmac: Default::default(),
+            row_cap: usize::MAX,
+            reuse_minutes: 0,
+            list_cap: usize::MAX,
+            parquet: Default::default(),
+            gui: false,
+            connect: None,
+        };
+        let mut queries = vec!["SELECT count(*) FROM s.orders", "SELECT count(*) FROM just"];
+        if engine == DbEngine::Postgres {
+            queries.push("SELECT count(*) FROM whole.octa_lib_s.orders");
+        }
+        for sql in queries {
+            let mut ws = SqlWorkspace::new().unwrap();
+            let notes = ws.use_libraries(env.clone(), sql).unwrap().notes;
+            assert!(notes.is_empty(), "{engine:?} {sql}: {notes:?}");
+            let t = ws.execute(sql).unwrap().table;
+            assert_eq!(t.rows[0][0].to_string(), "2", "{engine:?} {sql}");
+        }
+    }
+}

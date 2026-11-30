@@ -12,11 +12,14 @@ count.
 
 ## Input schema
 
-| Parameter   | Type   | Required? | Default      | Description                                                                        |
-|-------------|--------|-----------|--------------|------------------------------------------------------------------------------------|
-| `path`      | string | yes       | (no default) | Path to the file                                                                   |
-| `table`     | string | no        | (no default) | Specific table for multi-table sources                                             |
-| `unlimited` | bool   | no        | `false`      | Lift the 2,000,000-row file-loader cap so the count reflects every row in the file |
+| Parameter   | Type   | Required? | Default      | Description                                                                                                    |
+|-------------|--------|-----------|--------------|----------------------------------------------------------------------------------------------------------------|
+| `path`      | string | no\*      | (no default) | Path to the file                                                                                               |
+| `open_tab`  | string | no        | (no default) | Use an open GUI tab instead (name, or `@active`). Only in the Assistant: under `--mcp` there are no open tabs. |
+| `table`     | string | no        | (no default) | Specific table for multi-table sources                                                                         |
+| `unlimited` | bool   | no        | `false`      | Lift the 2,000,000-row file-loader cap so the count reflects every row in the file                             |
+
+\* `path` or `open_tab` is required.
 
 ## Response shape
 

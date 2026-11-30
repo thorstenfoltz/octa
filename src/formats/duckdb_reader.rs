@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use duckdb::{Connection, types::ValueRef};
 
-use crate::data::{CellValue, ColumnInfo, DataTable, DbRowMeta};
+use crate::data::{CellValue, ColumnInfo, DataTable, DbRowMeta, is_variant_type};
 
 use super::{FormatReader, TableInfo};
 
@@ -64,6 +64,7 @@ impl FormatReader for DuckDbReader {
             .db_meta
             .as_ref()
             .ok_or_else(|| anyhow!("DuckDB write requires a table loaded from a database"))?;
+        table.refuse_variant_changes(&[])?;
 
         let mut conn = Connection::open(path)
             .with_context(|| format!("opening DuckDB at {}", path.display()))?;
@@ -84,6 +85,10 @@ impl FormatReader for DuckDbReader {
 
         let table_name = qualified_quote(schema, &meta.table_name);
         let col_idents: Vec<String> = table.columns.iter().map(|c| quote_ident(&c.name)).collect();
+        // Every column but the `VARIANT` ones, whose values stay as they are.
+        let written: Vec<usize> = (0..table.columns.len())
+            .filter(|&c| !table.column_is_locked(c))
+            .collect();
 
         let tx = conn.transaction()?;
 
@@ -135,17 +140,19 @@ impl FormatReader for DuckDbReader {
                 .collect();
             match tag {
                 None => {
-                    let placeholders: Vec<String> =
-                        (0..col_idents.len() + 1).map(|_| "?".to_string()).collect();
-                    let sql = format!(
-                        "INSERT INTO {table_name} ({}, {ROW_ID_COL}) VALUES ({})",
-                        col_idents.join(", "),
-                        placeholders.join(", ")
-                    );
-                    let mut params: Vec<duckdb::types::Value> = row_vals
+                    let names: Vec<&str> = written
                         .iter()
-                        .zip(&write_zones)
-                        .map(|(v, tz)| cell_to_duckdb_value_tz(v, tz.as_deref()))
+                        .map(|&c| col_idents[c].as_str())
+                        .chain([ROW_ID_COL])
+                        .collect();
+                    let sql = format!(
+                        "INSERT INTO {table_name} ({}) VALUES ({})",
+                        names.join(", "),
+                        vec!["?"; names.len()].join(", ")
+                    );
+                    let mut params: Vec<duckdb::types::Value> = written
+                        .iter()
+                        .map(|&c| cell_to_duckdb_value_tz(&row_vals[c], write_zones[c].as_deref()))
                         .collect();
                     params.push(duckdb::types::Value::BigInt(next_id));
                     new_tags.push(Some(next_id));
@@ -170,12 +177,16 @@ impl FormatReader for DuckDbReader {
                     // retyped columns must be filled even where the cells
                     // "match" the stale baseline.
                     let changed: Vec<usize> = match original {
-                        Some(orig) if !schema_changed && orig.len() == row_vals.len() => (0
-                            ..row_vals.len())
+                        Some(orig) if !schema_changed && orig.len() == row_vals.len() => written
+                            .iter()
+                            .copied()
                             .filter(|&c| row_vals[c] != orig[c])
                             .collect(),
-                        _ => (0..row_vals.len()).collect(),
+                        _ => written.clone(),
                     };
+                    if changed.is_empty() {
+                        continue;
+                    }
                     let assignments: Vec<String> = changed
                         .iter()
                         .map(|&c| format!("{} = ?", col_idents[c]))
@@ -251,13 +262,10 @@ impl FormatReader for DuckDbReader {
             bail!("Table '{table}' has no columns");
         }
 
-        let time_ns = time_ns_columns(&conn, schema_str, &table_name)?;
+        let types = raw_types(&conn, schema_str, &table_name)?;
         let select_cols = columns
             .iter()
-            .map(|c| match time_ns.contains(&c.name) {
-                true => format!("CAST({0} AS VARCHAR) AS {0}", quote_ident(&c.name)),
-                false => quote_ident(&c.name),
-            })
+            .map(|c| select_item(&c.name, types.get(&c.name).map_or("", String::as_str)))
             .collect::<Vec<_>>()
             .join(", ");
         let tag_col = if has_row_id { ROW_ID_COL } else { "rowid" };
@@ -358,21 +366,32 @@ fn list_user_tables(path: &Path) -> Result<Vec<TableInfo>> {
     Ok(out)
 }
 
-/// Names of the table's `TIME_NS` columns, which the driver cannot read as
-/// values (see [`duckdb_type_to_arrow`]).
-fn time_ns_columns(
-    conn: &Connection,
-    schema: &str,
-    table: &str,
-) -> Result<std::collections::HashSet<String>> {
+/// DuckDB's own type name of each of the table's columns.
+fn raw_types(conn: &Connection, schema: &str, table: &str) -> Result<HashMap<String, String>> {
     let mut stmt = conn.prepare(
-        "SELECT column_name FROM information_schema.columns \
-         WHERE table_schema = ? AND table_name = ? AND upper(data_type) = 'TIME_NS'",
+        "SELECT column_name, data_type FROM information_schema.columns \
+         WHERE table_schema = ? AND table_name = ?",
     )?;
-    let names = stmt
-        .query_map([schema, table], |r| r.get::<_, String>(0))?
+    let types = stmt
+        .query_map([schema, table], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
-    Ok(names)
+    Ok(types)
+}
+
+/// Whether the driver cannot hand over a value of DuckDB's type `ty`: it panics on
+/// a nanosecond time and refuses a `VARIANT`. Both are read as DuckDB's own text.
+pub(crate) fn reads_as_text(ty: &str) -> bool {
+    ty.eq_ignore_ascii_case("TIME_NS") || is_variant_type(ty)
+}
+
+/// Column `name` of DuckDB's type `ty` as a `SELECT` lists it, see [`reads_as_text`].
+pub(crate) fn select_item(name: &str, ty: &str) -> String {
+    let name = quote_ident(name);
+    if reads_as_text(ty) {
+        format!("CAST({name} AS VARCHAR) AS {name}")
+    } else {
+        name
+    }
 }
 
 /// Whether the file's column type and the in-memory one count as the same.
@@ -539,7 +558,8 @@ pub(crate) fn duckdb_type_to_arrow(ty: &str, session_tz: Option<&str>) -> String
     // `Int64` and `FLOAT[2]` as `Float64`, and every writer then drops the text
     // cells of a column it believes is a number, leaving NULL. It keeps DuckDB's
     // spelling, so a cell edit can cast back. An enum's labels are not its type.
-    if is_nested(&upper) {
+    // A `VARIANT` keeps its name, by which `DataTable::column_is_locked` knows it.
+    if is_nested(&upper) || upper == "VARIANT" {
         ty.to_string()
     } else if upper.starts_with("ENUM(") {
         "Utf8".into()

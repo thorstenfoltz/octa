@@ -21,7 +21,7 @@ fn facts(table: &str, dialect: &str, related: &str) -> AskSqlFacts {
         columns: cols(),
         row_count: Some(42),
         related: related.to_string(),
-        workspace: String::new(),
+        ..Default::default()
     }
 }
 
@@ -85,10 +85,74 @@ fn rejects_missing_or_empty_sql() {
 }
 
 #[test]
-fn rejects_malformed_json() {
-    assert!(parse_reply("not json at all").is_err());
-    assert!(parse_reply("").is_err());
-    assert!(parse_reply("{not json}").is_err());
+fn rejects_a_reply_without_a_query() {
+    for reply in [
+        "not a query at all",
+        "",
+        "{not json}",
+        "With the columns you have, this cannot be answered.",
+        "From what I can see there is no such column.",
+    ] {
+        assert!(parse_reply(reply).is_err(), "accepted: {reply}");
+    }
+}
+
+/// The user reads why there is no query, instead of "no JSON".
+#[test]
+fn a_reply_without_a_query_is_quoted_in_the_error() {
+    let err = parse_reply("Which table\ndo you mean?").unwrap_err();
+    assert!(err.contains("Which table do you mean?"), "{err}");
+}
+
+/// The reported case: a query over several lines. Inside JSON, where the
+/// prompt used to want it, one line break made the reply unreadable.
+#[test]
+fn a_query_over_several_lines_comes_out_of_its_block() {
+    let sql = "SELECT 1 AS n, 'one' AS name\nUNION ALL\nSELECT 2, 'two; too'\nUNION ALL\n\
+               SELECT 3, 'it''s three'";
+    for reply in [
+        format!("```sql\n{sql}\n```"),
+        format!("Here it is:\n\n```\n{sql}\n```\nHope that helps."),
+        format!("  ~~~sql\n{sql}\n  ~~~"),
+        format!("```sql\n{sql}"),
+        sql.to_string(),
+    ] {
+        assert_eq!(parse_reply(&reply).unwrap(), sql, "{reply}");
+    }
+}
+
+#[test]
+fn a_comment_or_a_bracket_in_front_does_not_hide_the_query() {
+    for sql in [
+        "-- the first; it's a try\nSELECT 1",
+        "/* both; */ (SELECT 1) UNION ALL (SELECT 2)",
+        "VALUES (1), (2)",
+        "FROM data SELECT country",
+    ] {
+        assert_eq!(parse_reply(&format!("```sql\n{sql}\n```")).unwrap(), sql);
+    }
+}
+
+/// None of these may reach the editor, however they are wrapped.
+#[test]
+fn a_write_is_refused_wherever_it_hides() {
+    for sql in [
+        "WITH old AS (SELECT 1) DELETE FROM data",
+        "WITH gone AS (DELETE FROM data RETURNING *) SELECT * FROM gone",
+        "WITH x AS (SELECT 1) UPDATE data SET a = 1",
+        "SELECT 1 -- it's\n; DROP TABLE data",
+        "SELECT '/*'; DROP TABLE data; --*/",
+        "-- note\nDELETE FROM data",
+        "MERGE INTO data USING x ON true WHEN MATCHED THEN DELETE",
+    ] {
+        assert!(
+            parse_reply(&format!("```sql\n{sql}\n```")).is_err(),
+            "accepted: {sql}"
+        );
+    }
+    // Only the words of the statement count, not what it reads or compares.
+    let sql = "SELECT 'delete from data' AS note, \"insert into\" FROM data";
+    assert_eq!(parse_reply(&format!("```sql\n{sql}\n```")).unwrap(), sql);
 }
 
 #[test]
@@ -114,13 +178,174 @@ fn splice_does_not_add_a_second_newline() {
 
 #[test]
 fn prompt_names_the_columns_types_table_and_dialect() {
-    let p = build_prompt(&facts("data", "DuckDB", ""), "revenue per country");
+    let p = build_prompt(&facts("data", "DuckDB", ""));
     assert!(p.contains("amount (Int64)"), "{p}");
     assert!(p.contains("country (Utf8)"), "{p}");
     assert!(p.contains("data"), "{p}");
     assert!(p.contains("DuckDB"), "{p}");
     assert!(p.contains("42 rows"), "{p}");
-    assert!(p.contains("revenue per country"), "{p}");
+    assert!(!p.contains("Today"), "{p}");
+    assert!(!p.contains("editor holds"), "{p}");
+}
+
+/// A model that had a table named the columns of "three numbers and their
+/// names" after it (`amount`, `country`), because it was told to use only the
+/// listed ones. And UNION ALL is one statement.
+#[test]
+fn data_of_its_own_is_not_squeezed_into_the_table() {
+    for related in ["", "related"] {
+        let p = build_prompt(&facts("data", "DuckDB", related));
+        assert!(p.contains("leave every table out"), "{p}");
+        assert!(p.contains("UNION ALL"), "{p}");
+        assert!(p.contains("For data in the tables above"), "{p}");
+    }
+}
+
+#[test]
+fn the_editor_the_previous_question_and_the_date_go_along() {
+    let mut f = facts("data", "DuckDB", "");
+    f.editor = "SELECT country FROM data".into();
+    f.today = "2026-11-24".into();
+    let p = build_prompt(&f);
+    assert!(p.contains("```sql\nSELECT country FROM data\n```"), "{p}");
+    assert!(p.contains("Today is 2026-11-24."), "{p}");
+    assert!(!p.contains("It answered"), "{p}");
+    f.previous = Some("the countries".into());
+    assert!(build_prompt(&f).contains("It answered the question \"the countries\""));
+    // A dump pasted into the editor does not.
+    f.editor = "x".repeat(MAX_EDITOR_CHARS + 1);
+    assert!(!build_prompt(&f).contains("editor holds"));
+}
+
+#[test]
+fn example_values_stand_beside_their_column() {
+    let mut f = facts("data", "DuckDB", "");
+    f.samples = vec![vec![], vec!["DE".into(), "FR".into()]];
+    let p = build_prompt(&f);
+    assert!(p.contains("- amount (Int64)\n"), "{p}");
+    assert!(
+        p.contains("- country (Utf8), for example \"DE\", \"FR\""),
+        "{p}"
+    );
+}
+
+/// Answers one reply after the other and keeps what it was asked.
+struct Script {
+    replies: std::sync::Mutex<Vec<&'static str>>,
+    asked: std::sync::Mutex<Vec<Vec<Message>>>,
+}
+
+impl super::super::providers::ChatProvider for Script {
+    fn name(&self) -> &'static str {
+        "script"
+    }
+    fn stream_turn(
+        &self,
+        _: &super::super::providers::ProviderConfig,
+        _: &str,
+        messages: &[Message],
+        _: &[super::super::types::ToolDef],
+        _: &std::sync::atomic::AtomicBool,
+        sink: &mut dyn FnMut(super::super::types::ChatEvent),
+    ) -> Result<(), String> {
+        self.asked.lock().unwrap().push(messages.to_vec());
+        sink(super::super::types::ChatEvent::TextDelta(
+            self.replies.lock().unwrap().remove(0).to_string(),
+        ));
+        Ok(())
+    }
+}
+
+/// Ask with scripted replies, checked against the columns of [`cols`].
+fn scripted(replies: &[&'static str]) -> (Result<Answer, String>, Vec<Vec<Message>>) {
+    let provider = Script {
+        replies: std::sync::Mutex::new(replies.to_vec()),
+        asked: Default::default(),
+    };
+    let cfg = live_cfg("");
+    let answer = ask(
+        &Asker {
+            provider: &provider,
+            cfg: &cfg,
+            cancel: &std::sync::atomic::AtomicBool::new(false),
+        },
+        "system",
+        "amount per country",
+        &|sql| octa::sql::SqlWorkspace::check_query(&cols(), &[], sql),
+        &mut (0, 0),
+    );
+    (answer, provider.asked.into_inner().unwrap())
+}
+
+#[test]
+fn a_query_duckdb_accepts_is_asked_for_once() {
+    let (answer, asked) =
+        scripted(&["```sql\nSELECT country, sum(amount) FROM data GROUP BY 1\n```"]);
+    let answer = answer.unwrap();
+    assert_eq!(
+        answer.sql,
+        "SELECT country, sum(amount) FROM data GROUP BY 1"
+    );
+    assert_eq!(answer.complaint, None);
+    assert_eq!(asked.len(), 1);
+}
+
+#[test]
+fn a_query_duckdb_refuses_is_corrected_once() {
+    let (answer, asked) = scripted(&[
+        "```sql\nSELECT land FROM data\n```",
+        "```sql\nSELECT country FROM data\n```",
+    ]);
+    let answer = answer.unwrap();
+    assert_eq!(answer.sql, "SELECT country FROM data");
+    assert_eq!(answer.complaint, None);
+    assert_eq!(asked.len(), 2);
+    let told = asked[1].last().unwrap().text_preview();
+    assert!(told.contains("land"), "the reason is passed on: {told}");
+    assert_eq!(asked[1].len(), 3, "question, reply, complaint");
+}
+
+#[test]
+fn a_query_still_refused_is_handed_over_with_the_reason() {
+    let (answer, asked) = scripted(&[
+        "```sql\nSELECT land FROM data\n```",
+        "```sql\nSELECT nation FROM data\n```",
+    ]);
+    let answer = answer.unwrap();
+    assert_eq!(answer.sql, "SELECT nation FROM data");
+    assert!(answer.complaint.unwrap().contains("nation"));
+    assert_eq!(asked.len(), 2, "never a third time");
+}
+
+#[test]
+fn a_correction_that_is_no_query_leaves_the_first_one() {
+    let (answer, _) = scripted(&["```sql\nSELECT land FROM data\n```", "I give up."]);
+    let answer = answer.unwrap();
+    assert_eq!(answer.sql, "SELECT land FROM data");
+    assert!(answer.complaint.unwrap().contains("land"));
+}
+
+/// The check knows shapes, reads no file and runs nothing.
+#[test]
+fn the_check_prepares_against_empty_copies_and_never_reaches_out() {
+    use octa::sql::SqlWorkspace;
+    let other = vec![(
+        "other tab".to_string(),
+        vec![("id".to_string(), "BIGINT".to_string())],
+    )];
+    let check = |sql: &str| SqlWorkspace::check_query(&cols(), &other, sql);
+    check("SELECT d.country, o.id FROM data d JOIN \"other tab\" o ON o.id = d.amount").unwrap();
+    check("SELECT 1 AS n UNION ALL SELECT 2").unwrap();
+    assert!(check("SELECT 1 UNION ALL SELECT 2, 3").is_err());
+    assert!(check("SELEC 1").is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("a.csv");
+    std::fs::write(&csv, "x\n1\n").unwrap();
+    let err = check(&format!("SELECT * FROM read_csv('{}')", csv.display())).unwrap_err();
+    assert!(err.contains("disabled"), "{err}");
+    // A shape that cannot be copied says nothing against the query.
+    let odd = vec![("t".to_string(), vec![("c".into(), "NO_SUCH_TYPE".into())])];
+    SqlWorkspace::check_query(&[], &odd, "SELECT nothing").unwrap();
 }
 
 fn col_rows(pairs: &[(&str, &str, &str)]) -> Vec<ColumnRow> {
@@ -149,7 +374,7 @@ fn fk(child: &str, ccol: &str, parent: &str, pcol: &str) -> ForeignKey {
 #[test]
 fn no_foreign_keys_means_no_block_and_no_new_rules() {
     assert_eq!(related_tables_block("s.orders", &[], &[]), "");
-    let p = build_prompt(&facts("s.orders", "PostgreSQL", ""), "how many");
+    let p = build_prompt(&facts("s.orders", "PostgreSQL", ""));
     assert!(p.contains("Refer to the table only as s.orders"), "{p}");
     assert!(!p.contains("Join only"), "{p}");
 }
@@ -241,7 +466,7 @@ fn prompt_carries_the_related_block_and_its_rules() {
         &col_rows(&[("s", "customers", "id")]),
         &[fk("s.orders", "customer_id", "s.customers", "id")],
     );
-    let p = build_prompt(&facts("s.orders", "PostgreSQL", &related), "who spent most");
+    let p = build_prompt(&facts("s.orders", "PostgreSQL", &related));
     assert!(p.contains("s.customers columns: id"), "{p}");
     assert!(p.contains("Join only on a listed key pair"), "{p}");
     assert!(p.contains("A join can multiply rows"), "{p}");
@@ -259,7 +484,7 @@ fn workspace_tables_are_described_and_replace_the_single_table_rule() {
     )]);
     let mut f = facts("data", "DuckDB", "");
     f.workspace = ws;
-    let p = build_prompt(&f, "biggest order");
+    let p = build_prompt(&f);
     assert!(p.contains("wh.public.orders"), "{p}");
     assert!(p.contains("total (DOUBLE)"), "{p}");
     assert!(p.contains("Do not invent tables or columns"), "{p}");
@@ -281,8 +506,9 @@ fn a_tab_with_no_table_of_its_own_still_gets_a_usable_prompt() {
             "pg.public.users".to_string(),
             vec![("email".to_string(), "VARCHAR".to_string())],
         )]),
+        ..Default::default()
     };
-    let p = build_prompt(&f, "how many users");
+    let p = build_prompt(&f);
     assert!(p.contains("pg.public.users"), "{p}");
     assert!(!p.contains("The table is named"), "{p}");
     assert!(p.contains("DuckDB"), "{p}");
@@ -295,7 +521,7 @@ fn a_tab_with_no_table_of_its_own_still_gets_a_usable_prompt() {
 fn an_unknown_row_count_is_left_out_of_the_prompt() {
     let mut f = facts("s.orders", "PostgreSQL", "");
     f.row_count = None;
-    let p = build_prompt(&f, "how many");
+    let p = build_prompt(&f);
     assert!(!p.contains(" rows"), "{p}");
     assert!(
         p.contains("The table is named s.orders and has these columns"),
@@ -343,9 +569,10 @@ fn a_question_naming_no_table_gets_none_of_the_servers_tables() {
         row_count: None,
         related: String::new(),
         workspace,
+        ..Default::default()
     };
     assert!(f.no_schema());
-    let p = build_prompt(&f, question);
+    let p = build_prompt(&f);
     assert!(p.contains("PostgreSQL"), "the server's dialect still: {p}");
     assert!(p.contains("placeholder"), "{p}");
     for table in ["public.", "users", "invoices"] {
@@ -426,8 +653,9 @@ fn server_block_in_the_prompt_uses_the_workspace_rules() {
             &[],
             "how many users",
         ),
+        ..Default::default()
     };
-    let p = build_prompt(&f, "how many users");
+    let p = build_prompt(&f);
     assert!(p.contains("PostgreSQL"), "{p}");
     assert!(p.contains("- public.users"), "{p}");
     assert!(p.contains("Do not invent tables or columns"), "{p}");
@@ -441,13 +669,78 @@ fn with_nothing_open_the_prompt_asks_for_a_standalone_query() {
         dialect: "DuckDB".into(),
         columns: Vec::new(),
         row_count: None,
-        related: String::new(),
-        workspace: String::new(),
+        ..Default::default()
     };
-    let p = build_prompt(&facts, "the first 10 square numbers");
+    let p = build_prompt(&facts);
     assert!(p.contains("No table is open"), "{p}");
     assert!(p.contains("VALUES"), "{p}");
     assert!(p.contains("generate_series"), "{p}");
     assert!(!p.contains("Use only the column names listed above"), "{p}");
     assert!(!p.contains("named data"), "{p}");
+}
+
+/// What the real programs make of a question with and without a table. Run it
+/// by hand: `OCTA_TEST_CLAUDE_CLI=1 OCTA_TEST_CODEX_CLI=1 cargo test --bin octa
+/// live_ask -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs signed-in programs and spends plan allowance"]
+fn live_ask_with_and_without_a_table() {
+    use super::super::providers::{ChatProvider, claude_cli::ClaudeCli, codex_cli::CodexCli};
+    let programs: [(&str, &dyn ChatProvider, &str); 2] = [
+        ("OCTA_TEST_CLAUDE_CLI", &ClaudeCli, "claude-haiku-5-5"),
+        ("OCTA_TEST_CODEX_CLI", &CodexCli, "gpt-6-luna"),
+    ];
+    let question = "three rows with the numbers 1, 2 and 3 and their names, built with union all";
+    let mut none = facts("data", "DuckDB", "");
+    none.columns.clear();
+    let mut with = facts("data", "DuckDB", "");
+    with.workspace = workspace_block(&[(
+        "data".into(),
+        vec![
+            ("amount".into(), "BIGINT".into()),
+            ("country".into(), "VARCHAR".into()),
+        ],
+    )]);
+    for (var, provider, model) in programs {
+        if std::env::var(var).is_err() {
+            println!("skipped: {var}");
+            continue;
+        }
+        for (name, f) in [("no table", &none), ("table", &with)] {
+            let started = std::time::Instant::now();
+            let answer = ask(
+                &Asker {
+                    provider,
+                    cfg: &live_cfg(model),
+                    cancel: &std::sync::atomic::AtomicBool::new(false),
+                },
+                &build_prompt(f),
+                question,
+                &|sql| octa::sql::SqlWorkspace::check_query(&f.columns, &[], sql),
+                &mut (0, 0),
+            );
+            println!(
+                "=== {model}, {name}, {:.1}s\n{answer:?}",
+                started.elapsed().as_secs_f32()
+            );
+            let answer = answer.unwrap();
+            let sql = answer.sql.to_lowercase();
+            assert_eq!(answer.complaint, None);
+            assert!(sql.contains("union all"), "{sql}");
+            assert!(!sql.contains("country"), "not the table's columns: {sql}");
+        }
+    }
+}
+
+fn live_cfg(model: &str) -> super::super::providers::ProviderConfig {
+    super::super::providers::ProviderConfig {
+        model: model.into(),
+        base_url: None,
+        api_key: String::new(),
+        temperature: None,
+        max_tokens: None,
+        reasoning: None,
+        verbosity: None,
+        pro_mode: false,
+    }
 }

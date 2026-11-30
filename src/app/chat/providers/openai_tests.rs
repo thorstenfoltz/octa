@@ -2,6 +2,8 @@
 //! back via `#[path]` so it stays an inner `tests` module with access to the
 //! parent module's private items.
 
+use super::super::groq::VENDOR as GROQ;
+use super::super::openai_compat::ANY;
 use super::*;
 use serde_json::json;
 
@@ -20,7 +22,7 @@ fn flattens_tool_use_and_results() {
             is_error: false,
         }]),
     ];
-    let wire = messages_to_wire("be helpful", &messages);
+    let wire = messages_to_wire("be helpful", &messages, &ANY);
     // system, user, assistant(with tool_calls), tool.
     assert_eq!(wire[0]["role"], "system");
     assert_eq!(wire[1]["role"], "user");
@@ -49,13 +51,7 @@ fn tool_schema_wraps_under_function() {
         description: "desc".into(),
         input_schema: json!({"type": "object", "properties": {}}),
     }];
-    let body = build_body(
-        &cfg,
-        "sys",
-        &[Message::user_text("hi")],
-        &tools,
-        "max_completion_tokens",
-    );
+    let body = build_body(&cfg, "sys", &[Message::user_text("hi")], &tools, &GROQ);
     assert_eq!(body["stream"], true);
     assert_eq!(body["tools"][0]["type"], "function");
     assert_eq!(body["tools"][0]["function"]["name"], "schema");
@@ -77,7 +73,7 @@ fn unlimited_tokens_omits_the_field() {
         verbosity: None,
         pro_mode: false,
     };
-    let body = build_body(&cfg, "sys", &[Message::user_text("hi")], &[], "max_tokens");
+    let body = build_body(&cfg, "sys", &[Message::user_text("hi")], &[], &ANY);
     assert!(body.get("max_tokens").is_none());
     assert!(body.get("max_completion_tokens").is_none());
 }
@@ -94,7 +90,7 @@ fn reasoning_sets_the_effort_field() {
         verbosity: None,
         pro_mode: false,
     };
-    let body = build_body(&cfg, "sys", &[], &[], "max_completion_tokens");
+    let body = build_body(&cfg, "sys", &[], &[], &GROQ);
     assert_eq!(body["reasoning_effort"], json!("high"));
 }
 
@@ -113,7 +109,7 @@ fn blank_reasoning_omits_the_effort_field() {
             verbosity: None,
             pro_mode: false,
         };
-        let body = build_body(&cfg, "sys", &[], &[], "max_completion_tokens");
+        let body = build_body(&cfg, "sys", &[], &[], &GROQ);
         assert!(body.get("reasoning_effort").is_none());
     }
 }

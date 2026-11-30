@@ -77,6 +77,7 @@ impl OctaApp {
                     format_name: reader.name().to_string(),
                     tables,
                     selected: 0,
+                    ticked: Default::default(),
                     visible_rows: self.settings.table_picker_visible_rows,
                 });
                 return;

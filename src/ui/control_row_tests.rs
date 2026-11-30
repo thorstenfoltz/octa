@@ -265,7 +265,7 @@ fn list_row(width: f32, text: &str) -> (egui::Rect, egui::Rect, egui::Rect) {
             ..Default::default()
         };
         let mut full = ctx.run_ui(input, |ui| {
-            button_list_grid(ui, "list", &["Edit", "Remove"]).show(ui, |ui| {
+            button_list_grid(ui, "list", 0.0, &["Edit", "Remove"]).show(ui, |ui| {
                 let label = ui.label(text).rect;
                 let edit = ui.small_button("Edit").rect;
                 let remove = ui.small_button("Remove").rect;

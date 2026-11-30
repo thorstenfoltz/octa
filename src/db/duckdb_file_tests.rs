@@ -377,3 +377,30 @@ fn explain_plans_on_the_file_without_running() {
     assert!(!plan.steps.is_empty(), "no steps");
     assert!(!plan.server_text.trim().is_empty(), "no server text");
 }
+
+/// A DuckDB file opened for an agent's SQL leaves the stored DuckDB secrets
+/// out; the user's own connection keeps them, as the DuckDB command line does.
+#[test]
+fn an_agents_connection_leaves_the_stored_secrets_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = sample_file(dir.path());
+    let conn = DbConnection::file(
+        "d".into(),
+        "shop",
+        DbEngine::DuckDb,
+        &path.to_string_lossy(),
+        false,
+    );
+    let setting = |c: &mut Box<dyn DbConnector>| {
+        c.query("SELECT current_setting('allow_persistent_secrets')::VARCHAR AS s")
+            .unwrap()
+            .rows[0][0]
+            .to_string()
+    };
+    let mut agent = crate::db::connect_for_agent(&conn, None, None).unwrap();
+    assert_eq!(setting(&mut agent), "false");
+    let mut sealed = crate::db::connect_sandboxed(&conn, None, None).unwrap();
+    assert_eq!(setting(&mut sealed), "false");
+    let mut own = crate::db::connect(&conn, None, None).unwrap();
+    assert_eq!(setting(&mut own), "true");
+}

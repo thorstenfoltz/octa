@@ -23,7 +23,7 @@ variant.
 
     Octa bundles DuckDB and SQLite, which compile C/C++ from source. Those
     builds target glibc and are not tested against Alpine's musl libc, so the
-    image is built on a glibc base (`distroless/cc-debian12`) for reliability
+    image is built on a glibc base (`distroless/cc-debian13`) for reliability
     rather than chasing the smallest possible Alpine image.
 
 ## Pull the prebuilt image
@@ -56,7 +56,7 @@ yourself instead of pulling:
 docker build -t octa .
 ```
 
-The build is a multi-stage build: a `rust:1-bookworm` stage compiles the
+The build is a multi-stage build: a `rust:1-trixie` stage compiles the
 release binary (this is the slow part - DuckDB is compiled from source), then
 the binary is copied into the distroless runtime stage.
 
@@ -68,7 +68,7 @@ entrypoint is the `octa` binary, so flags go straight after the image name:
 ```bash
 docker run --rm -v "$PWD:/data" octa --schema /data/file.parquet
 docker run --rm -v "$PWD:/data" octa --describe /data/sales.csv
-docker run --rm -v "$PWD:/data" octa --sql "SELECT COUNT(*) FROM data" /data/sales.csv
+docker run --rm -v "$PWD:/data" octa --sql /data/sales.csv -q "SELECT COUNT(*) FROM data"
 docker run --rm -v "$PWD:/data" octa --convert /data/in.csv /data/out.parquet
 ```
 

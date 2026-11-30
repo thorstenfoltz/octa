@@ -1,4 +1,5 @@
-//! Files another `octa <file>` start handed over (`octa::single_instance`).
+//! Files another `octa <file>` start handed over (`octa::single_instance`),
+//! and on macOS the files Finder asks Octa to open (`octa::macos_open`).
 
 use eframe::egui;
 
@@ -16,13 +17,16 @@ impl OctaApp {
                 egui::UserAttentionType::Informational,
             ));
         }
-        let Some(listener) = &self.instance else {
-            return;
-        };
         let mut paths = Vec::new();
-        while let Ok(batch) = listener.rx.try_recv() {
-            paths.extend(batch);
+        if let Some(listener) = &self.instance {
+            while let Ok(batch) = listener.rx.try_recv() {
+                paths.extend(batch);
+            }
         }
+        // Finder's Open With, a double click, a drop on the Dock icon: macOS
+        // sends these to the running Octa whatever the setting says.
+        #[cfg(target_os = "macos")]
+        paths.extend(octa::macos_open::take(ctx));
         if paths.is_empty() {
             return;
         }

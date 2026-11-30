@@ -19,10 +19,25 @@ Go to **Settings → API endpoints** and fill in the form:
 | **Pagination**             | How to get past page one. See below.                                                           |
 | **Page size**, **Timeout** | Optional tuning.                                                                               |
 
+**Ask before the Assistant uses this endpoint** is on by default: the
+[assistant](chatbot.md#connections-ask-first) asks you before it calls the
+endpoint, once per chat. Off, it calls the endpoint without asking.
+
 Press **Test**. It fetches the first page and reports how many rows came back
 and what columns they make, without saving anything. It also lists every array
 of objects it found in the response, so you can pick the records path instead
 of typing it.
+
+**Change the order** of saved endpoints with the `::` handle in front of
+each one: drag it up or down, or click the arrows to move it one place.
+Every list that offers endpoints shows them in this order once you press
+**Apply** or **Save**.
+
+Each endpoint needs its own name: Save is greyed while another endpoint has
+the same name, ignoring capitals. The command line and the assistant find an
+endpoint by its name or id, so a name that two endpoints share (only possible
+in a settings file from before this rule) is refused with both listed, rather
+than resolved by their order.
 
 ## Pagination
 

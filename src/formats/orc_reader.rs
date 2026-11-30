@@ -3,8 +3,10 @@ use crate::formats::FormatReader;
 use anyhow::Result;
 use std::path::Path;
 
-use arrow::array::*;
-use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
+// orc-rust's own arrow, see Cargo.toml.
+use arrow58 as arrow;
+use arrow58::array::*;
+use arrow58::datatypes::{DataType, Field, Schema, TimeUnit};
 
 pub struct OrcReader;
 

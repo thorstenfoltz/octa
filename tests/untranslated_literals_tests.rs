@@ -86,6 +86,12 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     // Example values in an empty field's hint: what the user would type.
     ("dialogs/anonymize.rs", "person_id", "example column name"),
+    ("dialog/library_section.rs", "sales", "example library name"),
+    (
+        "dialog/library_section.rs",
+        "raw/2026/",
+        "example cloud folder",
+    ),
     (
         "dialogs/db_compare.rs",
         "s3://bucket/exports/day.parquet",

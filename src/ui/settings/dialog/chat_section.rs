@@ -35,6 +35,21 @@ fn parse_optional_temperature(buf: &str) -> Option<f32> {
 
 /// A profile's own limit: blank (or anything that is not a number of at least
 /// one) means `None`, the value from Global options.
+/// The line for a test that worked. The probe asks for the word OK, which
+/// the line already says, so only a reply that adds something is shown.
+fn test_ok_message(reply: &str) -> String {
+    let reply = reply.trim();
+    let just_ok = reply
+        .trim_end_matches(['.', '!'])
+        .eq_ignore_ascii_case("ok");
+    let ok = crate::i18n::t("db.test_ok");
+    if reply.is_empty() || just_ok {
+        ok
+    } else {
+        format!("{ok} {reply}")
+    }
+}
+
 fn parse_optional_limit(buf: &str) -> Option<usize> {
     crate::ui::settings::parse_comma_number(buf)
         .ok()
@@ -59,18 +74,39 @@ impl SettingsDialog {
             ui.label(egui::RichText::new(t("chat.no_profiles")).weak().size(11.0));
         }
 
+        self.chat_profile_list(ui);
+
+        ui.add_space(6.0);
+        ui.separator();
+        self.chat_profile_form(ui);
+    }
+
+    /// The saved profiles, one row each with reorder controls, Edit and Remove.
+    fn chat_profile_list(&mut self, ui: &mut egui::Ui) {
+        use crate::i18n::t;
+
         let mut remove: Option<usize> = None;
         let mut edit: Option<usize> = None;
+        let mut moved: Option<(usize, usize)> = None;
+        let len = self.draft.chat_profiles.len();
+        let lead = crate::ui::reorder::controls_width(ui);
         let active = self.draft.chat_active_profile.clone();
 
         let (edit_text, remove_text) = (t("cloud.edit"), t("cloud.remove"));
         crate::ui::control_row::button_list_grid(
             ui,
             "settings_chat_profile_list",
+            lead,
             &[&edit_text, &remove_text],
         )
         .show(ui, |ui| {
             for (i, p) in self.draft.chat_profiles.iter().enumerate() {
+                let controls = crate::ui::reorder::RowControls::show(
+                    ui,
+                    crate::ui::reorder::ReorderList::ChatProfile,
+                    i,
+                    len,
+                );
                 let mut label = format!("{}  ({} / {})", p.name, p.kind.display_name(), p.model);
                 if p.allow_writes {
                     label.push_str(&format!("  [{}]", t("db.writes_on")));
@@ -89,13 +125,18 @@ impl SettingsDialog {
                 if ui.small_button(&edit_text).clicked() {
                     edit = Some(i);
                 }
-                if ui.small_button(&remove_text).clicked() {
+                let last = ui.small_button(&remove_text);
+                if last.clicked() {
                     remove = Some(i);
                 }
+                moved = moved.or(controls.end(ui, &last));
                 ui.end_row();
             }
         });
 
+        if let Some((from, to)) = moved {
+            crate::ui::reorder::move_item(&mut self.draft.chat_profiles, from, to);
+        }
         if let Some(i) = remove
             && i < self.draft.chat_profiles.len()
         {
@@ -119,10 +160,6 @@ impl SettingsDialog {
         if let Some(i) = edit {
             self.load_chat_profile_form(i);
         }
-
-        ui.add_space(6.0);
-        ui.separator();
-        self.chat_profile_form(ui);
     }
 
     /// The add/edit form. Editing is the same form pre-filled, so there is one
@@ -270,13 +307,17 @@ impl SettingsDialog {
                 if matches!(
                     self.chat_profile_form_kind,
                     ChatProviderKind::OpenAiCompatible | ChatProviderKind::Ollama
-                ) {
+                ) || self.chat_profile_form_kind.api_address().is_some()
+                {
                     ui.label(t("chat.base_url"))
                         .on_hover_text(t("settings_hint.chat_profile_base_url"));
                     let hint = if self.chat_profile_form_kind == ChatProviderKind::Ollama {
                         self.draft.chat_ollama_url.clone()
                     } else {
-                        "https://openrouter.ai/api/v1".to_string()
+                        self.chat_profile_form_kind
+                            .api_address()
+                            .unwrap_or("https://openrouter.ai/api/v1")
+                            .to_string()
                     };
                     ui.add(
                         egui::TextEdit::singleline(&mut self.chat_profile_form_base_url)
@@ -443,7 +484,7 @@ impl SettingsDialog {
             self.chat_test_msg = Some(match res {
                 Ok(reply) => {
                     self.chat_test_hint = None;
-                    (true, format!("{} {reply}", t("db.test_ok")))
+                    (true, test_ok_message(&reply))
                 }
                 Err(e) => {
                     // Name the field to fix; the provider's own words stay too.
@@ -900,6 +941,22 @@ impl SettingsDialog {
                     .on_hover_text(crate::i18n::t("settings_hint.chat_writing_apply_directly"));
                 ui.checkbox(&mut self.draft.chat_writing_apply_directly, "")
                     .on_hover_text(crate::i18n::t("settings_hint.chat_writing_apply_directly"));
+                ui.end_row();
+
+                ui.label(crate::i18n::t("chat.ask_sample_values"))
+                    .on_hover_text(crate::i18n::t("settings_hint.ask_sample_values"));
+                ui.checkbox(&mut self.draft.ask_sample_values, "")
+                    .on_hover_text(crate::i18n::t("settings_hint.ask_sample_values"));
+                ui.end_row();
+
+                ui.label(crate::i18n::t("chat.ask_history_limit"))
+                    .on_hover_text(crate::i18n::t("settings_hint.ask_history_limit"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ask_history_limit_buf)
+                        .desired_width(100.0)
+                        .hint_text("50"),
+                )
+                .on_hover_text(crate::i18n::t("settings_hint.ask_history_limit"));
                 ui.end_row();
 
                 ui.label(crate::i18n::t("chat.audit_log"))

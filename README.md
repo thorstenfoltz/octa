@@ -152,9 +152,9 @@ Install from the
 [Microsoft Store](https://apps.microsoft.com/detail/9PF9BVRT9PX4): one click, no
 SmartScreen prompt, and the Store keeps it updated.
 
-Or download `octa.exe` from the
-[releases page](https://github.com/thorstenfoltz/octa/releases) and run it, no
-installation needed. `install.ps1` (per-user, no admin) or `install.bat`
+Or download the zip from the
+[releases page](https://github.com/thorstenfoltz/octa/releases) and run the
+`octa.exe` inside it, no installation needed. `install.ps1` (per-user, no admin) or `install.bat`
 (system-wide) set it up properly with a Start Menu entry.
 
 Those downloads are not code-signed, so Windows shows *"Windows protected your

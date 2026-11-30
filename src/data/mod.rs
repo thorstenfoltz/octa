@@ -118,7 +118,8 @@ mod view_enums;
 pub use cell_value::{
     BinaryDisplayMode, CellValue, TextOrder, can_convert_value, canonical_datetime,
     cmp_cell_values, cmp_cell_values_in, column_type_from_cells, convert_value, hex_decode,
-    is_numeric_data_type, is_right_aligned_type, timestamp_timezone, wildcard_to_regex,
+    is_numeric_data_type, is_right_aligned_type, is_variant_type, timestamp_timezone,
+    wildcard_to_regex,
 };
 pub use marks::{MarkColor, MarkKey};
 pub use undo::UndoAction;
@@ -289,6 +290,69 @@ impl DataTable {
                  the command line.",
                 source.display()
             );
+        }
+        Ok(())
+    }
+
+    /// Whether column `col` belongs to the database table behind these rows and
+    /// holds [`VARIANT`](is_variant_type) values, which cannot be written back.
+    /// Giving it another type unlocks it: it then saves as that type.
+    pub fn column_is_locked(&self, col: usize) -> bool {
+        self.columns.get(col).is_some_and(|c| {
+            is_variant_type(&c.data_type)
+                && self
+                    .db_meta
+                    .as_ref()
+                    .is_some_and(|m| m.original_columns.contains(&c.name))
+        })
+    }
+
+    /// Refuses when a save of these rows (edits applied) would have to write a
+    /// `VARIANT` value: a changed cell, a filled cell of a new row, or a column
+    /// the table does not have under that name. Asked before anything is written.
+    /// `on_server` names columns that are one whatever type they have here: a
+    /// retype in a connection's tab changes nothing on the other side.
+    pub fn refuse_variant_changes(&self, on_server: &[String]) -> anyhow::Result<()> {
+        let Some(meta) = &self.db_meta else {
+            return Ok(());
+        };
+        for (c, column) in self.columns.iter().enumerate() {
+            let on_server = on_server.contains(&column.name);
+            if !on_server && !is_variant_type(&column.data_type) {
+                continue;
+            }
+            let Some(base) = meta.original_columns.iter().position(|n| *n == column.name) else {
+                anyhow::bail!(
+                    "Column \"{}\" is a VARIANT, which Octa can only read, so it cannot be added \
+                     or renamed. Nothing was saved. Change its type to Text to save it as text.",
+                    column.name
+                );
+            };
+            let changed = (0..self.row_count())
+                .filter(|&r| {
+                    let now = self.get(r, c).unwrap_or(&CellValue::Null);
+                    let before = meta
+                        .row_tags
+                        .get(r)
+                        .copied()
+                        .flatten()
+                        .and_then(|tag| meta.original.get(&tag)?.get(base))
+                        .unwrap_or(&CellValue::Null);
+                    now != before
+                })
+                .count();
+            if changed > 0 {
+                anyhow::bail!(
+                    "Column \"{}\" is a VARIANT, which Octa can only read, and {changed} of its \
+                     cells were changed. Nothing was saved. Undo those changes{}.",
+                    column.name,
+                    if on_server {
+                        ""
+                    } else {
+                        ", or change the column's type to Text to save it as text"
+                    }
+                );
+            }
         }
         Ok(())
     }

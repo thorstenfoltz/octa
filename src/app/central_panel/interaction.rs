@@ -342,6 +342,11 @@ impl OctaApp {
             self.open_binary_viewer(row, col);
         }
 
+        // --- File named in the cell (cell right-click "File") ---
+        if let Some((action, row, col)) = interaction.ctx_cell_file {
+            self.cell_file_action(ctx, action, row, col);
+        }
+
         // --- Use as header row (cell / row-number right-click) ---
         if let Some((first, last)) = interaction.ctx_use_header_rows {
             self.apply_header_rows(first, last);
@@ -675,6 +680,48 @@ impl OctaApp {
                     });
                 }
             }
+        }
+    }
+}
+
+impl OctaApp {
+    /// A cell menu **File** entry, or its shortcut on the selected cell: act
+    /// on the local file the cell's text names. The path is worked out again
+    /// here, so a key press and a click take the same road.
+    pub(crate) fn cell_file_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: ui::table_view::CellFileAction,
+        row: usize,
+        col: usize,
+    ) {
+        use ui::table_view::CellFileAction as F;
+        let say = |text: String| Some((text, std::time::Instant::now()));
+        let table = &self.tabs[self.active_tab].table;
+        let Some(path) = data::links::cell_file_path(table, row, col) else {
+            self.status_message = say(octa::i18n::t("greyed.no_file_path"));
+            return;
+        };
+        if action != F::CopyPath && !path.exists() {
+            self.status_message = say(octa::i18n::t("greyed.file_missing"));
+            return;
+        }
+        let done = match action {
+            F::Open => octa::platform::open_with_system(&path.to_string_lossy()),
+            F::Reveal => octa::platform::reveal_in_file_manager(&path),
+            F::OpenInTab => {
+                self.enqueue_open_files(vec![path]);
+                return;
+            }
+            F::CopyPath => {
+                ctx.copy_text(path.display().to_string());
+                return;
+            }
+        };
+        if let Err(e) = done {
+            self.status_message = say(octa::i18n::t("msg.cell_file_failed")
+                .replace("{path}", &path.display().to_string())
+                .replace("{error}", &format!("{e:#}")));
         }
     }
 }

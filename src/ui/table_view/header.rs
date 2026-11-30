@@ -446,6 +446,9 @@ pub(super) fn draw_header_direct(
             // statistic; empty for ordinary tables).
             let header_response = match state.header_tooltips.get(col_idx) {
                 Some(tip) if !tip.is_empty() => header_response.on_hover_text(tip),
+                _ if table.column_is_locked(col_idx) => {
+                    header_response.on_hover_text(crate::i18n::t("greyed.column_variant"))
+                }
                 _ => header_response,
             };
 

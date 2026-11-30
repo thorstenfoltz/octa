@@ -966,11 +966,14 @@ min = 0
   `input<TAB>output<TAB>status` listing on stdout, with per-file errors
   and a summary on stderr. The exit code is *1* when any file failed.
 
-*--sql* _FILE_ *-q* _QUERY_ [*--sql-table* _NAME_=_PATH_ ...] [*--sql-attach* _ALIAS_=_PATH_ ...] [*--sql-write-to* _PATH_ *--sql-write-table* _TABLE_ [*--sql-write-schema* _SCHEMA_] [*--sql-write-mode* _MODE_]] [*--stream*] [*--explain*]::
+*--sql* [_FILE_] *-q* _QUERY_ [*--sql-table* _NAME_=_PATH_ ...] [*--sql-attach* _ALIAS_=_PATH_ ...] [*--sql-write-to* _PATH_ *--sql-write-table* _TABLE_ [*--sql-write-schema* _SCHEMA_] [*--sql-write-mode* _MODE_]] [*--stream*] [*--explain*]::
   Run a SQL query against _FILE_, which DuckDB sees as a table called
-  *data*. Extra tables and whole DuckDB / SQLite databases can be added,
-  so a single invocation can JOIN across formats, and the SELECT result
-  can be persisted to a DuckDB or SQLite file. Mutations (INSERT /
+  *data*, and against the saved libraries (see Libraries below). _FILE_
+  may be left out when the query reads only libraries. Extra tables and
+  whole DuckDB / SQLite databases can be added, so a single invocation
+  can JOIN across formats, and the SELECT result can be persisted to a
+  DuckDB or SQLite file. A saved library whose name a *--sql-table* or
+  *--sql-attach* already uses is left out of that run. Mutations (INSERT /
   UPDATE / DELETE) on *data* itself do *not* persist back to _FILE_,
   since the in-memory DuckDB connection is discarded at exit. Use
   *--convert* on the post-mutation output if you need to persist.
@@ -985,8 +988,8 @@ min = 0
   *--sql-attach* _ALIAS_=_PATH_;;
     ATTACH a DuckDB or SQLite database under _ALIAS_. Repeatable. After
     attachment every inner table is queryable as *alias.schema.tbl*
-    (DuckDB) or *alias.tbl* (SQLite when the DuckDB sqlite extension is
-    bundled, otherwise per-table fallback registration under
+    (DuckDB) or *alias.tbl* (SQLite, through DuckDB's sqlite add-on,
+    downloaded on first use; without it every table is loaded as
     *alias__table*).
 
   *--sql-write-to* _PATH_;;
@@ -1147,9 +1150,10 @@ the ambient chain.
 
 *--cloud-copy* _URL_ *--to* _URL_::
   Copy a cloud object, or a whole prefix (source ending in `/`), to the
-  *--to* URL. Within one bucket the backend copies server-side; across
-  buckets, accounts or providers the object is streamed in blocks, so
-  object size does not drive memory. At most 10,000 objects per run.
+  *--to* URL. Within one bucket the backend copies server-side (an SFTP
+  server streams, having no copy of its own); across buckets, accounts or
+  providers the object is streamed in blocks, so object size does not
+  drive memory. At most 10,000 objects per run.
 
 *--cloud-move* _URL_ *--to* _URL_::
   Like *--cloud-copy*, then delete the source. Object stores have no
@@ -1181,10 +1185,10 @@ the ambient chain.
   Print the saved cloud and database connections (names and targets
   only, never secrets).
 
-*--add-connection* _SPEC_ [*--secret-env* _VAR_]::
+*--add-connection* _SPEC_ [*--secret-env* _VAR_] [*--hmac-env* _VAR_]::
   Add or update a saved connection from a *key=value,key=value* spec.
-  *kind=* and *name=* are required. A connection with the same name is
-  replaced wholesale, keeping its id and stored secret, so re-running a
+  *kind=* and *name=* are required. A connection with the same name
+  (ignoring capitals) is replaced wholesale, keeping its id and stored secret, so re-running a
   provisioning script is idempotent; omitted keys revert to defaults.
   Unknown keys are an error.
   Cloud (*kind=s3|azure|gcs*): bucket, region, endpoint, prefix,
@@ -1214,8 +1218,58 @@ the ambient chain.
     a SAS token. GCS uses application-default credentials and takes no
     secret.
 
+  *--hmac-env* _VAR_;;
+    Name of an environment variable holding a GCS connection's HMAC key
+    pair as _ACCESS_ID:SECRET_. Only Delta and Iceberg tables in a
+    library use it: DuckDB reaches Google Cloud Storage with HMAC keys
+    alone. Refused for any other kind.
+
 *--remove-connection* _NAME_::
   Remove a saved connection by name or id, and delete its stored secret.
+  A name two saved connections share is refused and nothing is removed.
+
+=== Libraries
+
+A library gives a saved connection, a database, a schema, a table, a
+local folder or file, or a cloud folder or object a name every SQL query
+can use: *--sql*, the MCP *run_sql* tool and the app's SQL editors. A
+single table is written by its bare name, a schema or folder as
+_library.table_, a whole database with schemas as
+_library.schema.table_. Nothing connects until a query names the
+library, or *--test-library* runs.
+
+*--list-libraries*::
+  Print the saved libraries: name, kind, what each maps, how a query
+  writes its tables, whether Fetch all is on, and the problem when a
+  library cannot be used. Connects to nothing.
+
+*--add-library* _SPEC_::
+  Add or update a saved library from a *key=value,key=value* spec.
+  *name=* is required, then *connection=* (a saved database or cloud
+  connection, by name or id) or *path=* (a local folder or file). Narrow
+  a database with *catalog=*, *schema=* and *table=*; pick a cloud object
+  or folder with *key=* (a folder ends in */*); pick one table of a
+  multi-table file with *table=*. *fetch_all=true* lifts the row limit
+  for tables the library has to copy. *subfolders=* says how a folder
+  library reads the folders below it: *off* (the default, only its own
+  files), *files* (every file, its folder the schema), *folders* (each
+  folder one table, *key=value* folder names as columns), *names* (files
+  of one name one table, with a *folder* column) or *one_table* (the
+  whole folder, also a Delta, Iceberg or Lance table). A library with the
+  same name is
+  replaced, keeping its id. Only the name is checked (letters, digits and
+  underscores, not starting with a digit, not an SQL keyword, unique);
+  nothing connects.
+
+*--remove-library* _NAME_::
+  Remove a saved library by name or id, and its cached tables.
+
+*--test-library* _NAME_::
+  Reach a saved library's source. A database is only logged in to and a
+  cloud folder asked for its first object (*Connection OK*); a cloud file is
+  looked up alone; a file or folder on this computer says how many tables it
+  maps, or that its one table is there. Fetches no rows. The exit code is *1* when
+  it cannot be reached.
 
 === MCP server
 
@@ -1255,7 +1309,7 @@ row groups fall back to a DuckDB-backed reader automatically.
     callable. An unrecognised name is an error and the server does not
     start. This is the lever for an agent's context size: the client
     reads the tool list once and carries it in every request to its
-    model, and all of Octa's tools together are roughly 45,000 tokens of
+    model, and all of Octa's tools together are roughly 48,000 tokens of
     description and schema.
 
   *--mcp-without*=_LIST_;;
@@ -1700,6 +1754,9 @@ octa --add-connection 'kind=postgres,name=warehouse,host=db.internal,database=an
      --secret-env PGPASSWORD
 
 octa --remove-connection warehouse
+octa --add-library 'name=sales,connection=warehouse,schema=sales'
+octa --add-library "name=raw,path=$HOME/exports"
+octa --sql -q 'SELECT r.*, s.region FROM raw.orders r JOIN sales.customers s USING (customer_id)'
 ....
 
 === MCP server

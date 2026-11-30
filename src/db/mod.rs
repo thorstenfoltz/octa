@@ -64,8 +64,8 @@ mod sql_builders;
 pub use engine::DbEngine;
 pub use sql_builders::{
     RowKeyCandidate, choose_row_key, column_names_from_metadata, count_sql, create_table_sql,
-    paged_sql, reject_catalog, row_key_sql, select_all_sql, select_sample_sql, table_metadata_sql,
-    table_search_sql,
+    paged_sql, reject_catalog, row_key_sql, select_all_sql, select_sample_sql, stamp_sql,
+    table_metadata_sql, table_search_sql,
 };
 pub(crate) use sql_builders::{
     drop_if_exists_sql, for_each_insert, kill_sql, live_dialect_for, qualified_name, sql_literal,
@@ -415,6 +415,24 @@ pub trait DbConnector: Send {
         }
         Ok(())
     }
+    /// A short text that changes whenever `table`'s rows change, read from the
+    /// server's catalog without touching the rows, so a library's copy of it
+    /// is reused only while it is current. `None` when the server cannot tell
+    /// cheaply (the reuse minutes in Settings decide then).
+    fn table_stamp(&mut self, catalog: Option<&str>, schema: &str, table: &str) -> Option<String> {
+        let sql = stamp_sql(self.engine(), catalog, schema, table)?;
+        // No row, NULLs or any error (a missing permission, a table that is
+        // no Delta table): the server cannot tell.
+        let t = self.query(&sql).ok()?;
+        let cells: Vec<String> = t
+            .rows
+            .first()?
+            .iter()
+            .filter(|c| !matches!(c, crate::data::CellValue::Null))
+            .map(|c| c.to_string())
+            .collect();
+        (!cells.is_empty()).then(|| cells.join("|"))
+    }
     /// Run a statement that returns no rows; the result is rows affected.
     fn execute(&mut self, sql: &str) -> anyhow::Result<u64>;
     /// `catalog` is `Some` only for three-level engines
@@ -486,6 +504,24 @@ pub fn connect_sandboxed(
     };
     sealed
         .map(|c| error::labelled(c, &conn.name))
+        .map_err(|e| error::label_connect(conn.engine, &conn.name, e))
+}
+
+/// [`connect`] for SQL an agent writes outside the sandbox (the plain MCP
+/// server, an assistant whose files are not restricted): a DuckDB file is
+/// opened without this computer's stored DuckDB secrets, see
+/// [`crate::sql::forbid_stored_secrets`]. Every other engine's SQL stays on
+/// its server.
+pub fn connect_for_agent(
+    conn: &DbConnection,
+    secret: Option<&str>,
+    ssh_secret: Option<&str>,
+) -> anyhow::Result<Box<dyn DbConnector>> {
+    if conn.engine != DbEngine::DuckDb {
+        return connect(conn, secret, ssh_secret);
+    }
+    file_db::FileConnector::<duckdb_file::DuckDbFile>::connect_for_agent(conn)
+        .map(|c| error::labelled(Box::new(c), &conn.name))
         .map_err(|e| error::label_connect(conn.engine, &conn.name, e))
 }
 

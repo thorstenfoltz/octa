@@ -56,7 +56,7 @@ impl PartsFamily {
 
     /// Classify a file name into a family by its (possibly compressed)
     /// extension. `None` for non-data files (`_SUCCESS`, `README.md`, ...).
-    fn of_file_name(name: &str) -> Option<PartsFamily> {
+    pub(crate) fn of_file_name(name: &str) -> Option<PartsFamily> {
         let lower = name.to_lowercase();
         let stem = lower
             .strip_suffix(".gz")
@@ -272,7 +272,11 @@ pub(super) fn dir_literal(dir: &Path) -> Result<String> {
 /// The table function reading a Delta / Iceberg folder at `version`, or the
 /// latest. Iceberg passes `allow_moved_paths`: its metadata holds absolute
 /// paths, so a table copied or downloaded elsewhere would not open without it.
-fn table_scan(dir_lit: &str, kind: LakehouseKind, version: Option<&VersionId>) -> Result<String> {
+pub(crate) fn table_scan(
+    dir_lit: &str,
+    kind: LakehouseKind,
+    version: Option<&VersionId>,
+) -> Result<String> {
     Ok(match (kind, version) {
         (LakehouseKind::Delta, None) => format!("delta_scan('{dir_lit}')"),
         (LakehouseKind::Delta, Some(VersionId::Delta(n))) => {
@@ -456,7 +460,11 @@ pub fn read_columns(dir: &Path, kind: LakehouseKind) -> Result<Vec<ColumnInfo>> 
 }
 
 /// Column names + Octa types from `DESCRIBE SELECT * FROM <scan>`.
-fn describe_columns(conn: &Connection, scan: &str, kind: LakehouseKind) -> Result<Vec<ColumnInfo>> {
+pub(crate) fn describe_columns(
+    conn: &Connection,
+    scan: &str,
+    kind: LakehouseKind,
+) -> Result<Vec<ColumnInfo>> {
     let session_tz = duckdb_session_timezone(conn);
     let mut stmt = conn.prepare(&format!("DESCRIBE SELECT * FROM {scan}"))?;
     let cols = stmt
@@ -481,16 +489,16 @@ fn column_type(kind: LakehouseKind, raw: &str, session_tz: Option<&str>) -> Stri
             super::lance_reader::exact_type(raw, session_tz).unwrap_or_else(|| raw.to_string())
         }
         // Kept in DuckDB's spelling so `select_list` fetches it as text: the driver
-        // panics on the value, and a folder of Parquet parts can hold one.
-        _ if raw.eq_ignore_ascii_case("TIME_NS") => raw.to_string(),
+        // cannot hand the value over, and a folder of Parquet parts can hold one.
+        _ if super::duckdb_reader::reads_as_text(raw) => raw.to_string(),
         _ => duckdb_type_to_arrow(raw, session_tz),
     }
 }
 
 /// What a `SELECT` of `columns` lists. A type kept in DuckDB's spelling, which
 /// [`column_type`] alone produces (`FLOAT[3]`, not `Float32`), is fetched as text
-/// in DuckDB's own notation, which also covers `TIME_NS`, on which the driver panics.
-fn select_list(columns: &[ColumnInfo]) -> String {
+/// in DuckDB's own notation, which also covers what the driver cannot hand over.
+pub(crate) fn select_list(columns: &[ColumnInfo]) -> String {
     columns
         .iter()
         .map(|c| {

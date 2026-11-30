@@ -27,6 +27,7 @@ use crate::data::value_frequency::{ValueFrequency, ValueFrequencyRow};
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::duckdb_reader::{
     column_zones, duckdb_session_timezone, duckdb_type_to_arrow, duckdb_value_to_cell_tz,
+    reads_as_text,
 };
 
 /// The formats DuckDB can scan straight off disk.
@@ -505,8 +506,8 @@ impl LargeTable {
         let q = self.quoted_column(col)?;
         let name = self.columns.get(col)?.name.clone();
         let zone = column_zones(&self.columns).into_iter().nth(col).flatten();
-        // The driver panics on a `TIME_NS` value, as in `page`.
-        let label_sql = if self.duck_types.get(col)?.eq_ignore_ascii_case("TIME_NS") {
+        // As text where the driver cannot hand the value over, as in `page`.
+        let label_sql = if reads_as_text(self.duck_types.get(col)?) {
             format!("CAST({q} AS VARCHAR)")
         } else {
             q.clone()
@@ -817,20 +818,13 @@ impl PageReader {
         order: Option<(usize, bool)>,
         filter: Option<&str>,
     ) -> Result<DataTable> {
-        // Listed, not `*`: the driver panics on a `TIME_NS` value, so that column
-        // comes as text, which is also the type `duckdb_type_to_arrow` gives it.
+        // Listed, not `*`: a column the driver cannot hand over comes as text,
+        // which is also how `duckdb_type_to_arrow` types it.
         let list: Vec<String> = self
             .columns
             .iter()
             .zip(&self.duck_types)
-            .map(|(c, ty)| {
-                let name = crate::sql::quote_ident(&c.name);
-                if ty.eq_ignore_ascii_case("TIME_NS") {
-                    format!("CAST({name} AS VARCHAR) AS {name}")
-                } else {
-                    name
-                }
-            })
+            .map(|(c, ty)| crate::formats::duckdb_reader::select_item(&c.name, ty))
             .collect();
         let mut sql = format!("SELECT {} FROM {}", list.join(", "), self.scan);
         if let Some(f) = filter.filter(|f| !f.trim().is_empty()) {

@@ -5,7 +5,7 @@
 //! The reason is `num_ctx`. Ollama sizes its default context window from the
 //! machine's VRAM - 4k on a modest box (`OLLAMA_CONTEXT_LENGTH` help text:
 //! "default: 4k/32k/256k based on VRAM") - and Octa's first request already
-//! carries ~6.5k tokens of tool schemas. When the transcript does not fit,
+//! carries ~7.5k tokens of tool schemas. When the transcript does not fit,
 //! Ollama silently drops the **oldest** non-system messages, and in an agent
 //! round (`system, user, assistant(tool_calls), tool`) the oldest one is the
 //! user's actual question. Models with a built-in renderer then refuse the
@@ -45,7 +45,7 @@ const NUM_CTX: u64 = 32_768;
 /// Time allowed before the first token. Ollama sends no bytes, not even the
 /// response headers, until it has loaded the model and evaluated the whole
 /// prompt, and on a CPU or a GPU the model does not fit that is minutes for
-/// the ~6.5k tokens of tool schemas every turn carries. The hosted 120s cut
+/// the ~7.5k tokens of tool schemas every turn carries. The hosted 120s cut
 /// exactly such turns off with `timeout: receive response`. A local server
 /// that accepted the request is working, not gone; the chat panel's Cancel
 /// stays usable meanwhile.

@@ -237,12 +237,14 @@ fn draw_result_table(ui: &mut egui::Ui, table: &DataTable, colors: &ui::theme::T
                     .unwrap_or("?")
             })
             .collect();
+        let field = |text: &str| octa::data::copy_formats::tsv_field(text, false).into_owned();
+        let header: Vec<String> = header.into_iter().map(field).collect();
         let mut lines = vec![header.join("\t")];
         for r in 0..shown {
             let row: Vec<String> = (0..ncols)
                 .map(|c| match table.get(r, c) {
                     Some(CellValue::Null) => "-".to_string(),
-                    Some(v) => v.to_string(),
+                    Some(v) => field(&v.to_string()),
                     None => String::new(),
                 })
                 .collect();

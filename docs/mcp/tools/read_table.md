@@ -16,14 +16,17 @@ then pass `table` here.
 
 ## Input schema
 
-| Parameter   | Type   | Required? | Default               | Description                                                                                |
-|-------------|--------|-----------|-----------------------|--------------------------------------------------------------------------------------------|
-| `path`      | string | yes       | (no default)          | Absolute or working-directory-relative path to the file                                    |
-| `limit`     | int    | no        | server default (1000) | Maximum rows to return in the response. `0` means unlimited                                |
-| `table`     | string | no        | (no default)          | Specific table to read for multi-table sources                                             |
-| `unlimited` | bool   | no        | `false`               | Lift the 2,000,000-row file-loader cap so every row is read from disk. Use with `limit: 0` |
-| `sort`      | array  | no        | none                  | Sort before `limit` cuts: `[{column, descending}]`, first key first                        |
-| `natural`   | bool   | no        | `false`               | Sort text naturally (`file2` before `file10`). Default letter order                        |
+| Parameter   | Type   | Required? | Default               | Description                                                                                                    |
+|-------------|--------|-----------|-----------------------|----------------------------------------------------------------------------------------------------------------|
+| `path`      | string | no\*      | (no default)          | Absolute or working-directory-relative path to the file                                                        |
+| `open_tab`  | string | no        | (no default)          | Use an open GUI tab instead (name, or `@active`). Only in the Assistant: under `--mcp` there are no open tabs. |
+| `limit`     | int    | no        | server default (1000) | Maximum rows to return in the response. `0` means unlimited                                                    |
+| `table`     | string | no        | (no default)          | Specific table to read for multi-table sources                                                                 |
+| `unlimited` | bool   | no        | `false`               | Lift the 2,000,000-row file-loader cap so every row is read from disk. Use with `limit: 0`                     |
+| `sort`      | array  | no        | none                  | Sort before `limit` cuts: `[{column, descending}]`, first key first                                            |
+| `natural`   | bool   | no        | `false`               | Sort text naturally (`file2` before `file10`). Default letter order                                            |
+
+\* `path` or `open_tab` is required.
 
 Rows are sorted before `limit` takes the first ones, so `sort` plus
 `limit` gives the top N. On an open tab only the response is sorted,

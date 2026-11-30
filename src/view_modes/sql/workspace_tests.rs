@@ -1,110 +1,235 @@
 use super::*;
 
-/// Height of the tallest popup egui has open, or 0.0 when none is.
-fn open_popup_height(ctx: &egui::Context) -> f32 {
-    let layers = ctx.memory(|m| m.areas().visible_layer_ids());
-    layers
-        .iter()
-        .filter(|l| l.order != egui::Order::Background)
-        .filter_map(|l| ctx.read_response(l.id.with("move")))
-        .fold(0.0_f32, |h, r| h.max(r.rect.height()))
+fn library(name: &str, state: LibraryRowState, tree: LibraryTree) -> LibraryRow {
+    LibraryRow {
+        name: name.into(),
+        kind: "folder",
+        source: "/data/raw".into(),
+        write_as: Some(format!("{name}.<table>")),
+        state,
+        tree,
+    }
 }
 
-/// A submenu that opens while its listing is still loading, then gets 200
-/// tables. Driven headlessly near the bottom edge of a short window, the
-/// SQL panel's own geometry.
-///
-/// The regression, and the reason the first two attempts at this menu
-/// shipped broken: a menu popup is an auto-sized `Area` that caches its
-/// size the first frame it opens, and only ever grows when its content's
-/// `min_size` grows. A `ScrollArea` never grows - it shrinks into whatever
-/// space it is given, down to its 64px floor. So the popup froze at the
-/// size of the "Loading..." label it opened with, and showed two entries
-/// forever after. Allocating a box measured from the entries is what makes
-/// the content grow, so the popup grows with it.
-#[test]
-fn a_level_that_opened_while_loading_grows_when_the_listing_lands() {
-    let entry = super::super::DbAttachEntry {
-        id: "c".to_string(),
-        name: "warehouse".to_string(),
-        engine: octa::db::DbEngine::Postgres,
-        drill: None,
-    };
-    let loading = super::super::DrillMenu {
-        has_catalogs: false,
-        nodes: std::collections::HashMap::new(),
-    };
-    let ready = super::super::DrillMenu {
-        has_catalogs: false,
-        nodes: std::collections::HashMap::from([(
-            Vec::new(),
-            super::super::NodeListing::Ready((0..200).map(|i| format!("orders_{i:03}")).collect()),
-        )]),
-    };
+/// Every text one frame of the workspace list painted, and the action it
+/// returned for `events`.
+fn frame(
+    tab: &mut TabState,
+    libraries: &[LibraryRow],
+    events: Vec<egui::Event>,
+) -> (Vec<String>, SqlAction) {
     let ctx = egui::Context::default();
-    let pass = |drill: &super::super::DrillMenu, events: Vec<egui::Event>| {
+    let mut action = SqlAction::default();
+    let mut texts = Vec::new();
+    for events in [Vec::new(), events] {
+        action = SqlAction::default();
         let input = egui::RawInput {
             events,
             screen_rect: Some(egui::Rect::from_min_size(
-                egui::pos2(0.0, 0.0),
-                egui::vec2(800.0, 300.0),
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
             )),
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            let mut action = SqlAction::default();
-            ui.add_space(255.0);
-            ui.menu_button("attach", |ui| {
-                ui.menu_button("warehouse", |ui| {
-                    drill_menu(ui, &entry, drill, &mut Vec::new(), &mut action);
-                });
-            });
+            let data = WorkspaceData {
+                tables: &[],
+                libraries,
+            };
+            render_workspace_list(ui, tab, &data, None, &mut action);
         });
         out.textures_delta.clear();
+        texts = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+    }
+    (texts, action)
+}
+
+/// A library's row says what it is and whether it was used; a failure shows
+/// its reason; an opened library with no known tables says when they show.
+#[test]
+fn library_rows_show_state_error_and_when_tables_come() {
+    let mut tab = TabState::new(octa::data::SearchMode::default());
+    tab.sql_workspace_tree_expanded.insert("lib:sales".into());
+    let libs = [
+        library("raw", LibraryRowState::NotUsed, LibraryTree::AfterQuery),
+        library(
+            "sales",
+            LibraryRowState::Error("no route to host".into()),
+            LibraryTree::AfterQuery,
+        ),
+    ];
+    let (texts, _) = frame(&mut tab, &libs, vec![]);
+    let all = texts.join("\n");
+    assert!(all.contains("raw.<table>"), "{all}");
+    assert!(
+        all.contains(&octa::i18n::t("library.state_unused")),
+        "{all}"
+    );
+    assert!(all.contains("no route to host"), "{all}");
+    assert!(
+        all.contains(&octa::i18n::t("library.tables_after_query")),
+        "{all}"
+    );
+}
+
+/// **+ New library...** asks for the Settings form, a fetched table's
+/// Refresh names it.
+#[test]
+fn new_library_and_refresh_are_asked_for() {
+    let mut tab = TabState::new(octa::data::SearchMode::default());
+    tab.sql_workspace_tree_expanded.insert("lib:raw".into());
+    let libs = [library(
+        "raw",
+        LibraryRowState::Ready,
+        LibraryTree::Tables(vec![LibraryTableRow {
+            parts: vec!["raw".into(), "orders".into()],
+            fetched_secs_ago: Some(90),
+        }]),
+    )];
+    let ctx = egui::Context::default();
+    let find = |label: &str| -> egui::Pos2 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut tab = TabState::new(octa::data::SearchMode::default());
+        tab.sql_workspace_tree_expanded.insert("lib:raw".into());
+        let mut out = ctx.run_ui(input, |ui| {
+            let data = WorkspaceData {
+                tables: &[],
+                libraries: &libs,
+            };
+            render_workspace_list(ui, &mut tab, &data, None, &mut SqlAction::default());
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{label} not painted"))
     };
-    let click = |pressed: bool| egui::Event::PointerButton {
-        pos: egui::pos2(20.0, 270.0),
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: Default::default(),
-    };
-    // Open the menu, and the connection's submenu inside it, while the
-    // listing is still on its way.
-    pass(&loading, vec![]);
-    pass(
-        &loading,
+    let click = |pos: egui::Pos2| {
         vec![
-            egui::Event::PointerMoved(egui::pos2(20.0, 270.0)),
-            click(true),
-        ],
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ]
+    };
+    let (texts, action) = frame(
+        &mut tab,
+        &libs,
+        click(find(&octa::i18n::t("library.new_button"))),
     );
-    pass(&loading, vec![click(false)]);
-    for y in [240.0_f32, 235.0, 245.0, 250.0, 230.0] {
-        pass(
-            &loading,
-            vec![egui::Event::PointerMoved(egui::pos2(30.0, y))],
-        );
-        pass(&loading, vec![]);
-    }
-    assert!(
-        open_popup_height(&ctx) > 0.0,
-        "the submenu should be open while the listing runs"
+    assert!(action.new_library, "{texts:?}");
+    let (_, action) = frame(&mut tab, &libs, click(find(&octa::i18n::t("sql.refresh"))));
+    assert_eq!(
+        action.refresh_library_table,
+        Some(("raw".to_string(), "raw.orders".to_string()))
     );
-    // The listing lands.
-    for _ in 0..10 {
-        pass(&ready, vec![]);
+}
+
+/// A whole database shows its schemas; clicking one asks to open it, and an
+/// opened one shows its tables by name.
+#[test]
+fn a_database_library_shows_schemas_and_opens_one() {
+    let mut tab = TabState::new(octa::data::SearchMode::default());
+    tab.sql_workspace_tree_expanded.insert("lib:shop".into());
+    let libs = [library(
+        "shop",
+        LibraryRowState::NotUsed,
+        LibraryTree::Schemas(vec![
+            LibrarySchemaRow {
+                name: "main".into(),
+                key: "lib:shop\u{1f}main".into(),
+                open: true,
+                tables: LibraryTree::Tables(vec![LibraryTableRow {
+                    parts: vec!["shop".into(), "main".into(), "items".into()],
+                    fetched_secs_ago: None,
+                }]),
+            },
+            LibrarySchemaRow {
+                name: "sales".into(),
+                key: "lib:shop\u{1f}sales".into(),
+                open: false,
+                tables: LibraryTree::Loading,
+            },
+        ]),
+    )];
+    let (texts, _) = frame(&mut tab, &libs, vec![]);
+    for want in ["main", "items", "sales"] {
+        assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
     }
-    let grown = open_popup_height(&ctx);
-    assert!(
-        grown > 200.0,
-        "the popup must grow to the list it now holds, got {grown}"
-    );
-    for _ in 0..30 {
-        pass(&ready, vec![]);
-    }
-    let settled = open_popup_height(&ctx);
-    assert!(
-        (settled - grown).abs() < 1.0,
-        "the popup shrank while it sat open: {grown} -> {settled}"
+    let pos = {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut t2 = TabState::new(octa::data::SearchMode::default());
+        t2.sql_workspace_tree_expanded.insert("lib:shop".into());
+        let mut out = ctx.run_ui(input, |ui| {
+            let data = WorkspaceData {
+                tables: &[],
+                libraries: &libs,
+            };
+            render_workspace_list(ui, &mut t2, &data, None, &mut SqlAction::default());
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "sales" => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("sales painted")
+    };
+    let click = vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    let (_, action) = frame(&mut tab, &libs, click);
+    assert_eq!(
+        action.toggle_tree_key.as_deref(),
+        Some("lib:shop\u{1f}sales")
     );
 }

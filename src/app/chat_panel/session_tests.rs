@@ -319,3 +319,91 @@ fn a_subscription_profile_sends_a_writing_turn_without_tools() {
     );
     app.cancel_chat();
 }
+
+/// Waits until the chat's book holds a question; panics after 5 seconds.
+fn wait_for_question(app: &OctaApp) {
+    let start = std::time::Instant::now();
+    while app.chat.consent.pending().is_none() {
+        assert!(start.elapsed().as_secs() < 5, "no question was posted");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A new chat starts without the last one's answers, and a question still
+/// open there ends as refused.
+#[test]
+fn a_new_chat_forgets_answers_and_refuses_the_left_chats_question() {
+    use crate::mcp::tools::consent::{ConsentGate, ConsentTarget};
+    let mut app = app();
+    let cancel = app.chat.session.lock().unwrap().cancel.clone();
+    let gate = ConsentGate::new(
+        app.chat.consent.clone(),
+        [],
+        cancel.clone(),
+        std::sync::Arc::new(|| {}),
+    );
+    let target = ConsentTarget {
+        kind: octa::ui::settings::ConsentKind::Database,
+        id: "db-1".into(),
+        name: "Shop".into(),
+        detail: String::new(),
+    };
+    let worker = std::thread::spawn(move || gate.check(target));
+    wait_for_question(&app);
+    let old_book = app.chat.consent.clone();
+    app.new_chat_session();
+    let e = worker.join().unwrap().unwrap_err();
+    assert!(format!("{e:#}").contains("was closed"), "{e:#}");
+    assert!(old_book.pending().is_none());
+    assert!(app.chat.consent.pending().is_none());
+}
+
+/// The turn's gate asks through the chat's book and lets the connections
+/// whose box is unticked through without a question.
+#[test]
+fn a_turn_asks_through_the_chats_book() {
+    use crate::mcp::tools::consent::ConsentTarget;
+    use octa::ui::settings::ConsentKind;
+    fn target(id: &str) -> ConsentTarget {
+        ConsentTarget {
+            kind: ConsentKind::Database,
+            id: id.into(),
+            name: id.into(),
+            detail: String::new(),
+        }
+    }
+    let mut app = app();
+    app.settings.assistant_without_asking = vec![ConsentKind::Database.key("db-1")];
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = app.consent_gate(cancel.clone(), &egui::Context::default());
+    gate.check(target("db-1")).unwrap();
+    assert!(
+        app.chat.consent.pending().is_none(),
+        "an unticked box asked"
+    );
+    let worker = std::thread::spawn(move || gate.check(target("db-2")));
+    wait_for_question(&app);
+    assert_eq!(app.chat.consent.pending().unwrap().target.id, "db-2");
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(worker.join().unwrap().is_err());
+}
+
+/// A turn still running when the user leaves its chat gets no connection,
+/// and its question never lands in the new chat's book.
+#[test]
+fn a_turn_of_a_left_chat_gets_no_connection() {
+    use crate::mcp::tools::consent::ConsentTarget;
+    let mut app = app();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = app.consent_gate(cancel, &egui::Context::default());
+    app.new_chat_session();
+    let target = ConsentTarget {
+        kind: octa::ui::settings::ConsentKind::Database,
+        id: "db-1".into(),
+        name: "Shop".into(),
+        detail: String::new(),
+    };
+    let e = gate.check(target).unwrap_err();
+    assert!(format!("{e:#}").contains("was closed"), "{e:#}");
+    assert!(app.chat.consent.pending().is_none());
+}

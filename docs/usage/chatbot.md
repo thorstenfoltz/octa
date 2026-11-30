@@ -154,13 +154,22 @@ drawn as formatting. Your own messages, tool arguments and tool results stay
 verbatim, so you always see exactly what was sent and returned. Selecting text
 in a reply and pressing <kbd>Ctrl</kbd>+<kbd>C</kbd> copies it, and the
 right-click **Copy** entry copies the raw Markdown source rather than the
-rendered text. Turn the rendering off under **Settings > Chat / Assistant >
+rendered text.
+
+**Copy** at the top right of a code block copies that code and nothing else,
+exactly as the assistant wrote it, with the language named beside the button.
+The same button stands on the code blocks of the Markdown preview, the Help and
+the book reader.
+
+Turn the rendering off under **Settings > Chat / Assistant >
 Render Markdown in replies** to read the source instead.
 
 ## What the assistant can access
 
-By design, the assistant can only see and read data you have **open in Octa**.
-This keeps it from quietly reaching into arbitrary files on your disk.
+By design, the assistant reads only the files you have **open in Octa**, and
+it reaches a saved database connection, cloud connection or API endpoint only
+after asking you (see [Connections ask first](#connections-ask-first)). This
+keeps it from quietly reaching into files on your disk or into your servers.
 
 - Every open tab is available as context. The panel shows a row of tab
   chips under the header, with the active tab highlighted, so you always know
@@ -195,6 +204,34 @@ This keeps it from quietly reaching into arbitrary files on your disk.
   the clouds you configured. It can also **write** to those buckets once
   the connection's **Allow writes** is on. See
   [Cloud Storage](cloud-storage.md).
+
+### Connections ask first
+
+Before the assistant uses a saved database connection, cloud connection or
+API endpoint, Octa holds the call and asks you in a window: **Allow the
+Assistant to use this connection?** The window names the connection and where
+it points (engine and host or file, bucket, base address), and shows the tool
+that asked with its arguments, so you can see the query or path it wants.
+
+- **Allow in this chat** lets it use that connection until you start a new
+  chat or open another one from History. Nothing is saved.
+- **Don't allow**, the window's close button and Escape refuse this call. The
+  assistant is told that you declined. If it tries again, you are asked again.
+- **Cancel** in the panel ends the turn, and the question with it.
+
+While the window is open the panel reads **Waiting for your answer**. A
+library asks about the connection under it. These never ask: an open database
+tab (opening it was your choice), the lists of saved connections and libraries
+(they contact nothing), and libraries over a local folder or file.
+
+Every database connection, cloud connection and API endpoint has a box **Ask
+before the Assistant uses this connection** (on an endpoint, **this
+endpoint**), on for new connections and for those saved before. Untick it for
+a connection the assistant may use without asking. Writing still needs
+**Allow writes** on the profile and on the connection.
+
+The [MCP server](../mcp/index.md) and the command line never ask: whoever runs
+them has already picked the connection.
 
 ### Your data is data, not orders
 
@@ -462,7 +499,7 @@ dialog links there:
 
 | Active profile                                              | Where the dialog points                                                  |
 |-------------------------------------------------------------|--------------------------------------------------------------------------|
-| Anthropic, OpenAI, Google Gemini                            | that provider's support channel                                          |
+| Anthropic, OpenAI, Google Gemini, xAI to Z.ai               | that provider's support channel                                          |
 | Ollama                                                      | the publisher of the model you downloaded; nothing is running remotely   |
 | OpenAI-compatible                                           | whoever operates the endpoint URL you configured, which the dialog shows |
 | Anthropic, GitHub Copilot, ChatGPT via Codex (subscription) | Anthropic's, GitHub's or OpenAI's support channel                        |

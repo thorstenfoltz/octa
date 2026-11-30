@@ -184,8 +184,10 @@ Four sub-modes toggle in the Compare toolbar:
 - **Join (by key)**: match rows by one or more **key columns** you tick
   (e.g. an ID column), then report which rows were added, which were
   removed, and which changed - listing the changed columns for each pair.
-  The same key column name must exist on both sides. This is the
-  "same record, what changed?" comparison, regardless of row order.
+  The same key column name must exist on both sides. Columns are matched
+  by name, so their order may differ: each right-hand row shows its values
+  under the headings of the same name. This is the "same record, what
+  changed?" comparison, regardless of row order.
 
 The Ordered and Join modes share the exact logic used by the command-line
 `octa --diff` and the assistant's diff tool, so all three agree. Their
@@ -653,8 +655,10 @@ scanned where it lies, not the page on screen (see **Large Files**).
   only tidies spacing and keyword case. **Format
   SQL** can be bound to a key under **Settings > Shortcuts**.
 - The editor has line numbers, syntax-aware case conversion (UPPER / lower)
-  via right-click, and a chip-style autocomplete row showing matching column
-  names, table, schema and catalog names and SQL keywords. On a live
+  via right-click, and a chip-style autocomplete row showing the column
+  names, table, schema and catalog names and SQL keywords that contain
+  what you typed, anywhere in the name (`se` finds `session`, `house` and
+  `user_id`), those starting with it first. On a live
   database tab running on the server, the server's catalogs, schemas and
   tables are offered too, and on any tab whose **Run on** points at a
   connection the columns of every server table the query names are
@@ -681,8 +685,8 @@ scanned where it lies, not the page on screen (see **Large Files**).
   caret.
 - **Run on** picks where the query runs: **local DuckDB**, or any saved
   database connection. A connection runs the query straight on that
-  server, where every table is queryable by its real name without
-  attaching anything. A database tab starts on its own connection.
+  server, where every table is queryable by its real name without a
+  library. A database tab starts on its own connection.
 - **Queries run in the background**, local ones included: the result area
   shows a spinner and the time so far, Run turns into **Cancel**, and the
   window keeps responding. `data` (the active table, edits included) is
@@ -769,9 +773,34 @@ scanned where it lies, not the page on screen (see **Large Files**).
 
 Type what you want in plain words ("revenue per country, biggest first")
 and Octa writes the SQL into the editor at your cursor. It is never run
-for you: read it, change it if you like, then press Run. Only a single
-SELECT is ever produced, so Ask cannot hand you a statement that changes
-data.
+for you: read it, change it if you like, then press Run. Only one
+statement that reads is ever produced (a SELECT, WITH, VALUES or
+DuckDB's FROM, with as many UNION ALL parts as it takes), so Ask cannot
+hand you a statement that changes data.
+
+**Your question stays in the box** after the answer, after an error and
+when you pick another assistant. Change it and ask again: the next answer
+takes the place of the query Ask wrote before, as long as you have not
+changed that query, and otherwise goes in at the cursor. **Undo** in the
+line under the box puts the editor back. Ask sees what the editor holds
+and the question before, so "now only 2024" works.
+
+- The **x** button clears the question and the message under it. The
+  editor stays as it is.
+- **Questions** lists what you asked here before. Picking one puts it back
+  into the box and sends nothing. **Clear questions** forgets them. How
+  many are kept is **Questions Ask remembers** under **Settings > Chat /
+  Assistant > Global options** (50, and 0 keeps none).
+- **The line under the box** shows who is asked and for how long, with
+  **Cancel**, and afterwards what came of it. An error stays there, to
+  read and copy, until the next question.
+
+**Checked before you see it.** For a query on your local tables, DuckDB
+checks it against empty copies of them, without running it. A query it
+would refuse goes back to the assistant once. If it still fails, it is
+inserted all the same, with DuckDB's reason under the box. A query for a
+database server is not checked, and neither is one while a library's
+`name.table` tables are part of the workspace.
 
 A dropdown beside the box picks which assistant answers, the same
 control the search bar's Ask has. It is per tab and starts on whatever
@@ -785,8 +814,12 @@ standalone query from your words, with placeholder names to replace, or
 builds the data you ask for with VALUES or generate_series.
 
 With a table in the tab, Ask sends its column names, their types and the row
-count to the chat profile you have configured. It does not send the data
-itself. When the panel is set to run on a server, the query is written
+count to the chat profile you have configured, with the text in the
+editor, the question before and today's date. It does not send the data
+itself, unless **Ask sends example values** is on under **Settings > Chat /
+Assistant > Global options** (off by default): then up to five different
+values of each column go along. Hover the box to see which applies. When
+the panel is set to run on a server, the query is written
 in that database's dialect against the real table name.
 
 On a database tab set to run on the server, Ask also looks up the
@@ -799,16 +832,18 @@ guessing. It reads the catalogue only, never any rows, and only joins
 the pairs the server declared. Databases that accept foreign keys
 without enforcing them (Redshift, Snowflake, Databricks, BigQuery) often
 declare none, and a catalogue you may not read is skipped in silence: in
-either case Ask asks about the one table, as before. A local (DuckDB)
+either case Ask asks about the one table, as before. When the connection
+is busy or slow, Ask waits five seconds for the keys and then goes on
+without them. A local (DuckDB)
 query never gets this, because the neighbouring tables are not there to
 join.
 
 A local query gets the **workspace** instead: every table registered
-from another tab and every attachment's tables, with their columns, so
-Ask can write a join across them and call each one by its real name.
-The list is capped at 12 tables and 40 columns apiece to keep the
-request small, and attachment tables come from the cached listing, so
-no extra query goes to the server. On a server tab the row count sent
+from another tab and every table of a library a query in this editor
+already used, with their columns, so Ask can write a join across them
+and call each one by its real name. The list is capped at 12 tables and
+40 columns apiece to keep the request small. A library no query used yet
+is not reached for this. On a server tab the row count sent
 is the table's own, not the size of the page currently on screen.
 
 On a tab with no table of its own, or one set to run on a connection it has
@@ -841,60 +876,19 @@ queryable:
   again at the first Run after the table changes, so querying an
   unchanged table again costs no copy; **refresh** next to `data` copies
   it at once.
-- **+ Add table...** loads more files as extra tables (any readable
-  format), for cross-file JOINs. They are read in the background; the
-  status bar counts them and its Cancel stops between two files, taking
-  back what was added. Cloud objects from Attach cloud go the same way.
-- **Attach database...** ATTACHes a DuckDB or SQLite file
-  (`alias.schema.table`), in the background. Without the SQLite add-on
-  every table is copied instead (`alias__table`), and Cancel stops that.
-- **Attach connection** ATTACHes a saved live-database connection
-  (PostgreSQL / MySQL read-only via DuckDB extensions; a saved DuckDB or
-  SQLite file connection attaches read-only under the connection's name;
-  SQL Server,
-  Oracle and the warehouses have no extension, so their tables come in
-  as plain workspace tables and their entry opens into the server's
-  tree). A native attachment's alias
-  is the connection name lowercased with punctuation as `_`; the
-  **Attached connections** box next to the Inspector lists each alias
-  with a one-click example query.
-- **Attach cloud** picks objects out of a saved cloud connection and
-  registers each as a workspace table.
-
-**Picking what to attach.** PostgreSQL, MySQL and Redshift attach
-natively: one click takes the whole server and nothing is copied. Every
-other engine has no DuckDB extension, so an attach *fetches* the tables
-it covers - which is why its entry opens into the tree instead. Walk
-down to a single table (the usual answer), stop on a schema, or click
-**Attach everything here** to take the level you are standing on.
-Trino, Snowflake, Databricks and BigQuery put a catalog above the
-schema, so their tree starts there: "the schemas of this server" is not
-a question they can answer, and their root offers no Attach everything
-here. An imported table is named after **itself** (`orders`), joins the
-workspace as an ordinary table rather than an attachment, and carries
-where it came from as its origin (hover the row). A name already in use
-takes a `_2` suffix, and **double-clicking a name renames it**, so a
-`FROM` clause says whatever you want; `data` is the one name that
-cannot change. An import has no limit on the number of tables: it runs
-in the background, the status bar counts the tables done, and its
-**Cancel** stops it. It is all or nothing: a cancelled or failed import
-takes back what it already brought in, so no table is ever silently left
-out. Each table holds at most the maximum rows loaded on open; for more,
-query the server directly with Run on server.
-
-**Cloud objects as workspace tables.** Attach cloud lists your saved
-cloud connections and opens a picker on the one you choose. Browse the
-folders, tick what you want, and Add to workspace downloads each object
-and registers it as a table named after the file. Only files a reader
-can open are offered. Several ticks give several tables; **Combine the
-picked objects into one table** unions them into one instead, and starts
-off on purpose - a union reconciles differing schemas, and Octa does not
-do that to your data unless you ask.
+- **Your libraries**: every database, schema, table, folder, file or
+  cloud folder named under Settings > Libraries, used by that name
+  (`FROM sales.orders`) while the **Libraries** button beside **Run on**
+  is on; off, they are greyed and a query naming one is not run.
+  Opening a library lists its schemas and tables, as the Databases
+  sidebar does, and is the only thing in the list that connects. Each
+  library's row says whether a query used it yet; **+ New library...**
+  opens the form. See **Libraries**.
 
 Clicking any table shows it in the **Inspector** (columns, sample rows,
 Copy / Insert / Run buttons). The SQL panel also opens on an **empty
-tab** (Analyse > SQL): attach connections and query servers without
-opening a file - there is just no `data` table then.
+tab** (Analyse > SQL): query your libraries without opening a file -
+there is just no `data` table then.
 
 ## History and snippets
 
@@ -936,6 +930,22 @@ its file, showing `*` if the two differ. With Keep earlier versions on, Save kee
 other save. Files keep their line endings (CRLF stays CRLF). **Open SQL file...**
 and **Save SQL file as...** can get a key under **Settings > Shortcuts**.
 
+## Queries from DuckDB 1.x
+
+Octa's SQL engine is DuckDB 2.0. A query written for an older version runs the
+same, apart from these:
+
+- `list_transform(l, x -> x + 1)` is an error now. Write `lambda x: x + 1`.
+- `a // b` and `a % b` are an error where `b` is 0, instead of NULL. `TRY(a // b)`
+  gives NULL again. `a / b` still gives infinity there.
+- `text ~ 'pattern'` finds a match anywhere in the text.
+  `regexp_full_match(text, 'pattern')` asks for the whole text, as `~` did before.
+- `X'41'` is bytes instead of text.
+
+A `.duckdb` file Octa makes opens in DuckDB 1.0 and later (1.5 and later when it
+holds a `VARIANT` column), and a file that was there before keeps the format it
+has.
+
 ## CREATE TABLE opens a new tab
 
 A `CREATE TABLE` or `CREATE VIEW` statement turns into a new tab named after
@@ -946,8 +956,8 @@ rows). The tab you ran it from is untouched, so this works from an empty tab
 with nothing open, and it is not blocked by read-only mode: a new tab is not
 an edit. The table is handed over rather than kept, so `x` is not queryable
 from the original panel afterwards; switch to the new tab and it is `data`
-there. A table created inside an attached database is left alone (and
-attachments are read-only, so DuckDB refuses it anyway).
+there. A table created inside a library is left to its source (libraries
+are read-only, so DuckDB refuses it anyway).
 
 ## Mutation highlight
 
@@ -957,8 +967,8 @@ you can see what the query did. Turn this off, or change how long it stays
 (in seconds), under **Settings -> SQL** (**Highlight SQL changes** /
 **Highlight duration**). The marks clear themselves automatically.
 
-The workspace's DuckDB connection is per tab and persistent: added
-tables and attachments stay across runs and are dropped when the tab
+The workspace's DuckDB connection is per tab and persistent: what a
+query set up there stays across runs and is dropped when the tab
 closes. Mutations change the in-memory table only; save the file to
 persist them.
 
@@ -1004,6 +1014,199 @@ first, in the background, and shows the plan when the copy is done.
 The shortcut **Explain query plan** ships unbound; bind it under
 **Settings > Shortcuts**. On the command line use `--explain`, and in MCP
 pass `explain: true`.
+"#;
+
+pub const LIBRARIES: &str = r#"# Libraries
+
+A library gives a name to something you query often: a whole database, a
+catalog, a schema, a single table, a folder or a file on this computer, or a
+folder or object in a cloud connection. With the SQL panel's **Libraries**
+button on, every editor knows your libraries by that name, so a query uses them
+together with `data` and your other tabs, in joins, UNIONs, subqueries and CTEs:
+
+```sql
+SELECT o.id, c.region FROM sales.orders o JOIN raw.customers c USING (customer_id)
+```
+
+## Making one
+
+The SQL workspace's **+ New library...** opens **Settings > Libraries**,
+where you can also go yourself. **Name** is what a query writes (letters,
+digits and underscores, not a word SQL already uses; Save is greyed with the
+reason).
+**Source** is a database connection and, with **Pick...**, the part of it; a
+folder or file on this computer (**Table in the file** picks one table of a
+workbook or database file); or a cloud connection and a folder or object.
+**Subfolders** says how a folder library reads the folders below it (greyed
+for a database, a file or one cloud object). **Write it as** shows how a
+query names the tables. **Test connection**
+reaches the source and fetches no row, and stays quick however big the source
+is. A database is only logged in to. A cloud folder is asked for its first
+object and a cloud file whether it is there, one request each, so it says
+**Connection OK** without counting tables. A folder or file on this computer
+also says how many tables it maps.
+
+Quicker: **Add as library...** on a connection, catalog, schema or table in
+the Databases sidebar, a folder or object in the Cloud sidebar, or a folder or
+file in the file tree. A Delta, Iceberg or Lance folder starts at **The
+folder is one table**.
+
+**Change the order** of libraries with the `::` handle in front of each one:
+drag it up or down, or click the arrows to move it one place. The SQL
+panel's workspace list shows them in this order once you press **Apply** or
+**Save**.
+
+| The library maps                                   | A query writes      |
+|----------------------------------------------------|---------------------|
+| One table, file or cloud object                    | `orders`            |
+| A schema, folder, cloud folder, SQLite file, MySQL database | `sales.orders` |
+| A database with schemas, a DuckDB file, a catalog  | `shop.sales.orders` |
+
+## Subfolders
+
+A folder library, on this computer or in the cloud, reads the folders below it
+the way **Subfolders** says:
+
+- **Left out** (the default): the files directly in the folder, `raw.customers`.
+- **Each file is a table**: every file at any depth, its folder the middle
+  part of the name, deeper folders joined with `_`: `raw.crm.contacts`,
+  `raw.finance_2026.invoices`. Files at the top keep the short form.
+- **Each folder is a table**: each folder directly below is one table of all
+  the files under it, `lake.orders`. Folder names such as `year=2026` become
+  columns. Files at the top stay tables of their own.
+- **Files of one name are a table**: files with the same name at any depth
+  are one table, `exports.orders`, with a `folder` column saying where each
+  row came from (`folder_2` when the data has a `folder`).
+- **The folder is one table**: the whole folder under the library's name, a
+  Delta, Iceberg or Lance table or all the part files below it.
+
+Columns are matched by name. A file packed with gzip or zstd
+(`orders.csv.gz`) is read like its unpacked twin and named `orders`, here and
+in the cloud. **Each folder is a table** and **The folder is
+one table** read Parquet, CSV and JSON Lines files and leave out the rest
+(the status line counts them). A folder and a file of one name become
+`orders` and `orders_2`. In the cloud, every file of a table is downloaded the
+first time a query names it and kept while the object is unchanged; each
+query lists the folder again.
+
+A cloud folder read with any choice but **Left out** is listed object by
+object, at any depth, and a public bucket can hold millions of objects. The
+listing stops at **Objects listed in a cloud folder at most** (Settings > SQL >
+Libraries, 100,000 by default, or **Unlimited**), and the query and the
+workspace list say the folder holds more. Point the library at
+a folder further down (`csv/by_year/` rather than the whole bucket), or raise
+the limit.
+
+## Delta, Iceberg and Lance tables
+
+Such a folder holds files plus a log of which of them are the table now; the
+others hold deleted or replaced rows. Octa reads the folder as the table,
+never as its files: with **The folder is one table** for a library at the
+folder, and as one table of **Each folder is a table** below. Any other choice
+at such a folder is refused with the reason, and **Each file is a table** and
+**Files of one name** leave such folders below out.
+
+In the cloud DuckDB reads them with the connection's own credentials: Delta
+and Iceberg on S3, S3-compatible storage, Azure, and Google Cloud with the
+connection's **HMAC access ID** and **HMAC secret**; Lance on S3 only; nothing
+over SFTP or WebDAV. The credentials stay in memory, in a DuckDB session of
+Octa's own that runs only Octa's read, so a query can never write to the
+bucket with them. The table is fetched like a database table, only the
+columns and conditions the query needs, and reused while its log is
+unchanged. The first query downloads DuckDB's add-ons for it (`delta`,
+`iceberg`, `lance`, `httpfs`, `azure` or `aws`).
+
+A name one or two letters off a library's (`titanic` typed, the library
+saved as `titantic`) finds no table, and the error starts with **No library
+is called titanic. Did you mean titantic?** The SQL panel, the command line
+and the MCP server all add that line.
+
+A library of several tables named alone (`FROM test` for a workbook whose
+sheets are `test.sheet1` and `test.sheet2`) says so in place of DuckDB's own
+error: **test is a library, not a table. Name one of its tables, for example
+test.sheet1.**
+
+## When a library connects
+
+Starting Octa, reopening the last session, opening the SQL panel and opening
+an editor reach nothing. A library is reached when a query that uses it runs
+(Run or Explain), on **Test connection**, or when you open it in the
+workspace list, and only the tables a query names are fetched.
+
+## Browsing a library
+
+Open a library with its triangle: a database lists its schemas, a schema its
+tables, the way the **Databases** sidebar does, from the same listing, so what
+is open there shows at once. A cloud folder lists through the **Cloud**
+sidebar; a folder, DuckDB, SQLite or workbook file lists from disk. Click a
+table for its columns in the **Inspector**. A failure shows why (selectable)
+and the next try starts again; a connection that needs a browser sign-in
+shows **Sign in**.
+
+## The Libraries button
+
+Library names work only while **Libraries**, beside **Run on**, is on.
+Switching it on sets **Run on** to **Local DuckDB**; picking a server switches
+it off. It starts off in every new SQL tab. Off, the libraries stay listed but
+greyed, and a query naming one is not run: the editor says which library and
+how to switch it on. Run or Insert in the Inspector on a library's table
+switches it on. The command line and MCP always use libraries.
+
+## Two libraries, one source
+
+Before a query uses two or more libraries of one database connection, one
+cloud connection, or folders where one holds the other, Run asks first: each
+table is copied here and joined in Octa, while running the query on that
+server is usually faster. **Run anyway** runs it; **Don't ask again** turns
+the question off (Settings > SQL > Libraries turns it back on).
+
+## Read live, or fetched
+
+PostgreSQL, Redshift and MySQL connections, DuckDB and SQLite files, and local
+Parquet, CSV and JSON files are read live. Every other engine, cloud objects,
+Delta, Iceberg and Lance tables and local formats DuckDB cannot read are
+**fetched** the first time a query
+names a table: only the columns the query uses travel, with the conditions its
+WHERE puts on that table alone (text only for `=`, `IN` and `LIKE`), and a
+LIMIT for a plain read. Octa runs the whole query again on what came back, so
+the answer never changes. A fetch holds at most as many rows as the **Initial-load
+row cap**, and the tab says when a table was cut; **Fetch all rows** on the library
+lifts that.
+
+## Counting and grouping run on the server
+
+A SELECT that only counts and groups one fetched table (`count`, `sum`, `avg`,
+`min`, `max` of its columns, grouped by columns, with a WHERE Octa can send)
+runs on that table's own server, wherever it stands in the query, and only its
+result comes back. HAVING, ORDER BY, LIMIT and window functions then run in
+Octa over the groups, so the answer is the one DuckDB would give. The server
+counts every row, so the row cap does not apply, and a table every SELECT of
+which ran on its server is not fetched at all. The status bar says which
+tables were grouped there; **Explain** shows the plan over their answers.
+
+It stays in Octa wherever a server could answer differently: a sort by text or
+`min`/`max` of text (every server sorts text its own way; a LIMIT goes along
+only after an order by numbers, dates or counts), text on SQL Server (it
+ignores trailing spaces), a comparison of a fixed-width `CHAR` column or of a
+date, any other function around the counts, `FILTER`, `ROLLUP`, `GROUP BY ALL`,
+or a reference to the query around it. A server that refuses the grouped query
+gets the plain fetch instead.
+
+A fetched table is reused when it holds everything the next query needs and
+its source says it has not changed (a Delta, Iceberg or Lance table by its
+log). Where a source cannot tell (Oracle, Trino,
+Athena), **Settings > SQL > Libraries > Keep a fetched table for minutes**
+decides, 0 by default. **Refresh** next to a fetched table drops its copy.
+
+Fetched tables are Parquet files in the **Folder for fetched tables**
+(default `library_cache` in the settings folder), limited to 1 GB by default.
+They are deleted when Octa closes unless **Keep fetched tables when Octa
+closes** (Settings > SQL > Libraries) is on, with or without **Reopen last
+session**. Octa deletes only files it wrote there.
+
+On the command line: `octa --list-libraries`, `--add-library`,
+`--remove-library`, `--test-library`, and `octa --sql -q '...'` with no file.
+Over MCP: `list_libraries`, and `run_sql` knows every library.
 "#;
 
 pub const ARCHIVE_VIEWER: &str = r#"# Archive Viewer

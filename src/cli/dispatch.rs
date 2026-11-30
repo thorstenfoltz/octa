@@ -28,6 +28,8 @@ pub fn dispatch(action: Action, format: OutputFormat, rows_override: Option<usiz
     let warn = rows_change_the_answer(&action);
     let _rows_guard = rows_override.map(octa::formats::InitialLoadRowsGuard::new);
     let code = run_action(action, format);
+    // The run folder of tables libraries fetched, unless they are kept.
+    octa::sql::library::cache::LibraryCache::global().shutdown();
     if warn {
         for read in octa::formats::partial_reads::take() {
             eprintln!(
@@ -520,8 +522,16 @@ fn run_action(action: Action, format: OutputFormat) -> ExitCode {
         Action::CloudTransfer { from, to, move_it } => cloud::transfer(from, to, move_it),
         Action::CloudDelete { url, recursive } => cloud::delete(url, recursive),
         Action::ListConnections => cloud::list_connections(format),
-        Action::AddConnection { spec, secret_env } => connections::add(spec, secret_env),
+        Action::AddConnection {
+            spec,
+            secret_env,
+            hmac_env,
+        } => connections::add(spec, secret_env, hmac_env),
         Action::RemoveConnection(name) => connections::remove(name),
+        Action::ListLibraries => libraries::list(format),
+        Action::AddLibrary(spec) => libraries::add(spec),
+        Action::RemoveLibrary(name) => libraries::remove(name),
+        Action::TestLibrary(name) => libraries::test(name),
         Action::DbTables { conn, catalog } => db::run_tables(conn, catalog, format),
         Action::DbWrite {
             conn,

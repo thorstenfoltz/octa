@@ -78,9 +78,9 @@ several internal files that each carry the quarantine flag, so the
 non-recursive form from the previous section isn't enough here).
 Double-click after running this and the app opens normally.
 
-If you'd rather verify the download first, compare the binary
-against the SHA-256 listed on the release page before clearing
-the quarantine.
+If you'd rather verify the download first, see
+[Check a download](getting-started/installation.md#check-a-download)
+before clearing the quarantine.
 
 ### Linux: build fails on system libraries
 
@@ -634,7 +634,7 @@ Error: ollama: HTTP 500: no user query found in messages
 
 Ollama sizes its context window from the machine's VRAM, which is 4k
 tokens on a modest box, and Octa's first request already carries about
-6.5k tokens of tool definitions. When the conversation does not fit,
+7.5k tokens of tool definitions. When the conversation does not fit,
 Ollama drops the **oldest** messages, and in a round that has run a tool
 (`system`, your question, the tool call, the tool's output) the oldest one
 is your question. Models with a built-in prompt renderer, such as Qwen 3.8,

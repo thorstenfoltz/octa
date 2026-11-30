@@ -132,6 +132,8 @@ pub(crate) fn severity_level(pri: u32) -> String {
 pub(crate) fn typed(s: &str) -> CellValue {
     if s.is_empty() {
         CellValue::Null
+    } else if crate::data::num_parse::is_zero_padded(s) {
+        CellValue::String(s.to_string())
     } else if let Ok(i) = s.parse::<i64>() {
         CellValue::Int(i)
     } else if let Ok(f) = s.parse::<f64>() {

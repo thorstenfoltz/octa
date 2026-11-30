@@ -17,8 +17,32 @@ use super::profile_api_key;
 use super::writing_ui;
 
 impl OctaApp {
+    /// The gate of a turn: the chat's book, the boxes unticked in Settings,
+    /// the turn's Cancel, and a wake-up for the question window.
+    pub(crate) fn consent_gate(
+        &self,
+        cancel: Arc<AtomicBool>,
+        ctx: &egui::Context,
+    ) -> crate::mcp::tools::consent::ConsentGate {
+        let ctx = ctx.clone();
+        crate::mcp::tools::consent::ConsentGate::new(
+            self.chat.consent.clone(),
+            self.settings.assistant_without_asking.iter().cloned(),
+            cancel,
+            Arc::new(move || ctx.request_repaint()),
+        )
+    }
+
+    /// A new chat starts with no answers. A turn still running in the chat
+    /// being left may finish but gets no connection: its book is closed.
+    pub(crate) fn reset_consent(&mut self) {
+        self.chat.consent.close();
+        self.chat.consent = Default::default();
+    }
+
     /// Replace the live session with a saved one, persisting the current first.
     pub(crate) fn load_chat_session(&mut self, id: &str) {
+        self.reset_consent();
         self.persist_current_session();
         match persist::load(id) {
             Ok(saved) => {
@@ -37,6 +61,7 @@ impl OctaApp {
 
     /// Start a fresh session, persisting the previous one if it had content.
     pub(crate) fn new_chat_session(&mut self) {
+        self.reset_consent();
         self.persist_current_session();
         let profile = chat_profiles::active_profile(&self.settings);
         self.chat.session = Arc::new(Mutex::new(ChatSessionState::new(
@@ -375,7 +400,7 @@ impl OctaApp {
         // The context is still built in plain mode, because `TurnRequest` owns
         // one either way - but with no tools advertised nothing can reach it,
         // and `allow_writes` is forced off above so the edit drain stays shut.
-        let tool_ctx = self.build_tool_context(allow_writes);
+        let mut tool_ctx = self.build_tool_context(allow_writes);
         // Only the core group plus the `enable_tools` menu go out now; the
         // model pulls in a group when it needs one (see `chat::tool_groups`).
         let disabled: std::collections::BTreeSet<String> =
@@ -441,6 +466,7 @@ impl OctaApp {
             None
         };
         let cancel = Arc::new(AtomicBool::new(false));
+        tool_ctx.consent = Some(self.consent_gate(cancel.clone(), ctx));
         let running = Arc::new(AtomicBool::new(true));
         {
             let mut guard = session.lock().unwrap();

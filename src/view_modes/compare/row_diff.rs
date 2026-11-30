@@ -57,7 +57,9 @@ fn bucket_to_tsv(
             for &c in &display_cols {
                 cells.push(match table.get(row_idx, c) {
                     Some(CellValue::Null) => "-".to_string(),
-                    Some(v) => v.to_string(),
+                    Some(v) => {
+                        octa::data::copy_formats::tsv_field(&v.to_string(), false).into_owned()
+                    }
                     None => String::new(),
                 });
             }

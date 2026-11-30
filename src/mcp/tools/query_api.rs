@@ -41,7 +41,7 @@ pub struct Params {
 }
 
 pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
-    let mut conn = octa::api::find_connection(&ctx.api_connections, &p.connection)?;
+    let mut conn = ctx.find_api_connection(&p.connection)?;
     if let Some(rp) = &p.records_path {
         conn.records_pointer = rp.clone();
     }

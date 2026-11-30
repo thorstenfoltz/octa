@@ -88,6 +88,9 @@ fn push_value(out: &mut String, array: &dyn Array, row: usize, inside: bool) {
         return;
     }
     match array.data_type() {
+        // An untyped NULL keeps that type since DuckDB 2.0, and Arrow says of such
+        // a column that none of its values are null.
+        DataType::Null => out.push_str("NULL"),
         DataType::List(_) => push_items(out, &array.as_list::<i32>().value(row)),
         DataType::LargeList(_) => push_items(out, &array.as_list::<i64>().value(row)),
         DataType::FixedSizeList(..) => push_items(out, &array.as_fixed_size_list().value(row)),

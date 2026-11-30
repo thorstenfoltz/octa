@@ -14,8 +14,9 @@ pub const DESCRIPTION: &str = "Copy a cloud object, or every object under a pref
 location. `from` and `to` are cloud URLs (`s3://bucket/key`, `az://container/key`, \
 `gs://bucket/key`). A `from` ending in `/` copies the whole folder recursively and recreates its \
 shape under `to`. Source and destination may be different buckets, different accounts, or \
-different providers (S3 -> GCS works); a copy inside one bucket is done server-side, a copy \
-across buckets is streamed in blocks so object size does not drive memory. The source is never \
+different providers (S3 -> GCS works); a copy inside one bucket is done server-side (an SFTP \
+server has no copy of its own and streams), a copy across buckets is streamed in blocks so \
+object size does not drive memory. The source is never \
 modified. Refuses to copy a folder into itself, and refuses more than 10,000 objects in one call.";
 
 /// Shared shape for the copy/move tools.

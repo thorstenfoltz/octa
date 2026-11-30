@@ -344,6 +344,11 @@ impl OctaApp {
                 self.format_sql_editor(ctx);
             }
         }
+        if action_fired(SA::ToggleSqlLibraries) {
+            let tab = &mut self.tabs[self.active_tab];
+            let on = !tab.sql_libraries;
+            tab.set_sql_libraries(on);
+        }
         if action_fired(SA::FitSqlResultColumns) {
             // Applied by the result grid on its next frame, where it can
             // measure text.
@@ -668,6 +673,9 @@ impl OctaApp {
             if action_fired(SA::OpenDbExport) {
                 self.open_db_export_for_active_tab(ctx);
             }
+            if action_fired(SA::Libraries) {
+                self.open_library_form(None);
+            }
             if action_fired(SA::OpenTestData) && self.tabs[self.active_tab].table.col_count() > 0 {
                 self.open_test_data_dialog();
             }
@@ -712,6 +720,13 @@ impl OctaApp {
             if action_fired(SA::ToggleAskFilter) {
                 let tab = &mut self.tabs[self.active_tab];
                 tab.search_ask_mode = !tab.search_ask_mode;
+                // As the toolbar's button does: the search text leaves the
+                // screen, so the filter it applied goes with it.
+                if !tab.search_text.is_empty() {
+                    tab.search_text.clear();
+                    tab.search_nav.reset();
+                    tab.filter_dirty = true;
+                }
                 // Same follow-up as Toggle find & replace: flipping the mode is
                 // only useful with the cursor in the box.
                 self.search_focus_requested = true;
@@ -914,6 +929,21 @@ impl OctaApp {
                 && let Some((r, c)) = self.tabs[self.active_tab].table_state.selected_cell
             {
                 self.open_binary_viewer(r, c);
+            }
+            {
+                use octa::ui::table_view::CellFileAction as F;
+                for (sa, action) in [
+                    (SA::OpenCellFile, F::Open),
+                    (SA::RevealCellFile, F::Reveal),
+                    (SA::OpenCellFileInTab, F::OpenInTab),
+                    (SA::CopyCellFilePath, F::CopyPath),
+                ] {
+                    if action_fired(sa)
+                        && let Some((r, c)) = self.tabs[self.active_tab].table_state.selected_cell
+                    {
+                        self.cell_file_action(ctx, action, r, c);
+                    }
+                }
             }
             if action_fired(SA::OpenDistCompare) && has_columns {
                 self.dist_compare_dialog = Some(super::state::DistCompareState {

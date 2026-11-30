@@ -3,7 +3,7 @@ DS-0002
 DS-0026
 
 # DS-0001: "specify a tag in the FROM statement" for the distroless runtime
-# image (gcr.io/distroless/cc-debian12). Distroless publishes no semver tags,
+# image (gcr.io/distroless/cc-debian13). Distroless publishes no semver tags,
 # and we keep the runtime on floating latest so each build pulls the newest
 # patched layer. trivy still flags this, and the bundled trivy version (shipped
 # inside the MegaLinter image) cannot be upgraded to a build that treats

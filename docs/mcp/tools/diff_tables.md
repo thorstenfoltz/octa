@@ -32,23 +32,26 @@ whole rows are unique to a side.
 
 ## Input schema
 
-| Parameter                | Type     | Required?       | Default               | Description                                                                                                                                          |
-|--------------------------|----------|-----------------|-----------------------|------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `path_a`                 | string   | yes             | (no default)          | Path to the first file (side A)                                                                                                                      |
-| `path_b`                 | string   | yes             | (no default)          | Path to the second file (side B)                                                                                                                     |
-| `mode`                   | string   | no              | `set`                 | `set`, `ordered`, or `join`. `set` refuses the six tolerance and ignore options below                                                                |
-| `on`                     | string[] | for `join` only | (no default)          | Key column(s) for `join`, matched by name                                                                                                            |
-| `table_a`                | string   | no              | (no default)          | Specific table to read from A (multi-table sources)                                                                                                  |
-| `table_b`                | string   | no              | (no default)          | Specific table to read from B (multi-table sources)                                                                                                  |
-| `limit`                  | int      | no              | server default (1000) | Max rows returned *per side*. `0` = unlimited                                                                                                        |
-| `unlimited`              | bool     | no              | `false`               | Lift the 2,000,000-row file-loader cap for both files                                                                                                |
-| `b_db`                   | object   | no              | -                     | Compare against a live database table instead of a second file: `{"connection": "NAME", "table": "SCHEMA.TABLE"}`. Replaces `path_b` / `open_tab_b`. |
-| `tolerance`              | number   | no              | (no default)          | Numbers within this absolute difference count as the same; never applied to key columns                                                              |
-| `tolerance_pct`          | number   | no              | (no default)          | Numbers within this percentage of the larger value count as the same                                                                                 |
-| `time_tolerance_seconds` | number   | no              | (no default)          | Times within this many seconds count as the same; a date counts as midnight                                                                          |
-| `ignore_case`            | bool     | no              | `false`               | Compare text ignoring upper and lower case, key columns included                                                                                     |
-| `ignore_spaces`          | bool     | no              | `false`               | Compare text ignoring leading, trailing and repeated spaces, key columns included                                                                    |
-| `ignore_columns`         | string[] | no              | (no default)          | Columns left out of the comparison; a key column cannot be ignored                                                                                   |
+| Parameter                   | Type     | Required?       | Default               | Description                                                                                                                                          |
+|-----------------------------|----------|-----------------|-----------------------|------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `path_a`                    | string   | no\*            | (no default)          | Path to the first file (side A)                                                                                                                      |
+| `path_b`                    | string   | no\*            | (no default)          | Path to the second file (side B)                                                                                                                     |
+| `open_tab_a` / `open_tab_b` | string   | no              | (no default)          | Use an open GUI tab for side A or B instead (name, or `@active`). Only in the Assistant                                                              |
+| `mode`                      | string   | no              | `set`                 | `set`, `ordered`, or `join`. `set` refuses the six tolerance and ignore options below                                                                |
+| `on`                        | string[] | for `join` only | (no default)          | Key column(s) for `join`, matched by name                                                                                                            |
+| `table_a`                   | string   | no              | (no default)          | Specific table to read from A (multi-table sources)                                                                                                  |
+| `table_b`                   | string   | no              | (no default)          | Specific table to read from B (multi-table sources)                                                                                                  |
+| `limit`                     | int      | no              | server default (1000) | Max rows returned *per side*. `0` = unlimited                                                                                                        |
+| `unlimited`                 | bool     | no              | `false`               | Lift the 2,000,000-row file-loader cap for both files                                                                                                |
+| `b_db`                      | object   | no              | -                     | Compare against a live database table instead of a second file: `{"connection": "NAME", "table": "SCHEMA.TABLE"}`. Replaces `path_b` / `open_tab_b`. |
+| `tolerance`                 | number   | no              | (no default)          | Numbers within this absolute difference count as the same; never applied to key columns                                                              |
+| `tolerance_pct`             | number   | no              | (no default)          | Numbers within this percentage of the larger value count as the same                                                                                 |
+| `time_tolerance_seconds`    | number   | no              | (no default)          | Times within this many seconds count as the same; a date counts as midnight                                                                          |
+| `ignore_case`               | bool     | no              | `false`               | Compare text ignoring upper and lower case, key columns included                                                                                     |
+| `ignore_spaces`             | bool     | no              | `false`               | Compare text ignoring leading, trailing and repeated spaces, key columns included                                                                    |
+| `ignore_columns`            | string[] | no              | (no default)          | Columns left out of the comparison; a key column cannot be ignored                                                                                   |
+
+\* Side A needs `path_a` or `open_tab_a`; side B needs `path_b`, `open_tab_b` or `b_db`.
 
 ## Response shape
 

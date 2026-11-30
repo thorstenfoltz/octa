@@ -41,16 +41,20 @@ use duckdb::Connection;
 use crate::data::DataTable;
 use crate::formats::FormatRegistry;
 
-use super::engine::{QueryOutcome, execute_query, quote_ident, register_table_into};
+use super::engine::{
+    QueryOutcome, create_table_for, execute_query, quote_ident, register_table_into,
+};
 
 mod attach;
+mod libraries;
 mod session;
 mod write;
 
 pub use attach::{
-    AttachKind, AttachOutcome, AttachScope, AttachedTable, Attachment, FileAttached, ImportSink,
-    ImportedTable, duckdb_attach, import_scope,
+    AttachKind, AttachedTable, Attachment, FileAttached, ImportSink, ImportedTable, attach_live,
+    duckdb_attach,
 };
+pub use libraries::{LibrariesUsed, LibraryUse, notes as library_notes, pushed as library_pushed};
 use session::Session;
 pub use session::{DataFeed, JobQuery, PagedResult, RunDone};
 pub use write::{WriteMode, WriteReport, WriteTarget};
@@ -143,11 +147,30 @@ pub struct SqlWorkspace {
     /// window keeps `conn`. Kept rather than cloned per run, so a `SET` or a
     /// macro from one run is still there for the next.
     runner: Arc<Mutex<Connection>>,
+    /// The libraries this workspace's queries used (see `libraries.rs`).
+    libraries: BTreeMap<String, LibraryUse>,
+    /// Tables holding servers' answers the last [`Self::use_libraries`]
+    /// made, dropped by the next.
+    pushed: Vec<String>,
 }
 
 impl SqlWorkspace {
     pub fn new() -> Result<Self> {
+        Self::open(true)
+    }
+
+    /// A workspace for SQL an agent writes (the assistant, the MCP server):
+    /// the computer's stored DuckDB secrets are never loaded into it, see
+    /// [`crate::sql::forbid_stored_secrets`].
+    pub fn new_for_agent() -> Result<Self> {
+        Self::open(false)
+    }
+
+    fn open(stored_secrets: bool) -> Result<Self> {
         let conn = Connection::open_in_memory().context("opening in-memory DuckDB")?;
+        if !stored_secrets {
+            crate::sql::forbid_stored_secrets(&conn)?;
+        }
         crate::formats::duckdb_reader::warm_session_timezone(&conn);
         let runner = conn
             .try_clone()
@@ -160,7 +183,51 @@ impl SqlWorkspace {
             attached_tables_cache: std::cell::RefCell::new(BTreeMap::new()),
             sqlite_extension: None,
             runner: Arc::new(Mutex::new(runner)),
+            libraries: BTreeMap::new(),
+            pushed: Vec::new(),
         })
+    }
+
+    /// Whether DuckDB would accept `query` over tables shaped like these,
+    /// found out without any of their rows: an empty copy of each is made in
+    /// a database of its own, with no access to files or the network, and the
+    /// query is prepared there and never run.
+    ///
+    /// `data` are the active table's columns, in Octa's types. `tables` are
+    /// the others, in DuckDB's. `Ok` also when the shapes could not be copied:
+    /// nothing is known against the query then.
+    pub fn check_query(
+        data: &[crate::data::ColumnInfo],
+        tables: &[(String, Vec<(String, String)>)],
+        query: &str,
+    ) -> Result<(), String> {
+        let shaped = || -> Result<Self> {
+            let ws = Self::new()?;
+            for (name, columns) in tables {
+                let columns: Vec<String> = columns
+                    .iter()
+                    .map(|(column, ty)| format!("{} {ty}", quote_ident(column)))
+                    .collect();
+                ws.conn.execute_batch(&format!(
+                    "CREATE TABLE {} ({})",
+                    quote_ident(name),
+                    columns.join(", ")
+                ))?;
+            }
+            if !data.is_empty() && !tables.iter().any(|(name, _)| name == "data") {
+                create_table_for(&ws.conn, "data", data)?;
+            }
+            ws.conn
+                .execute_batch("SET enable_external_access = false")?;
+            Ok(ws)
+        };
+        let Ok(ws) = shaped() else {
+            return Ok(());
+        };
+        match ws.conn.prepare(query) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     /// A handle that interrupts whatever the runner connection is running,
@@ -263,9 +330,16 @@ impl SqlWorkspace {
     /// working, and `scanned` stays readable: the file a view reads its rows from.
     pub fn seal(&self, scanned: Option<&Path>) -> Result<()> {
         let mut settings = String::new();
-        if let Some(path) = scanned {
-            let quoted = path.to_string_lossy().replace('\'', "''");
-            settings.push_str(&format!("SET allowed_paths = ['{quoted}'];"));
+        // The files the workspace's own libraries read stay readable too:
+        // the user set those up.
+        let allowed: Vec<String> = scanned
+            .map(Path::to_path_buf)
+            .into_iter()
+            .chain(self.library_files())
+            .map(|p| format!("'{}'", p.to_string_lossy().replace('\'', "''")))
+            .collect();
+        if !allowed.is_empty() {
+            settings.push_str(&format!("SET allowed_paths = [{}];", allowed.join(", ")));
         }
         settings.push_str("SET enable_external_access = false; SET lock_configuration = true;");
         self.conn
@@ -484,6 +558,27 @@ impl SqlWorkspace {
         self.inspect_by_qualified_name(&qualified, &display, sample_rows, None)
     }
 
+    /// [`Self::inspect_attached_table`] for a library's table, by the parts
+    /// a query writes. A table no query of this workspace set up yet is not
+    /// there to describe: the error says to run one, since describing it
+    /// would have to reach its source.
+    pub fn inspect_library_table(
+        &self,
+        parts: &[String],
+        sample_rows: usize,
+    ) -> Result<TableInspection> {
+        let lib = parts.first().map(String::as_str).unwrap_or_default();
+        if !self.libraries.contains_key(lib) {
+            bail!(crate::i18n::t("library.inspect_after_query"));
+        }
+        let qualified = parts
+            .iter()
+            .map(|p| quote_ident(p))
+            .collect::<Vec<_>>()
+            .join(".");
+        self.inspect_by_qualified_name(&qualified, &parts.join("."), sample_rows, None)
+    }
+
     /// Column names + types of anything the workspace connection can address.
     /// A `DESCRIBE`, so it is metadata only - no `COUNT(*)`, no rows - which is
     /// what makes it safe to call for every table when building a prompt.
@@ -548,6 +643,24 @@ impl SqlWorkspace {
                 {
                     out.push((display, cols));
                 }
+            }
+        }
+        // Library tables a query of this workspace already set up; one not
+        // set up yet has nothing to describe and is left out.
+        for parts in self.library_tables() {
+            if out.len() >= max_tables {
+                return out;
+            }
+            let display = parts.join(".");
+            let qualified = parts
+                .iter()
+                .map(|p| quote_ident(p))
+                .collect::<Vec<_>>()
+                .join(".");
+            if wanted(&display)
+                && let Ok(cols) = self.columns_of(&qualified, &display)
+            {
+                out.push((display, cols));
             }
         }
         out

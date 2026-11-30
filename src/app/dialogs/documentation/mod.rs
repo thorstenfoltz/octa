@@ -142,6 +142,7 @@ fn sections(shortcuts: &ui::shortcuts::Shortcuts) -> Vec<(&'static str, String)>
         ("Sidebar Search", SIDEBAR_SEARCH.to_string()),
         ("API Endpoints", API_ENDPOINTS.to_string()),
         ("SQL View", SQL_VIEW.to_string()),
+        ("Libraries", LIBRARIES.to_string()),
         ("Command-line & MCP", CLI_AND_MCP.to_string()),
         ("Assistant", ASSISTANT.to_string()),
         (

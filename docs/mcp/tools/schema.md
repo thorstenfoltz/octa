@@ -14,10 +14,13 @@ whether to call [`read_table`](read_table.md) or
 
 ## Input schema
 
-| Parameter | Type   | Required? | Default      | Description                            |
-|-----------|--------|-----------|--------------|----------------------------------------|
-| `path`    | string | yes       | (no default) | Path to the file                       |
-| `table`   | string | no        | (no default) | Specific table for multi-table sources |
+| Parameter  | Type   | Required? | Default      | Description                                                                                                    |
+|------------|--------|-----------|--------------|----------------------------------------------------------------------------------------------------------------|
+| `path`     | string | no\*      | (no default) | Path to the file                                                                                               |
+| `open_tab` | string | no        | (no default) | Use an open GUI tab instead (name, or `@active`). Only in the Assistant: under `--mcp` there are no open tabs. |
+| `table`    | string | no        | (no default) | Specific table for multi-table sources                                                                         |
+
+\* `path` or `open_tab` is required.
 
 ## Response shape
 

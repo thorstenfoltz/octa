@@ -8,13 +8,14 @@
 
 use eframe::egui;
 
+use super::ask_box;
 use crate::db::ssh_tunnel::SshAuth;
 use crate::db::tls::TlsMode;
 use crate::db::{DEFAULT_QUERY_TIMEOUT_SECS, DbAuth, DbAuthKind, DbConnection, DbEngine};
 use crate::i18n::t;
 use crate::ui::settings::db_secrets;
 use crate::ui::settings::secrets::KeyStorage;
-use crate::ui::settings::{SecretPurge, SettingsDialog};
+use crate::ui::settings::{ConsentKind, SecretPurge, SettingsDialog};
 
 /// Short auth-mode label for the combo + list rows.
 fn auth_label(auth: &DbAuth) -> String {
@@ -117,11 +118,20 @@ impl SettingsDialog {
         }
         let mut remove_idx: Option<usize> = None;
         let mut edit_idx: Option<usize> = None;
+        let mut moved: Option<(usize, usize)> = None;
+        let len = self.draft.db_connections.len();
         let (edit, remove) = (t("cloud.edit"), t("cloud.remove"));
-        crate::ui::control_row::button_list_grid(ui, "db_conn_list", &[&edit, &remove]).show(
+        let lead = crate::ui::reorder::controls_width(ui);
+        crate::ui::control_row::button_list_grid(ui, "db_conn_list", lead, &[&edit, &remove]).show(
             ui,
             |ui| {
                 for (i, conn) in self.draft.db_connections.iter().enumerate() {
+                    let controls = crate::ui::reorder::RowControls::show(
+                        ui,
+                        crate::ui::reorder::ReorderList::Database,
+                        i,
+                        len,
+                    );
                     let writes = if conn.allow_writes {
                         format!("  [{}]", t("db.writes_on"))
                     } else {
@@ -143,13 +153,18 @@ impl SettingsDialog {
                     if ui.small_button(&edit).clicked() {
                         edit_idx = Some(i);
                     }
-                    if ui.small_button(&remove).clicked() {
+                    let last = ui.small_button(&remove);
+                    if last.clicked() {
                         remove_idx = Some(i);
                     }
+                    moved = moved.or(controls.end(ui, &last));
                     ui.end_row();
                 }
             },
         );
+        if let Some((from, to)) = moved {
+            crate::ui::reorder::move_item(&mut self.draft.db_connections, from, to);
+        }
         if let Some(i) = remove_idx
             && i < self.draft.db_connections.len()
         {
@@ -157,6 +172,8 @@ impl SettingsDialog {
             db_secrets::delete_db_secret(&conn.id, &mut self.draft);
             db_secrets::delete_ssh_secret(&conn.id, &mut self.draft);
             self.purge_secret(SecretPurge::Db(conn.id.clone()));
+            self.draft
+                .set_assistant_asks(ConsentKind::Database, &conn.id, true);
             if self.db_form_id == conn.id {
                 self.clear_db_form();
             }
@@ -262,6 +279,14 @@ impl SettingsDialog {
                     ui.label("");
                     ui.checkbox(&mut self.db_form_allow_writes, t("db.allow_writes"))
                         .on_hover_text(t("db.allow_writes_hint"));
+                    ui.end_row();
+                    ui.label("");
+                    ask_box(
+                        ui,
+                        &mut self.db_form_skip_ask,
+                        t("db.assistant_asks"),
+                        t("db.assistant_asks_hint"),
+                    );
                     ui.end_row();
                 } else {
                     ui.label(t("db.host")).on_hover_text(t("db.host_hint"));
@@ -516,6 +541,14 @@ impl SettingsDialog {
                     ui.checkbox(&mut self.db_form_allow_writes, t("db.allow_writes"))
                         .on_hover_text(t("db.allow_writes_hint"));
                     ui.end_row();
+                    ui.label("");
+                    ask_box(
+                        ui,
+                        &mut self.db_form_skip_ask,
+                        t("db.assistant_asks"),
+                        t("db.assistant_asks_hint"),
+                    );
+                    ui.end_row();
 
                     // Jump host. Collapsed and off by default: most connections are
                     // direct, and the section is only interesting to the people who
@@ -676,12 +709,23 @@ impl SettingsDialog {
         }
         // Under every field: Save stores what they hold.
         crate::ui::control_row::control_line(ui, |ui| {
-            if ui.button(t("cloud.save_connection")).clicked() {
+            let taken = crate::ui::settings::named::name_taken(
+                &self.draft.db_connections,
+                &self.db_form_name,
+                &self.db_form_id,
+            );
+            if ui
+                .add_enabled(!taken, egui::Button::new(t("cloud.save_connection")))
+                .on_disabled_hover_text(t("cloud.name_taken"))
+                .clicked()
+            {
                 self.save_db_form();
             }
             let testing = self.db_test_result.is_some();
             if ui
                 .add_enabled(!testing, egui::Button::new(t("db.test_connection")))
+                .on_hover_text(t("db.test_connection_hint"))
+                .on_disabled_hover_text(t("api.test_running_hint"))
                 .clicked()
             {
                 self.start_db_test(ui.ctx().clone());
@@ -1127,6 +1171,7 @@ impl SettingsDialog {
         self.db_form_oauth_client_id = conn.oauth_client_id.clone().unwrap_or_default();
         self.db_form_oauth_tenant = conn.oauth_tenant.clone().unwrap_or_default();
         self.db_form_allow_writes = conn.allow_writes;
+        self.db_form_skip_ask = !self.draft.assistant_asks(ConsentKind::Database, &conn.id);
         match conn.ssh.as_ref() {
             Some(t) => {
                 self.db_form_ssh_on = true;
@@ -1219,6 +1264,7 @@ impl SettingsDialog {
         self.db_form_oauth_client_id.clear();
         self.db_form_oauth_tenant.clear();
         self.db_form_allow_writes = false;
+        self.db_form_skip_ask = false;
         self.db_form_ssh_on = false;
         self.db_form_ssh_host.clear();
         self.db_form_ssh_port = "22".to_string();
@@ -1250,6 +1296,14 @@ impl SettingsDialog {
             }));
             return;
         }
+        if crate::ui::settings::named::name_taken(
+            &self.draft.db_connections,
+            &name,
+            &self.db_form_id,
+        ) {
+            self.db_secret_status_msg = Some(t("cloud.name_taken"));
+            return;
+        }
         let via = self.db_form_connect_via.trim();
         if crate::db::tls::applies_to(self.db_form_engine)
             && !via.is_empty()
@@ -1268,6 +1322,9 @@ impl SettingsDialog {
             Some(i) => self.draft.db_connections[i] = conn,
             None => self.draft.db_connections.push(conn),
         }
+        let asks = !self.db_form_skip_ask;
+        self.draft
+            .set_assistant_asks(ConsentKind::Database, &id, asks);
         // The bastion credential is a second, separate keyring entry, so a
         // connection can carry both a database password and an SSH one.
         let ssh_secret = self.db_form_ssh_secret.trim().to_string();

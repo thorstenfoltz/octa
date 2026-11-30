@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The bundle's Info.plist. release.yml copies it into Octa.app with
+  @VERSION@ replaced. CFBundleDocumentTypes puts Octa under Finder's
+  Open With for these extensions; LSHandlerRank Alternate means it never
+  takes over as the default app. tests/macos_plist_tests.rs keeps the list
+  in step with the readers and with windows/AppxManifest.xml.
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleDisplayName</key><string>Octa</string>
+  <key>CFBundleExecutable</key><string>octa</string>
+  <key>CFBundleIconFile</key><string>octa</string>
+  <key>CFBundleIdentifier</key><string>dev.octa.Octa</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>Octa</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Octa data file</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+          <string>parquet</string>
+          <string>arrow</string>
+          <string>feather</string>
+          <string>avro</string>
+          <string>orc</string>
+          <string>csv</string>
+          <string>tsv</string>
+          <string>json</string>
+          <string>jsonl</string>
+          <string>ndjson</string>
+          <string>xlsx</string>
+          <string>xls</string>
+          <string>xlsm</string>
+          <string>xlsb</string>
+          <string>ods</string>
+          <string>sqlite</string>
+          <string>mdb</string>
+          <string>accdb</string>
+          <string>db</string>
+          <string>duckdb</string>
+          <string>ddb</string>
+          <string>gpkg</string>
+          <string>yaml</string>
+          <string>yml</string>
+          <string>toml</string>
+          <string>xml</string>
+          <string>md</string>
+          <string>sas7bdat</string>
+          <string>xpt</string>
+          <string>xport</string>
+          <string>qvd</string>
+          <string>mat</string>
+          <string>dta</string>
+          <string>sav</string>
+          <string>rds</string>
+          <string>dbf</string>
+          <string>hdf5</string>
+          <string>h5</string>
+          <string>nc</string>
+          <string>npy</string>
+          <string>npz</string>
+          <string>geojson</string>
+          <string>shp</string>
+          <string>gpx</string>
+          <string>kml</string>
+          <string>kmz</string>
+          <string>epub</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>

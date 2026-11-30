@@ -760,6 +760,21 @@ pub fn facet_request_key(state: &TableViewState, col_idx: usize) -> (usize, Stri
     (col_idx, search.to_string())
 }
 
+/// What the cell menu's **File** entries ask for, done to the file the cell
+/// names (`data::links::cell_file_path`). The matching shortcuts act on the
+/// selected cell the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellFileAction {
+    /// Hand it to its default app (a folder to the file manager).
+    Open,
+    /// Show it in the file manager.
+    Reveal,
+    /// Read it into a new tab, as File > Open does.
+    OpenInTab,
+    /// Put the full path on the clipboard.
+    CopyPath,
+}
+
 /// Signals from the table back to the app.
 #[derive(Default)]
 pub struct TableInteraction {
@@ -831,6 +846,9 @@ pub struct TableInteraction {
     /// Open the binary viewer on this (row, col); the row indexes the table.
     /// Fired by the cell menu's **View contents...**, shown on binary cells.
     pub ctx_view_binary: Option<(usize, usize)>,
+    /// A cell menu **File** entry on this (row, col); the row indexes the
+    /// table.
+    pub ctx_cell_file: Option<(CellFileAction, usize, usize)>,
     /// **Use as header row** from a row menu: table rows `(first, last)`,
     /// 0-based, the clicked row or the selected block around it.
     pub ctx_use_header_rows: Option<(usize, usize)>,

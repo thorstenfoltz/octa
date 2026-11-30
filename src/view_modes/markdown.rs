@@ -2,6 +2,8 @@ use crate::app::state::{NavDir, TabState};
 use octa::data::MarkdownLayout;
 use octa::data::search::RowMatcher;
 
+use std::borrow::Cow;
+
 use eframe::egui;
 use egui::{Color32, RichText};
 
@@ -395,6 +397,21 @@ const LIST_MARKER_WIDTH: f32 = 14.0;
 /// bundled `FontFamily::Name("bold")` family (registered in `apply_fonts`)
 /// instead of egui's color-only `RichText::strong()`.
 pub(crate) fn render_pulldown(ui: &mut egui::Ui, src: &str, hl: Option<&(RowMatcher, Color32)>) {
+    render_pulldown_shown(ui, src, hl, |code| Cow::Borrowed(code));
+}
+
+/// How the text of a code block is put on screen. The Copy button hands out
+/// the text itself, whatever this makes of it.
+pub(crate) type ShowCode = for<'a> fn(&'a str) -> Cow<'a, str>;
+
+/// [`render_pulldown`] with a say in how code blocks are drawn: the Assistant
+/// swaps characters the bundled fonts lack, which must not reach the clipboard.
+pub(crate) fn render_pulldown_shown(
+    ui: &mut egui::Ui,
+    src: &str,
+    hl: Option<&(RowMatcher, Color32)>,
+    show_code: ShowCode,
+) {
     let bold_body = false;
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
@@ -418,7 +435,7 @@ pub(crate) fn render_pulldown(ui: &mut egui::Ui, src: &str, hl: Option<&(RowMatc
     let mut block_kind = BlockKind::Paragraph;
     let mut list_stack: Vec<ListInfo> = Vec::new();
     let mut code_block_buf = String::new();
-    let mut code_block_is_mermaid = false;
+    let mut code_block_lang = String::new();
     // Table state. When `Some`, inline events (`Text`, `Code`, ...) route into
     // the active cell's buffer instead of the outer block buffer. Reset on
     // `TagEnd::Table` after rendering.
@@ -440,6 +457,7 @@ pub(crate) fn render_pulldown(ui: &mut egui::Ui, src: &str, hl: Option<&(RowMatc
         body_size,
         bold_body,
         hl,
+        show_code,
     };
 
     for event in parser {
@@ -471,11 +489,12 @@ pub(crate) fn render_pulldown(ui: &mut egui::Ui, src: &str, hl: Option<&(RowMatc
                 Tag::CodeBlock(kind) => {
                     block_kind = BlockKind::CodeBlock;
                     code_block_buf.clear();
-                    code_block_is_mermaid = matches!(
-                        &kind,
-                        pulldown_cmark::CodeBlockKind::Fenced(lang)
-                            if lang.split_whitespace().next().is_some_and(|l| l.eq_ignore_ascii_case("mermaid"))
-                    );
+                    code_block_lang = match &kind {
+                        pulldown_cmark::CodeBlockKind::Fenced(info) => {
+                            info.split_whitespace().next().unwrap_or("").to_string()
+                        }
+                        pulldown_cmark::CodeBlockKind::Indented => String::new(),
+                    };
                 }
                 Tag::List(start) => {
                     // A tight parent item's text is still buffered when its
@@ -564,10 +583,10 @@ pub(crate) fn render_pulldown(ui: &mut egui::Ui, src: &str, hl: Option<&(RowMatc
                     any_block = true;
                 }
                 TagEnd::CodeBlock => {
-                    if code_block_is_mermaid {
-                        render_mermaid_block(ui, &code_block_buf, body_size, hl);
+                    if code_block_lang.eq_ignore_ascii_case("mermaid") {
+                        render_mermaid_block(ui, &code_block_buf, &code_block_lang, &ctx);
                     } else {
-                        render_code_block(ui, &code_block_buf, body_size, hl);
+                        render_code_block(ui, &code_block_buf, &code_block_lang, &ctx);
                     }
                     code_block_buf.clear();
                     ui.add_space(GAP_BLOCK);
@@ -738,6 +757,7 @@ struct BlockCtx<'a> {
     body_size: f32,
     bold_body: bool,
     hl: Option<&'a (RowMatcher, Color32)>,
+    show_code: ShowCode,
 }
 
 /// Render one buffered block. `bullet` says whether a list item still owes its
@@ -1144,33 +1164,106 @@ fn render_cell_runs(
     }
 }
 
-fn render_code_block(
-    ui: &mut egui::Ui,
-    content: &str,
-    size: f32,
-    hl: Option<&(RowMatcher, Color32)>,
-) {
+/// How long the Copy button of a code block says that it copied.
+const COPIED_SECONDS: f64 = 2.0;
+
+/// A code block, with a Copy button in its top right corner that copies the
+/// code and nothing else, as on GitHub. The block is as wide as the document
+/// and its text stops short of the button, so the button never covers code.
+fn render_code_block(ui: &mut egui::Ui, content: &str, lang: &str, ctx: &BlockCtx<'_>) {
+    let code = content.trim_end_matches('\n');
+    let shown = (ctx.show_code)(code);
     let bg = ui.visuals().code_bg_color;
     let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-    egui::Frame::new()
+
+    let copy = octa::i18n::t("chat.copy");
+    let copied = octa::i18n::t("view.code_copied");
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let width_of = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    // Wide enough for both words, so the button does not change its size
+    // under the pointer.
+    let pad = ui.spacing().button_padding.x;
+    let button = egui::vec2(
+        width_of(&copy).max(width_of(&copied)) + 2.0 * pad,
+        font.size + 8.0,
+    );
+    let lang_width = if lang.is_empty() {
+        0.0
+    } else {
+        width_of(lang) + 6.0
+    };
+    let reserved = button.x + lang_width + 6.0;
+
+    let block = egui::Frame::new()
         .fill(bg)
         .stroke(stroke)
         .corner_radius(4.0)
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
-            let text = content.trim_end_matches('\n');
+            let width = ui.available_width();
+            if width.is_finite() {
+                ui.set_min_width(width);
+            }
             let mut job = egui::text::LayoutJob::single_section(
-                text.to_string(),
+                shown.to_string(),
                 egui::text::TextFormat {
-                    font_id: egui::FontId::new(size, egui::FontFamily::Monospace),
+                    font_id: egui::FontId::new(ctx.body_size, egui::FontFamily::Monospace),
                     color: ui.visuals().text_color(),
                     ..Default::default()
                 },
             );
-            job.wrap.max_width = ui.available_width();
-            highlight_md_job(&mut job, text, hl);
-            ui.add(egui::Label::new(job).selectable(true));
+            highlight_md_job(&mut job, &shown, ctx.hl);
+            ui.scope(|ui| {
+                ui.set_max_width((width - reserved).max(80.0));
+                ui.add(egui::Label::new(job).selectable(true).wrap());
+            });
         });
+
+    let corner = block.response.rect.right_top() + egui::vec2(-4.0, 4.0);
+    let rect = egui::Rect::from_min_size(corner - egui::vec2(button.x, 0.0), button);
+    if !lang.is_empty() {
+        ui.painter().text(
+            rect.left_center() - egui::vec2(6.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            lang,
+            font.clone(),
+            ui.visuals().weak_text_color(),
+        );
+    }
+    // By its place and its code: two blocks may hold the same code, and every
+    // message of a conversation is drawn into one `Ui`.
+    let key = ui
+        .next_auto_id()
+        .with(("octa_code_copied", content_hash(code)));
+    let now = ui.input(|i| i.time);
+    let since = ui.data(|d| d.get_temp::<f64>(key)).map(|at| now - at);
+    let just_copied = since.is_some_and(|s| (0.0..COPIED_SECONDS).contains(&s));
+    let label = if just_copied { &copied } else { &copy };
+    // A child of its own: `Ui::put` would move the cursor up to the button's
+    // lower edge and draw what follows over a tall block.
+    let clicked = ui
+        .new_child(
+            egui::UiBuilder::new()
+                .id_salt(("octa_code_copy", key))
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Max)),
+        )
+        .add(egui::Button::new(RichText::new(label).font(font)).min_size(button))
+        .on_hover_text(octa::i18n::t("view.copy_code_hint"))
+        .clicked();
+    if clicked {
+        ui.ctx().copy_text(code.to_string());
+        ui.data_mut(|d| d.insert_temp(key, now));
+    }
+    if clicked || just_copied {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(200));
+    }
 }
 
 /// How many drawn diagrams are kept. Each edit of a diagram's text is a new
@@ -1183,12 +1276,7 @@ type MermaidPictures = Vec<(u64, Option<egui::TextureHandle>)>;
 
 /// A ```` ```mermaid ```` block as its diagram. Text the renderer cannot draw
 /// is shown as the code block it is, with a line saying why.
-fn render_mermaid_block(
-    ui: &mut egui::Ui,
-    content: &str,
-    size: f32,
-    hl: Option<&(RowMatcher, Color32)>,
-) {
+fn render_mermaid_block(ui: &mut egui::Ui, content: &str, lang: &str, ctx: &BlockCtx<'_>) {
     let dark = ui.visuals().dark_mode;
     let key = content_hash(content) ^ u64::from(dark);
     let cache_id = egui::Id::new("octa_mermaid_pictures");
@@ -1217,7 +1305,7 @@ fn render_mermaid_block(
             ui.add(egui::Image::new((texture.id(), full * scale)));
         }
         None => {
-            render_code_block(ui, content, size, hl);
+            render_code_block(ui, content, lang, ctx);
             ui.weak(octa::i18n::t("view.mermaid_failed"));
         }
     }

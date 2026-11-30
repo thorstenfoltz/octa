@@ -80,6 +80,9 @@ fn logfmt_needs_the_whole_line_to_be_pairs() {
     assert_eq!(e.level.as_deref(), Some("WARN"));
     assert_eq!(e.message, "disk almost full");
     assert_eq!(field(&e, "free_mb"), &CellValue::Int(512));
+    let e = parse(&logfmt::Logfmt, "level=info msg=shipped zip=01067 n=7");
+    assert_eq!(field(&e, "zip"), &CellValue::String("01067".into()));
+    assert_eq!(field(&e, "n"), &CellValue::Int(7));
     assert!(
         logfmt::Logfmt
             .parse_line("just some words a=b", &CTX)

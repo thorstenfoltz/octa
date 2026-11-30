@@ -709,6 +709,33 @@ fn diff_tolerance_treats_near_numbers_as_the_same() {
     assert_ne!(set.code, Some(0), "set mode must refuse a tolerance");
 }
 
+/// A keyed `--diff` matches columns by name, so B's values must also print
+/// under the heading of that name when B keeps its columns in another order.
+#[test]
+fn keyed_diff_prints_b_under_the_matching_headings() {
+    let fx = Fx::new();
+    write(fx.dir.path(), "l.csv", "id,name,qty\n1,apple,5\n2,pear,3\n");
+    write(fx.dir.path(), "r.csv", "id,qty,name\n1,6,apple\n3,9,plum\n");
+    let res = fx.run(&[
+        "--diff",
+        &fx.path("l.csv"),
+        &fx.path("r.csv"),
+        "--diff-mode",
+        "join",
+        "--diff-on",
+        "id",
+    ]);
+    res.ok("keyed diff");
+    let lines: Vec<&str> = res.stdout.lines().collect();
+    assert_eq!(lines[0], "status\tchanged_columns\tid\tname\tqty");
+    assert!(lines.contains(&"only_in_b\t\t3\tplum\t9"), "{}", res.stdout);
+    assert!(
+        lines.contains(&"changed_b\tqty\t1\tapple\t6"),
+        "{}",
+        res.stdout
+    );
+}
+
 /// `--diff-db` without its table companion is refused up front.
 #[test]
 fn diff_db_requires_a_table() {
@@ -3265,4 +3292,101 @@ M,Monthly,DE,Germany,628,Index,P1M,Monthly,,,2,Two,t,M:DE,100.0,132.0\n";
             .starts_with("GET /static/bulk/WS_LONG_CPI_csv_col.zip")
     );
     assert!(cfg.join("reference").join("inflation.parquet").exists());
+}
+
+/// Libraries: add a folder and a DuckDB file connection as libraries, list
+/// them, test them, query them together with no FILE at all, and remove one.
+#[test]
+fn libraries_are_added_listed_tested_queried_and_removed() {
+    let fx = Fx::new();
+    let raw = fx.dir.path().join("raw");
+    std::fs::create_dir_all(&raw).unwrap();
+    std::fs::write(raw.join("orders.csv"), "id,amount\n1,10\n2,20\n").unwrap();
+    let db = fx.dir.path().join("shop.duckdb");
+    duckdb::Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE items (id INTEGER, name VARCHAR); INSERT INTO items VALUES (1, 'pen'), (2, 'ink');")
+        .unwrap();
+    fx.run(&[
+        "--add-connection",
+        &format!("kind=duckdb,name=shop,file={}", db.display()),
+    ])
+    .ok("--add-connection");
+    fx.run(&["--add-library", &format!("name=raw,path={}", raw.display())])
+        .ok("--add-library folder");
+    fx.run(&["--add-library", "name=shop,connection=shop"])
+        .ok("--add-library connection");
+
+    let bad = fx.run(&[
+        "--add-library",
+        &format!("name=select,path={}", raw.display()),
+    ]);
+    assert_ne!(bad.code, Some(0), "a reserved name was saved");
+    let dup = fx.run(&[
+        "--add-library",
+        &format!("name=RAW2,path={},bogus=1", raw.display()),
+    ]);
+    assert_ne!(dup.code, Some(0), "an unknown key was accepted");
+
+    let listed = fx.run(&["--list-libraries"]);
+    listed.ok("--list-libraries");
+    assert_eq!(
+        listed.first_line(),
+        "name\tkind\tsource\twrite_as\tfetch_all\tsubfolders\tproblem"
+    );
+    assert!(listed.stdout.contains("raw.<table>"), "{}", listed.stdout);
+
+    let tested = fx.run(&["--test-library", "raw"]);
+    tested.ok("--test-library");
+    assert_eq!(
+        tested.first_line(),
+        "Reached raw, 1 table.",
+        "{}",
+        tested.stdout
+    );
+    let shop = fx.run(&["--test-library", "shop"]);
+    shop.ok("--test-library on a DuckDB file connection");
+    // A database is only logged in to, nothing is listed or counted.
+    assert_eq!(shop.first_line(), "Connection OK", "{}", shop.stdout);
+    let gone_dir = fx.dir.path().join("gone");
+    fx.run(&[
+        "--add-library",
+        &format!("name=gone,path={}", gone_dir.display()),
+    ])
+    .ok("--add-library on a folder not there yet");
+    let missing = fx.run(&["--test-library", "gone"]);
+    assert_eq!(missing.code, Some(1), "a missing folder tested fine");
+
+    let out = fx.run(&[
+        "--sql",
+        "-q",
+        "SELECT i.name, o.amount FROM raw.orders o JOIN shop.main.items i USING (id) ORDER BY 1",
+    ]);
+    out.ok("--sql over two libraries and no file");
+    assert_eq!(out.first_line(), "name\tamount");
+    assert!(out.stdout.contains("ink\t20"), "{}", out.stdout);
+
+    fx.run(&["--remove-library", "raw"]).ok("--remove-library");
+    let gone = fx.run(&["--test-library", "raw"]);
+    assert_ne!(gone.code, Some(0), "a removed library still answered");
+
+    // Subfolders: every file at any depth, its folder as the schema.
+    let deep = fx.dir.path().join("deep");
+    std::fs::create_dir_all(deep.join("crm")).unwrap();
+    std::fs::write(deep.join("crm/contacts.csv"), "id\n1\n2\n").unwrap();
+    fx.run(&[
+        "--add-library",
+        &format!("name=deep,path={},subfolders=files", deep.display()),
+    ])
+    .ok("--add-library subfolders=files");
+    let listed = fx.run(&["--list-libraries"]);
+    assert!(listed.stdout.contains("\tfiles\t"), "{}", listed.stdout);
+    let out = fx.run(&["--sql", "-q", "SELECT count(*) AS n FROM deep.crm.contacts"]);
+    out.ok("--sql over a subfolder");
+    assert!(out.stdout.lines().nth(1) == Some("2"), "{}", out.stdout);
+    let bad = fx.run(&[
+        "--add-library",
+        &format!("name=deep2,path={},subfolders=deeper", deep.display()),
+    ]);
+    assert_ne!(bad.code, Some(0), "an unknown subfolders word was accepted");
 }

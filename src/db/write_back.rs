@@ -22,7 +22,7 @@
 
 use anyhow::{Context, bail};
 
-use crate::data::{CellValue, ColumnInfo, DataTable};
+use crate::data::{CellValue, ColumnInfo, DataTable, is_variant_type};
 
 use std::collections::HashMap;
 
@@ -194,6 +194,8 @@ pub const CONFLICT_READ_BATCH: usize = 100;
 #[derive(Debug, Clone, PartialEq)]
 pub struct WriteConflicts {
     pub conflicts: Vec<RowConflict>,
+    /// The layout of every conflict's `base` and `theirs`.
+    pub base_columns: Vec<String>,
     /// The conflict was found in the check after the `ALTER TABLE ADD`s on an
     /// engine whose DDL commits (see [`rechecks_after_alter`]): the plan's
     /// added columns are already on the server, so the tab's baseline must
@@ -219,33 +221,45 @@ impl std::fmt::Display for WriteConflicts {
 impl std::error::Error for WriteConflicts {}
 
 impl WriteConflicts {
+    /// Lay the conflicts out like `table`'s baseline, so [`apply_resolutions`]
+    /// recognises each row. The baseline may hold columns the save left out
+    /// ([`drop_columns`]), which keep the value last read from the server.
+    ///
     /// After a `columns_added` conflict the plan's `added` columns are on the
-    /// server already, NULL in every row: take them into `table`'s baseline
-    /// and into each conflict's baseline and server row. The next save then
-    /// does not add them a second time, and [`apply_resolutions`] still
-    /// recognises every baseline. A no-op unless `columns_added`.
-    pub fn adopt_added_columns(&mut self, table: &mut DataTable, added: &[String]) {
-        let Some(meta) = table.db_meta.as_mut().filter(|_| self.columns_added) else {
+    /// server already, NULL in every row. The baseline takes them in here, so
+    /// the next save does not add them a second time.
+    pub fn fit_to(&mut self, table: &mut DataTable, added: &[String]) {
+        let Some(meta) = table.db_meta.as_mut() else {
             return;
         };
-        let new: Vec<String> = added
-            .iter()
-            .filter(|c| !meta.original_columns.contains(c))
-            .cloned()
-            .collect();
-        let pad = |row: &mut Vec<CellValue>| row.resize(row.len() + new.len(), CellValue::Null);
-        for row in meta.original.values_mut() {
-            pad(row);
+        for name in added.iter().filter(|_| self.columns_added) {
+            if !meta.original_columns.contains(name) {
+                meta.original_columns.push(name.clone());
+                for row in meta.original.values_mut() {
+                    row.push(CellValue::Null);
+                }
+            }
         }
+        let at: Vec<Option<usize>> = (meta.original_columns.iter())
+            .map(|name| self.base_columns.iter().position(|c| c == name))
+            .collect();
         for c in &mut self.conflicts {
-            pad(&mut c.base);
+            let Some(baseline) = meta.original.get(&c.tag) else {
+                continue;
+            };
+            let fit = |row: &mut Vec<CellValue>| {
+                *row = (at.iter().zip(baseline))
+                    .map(|(i, last_read)| i.and_then(|i| row.get(i)).unwrap_or(last_read).clone())
+                    .collect();
+            };
+            fit(&mut c.base);
             if let ConflictKind::Cells { theirs, .. } | ConflictKind::ChangedOnServer { theirs } =
                 &mut c.kind
             {
-                pad(theirs);
+                fit(theirs);
             }
         }
-        meta.original_columns.extend(new);
+        self.base_columns = meta.original_columns.clone();
     }
 }
 
@@ -307,6 +321,34 @@ pub fn drop_columns(table: &mut DataTable, names: &[String]) {
             }
         }
     }
+}
+
+/// Get `table` (edits applied) ready for a plan around `locked`, the server's
+/// `VARIANT` columns, which Octa can only read. Refuses when one was changed, and
+/// gives each its type back (the tab may have retyped it), by which [`update_sql`]
+/// and [`insert_sql`] leave it out. The plan keeps whole rows, as the conflict
+/// check and its dialog compare those.
+pub fn leave_out_locked(
+    table: &mut DataTable,
+    identity: RowIdentity,
+    locked: &[String],
+) -> anyhow::Result<RowIdentity> {
+    table.refuse_variant_changes(locked)?;
+    for column in &mut table.columns {
+        if locked.contains(&column.name) {
+            column.data_type = "VARIANT".to_string();
+        }
+    }
+    Ok(match identity {
+        // Matching on their text would match no row.
+        RowIdentity::FullRow(columns) => RowIdentity::FullRow(
+            columns
+                .into_iter()
+                .filter(|c| !locked.contains(c))
+                .collect(),
+        ),
+        key => key,
+    })
 }
 
 /// Build the plan from a table whose edits are applied (`apply_edits()` done
@@ -855,6 +897,7 @@ fn update_sql(
     let assignments: Vec<String> = columns
         .iter()
         .zip(row)
+        .filter(|(c, _)| !is_variant_type(&c.data_type))
         .map(|(c, v)| {
             format!(
                 "{} = {}",
@@ -878,20 +921,22 @@ fn insert_sql(
     columns: &[ColumnInfo],
     row: &[CellValue],
 ) -> String {
-    let col_list = columns
+    let (names, values): (Vec<String>, Vec<String>) = columns
         .iter()
-        .map(|c| engine.quote_ident(&c.name))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let values = row
-        .iter()
-        .zip(columns)
-        .map(|(v, c)| super::sql_builders::sql_literal_in(engine, v, &c.data_type))
-        .collect::<Vec<_>>()
-        .join(", ");
+        .zip(row)
+        .filter(|(c, _)| !is_variant_type(&c.data_type))
+        .map(|(c, v)| {
+            (
+                engine.quote_ident(&c.name),
+                super::sql_builders::sql_literal_in(engine, v, &c.data_type),
+            )
+        })
+        .unzip();
     format!(
-        "INSERT INTO {} ({col_list}) VALUES ({values})",
-        target_sql(engine, schema, table)
+        "INSERT INTO {} ({}) VALUES ({})",
+        target_sql(engine, schema, table),
+        names.join(", "),
+        values.join(", ")
     )
 }
 
@@ -956,6 +1001,18 @@ pub fn plan_from_comparison(
     result: &crate::data::compare::CompareResult,
     keys: &[String],
 ) -> anyhow::Result<SyncPlan> {
+    // A connection's query types such a column by name (`sql::query_table`).
+    if let Some(variant) = server
+        .columns
+        .iter()
+        .find(|c| is_variant_type(&c.data_type) && desired.columns.iter().any(|d| d.name == c.name))
+    {
+        bail!(
+            "column '{}' is a VARIANT, which Octa can only read; leave it out of the file to sync \
+             the other columns",
+            variant.name
+        );
+    }
     let key_idx: Vec<usize> = keys
         .iter()
         .map(|k| {
@@ -1233,6 +1290,7 @@ fn check_against_server(
     if !out.conflicts.is_empty() {
         return Err(WriteConflicts {
             conflicts: out.conflicts,
+            base_columns: info.base_columns.clone(),
             columns_added,
         }
         .into());

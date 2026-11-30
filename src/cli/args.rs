@@ -263,14 +263,15 @@ pub struct Cli {
     )]
     pub convert: Vec<PathBuf>,
 
-    /// Run a SQL query against FILE.
+    /// Run a SQL query against FILE and your saved libraries.
     ///
     /// Combine with -q / --query. The file is exposed to DuckDB as a table called
-    /// `data`. Additional tables can be loaded via --sql-table / --sql-attach for
+    /// `data`; FILE may be left out when the query reads only libraries.
+    /// Additional tables can be loaded via --sql-table / --sql-attach for
     /// cross-format JOINs; the SELECT result can be written back to a DuckDB or
     /// SQLite file via --sql-write-to.
-    #[arg(long, value_name = "FILE", group = "action")]
-    pub sql: Option<PathBuf>,
+    #[arg(long, value_name = "FILE", group = "action", num_args = 0..=1)]
+    pub sql: Option<Option<PathBuf>>,
 
     /// Register an extra table in the SQL workspace as `NAME=PATH`.
     ///
@@ -1656,6 +1657,37 @@ pub struct Cli {
     #[arg(long = "add-connection", value_name = "SPEC", group = "action")]
     pub add_connection: Option<String>,
 
+    /// List the saved libraries: name, kind, what each maps and how a query
+    /// writes its tables. Connects to nothing.
+    #[arg(long = "list-libraries", group = "action")]
+    pub list_libraries: bool,
+
+    /// Add or update a saved library from a `key=value,key=value` spec.
+    ///
+    /// `name=` is required, then `connection=` (a saved database or cloud
+    /// connection, by name or id) or `path=` (a local folder or file).
+    /// Narrow a database with `catalog=`, `schema=` and `table=`; pick a
+    /// cloud object or folder with `key=` (a folder ends in `/`); pick one
+    /// table of a file with `table=`. `fetch_all=true` lifts the row cap for
+    /// tables the library has to fetch. `subfolders=` says how a folder's
+    /// subfolders become tables: `off` (the default, only its own files),
+    /// `files` (every file, its folder the schema), `folders` (each folder
+    /// one table), `names` (files of one name one table) or `one_table`
+    /// (the whole folder, also a Delta, Iceberg or Lance table). A library with the same name is
+    /// replaced, keeping its id. Only the name is checked; nothing connects.
+    #[arg(long = "add-library", value_name = "SPEC", group = "action")]
+    pub add_library: Option<String>,
+
+    /// Remove a saved library by name or id.
+    #[arg(long = "remove-library", value_name = "NAME", group = "action")]
+    pub remove_library: Option<String>,
+
+    /// Reach a saved library's source: log in to a database, or say how
+    /// many tables a file, folder or cloud folder maps.
+    /// Exits 1 when it cannot be reached. Fetches no rows.
+    #[arg(long = "test-library", value_name = "NAME", group = "action")]
+    pub test_library: Option<String>,
+
     /// Remove a saved connection by name or id, and drop its stored secret.
     #[arg(long = "remove-connection", value_name = "NAME", group = "action")]
     pub remove_connection: Option<String>,
@@ -1669,6 +1701,15 @@ pub struct Cli {
     /// SAS token. GCS uses application-default credentials and takes none.
     #[arg(long = "secret-env", value_name = "VAR")]
     pub secret_env: Option<String>,
+
+    /// Name of an environment variable holding a GCS connection's HMAC key
+    /// pair for --add-connection, as `ACCESS_ID:SECRET`.
+    ///
+    /// Only Delta and Iceberg tables in a library read with it (DuckDB
+    /// reaches Google Cloud Storage with HMAC keys alone). Read from the
+    /// environment, like --secret-env.
+    #[arg(long = "hmac-env", value_name = "VAR")]
+    pub hmac_env: Option<String>,
 
     /// Print the flag list (same text for -h and --help).
     #[arg(short = 'h', long = "help", action = clap::ArgAction::HelpShort, value_parser = clap::value_parser!(bool))]

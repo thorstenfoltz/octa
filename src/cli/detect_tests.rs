@@ -27,6 +27,7 @@ fn a_flag_that_belongs_to_another_action_is_refused_not_ignored() {
         &["--shapes-exact"],
         &["--split-rows", "5"],
         &["--split-size", "1MB"],
+        &["--hmac-env", "GCS_HMAC"],
     ] {
         let mut args = vec!["--head", "f.csv"];
         args.extend_from_slice(extra);

@@ -79,7 +79,15 @@ pub fn wrapping_grid(ui: &egui::Ui, id: impl egui::AsIdSalt) -> egui::Grid {
 /// [`wrapping_grid`] wraps only its last column, so a long first column
 /// (a connection's name in Settings) ran on to the window's width and pushed
 /// its Edit and Remove buttons out of view.
-pub fn button_list_grid(ui: &egui::Ui, id: impl egui::AsIdSalt, buttons: &[&str]) -> egui::Grid {
+///
+/// `lead` is the width of controls drawn before the label (the reorder
+/// handle and arrows), 0 when there are none.
+pub fn button_list_grid(
+    ui: &egui::Ui,
+    id: impl egui::AsIdSalt,
+    lead: f32,
+    buttons: &[&str],
+) -> egui::Grid {
     const GAP: f32 = 8.0;
     let pad = 2.0 * ui.spacing().button_padding.x;
     let buttons_width: f32 = buttons
@@ -95,10 +103,11 @@ pub fn button_list_grid(ui: &egui::Ui, id: impl egui::AsIdSalt, buttons: &[&str]
             GAP + text.size().x + pad + 2.0
         })
         .sum();
+    let lead_width = if lead > 0.0 { GAP + lead } else { 0.0 };
     egui::Grid::new(id)
-        .num_columns(buttons.len() + 1)
+        .num_columns(buttons.len() + 1 + usize::from(lead > 0.0))
         .spacing([GAP, 4.0])
-        .max_col_width((ui.available_width() - buttons_width).max(120.0))
+        .max_col_width((ui.available_width() - buttons_width - lead_width).max(120.0))
 }
 
 /// A label / control grid (one `ui.end_row()` per line) whose columns line

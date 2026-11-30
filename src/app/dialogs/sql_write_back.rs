@@ -608,7 +608,12 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
     }
 
     if do_write {
-        let last_query = app.tabs[app.active_tab].sql.last_query.clone();
+        // Parts that ran on their servers are written from their answers.
+        let pane = &app.tabs[app.active_tab].sql;
+        let last_query = pane
+            .ran_as
+            .clone()
+            .unwrap_or_else(|| pane.last_query.clone());
         let schema = if state.kind == WriteBackKind::DuckDb && !state.schema.trim().is_empty() {
             Some(state.schema.trim().to_string())
         } else {

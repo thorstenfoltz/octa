@@ -66,6 +66,10 @@ FORMATTERS_DISABLE_ERRORS: false
 IGNORE_GITIGNORED_FILES: true
 LINTER_RULES_PATH: .linters
 LOG_LEVEL: INFO
+# `.linters/.markdownlint.json` sets MD007 (sub-list indent) to 4, not 2:
+# mkdocs' Python-Markdown nests a list only at four spaces, so at 2 every
+# sub-list on the site rendered as items of its parent (and `--fix` re-indented
+# correct ones to 2).
 MARKDOWN_DEFAULT_STYLE: markdownlint
 PARALLEL: false
 PLUGINS:
@@ -99,6 +103,13 @@ SHOW_SKIPPED_LINTERS: true
 # so every "# Bookmarks" / "Bookmarks are..." page trips it, as does any
 # repeated value in a CLI output block, and the hyperbole check fires on every
 # mkdocs `!!! warning` admonition marker.
+#
+# `spelling.consistency` is off too (its pre-0.16 key `consistency.spelling`
+# matched nothing and was dropped). It flags a British word when the American
+# one appears in the same file, inside code spans as well, and the docs are
+# British while settings keys are not: `default_mark_color`,
+# `alternating_row_colors` and `color_aligned_columns` beside "colour" in
+# docs/reference/settings.md.
 SPELL_PROSELINT_RULES_PATH: .linters
 # `.linters/.secretlintrc.json` re-declares MegaLinter's own preset
 # (secretlint-rule-preset-recommend) so nothing is lost, and adds one exact-value

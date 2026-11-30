@@ -215,29 +215,29 @@ opens a modal that:
    use as the dedupe **key**. The Apply button is greyed until at
    least one column is selected.
 2. Lets you pick what happens with the duplicates:
-   - **Highlight rows in place (Orange mark)** marks every row whose key
-     matches another row with an orange row mark in the active table.
-     Use **Edit → Mark → Clear all marks** to remove them.
-   - **Open duplicates in a new tab** clones the columns and just
-     the duplicate rows into a fresh scratch tab. The source tab is
-     untouched. The new tab has no source path so a Save prompts
-     for one.
-   - **Show only the duplicate rows** filters the active table down to
-     the repeats, leaving the data alone. A removable chip appears above
-     the table; one click on it shows every row again.
-   - **Show only the rows that occur once** is the same filter inverted:
-     the repeats are hidden and what is left appeared exactly once on the
-     key columns.
-   - **Drop duplicate rows** is the one mode that edits the table. Choose
-     whether to **keep the first** or **keep the last** occurrence of each
-     key; the rest are removed as a single undoable step (Ctrl+Z restores
-     them all) and the status bar reports how many rows went. The radio
-     button is greyed in read-only mode. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>
-     opens the dialog preset to this mode with every column ticked, so
-     whole-row repeats are two keys away. The same engine is available as
-     [`octa --dedupe`](../cli/dedupe.md) and the
-     [`drop_duplicates`](../mcp/tools/drop_duplicates.md) MCP / assistant
-     tool.
+    - **Highlight rows in place (Orange mark)** marks every row whose key
+      matches another row with an orange row mark in the active table.
+      Use **Edit → Mark → Clear all marks** to remove them.
+    - **Open duplicates in a new tab** clones the columns and just
+      the duplicate rows into a fresh scratch tab. The source tab is
+      untouched. The new tab has no source path so a Save prompts
+      for one.
+    - **Show only the duplicate rows** filters the active table down to
+      the repeats, leaving the data alone. A removable chip appears above
+      the table; one click on it shows every row again.
+    - **Show only the rows that occur once** is the same filter inverted:
+      the repeats are hidden and what is left appeared exactly once on the
+      key columns.
+    - **Drop duplicate rows** is the one mode that edits the table. Choose
+      whether to **keep the first** or **keep the last** occurrence of each
+      key; the rest are removed as a single undoable step (Ctrl+Z restores
+      them all) and the status bar reports how many rows went. The radio
+      button is greyed in read-only mode. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>
+      opens the dialog preset to this mode with every column ticked, so
+      whole-row repeats are two keys away. The same engine is available as
+      [`octa --dedupe`](../cli/dedupe.md) and the
+      [`drop_duplicates`](../mcp/tools/drop_duplicates.md) MCP / assistant
+      tool.
 
 The two filter modes remember the **key columns**, not the row numbers
 they resolved to, so the filter stays correct after you edit, insert or
@@ -399,6 +399,11 @@ English one.
   offering European, English or *Leave as text*. Nothing is converted
   until you answer.
 
+A whole number written with a leading zero, such as the postcode `01067` or
+the part number `0007`, is a code, not a number: its column stays text, so
+the zeros survive a save or a conversion to Parquet or Excel. A lone `0` and
+`0.5` are still numbers.
+
 **Saving keeps the convention.** A CSV whose numbers were read the European
 way is written back with decimal commas, so the spreadsheet program it came
 from still reads them as numbers. **Save as** to a new CSV lets you choose,
@@ -435,6 +440,10 @@ Right-click any table region for context-aware actions:
 | Cell          | Copy / Cut / Paste, Copy as, [Fill series...](#fill-with-a-series), Mark, Insert / Delete / Move row, **Use as header row**, Rename / Insert / Delete / Move column, Sort A-Z / Z-A, Parse in new tab                                                                                                                              |
 | Row number    | Copy / Cut / Paste row, Mark row, Insert / Delete / Move row, **Use as header row**                                                                                                                                                                                                                                                |
 | Column header | Rename, Copy / Cut / Paste, Mark column, Sort A-Z / Z-A, Insert / Delete column, **Change Type** (String / Int64 / Float64 / Boolean / Date32 / Timestamp), Move column, Hide column, Copy column name(s), [Filter values...](filter-facets.md), [Value frequency...](value-frequency.md), Number format... (numeric columns only) |
+
+On a cell whose text is the path of a file, **File** opens the file, shows it
+in the file manager, reads it into a new tab or copies its path: see
+[File paths in cells](table-view.md#file-paths-in-cells).
 
 ## Command line and MCP
 

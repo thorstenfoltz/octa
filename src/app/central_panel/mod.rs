@@ -54,6 +54,7 @@ impl OctaApp {
     /// at its own tab (see `tiles::render_tiles`).
     pub(super) fn render_tab_body(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         self.render_load_banners(ui);
+        self.render_ask_line(ui);
         self.render_filter_chips(ui);
 
         // A tab whose rows were dropped by View -> Tab memory reads its

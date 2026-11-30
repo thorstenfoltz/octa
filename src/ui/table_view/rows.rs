@@ -885,6 +885,10 @@ pub(super) fn draw_data_row_direct(
                         interaction.ctx_view_binary = Some((actual_row, col_idx));
                         ui.close();
                     }
+                    // Worked out here, while the menu is open, never for
+                    // every cell on every frame.
+                    let cell_file = crate::data::links::cell_file_path(table, actual_row, col_idx);
+                    cell_file_menu(ui, cell_file.as_deref(), actual_row, col_idx, interaction);
                     if let Some(labels) = folder_compare_labels {
                         compare_files_entry(ui, table, actual_row, labels, interaction);
                         ui.separator();
@@ -1250,4 +1254,66 @@ fn hide_row_entry(
         interaction.ctx_hide_row = Some(actual_row);
         ui.close();
     }
+}
+
+/// The cell menu's **File** submenu, for a cell whose whole text names a
+/// local file or folder (`data::links::resolve_file_path`). Greyed when it
+/// names none; inside, everything but Copy path is greyed while the file is
+/// missing.
+fn cell_file_menu(
+    ui: &mut egui::Ui,
+    path: Option<&std::path::Path>,
+    row: usize,
+    col: usize,
+    interaction: &mut TableInteraction,
+) {
+    use super::CellFileAction as A;
+    use crate::i18n::t;
+    use crate::ui::menu_entry::{disabled_tip, menu_entry};
+    let hint = t("context_menu.cell_file_hint");
+    let Some(path) = path else {
+        ui.add_enabled(false, egui::Button::new(t("context_menu.cell_file")))
+            .on_disabled_hover_text(disabled_tip(&hint, &t("greyed.no_file_path")));
+        return;
+    };
+    ui.menu_button(t("context_menu.cell_file"), |ui| {
+        let shown = path.display().to_string();
+        ui.add(egui::Label::new(RichText::new(&shown).weak()).truncate())
+            .on_hover_text(&shown);
+        let missing = (!path.exists()).then(|| t("greyed.file_missing"));
+        let entries = [
+            (
+                A::Open,
+                "context_menu.cell_file_open",
+                "context_menu.cell_file_open_hint",
+                missing.as_deref(),
+            ),
+            (
+                A::Reveal,
+                "context_menu.cell_file_reveal",
+                "context_menu.cell_file_reveal_hint",
+                missing.as_deref(),
+            ),
+            (
+                A::OpenInTab,
+                "context_menu.cell_file_tab",
+                "context_menu.cell_file_tab_hint",
+                missing.as_deref(),
+            ),
+            (
+                A::CopyPath,
+                "context_menu.cell_file_copy",
+                "context_menu.cell_file_copy_hint",
+                None,
+            ),
+        ];
+        for (action, label, hint, why) in entries {
+            if menu_entry(ui, &t(label), &t(hint), why) {
+                interaction.ctx_cell_file = Some((action, row, col));
+                ui.close();
+            }
+        }
+    })
+    .response
+    .on_hover_text(hint);
 }

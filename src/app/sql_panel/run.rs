@@ -214,7 +214,17 @@ impl OctaApp {
                 }
             },
             Err(e) => {
-                tab.sql.error = Some(e);
+                let none = Default::default();
+                let used = tab
+                    .sql_workspace
+                    .as_ref()
+                    .map_or(&none, |ws| ws.libraries());
+                tab.sql.error = Some(octa::sql::library::refs::with_library_hint(
+                    e,
+                    &self.settings.libraries,
+                    used,
+                    octa::i18n::t,
+                ));
             }
         }
     }
@@ -255,19 +265,15 @@ impl OctaApp {
                     .collect()
             })
             .unwrap_or_default();
-        let attached: std::collections::HashSet<String> = tab
-            .sql_workspace
-            .as_ref()
-            .map(|ws| ws.list_attached().iter().map(|a| a.alias.clone()).collect())
-            .unwrap_or_default();
         tab.sql_inspector_cache.retain(|k, _| match k {
             InspectorTarget::RegisteredTable { sql_name } => registered.contains(sql_name),
-            InspectorTarget::AttachedTable { alias, .. } => attached.contains(alias),
+            // Settings' Apply clears these when a library changes.
+            InspectorTarget::LibraryTable { .. } => true,
         });
         if let Some(sel) = tab.sql_inspector_selection.clone() {
             let still_valid = match &sel {
                 InspectorTarget::RegisteredTable { sql_name } => registered.contains(sql_name),
-                InspectorTarget::AttachedTable { alias, .. } => attached.contains(alias),
+                InspectorTarget::LibraryTable { .. } => true,
             };
             if !still_valid {
                 tab.sql_inspector_selection = None;

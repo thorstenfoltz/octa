@@ -429,6 +429,11 @@ pub static CATALOG: &[ToolEntry] = &[
         "Working with your saved database connections.",
     ),
     e(
+        "list_libraries",
+        Databases,
+        "Querying your saved libraries with run_sql.",
+    ),
+    e(
         "list_db_tables",
         Databases,
         "Browsing the tables on a database server.",

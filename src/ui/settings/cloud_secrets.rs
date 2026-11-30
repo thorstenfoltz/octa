@@ -57,12 +57,42 @@ pub fn set_cloud_secret(
     }
 }
 
-/// Delete a connection's secret from both the keyring and the plaintext map.
+/// Delete a connection's secret, and its HMAC key pair, from both the
+/// keyring and the plaintext map.
 pub fn delete_cloud_secret(connection_id: &str, settings: &mut AppSettings) {
-    if let Ok(entry) = keyring_entry(connection_id) {
-        let _ = entry.delete_credential();
+    for id in [connection_id.to_string(), hmac_id(connection_id)] {
+        if let Ok(entry) = keyring_entry(&id) {
+            let _ = entry.delete_credential();
+        }
+        settings.cloud_secrets.remove(&id);
     }
-    settings.cloud_secrets.remove(connection_id);
+}
+
+/// The entry a GCS connection's HMAC key pair is kept under.
+pub fn hmac_id(connection_id: &str) -> String {
+    format!("{connection_id}#hmac")
+}
+
+/// A GCS connection's HMAC key pair (access id, secret), if one is stored.
+pub fn get_gcs_hmac(connection_id: &str, settings: &AppSettings) -> Option<(String, String)> {
+    match get_cloud_secret(&hmac_id(connection_id), settings)? {
+        CloudSecret::GcsHmac { access_id, secret } => Some((access_id, secret)),
+        _ => None,
+    }
+}
+
+/// Store a GCS connection's HMAC key pair, as [`set_cloud_secret`] does.
+pub fn set_gcs_hmac(
+    connection_id: &str,
+    access_id: &str,
+    secret: &str,
+    settings: &mut AppSettings,
+) -> Result<bool, String> {
+    let pair = CloudSecret::GcsHmac {
+        access_id: access_id.to_string(),
+        secret: secret.to_string(),
+    };
+    set_cloud_secret(&hmac_id(connection_id), &pair, settings)
 }
 
 /// Where a connection's secret currently resolves from (for the Settings UI).

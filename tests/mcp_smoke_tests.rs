@@ -2244,3 +2244,92 @@ fn an_answer_from_part_of_a_file_says_so_on_the_wire() {
     let columns = call(5, "schema", json!({ "path": csv }));
     assert!(columns.get("initial_load_note").is_none(), "{columns}");
 }
+
+/// Libraries over the wire: listed, queried together with no `path`, and on
+/// a read-only server still readable while any other file stays shut.
+#[test]
+fn saved_libraries_are_listed_and_queried_and_stay_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = dir.path().join("raw");
+    std::fs::create_dir_all(&raw).unwrap();
+    std::fs::write(raw.join("orders.csv"), "id,amount\n1,10\n2,20\n").unwrap();
+    let other = dir.path().join("other.csv");
+    std::fs::write(&other, "secret\n42\n").unwrap();
+    let db = dir.path().join("shop.duckdb");
+    duckdb::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE items (id INTEGER, name VARCHAR); \
+             INSERT INTO items VALUES (1, 'pen'), (2, 'ink');",
+        )
+        .unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("settings.toml"),
+        format!(
+            "[[db_connections]]\nid = \"db-file\"\nname = \"shop\"\nengine = \"DuckDb\"\n\
+             host = \"\"\nport = 0\ndatabase = {db:?}\nusername = \"\"\n\n\
+             [[libraries]]\nid = \"lib-raw\"\nname = \"raw\"\n\
+             [libraries.source]\nkind = \"local\"\npath = {raw:?}\n\n\
+             [[libraries]]\nid = \"lib-shop\"\nname = \"shop\"\n\
+             [libraries.source]\nkind = \"db\"\nconnection = \"db-file\"\n",
+            db = db.to_string_lossy(),
+            raw = raw.to_string_lossy(),
+        ),
+    )
+    .unwrap();
+    let query =
+        "SELECT i.name, o.amount FROM raw.orders o JOIN shop.main.items i USING (id) ORDER BY 1";
+
+    let mut server = Server::start(&config, &[]);
+    server.handshake();
+    let listed = call_payload(&server.ok_request(
+        2,
+        "tools/call",
+        json!({ "name": "list_libraries", "arguments": {} }),
+    ));
+    assert_eq!(listed["count"], 2, "{listed}");
+    assert_eq!(
+        listed["libraries"][0]["write_as"], "raw.<table>",
+        "{listed}"
+    );
+    assert_eq!(listed["libraries"][0]["subfolders"], "off", "{listed}");
+    let joined = call_payload(&server.ok_request(
+        3,
+        "tools/call",
+        json!({ "name": "run_sql", "arguments": { "query": query } }),
+    ));
+    assert_eq!(joined["result"]["rows"][0], json!(["ink", 20]), "{joined}");
+    drop(server);
+
+    let mut sealed = Server::start(&config, &["--mcp-read-only"]);
+    sealed.handshake();
+    let read = call_payload(&sealed.ok_request(
+        2,
+        "tools/call",
+        json!({ "name": "run_sql", "arguments": { "query": query } }),
+    ));
+    assert_eq!(
+        read["result"]["rows"].as_array().unwrap().len(),
+        2,
+        "{read}"
+    );
+    let refused = sealed.request(
+        3,
+        "tools/call",
+        json!({
+            "name": "run_sql",
+            "arguments": {
+                "query": format!(
+                    "SELECT * FROM raw.orders, read_csv('{}')",
+                    other.to_string_lossy()
+                )
+            }
+        }),
+    );
+    assert_call_failed(
+        &refused,
+        "a file outside the libraries on a read-only server",
+    );
+}

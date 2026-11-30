@@ -181,6 +181,9 @@ impl DbConnector for LabelledConnector {
             },
         }
     }
+    fn table_stamp(&mut self, catalog: Option<&str>, schema: &str, table: &str) -> Option<String> {
+        self.inner.table_stamp(catalog, schema, table)
+    }
     fn execute(&mut self, sql: &str) -> anyhow::Result<u64> {
         let r = self.inner.execute(sql);
         self.label(r)

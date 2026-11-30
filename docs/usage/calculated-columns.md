@@ -157,6 +157,9 @@ column over every row, with window SQL, and the table is read again with it.
 Because the server changed the data, **Undo** cannot take that back. Save or
 undo your changes in the tab first.
 
+- After you save an edit, the rows already loaded keep the values they had, so
+  a rank or a running total can be out of date until the table is read again,
+  for example when you change the sort order or a filter.
 - Only NULL counts as empty on a server, so blank text ranks as a value there.
 - Text ranks follow the database's collation, which is case-blind on MySQL and
   SQL Server. A file compares text exactly.

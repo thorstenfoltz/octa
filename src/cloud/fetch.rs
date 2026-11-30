@@ -17,26 +17,29 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 
 use crate::cloud::{
-    CloudConnection, CloudKind, CloudLocation, CloudProvider, build_provider, parse_cloud_url,
-    resolve_ambient_creds,
+    CloudConnection, CloudKind, CloudLocation, CloudProvider, build_provider, covering,
+    covering_tie_message, parse_cloud_url, resolve_ambient_creds,
 };
 use crate::ui::settings::AppSettings;
 
-/// The saved connection covering `url`, if any. An account-level connection
+/// The most specific saved connection covering `url` (see `covering`), if
+/// any; an error when two cover it equally well. An account-level connection
 /// has no fixed bucket, so the returned copy is bound to the bucket the URL
 /// names. Pure: no IO and no credential resolution, so this is the part that
 /// is unit-testable.
-pub fn conn_for_url(url: &str, settings: &AppSettings) -> Option<CloudConnection> {
-    let loc = parse_cloud_url(url)?;
-    let mut conn = settings
-        .cloud_connections
-        .iter()
-        .find(|c| c.covers(&loc))
-        .cloned()?;
+pub fn conn_for_url(url: &str, settings: &AppSettings) -> Result<Option<CloudConnection>> {
+    let Some(loc) = parse_cloud_url(url) else {
+        return Ok(None);
+    };
+    let found = covering(&settings.cloud_connections, &loc)
+        .map_err(|tied| anyhow::anyhow!(covering_tie_message(url, &tied)))?;
+    let Some(mut conn) = found.cloned() else {
+        return Ok(None);
+    };
     if conn.account_level {
         conn.bucket = loc.bucket.clone();
     }
-    Some(conn)
+    Ok(Some(conn))
 }
 
 /// How many objects at once for a job over `urls` (a copy names two): each
@@ -45,7 +48,15 @@ pub fn conn_for_url(url: &str, settings: &AppSettings) -> Option<CloudConnection
 pub fn parallel_for_urls(urls: &[&str], settings: &AppSettings) -> usize {
     let default = settings.cloud_download_concurrency;
     urls.iter()
-        .map(|url| conn_for_url(url, settings).map_or(default, |c| c.parallel_or(default)))
+        // A tie counts as no connection here; it fails where every caller
+        // resolves the provider for the same URLs (`provider_for_url`, MCP's
+        // `resolve_cloud`).
+        .map(|url| {
+            conn_for_url(url, settings)
+                .ok()
+                .flatten()
+                .map_or(default, |c| c.parallel_or(default))
+        })
         .min()
         .unwrap_or(default)
         .max(1)
@@ -62,7 +73,7 @@ pub fn provider_for_url(
     let loc = parse_cloud_url(url).with_context(|| {
         format!("not a cloud URL: {url} (expected s3://, az://, gs://, sftp:// or davs://)")
     })?;
-    let (conn, creds) = match conn_for_url(url, settings) {
+    let (conn, creds) = match conn_for_url(url, settings)? {
         Some(conn) => {
             let creds = crate::ui::settings::cloud_secrets::resolve_creds(&conn, settings);
             (conn, creds)

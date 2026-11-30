@@ -241,11 +241,13 @@ pub(crate) fn load_remaining_parquet_rows(
     done: Arc<std::sync::atomic::AtomicBool>,
     exhausted: Arc<std::sync::atomic::AtomicBool>,
 ) -> anyhow::Result<()> {
-    use formats::parquet_reader::arrow_value_to_cell;
+    use formats::parquet_reader::{arrow_value_to_cell, variant_cells};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
     let file = std::fs::File::open(path)?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    let root = builder.parquet_schema().root_schema();
+    let variants = variant_cells(path, root, skip_rows, max_rows);
     // `with_offset` skips whole row groups instead of decoding them: each
     // chunk used to decode the file from the start, so loading got slower
     // with every chunk.
@@ -272,7 +274,10 @@ pub(crate) fn load_remaining_parquet_rows(
             let mut row = Vec::with_capacity(num_cols);
             for col_idx in 0..num_cols {
                 let array = batch.column(col_idx);
-                row.push(arrow_value_to_cell(array, row_idx));
+                row.push(match variants.get(&col_idx) {
+                    Some(cells) => cells.get(loaded).cloned().unwrap_or(data::CellValue::Null),
+                    None => arrow_value_to_cell(array, row_idx),
+                });
             }
             batch_buf.push(row);
             loaded += 1;
@@ -564,21 +569,38 @@ impl OctaApp {
             }
         };
 
-        match reader.list_tables(&path) {
+        // A source that opens all its tables needs only their names, and
+        // Excel's full listing would read every sheet once more to count its
+        // rows before the sheets themselves are read.
+        let listed = if reader.opens_all_tables() {
+            reader.table_names(&path).map(|names| {
+                names.map(|names| {
+                    names
+                        .into_iter()
+                        .map(|name| formats::TableInfo {
+                            name,
+                            schema: None,
+                            columns: Vec::new(),
+                            row_count: None,
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+        } else {
+            reader.list_tables(&path)
+        };
+        match listed {
             // Multi-table sources that open *all* tables at once (Excel
             // sheets). Open up to `excel_max_auto_sheets` directly; above
             // that, prompt with a multi-select picker.
             Ok(Some(tables)) if reader.opens_all_tables() && !tables.is_empty() => {
-                let names: Vec<String> = tables.iter().map(|t| t.name.clone()).collect();
+                let names: Vec<String> = tables.into_iter().map(|t| t.name).collect();
                 let cap = self.settings.excel_max_auto_sheets.max(1);
                 if names.len() <= cap {
                     // Read every sheet while the reader borrow is alive, then
                     // apply (apply_loaded_table needs `&mut self`).
-                    let loaded: Vec<(String, anyhow::Result<DataTable>)> = names
-                        .iter()
-                        .map(|n| (n.clone(), reader.read_table(&path, n)))
-                        .collect();
-                    for (name, res) in loaded {
+                    let loaded = reader.read_tables(&path, &names);
+                    for (name, res) in names.into_iter().zip(loaded) {
                         match res {
                             Ok(table) => {
                                 self.apply_loaded_table(path.clone(), table);
@@ -610,6 +632,7 @@ impl OctaApp {
                     format_name: reader.name().to_string(),
                     tables,
                     selected: 0,
+                    ticked: Default::default(),
                     visible_rows: self.settings.table_picker_visible_rows,
                 });
                 return;
@@ -767,11 +790,11 @@ impl OctaApp {
         }
     }
 
-    /// Load a specific named table from a DB-style multi-table source.
-    pub(crate) fn load_table(
+    /// Load named tables of a multi-table source, one tab each, in order.
+    pub(crate) fn load_tables(
         &mut self,
         path: std::path::PathBuf,
-        table_name: String,
+        table_names: Vec<String>,
         reader_name: Option<&str>,
     ) {
         // `reader_name` is the picker's own `format_name`. It matters for a
@@ -782,19 +805,25 @@ impl OctaApp {
             Some(r) => r,
             None => return,
         };
-        match reader.read_table(&path, &table_name) {
-            Ok(table) => {
-                self.apply_loaded_table(path, table);
-                self.label_active_tab_sheet(table_name);
-            }
-            Err(e) => {
-                self.fail_reload(&path.to_string_lossy());
-                self.status_message = Some((
-                    octa::i18n::t("msg.read_named_table_failed")
-                        .replace("{name}", &table_name)
-                        .replace("{error}", &format!("{e:#}")),
-                    std::time::Instant::now(),
-                ));
+        // ponytail: read on this thread, as a single pick always was; a
+        // worker like `start_background_read` once many big tables at once
+        // freeze the window for too long.
+        let loaded = reader.read_tables(&path, &table_names);
+        for (table_name, result) in table_names.into_iter().zip(loaded) {
+            match result {
+                Ok(table) => {
+                    self.apply_loaded_table(path.clone(), table);
+                    self.label_active_tab_sheet(table_name);
+                }
+                Err(e) => {
+                    self.fail_reload(&path.to_string_lossy());
+                    self.status_message = Some((
+                        octa::i18n::t("msg.read_named_table_failed")
+                            .replace("{name}", &table_name)
+                            .replace("{error}", &format!("{e:#}")),
+                        std::time::Instant::now(),
+                    ));
+                }
             }
         }
     }

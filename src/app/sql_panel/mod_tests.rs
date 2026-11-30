@@ -142,3 +142,124 @@ fn ask_treats_only_the_tabs_own_table_as_chosen() {
     });
     assert!(ask_table_chosen(&tab), "its table, on its own server");
 }
+
+/// An app whose settings hold one library over a DuckDB file connection.
+fn app_with_duckdb_library(dir: &std::path::Path) -> OctaApp {
+    let db = dir.join("shop.duckdb");
+    duckdb::Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (1), (2), (3);")
+        .unwrap();
+    let mut settings = octa::ui::settings::AppSettings::default();
+    settings.db_connections.push(octa::db::DbConnection::file(
+        "octa-test-lib".into(),
+        "Shop",
+        octa::db::DbEngine::DuckDb,
+        db.to_str().unwrap(),
+        false,
+    ));
+    settings.libraries.push(octa::sql::library::Library::new(
+        "shop",
+        octa::sql::library::LibrarySource::Db {
+            connection: "octa-test-lib".into(),
+            catalog: None,
+            schema: None,
+            table: None,
+        },
+    ));
+    let mut app = OctaApp::new(vec![], settings, octa::ui::settings::IconVariant::Rose);
+    app.tabs[0].set_sql_libraries(true);
+    app
+}
+
+fn wait_for_job(app: &mut OctaApp) {
+    let ctx = egui::Context::default();
+    let started = std::time::Instant::now();
+    while app.tabs[0].sql_job.is_some() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "still running"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        app.drive_sql_jobs(&ctx);
+    }
+}
+
+/// A Run that names a library sets it up on the worker, then runs; the
+/// workspace remembers it as ready.
+#[test]
+fn a_run_reaches_the_library_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with_duckdb_library(dir.path());
+    app.tabs[0].sql_workspace = octa::sql::SqlWorkspace::new().ok();
+    app.start_sql_job(0, Some("SELECT count(*) FROM shop.main.items".into()));
+    wait_for_job(&mut app);
+    let tab = &app.tabs[0];
+    assert_eq!(tab.sql.error, None);
+    assert_eq!(tab.sql.result.as_ref().unwrap().rows[0][0].to_string(), "3");
+    let libs = tab.sql_workspace.as_ref().unwrap().libraries();
+    assert_eq!(libs["shop"].state, octa::sql::library::LibraryState::Ready);
+}
+
+/// Explain of a query on a library not set up yet: the job sets it up, and
+/// the plan follows.
+#[test]
+fn explain_sets_up_the_library_then_plans() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with_duckdb_library(dir.path());
+    app.tabs[0].sql_workspace = octa::sql::SqlWorkspace::new().ok();
+    app.tabs[0].sql.query = "SELECT * FROM shop.main.items".into();
+    let ctx = egui::Context::default();
+    app.explain_query(&ctx);
+    wait_for_job(&mut app);
+    let pane = &app.tabs[0].sql;
+    assert_eq!(pane.error, None);
+    assert!(pane.plan.is_some());
+}
+
+/// A table the row cap cut raises the tab's banner; a library that failed
+/// comes back as a note.
+#[test]
+fn a_cut_table_raises_the_banner_and_a_failure_is_a_note() {
+    let mut tab = TabState::new(octa::data::SearchMode::default());
+    ensure_workspace(&mut tab);
+    let landed = |name: &str, state, cut: Vec<(String, usize)>| octa::sql::library::LibraryLanded {
+        name: name.into(),
+        state,
+        members: None,
+        held: Vec::new(),
+        cut,
+        scanned: Vec::new(),
+        not_kept: Vec::new(),
+        shape: None,
+        pushed: Vec::new(),
+        skipped: 0,
+        lakes_left_out: 0,
+    };
+    let notes = super::job::land_libraries(
+        &mut tab,
+        vec![
+            landed(
+                "big",
+                octa::sql::library::LibraryState::Ready,
+                vec![("big.orders".into(), 5)],
+            ),
+            landed(
+                "gone",
+                octa::sql::library::LibraryState::Failed("no route".into()),
+                vec![],
+            ),
+        ],
+    );
+    let banner = tab.parse_error_banner.unwrap();
+    assert!(
+        banner.contains("big.orders") && banner.contains('5'),
+        "{banner}"
+    );
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].contains("gone") && notes[0].contains("no route"),
+        "{}",
+        notes[0]
+    );
+}

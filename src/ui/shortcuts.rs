@@ -318,6 +318,10 @@ pub enum ShortcutAction {
     DeleteRow,
     InsertRowBelow,
     ToggleSqlPanel,
+    /// Settings, opened on Libraries, as the SQL workspace's **+ New
+    /// library...** does. No menu entry (user, 2026-11-28: libraries belong
+    /// to the SQL editor and Settings, not the Analyse menu).
+    Libraries,
     /// Jump the selected cell to the top of the column.
     JumpFirstRow,
     /// Jump the selected cell to the bottom of the column.
@@ -581,6 +585,9 @@ pub enum ShortcutAction {
     /// Lay out the SQL editor's query (the marked part, or all of it) in the
     /// style set under Settings -> SQL. Also the SQL panel's **Format**.
     FormatSql,
+    /// Switch the SQL panel's **Libraries** button: library names work in
+    /// the tab's queries, which then run on Local DuckDB.
+    ToggleSqlLibraries,
     /// Fit every column of the SQL result grid to its title and longest loaded
     /// value. Also the SQL panel's **Fit columns**.
     FitSqlResultColumns,
@@ -625,6 +632,13 @@ pub enum ShortcutAction {
     /// Open the binary viewer on the selected cell (the cell menu's
     /// **View contents...**).
     OpenBinaryViewer,
+    /// The cell menu's **File** entries on the selected cell, whose text
+    /// names a local file: open it, show it in the file manager, open it in a
+    /// new tab, copy its full path.
+    OpenCellFile,
+    RevealCellFile,
+    OpenCellFileInTab,
+    CopyCellFilePath,
     /// Open the Compare-distributions dialog. Also
     /// **Analyse -> Compare distributions...**.
     OpenDistCompare,
@@ -735,6 +749,7 @@ impl ShortcutAction {
             Self::DeleteRow => "Delete selected row(s)",
             Self::InsertRowBelow => "Insert row below",
             Self::ToggleSqlPanel => "Toggle SQL panel",
+            Self::Libraries => "Libraries...",
             Self::JumpFirstRow => "Jump to first row",
             Self::JumpLastRow => "Jump to last row",
             Self::JumpFirstCol => "Jump to first column",
@@ -801,6 +816,10 @@ impl ShortcutAction {
             Self::OpenLookups => "Find lookup tables...",
             Self::OpenCellHistory => "Cell history...",
             Self::OpenBinaryViewer => "View cell contents...",
+            Self::OpenCellFile => "Open the cell's file",
+            Self::RevealCellFile => "Show the cell's file in file manager",
+            Self::OpenCellFileInTab => "Open the cell's file in new tab...",
+            Self::CopyCellFilePath => "Copy the cell's file path",
             Self::OpenDistCompare => "Compare distributions...",
             Self::OpenReferential => "Referential integrity...",
             Self::OpenTranspose => "Transpose",
@@ -859,6 +878,7 @@ impl ShortcutAction {
             Self::RunSqlOnServer => "Run SQL on server",
             Self::ToggleSqlComment => "Comment / uncomment SQL lines",
             Self::FormatSql => "Format SQL",
+            Self::ToggleSqlLibraries => "Use libraries in the SQL panel",
             Self::FitSqlResultColumns => "Auto-fit SQL result columns",
             Self::ExplainQuery => "Explain query plan",
             Self::AddSqlEditor => "New SQL editor",
@@ -1059,6 +1079,10 @@ impl ShortcutAction {
             | Self::OpenLookups
             | Self::OpenCellHistory
             | Self::OpenBinaryViewer
+            | Self::OpenCellFile
+            | Self::RevealCellFile
+            | Self::OpenCellFileInTab
+            | Self::CopyCellFilePath
             | Self::OpenDistCompare
             | Self::OpenReferential
             | Self::OpenTranspose
@@ -1079,6 +1103,7 @@ impl ShortcutAction {
             | Self::AddSplitPane
             | Self::RemoveSplitPane
             | Self::FormatSql
+            | Self::ToggleSqlLibraries
             | Self::FitSqlResultColumns
             | Self::ExplainQuery
             | Self::OpenSqlFile
@@ -1098,6 +1123,7 @@ impl ShortcutAction {
             Self::OpenMergeVersions => KeyCombo::UNBOUND,
             Self::OpenFileVersions => KeyCombo::UNBOUND,
             Self::OpenDbExport => KeyCombo::UNBOUND,
+            Self::Libraries => KeyCombo::UNBOUND,
             Self::OpenTestData => KeyCombo::UNBOUND,
             Self::OpenReport => KeyCombo::UNBOUND,
             Self::OpenFuzzyJoin => KeyCombo::UNBOUND,
@@ -1273,6 +1299,7 @@ impl ShortcutAction {
             | Self::RunSqlOnServer
             | Self::ToggleSqlComment
             | Self::FormatSql
+            | Self::ToggleSqlLibraries
             | Self::FitSqlResultColumns
             | Self::ExplainQuery
             | Self::AddSqlEditor
@@ -1317,6 +1344,7 @@ impl ShortcutAction {
             | Self::OpenMergeVersions
             | Self::OpenFileVersions
             | Self::OpenDbExport
+            | Self::Libraries
             | Self::OpenTestData
             | Self::OpenReport
             | Self::OpenAutoRefresh
@@ -1340,6 +1368,10 @@ impl ShortcutAction {
             | Self::OpenLookups
             | Self::OpenCellHistory
             | Self::OpenBinaryViewer
+            | Self::OpenCellFile
+            | Self::RevealCellFile
+            | Self::OpenCellFileInTab
+            | Self::CopyCellFilePath
             | Self::OpenDistCompare
             | Self::OpenReferential
             | Self::OpenTranspose
@@ -1410,6 +1442,7 @@ impl ShortcutAction {
             Self::DeleteRow => "edit_menu.delete_row",
             Self::InsertRowBelow => "edit_menu.insert_row",
             Self::ToggleSqlPanel => "analyse_menu.sql",
+            Self::Libraries => "command.libraries",
             Self::JumpFirstRow => "command.jump_first_row",
             Self::JumpLastRow => "command.jump_last_row",
             Self::JumpFirstCol => "command.jump_first_col",
@@ -1479,6 +1512,10 @@ impl ShortcutAction {
             Self::OpenLookups => "analyse_menu.lookups",
             Self::OpenCellHistory => "context_menu.cell_history",
             Self::OpenBinaryViewer => "binview.menu",
+            Self::OpenCellFile => "context_menu.cell_file_open",
+            Self::RevealCellFile => "context_menu.cell_file_reveal",
+            Self::OpenCellFileInTab => "context_menu.cell_file_tab",
+            Self::CopyCellFilePath => "context_menu.cell_file_copy",
             Self::OpenDistCompare => "distcmp.menu",
             Self::OpenReferential => "refint.menu",
             Self::OpenTranspose => "analyse_menu.transpose",
@@ -1537,6 +1574,7 @@ impl ShortcutAction {
             Self::RunSqlOnServer => "command.run_sql_on_server",
             Self::ToggleSqlComment => "command.toggle_sql_comment",
             Self::FormatSql => "sql.format",
+            Self::ToggleSqlLibraries => "library.button",
             Self::FitSqlResultColumns => "sql.fit_columns",
             Self::ExplainQuery => "explain.button",
             Self::AddSqlEditor => "command.add_sql_editor",
@@ -1643,6 +1681,7 @@ impl ShortcutAction {
             | Self::AddBookmark
             | Self::OpenTabMemory => "menu.data",
             Self::ToggleSqlPanel
+            | Self::Libraries
             | Self::ColumnValueFrequency
             | Self::OpenChart
             | Self::ToggleChatPanel

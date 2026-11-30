@@ -70,3 +70,35 @@ fn zoom_step_defaults_to_5_and_stays_between_1_and_25() {
         assert_eq!(s.zoom_step(), used, "zoom_step = {written}");
     }
 }
+
+#[test]
+fn every_connection_asks_in_a_settings_file_from_before() {
+    let s: AppSettings = toml::from_str("").unwrap();
+    assert!(s.assistant_without_asking.is_empty());
+}
+
+#[test]
+fn consent_keys_name_the_kind_and_the_id() {
+    assert_eq!(ConsentKind::Database.key("db-1"), "db:db-1");
+    assert_eq!(ConsentKind::Cloud.key("c-2"), "cloud:c-2");
+    assert_eq!(ConsentKind::Api.key("api-3"), "api:api-3");
+}
+
+/// The user, 2026-11-29: keeping fetched library tables is its own switch,
+/// no longer tied to Reopen last session. A settings file from before still
+/// keeps them under the old key.
+#[test]
+fn fetched_library_tables_are_kept_without_reopen_last_session() {
+    let old: AppSettings = toml::from_str(
+        "restore_session = false\nrestore_session_libraries = true\n\
+         library_cache_dir = \"cache\"\n",
+    )
+    .unwrap();
+    assert!(old.keep_library_tables);
+    let cfg = old.library_cache_config().expect("a cache folder");
+    assert!(cfg.keep, "kept although Reopen last session is off");
+    let fresh: AppSettings = toml::from_str("").unwrap();
+    assert!(!fresh.keep_library_tables, "off by default");
+    let written = toml::to_string(&old).unwrap();
+    assert!(written.contains("keep_library_tables = true"), "{written}");
+}

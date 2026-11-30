@@ -116,6 +116,7 @@ pub fn column_type_from_cells<'a>(cells: impl IntoIterator<Item = &'a CellValue>
             CellValue::Bool(_) => boolean = true,
             CellValue::Date(_) => date = true,
             CellValue::DateTime(_) => datetime = true,
+            CellValue::String(s) if crate::data::num_parse::is_zero_padded(s) => text = true,
             CellValue::String(_) if shape.add(cell) => number_text = true,
             CellValue::String(_) => text = true,
             _ => {}
@@ -310,6 +311,18 @@ pub fn is_numeric_data_type(s: &str) -> bool {
             | "Float64"
     ) || s.starts_with("Decimal128(")
         || s.starts_with("Decimal256(")
+}
+
+/// Whether DuckDB's type `ty` is a `VARIANT` or holds one (`VARIANT[]`): every
+/// value carries its own type. Octa has only its text, which says nothing about
+/// that type, so such a column is shown and never written. A quoted field name
+/// (`STRUCT("VARIANT" INTEGER)`) does not count.
+pub fn is_variant_type(ty: &str) -> bool {
+    ty.split('"').step_by(2).any(|unquoted| {
+        unquoted
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == "VARIANT")
+    })
 }
 
 /// Whether cells of this column type sit right-aligned: numbers, and the

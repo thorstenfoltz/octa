@@ -210,6 +210,11 @@ fn main() -> ExitCode {
         ..Default::default()
     };
 
+    // Finder hands files over as an Apple event, never on the command line;
+    // the listener has to be in place before eframe starts AppKit.
+    #[cfg(target_os = "macos")]
+    octa::macos_open::listen();
+
     match eframe::run_native(
         "octa",
         options,
@@ -338,7 +343,10 @@ fn run_mcp(
         settings.large_file_min_bytes,
         &hidden,
     )) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            octa::sql::library::cache::LibraryCache::global().shutdown();
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             eprintln!("error: MCP server exited with error: {e:#}");
             ExitCode::FAILURE

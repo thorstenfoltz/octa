@@ -66,6 +66,8 @@ pub struct OctaMcpServer {
     pub db_connections: Vec<octa::db::DbConnection>,
     /// Saved API endpoints, read once at startup.
     pub api_connections: Vec<octa::api::ApiConnection>,
+    /// Saved libraries, read once at startup.
+    pub libraries: Vec<octa::sql::library::Library>,
     /// rmcp tool routing table (populated by `#[tool_router]`).
     pub tool_router: ToolRouter<OctaMcpServer>,
 }
@@ -86,6 +88,7 @@ impl OctaMcpServer {
             self.large_file_min_bytes,
         );
         ctx.api_connections = self.api_connections.clone();
+        ctx.libraries = self.libraries.clone();
         ctx
     }
 }
@@ -118,6 +121,7 @@ impl OctaMcpServer {
         for name in hidden {
             tool_router.remove_route(name);
         }
+        let settings = octa::ui::settings::AppSettings::load();
         Self {
             default_row_limit,
             cell_byte_cap,
@@ -126,8 +130,9 @@ impl OctaMcpServer {
             backup_before_modify,
             read_only,
             // Settings are read once at server startup, like the caps above.
-            db_connections: octa::ui::settings::AppSettings::load().db_connections,
-            api_connections: octa::ui::settings::AppSettings::load().api_connections,
+            db_connections: settings.db_connections,
+            api_connections: settings.api_connections,
+            libraries: settings.libraries,
             tool_router,
         }
     }
@@ -283,6 +288,21 @@ Use a connection's `name` with `list_db_tables`, `query_db`, `write_db_table`, a
         Parameters(p): Parameters<tools::list_db_connections::Params>,
     ) -> Result<CallToolResult, McpError> {
         tools::list_db_connections::handle(self, p).await
+    }
+
+    #[tool(
+        description = "List the saved libraries (Settings -> Libraries): named mappings of a \
+database connection, schema or table, a local folder or file, or a cloud folder or object, which \
+every `run_sql` query can read with no `path` at all. Each entry has `name`, `kind` (database, \
+folder, file, cloud), `source` (what it maps), `write_as` (how a query names its tables: `sales` \
+for one table, `sales.<table>`, or `sales.<schema>.<table>`), `fetch_all`, and `problem` when it \
+cannot be used. Read-only; connects to nothing. A query that names a library reaches its source."
+    )]
+    async fn list_libraries(
+        &self,
+        Parameters(p): Parameters<tools::list_libraries::Params>,
+    ) -> Result<CallToolResult, McpError> {
+        tools::list_libraries::handle(self, p).await
     }
 
     #[tool(
@@ -452,7 +472,9 @@ reading it, and the response then carries `streamed: true`."
 
     #[tool(
         description = "Run a DuckDB SQL query against one or more files using the multi-table \
-SQL workspace. The primary `path` file is loaded and registered as `data`. Use `extra_tables` \
+SQL workspace. The primary `path` file is loaded and registered as `data`. The saved libraries \
+(see `list_libraries`) are there by name too, so a query of libraries alone needs no `path`; a \
+library that could not be used says why in `library_notes`. Use `extra_tables` \
 to register additional files (any format Octa supports) under SQL identifiers so the query can \
 JOIN across heterogeneous sources. Use `attach` to ATTACH whole DuckDB or SQLite files so \
 their tables are queryable as `alias.schema.tbl` without row copies. Use `write_to` to write \
@@ -1369,6 +1391,14 @@ impl ServerHandler for OctaMcpServer {
     }
 }
 
+/// How many of `hidden` this server really serves. The catalogue the flags
+/// are read against also names the Assistant's own tools, which are never
+/// routes here.
+fn hidden_route_count(hidden: &[&str]) -> usize {
+    let router = OctaMcpServer::tool_router();
+    hidden.iter().filter(|name| router.has_route(name)).count()
+}
+
 /// Run the MCP server over stdio. Blocks until the client disconnects.
 /// `default_row_limit` and `cell_byte_cap` come from `AppSettings`;
 /// `read_only` (from `--mcp-read-only`) drops the file-writing tools.
@@ -1401,8 +1431,9 @@ pub async fn run(
     // Say how many tools are actually on offer. A client reads the list once
     // and carries it in every request to its model, so a filter that silently
     // did nothing (or hid too much) is worth noticing at startup.
-    if !hidden.is_empty() {
-        mode_str.push_str(&format!(" [{} tools hidden]", hidden.len()));
+    let hidden_count = hidden_route_count(hidden);
+    if hidden_count > 0 {
+        mode_str.push_str(&format!(" [{hidden_count} tools hidden]"));
     }
     eprintln!(
         "octa --mcp ready{mode_str} (default response row limit: {row_str}, cell cap: {cell_str}, \

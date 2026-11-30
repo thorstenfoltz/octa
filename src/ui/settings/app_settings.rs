@@ -124,6 +124,11 @@ pub struct AppSettings {
     /// Ctrl+click. On by default.
     #[serde(default = "default_true")]
     pub clickable_links: bool,
+    /// Whether a copy or cut of the table takes hidden columns along, as a
+    /// spreadsheet does. Off, it holds only the columns on screen. Rows a
+    /// filter or Hide rows took away never come along.
+    #[serde(default = "default_true")]
+    pub copy_hidden_columns: bool,
     /// How to display binary data columns (Binary, Hex, or Text).
     #[serde(default)]
     pub binary_display_mode: BinaryDisplayMode,
@@ -431,6 +436,10 @@ pub struct AppSettings {
     pub confirm_db_write_back: bool,
     /// Ask before a saved SQL snippet is deleted.
     pub confirm_snippet_delete: bool,
+    /// Ask before a query uses two or more libraries that read from one
+    /// source (user, 2026-11-27). Default **true**.
+    #[serde(default = "default_true")]
+    pub confirm_same_source_libraries: bool,
     /// Run Summary, Value frequency, the quality report and Correlation as
     /// SQL on the database when a database tab holds only part of its table.
     /// Off: they run on the loaded rows, with a note saying so.
@@ -727,6 +736,37 @@ pub struct AppSettings {
     /// one queries its server at start-up.
     #[serde(default)]
     pub restore_session_connections: bool,
+    /// Keep the tables libraries fetched, in the cache folder, after Octa
+    /// closes, so a later session reuses what has not changed. Its own
+    /// switch under SQL > Libraries since 2026-11-29 (user), no longer tied
+    /// to Reopen last session; off because it leaves server data on disk.
+    #[serde(default, alias = "restore_session_libraries")]
+    pub keep_library_tables: bool,
+    /// Saved libraries: names for databases, schemas, tables, folders, files
+    /// and cloud objects that every SQL editor can query.
+    #[serde(default)]
+    pub libraries: Vec<crate::sql::library::Library>,
+    /// Minutes a fetched library table is reused when its source cannot tell
+    /// whether it changed. 0 fetches it again for every query.
+    #[serde(default)]
+    pub library_reuse_minutes: u32,
+    /// At most this many bytes of fetched library tables in the cache folder.
+    #[serde(default = "default_library_cache_max_bytes")]
+    pub library_cache_max_bytes: u64,
+    /// No size limit for the cache folder.
+    #[serde(default)]
+    pub library_cache_unlimited: bool,
+    /// How many objects a cloud folder whose library reads subfolders lists
+    /// before it stops with a message. NOAA's public bucket holds millions,
+    /// and an unbounded walk kept Test connection busy for many minutes.
+    #[serde(default = "default_library_list_max_objects")]
+    pub library_list_max_objects: usize,
+    /// No limit to [`library_list_max_objects`](Self::library_list_max_objects).
+    #[serde(default)]
+    pub library_list_unlimited: bool,
+    /// Where fetched library tables go; `None` is `<config dir>/library_cache`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_cache_dir: Option<PathBuf>,
     /// Mark spaces, tabs and invisible characters inside table cells.
     #[serde(default)]
     pub show_invisible_chars: bool,
@@ -757,6 +797,12 @@ pub struct AppSettings {
     /// `app::chat::tool_groups`.
     #[serde(default)]
     pub chat_disabled_tools: Vec<String>,
+    /// Connections the Assistant may use without asking first, as
+    /// [`ConsentKind::key`] gives them: the connection forms' "Ask before the
+    /// Assistant uses this connection" box, unticked. Empty asks about every
+    /// connection, which is what a settings file from before reads as.
+    #[serde(default)]
+    pub assistant_without_asking: Vec<String>,
     /// Render assistant replies as Markdown (headings, lists, tables, code
     /// blocks, links) rather than as the raw source. Default on: the model is
     /// told to answer in Markdown and the transcript export already is
@@ -764,6 +810,14 @@ pub struct AppSettings {
     /// literal text back.
     #[serde(default = "default_true")]
     pub chat_render_markdown: bool,
+    /// The Ask boxes send a few example values of each column along with its
+    /// name and type. Off by default: values are data.
+    #[serde(default)]
+    pub ask_sample_values: bool,
+    /// How many questions each Ask box remembers across sessions. 0 keeps
+    /// none and empties what was kept.
+    #[serde(default = "default_ask_history_limit")]
+    pub ask_history_limit: usize,
     /// Record every assistant tool call to `<config_dir>/chat_audit/`. Off by
     /// default. See `src/app/chat/audit.rs`.
     #[serde(default)]
@@ -946,6 +1000,10 @@ fn default_search_history_limit() -> usize {
     5
 }
 
+fn default_ask_history_limit() -> usize {
+    50
+}
+
 fn default_sql_row_diff_secs() -> u32 {
     4
 }
@@ -979,6 +1037,16 @@ fn default_git_marks_refresh_secs() -> u32 {
 
 fn default_sql_row_limit() -> usize {
     100
+}
+
+/// 1 GB, the cache folder's default size limit.
+fn default_library_cache_max_bytes() -> u64 {
+    1024 * 1024 * 1024
+}
+
+/// The Cloud sidebar's inventory and `--cloud-ls --recursive` stop there too.
+fn default_library_list_max_objects() -> usize {
+    100_000
 }
 
 fn default_syntax_highlight_max_bytes() -> usize {
@@ -1113,6 +1181,7 @@ impl Default for AppSettings {
             default_search_mode: SearchMode::Plain,
             show_row_numbers: true,
             show_sequential_row_numbers: true,
+            copy_hidden_columns: true,
             mark_filter_cell_mode: crate::data::mark_filter::MarkFilterCellMode::default(),
             alternating_row_colors: true,
             negative_numbers_red: true,
@@ -1190,6 +1259,7 @@ impl Default for AppSettings {
             confirm_url_redirects: true,
             confirm_db_write_back: true,
             confirm_snippet_delete: true,
+            confirm_same_source_libraries: true,
             db_pushdown: true,
             auto_refresh_min_secs: default_auto_refresh_min_secs(),
             auto_refresh_min_billed_secs: default_auto_refresh_min_billed_secs(),
@@ -1241,6 +1311,7 @@ impl Default for AppSettings {
             chat_max_tokens: default_chat_max_tokens(),
             chat_max_tokens_unlimited: false,
             chat_disabled_tools: Vec::new(),
+            assistant_without_asking: Vec::new(),
             chat_result_row_limit: default_chat_result_row_limit(),
             sql_history_enabled: true,
             sql_history_limit: default_sql_history_limit(),
@@ -1249,12 +1320,22 @@ impl Default for AppSettings {
             restore_session: false,
             restore_session_cloud: false,
             restore_session_connections: false,
+            keep_library_tables: false,
+            libraries: Vec::new(),
+            library_reuse_minutes: 0,
+            library_cache_max_bytes: default_library_cache_max_bytes(),
+            library_cache_unlimited: false,
+            library_list_max_objects: default_library_list_max_objects(),
+            library_list_unlimited: false,
+            library_cache_dir: None,
             show_invisible_chars: false,
             shape_detail: Default::default(),
             natural_sort: false,
             chat_result_row_limit_unlimited: false,
             chat_export_dir: default_chat_export_dir(),
             chat_render_markdown: true,
+            ask_sample_values: false,
+            ask_history_limit: default_ask_history_limit(),
             chat_audit_log_enabled: false,
             chat_export_trace: false,
             chat_writing_apply_directly: false,
@@ -1372,6 +1453,38 @@ impl AppSettings {
     /// `<config dir>/recipes`, the recipe folder when none is chosen.
     pub fn default_recipe_dir() -> Option<PathBuf> {
         Self::config_dir().map(|d| d.join("recipes"))
+    }
+
+    /// `<config dir>/library_cache`, beside the other folders Octa keeps
+    /// there.
+    pub fn default_library_cache_dir() -> Option<PathBuf> {
+        Self::config_dir().map(|d| d.join("library_cache"))
+    }
+
+    /// The folder fetched library tables go to: the user's, else the default.
+    pub fn library_cache_folder(&self) -> Option<PathBuf> {
+        self.library_cache_dir
+            .clone()
+            .or_else(Self::default_library_cache_dir)
+    }
+
+    /// How many objects a library's cloud folder lists at most.
+    pub fn library_list_cap(&self) -> usize {
+        if self.library_list_unlimited {
+            usize::MAX
+        } else {
+            self.library_list_max_objects
+        }
+    }
+
+    /// The library cache as Settings describe it; `None` when there is no
+    /// folder at all (no config directory and none chosen).
+    pub fn library_cache_config(&self) -> Option<crate::sql::library::cache::CacheConfig> {
+        Some(crate::sql::library::cache::CacheConfig {
+            folder: self.library_cache_folder()?,
+            keep: self.keep_library_tables,
+            limit: (!self.library_cache_unlimited).then_some(self.library_cache_max_bytes),
+        })
     }
 
     /// The earlier-versions limits as `file_versions` takes them.
@@ -1625,6 +1738,9 @@ fn dirs_path_home() -> Option<PathBuf> {
 /// (`Ok(())` or `Err(message)`), drained by the DB form per frame.
 pub(crate) type DbTestSlot = std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>;
 
+/// The cloud form's "Test connection" slot: reached, or why not.
+pub(crate) type CloudTestSlot = DbTestSlot;
+
 /// What probing an API endpoint found: enough to report success and to fill
 /// the records-array picker, so Test and "which array holds the rows" are one
 /// request rather than two.
@@ -1639,6 +1755,44 @@ pub struct ApiProbe {
 }
 
 pub(crate) type ApiTestSlot = std::sync::Arc<std::sync::Mutex<Option<Result<ApiProbe, String>>>>;
+
+/// What a connection is, for the Assistant's question before it uses one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsentKind {
+    Database,
+    Cloud,
+    Api,
+}
+
+impl ConsentKind {
+    /// The entry [`AppSettings::assistant_without_asking`] holds for
+    /// connection `id`.
+    pub fn key(self, id: &str) -> String {
+        let kind = match self {
+            Self::Database => "db",
+            Self::Cloud => "cloud",
+            Self::Api => "api",
+        };
+        format!("{kind}:{id}")
+    }
+}
+
+impl AppSettings {
+    /// Whether the Assistant asks before it uses connection `id`.
+    pub fn assistant_asks(&self, kind: ConsentKind, id: &str) -> bool {
+        !self.assistant_without_asking.contains(&kind.key(id))
+    }
+
+    /// The connection form's box: off lets the Assistant use `id` without
+    /// asking; on (and a deleted connection) drops its entry.
+    pub fn set_assistant_asks(&mut self, kind: ConsentKind, id: &str, asks: bool) {
+        let key = kind.key(id);
+        self.assistant_without_asking.retain(|k| *k != key);
+        if !asks {
+            self.assistant_without_asking.push(key);
+        }
+    }
+}
 
 /// Shared slot a chat "Test connection" worker writes its outcome into: the
 /// model's reply on success, the provider's error message on failure.

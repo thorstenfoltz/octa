@@ -91,3 +91,12 @@ fn upload_file_sends_a_file_in_blocks() {
     assert_eq!(upload_file(&provider, &empty, "empty.csv").unwrap(), 0);
     assert_eq!(provider.get("empty.csv").unwrap(), b"");
 }
+
+#[test]
+fn exists_finds_an_object_and_not_a_folder_or_a_missing_key() {
+    let provider = ObjectStoreProvider::new(seed_store());
+    assert!(provider.exists("top.csv").unwrap());
+    assert!(provider.exists("sub/inner.txt").unwrap());
+    assert!(!provider.exists("sub").unwrap());
+    assert!(!provider.exists("missing.csv").unwrap());
+}

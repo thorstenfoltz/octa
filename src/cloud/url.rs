@@ -54,6 +54,19 @@ pub struct CloudLocation {
     pub user: Option<String>,
 }
 
+impl CloudLocation {
+    /// The address of `key` beside this location, in the form
+    /// [`parse_cloud_url`] reads. An SFTP `user@` is kept: without it the
+    /// address signs in as whoever runs Octa.
+    pub fn url_for(&self, key: &str) -> String {
+        let user = match &self.user {
+            Some(u) => format!("{u}@"),
+            None => String::new(),
+        };
+        format!("{}://{user}{}/{key}", self.kind.scheme(), self.bucket)
+    }
+}
+
 /// Parse `scheme://bucket/key...` into a [`CloudLocation`]. Returns `None`
 /// for a non-cloud scheme or a URL with no bucket segment.
 pub fn parse_cloud_url(input: &str) -> Option<CloudLocation> {

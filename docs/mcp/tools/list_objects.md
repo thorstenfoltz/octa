@@ -11,9 +11,10 @@ Read-only analytics (stays available under `--mcp-read-only`).
 
 ## Input schema
 
-| Parameter | Type   | Required? | Default      | Description                                                                                                                                           |
-|-----------|--------|-----------|--------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `url`     | string | yes       | (no default) | `s3://bucket/prefix`, `az://container/prefix`, `gs://bucket/prefix`, `sftp://user@host/folder/` or `davs://host/folder/` (empty prefix = bucket root) |
+| Parameter   | Type   | Required? | Default      | Description                                                                                                                                           |
+|-------------|--------|-----------|--------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `url`       | string | yes       | (no default) | `s3://bucket/prefix`, `az://container/prefix`, `gs://bucket/prefix`, `sftp://user@host/folder/` or `davs://host/folder/` (empty prefix = bucket root) |
+| `recursive` | bool   | no        | `false`      | List everything under the prefix instead of one folder level: flat, files only, at most 100,000 objects                                               |
 
 ## Credentials
 
@@ -46,7 +47,9 @@ keys or per-connection sign-in.
 }
 ```
 
-Open a listed file by passing its `url` as the `path` of any read tool.
+Open a listed file by passing its `url` as the `path` of any read tool. An
+SFTP `url` keeps the `user@` of the address you listed, so it signs in as the
+same user.
 
 ## Example call
 

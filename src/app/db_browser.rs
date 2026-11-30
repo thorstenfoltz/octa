@@ -790,6 +790,13 @@ impl OctaApp {
                     let mut new_tab =
                         super::state::TabState::new(self.settings.default_search_mode);
                     new_tab.table = *table;
+                    new_tab.variant_columns = new_tab
+                        .table
+                        .columns
+                        .iter()
+                        .filter(|c| octa::data::is_variant_type(&c.data_type))
+                        .map(|c| c.name.clone())
+                        .collect();
                     new_tab.custom_tab_label = Some(label);
                     // SQL on this tab targets the server by default.
                     new_tab.sql_target = Some(conn_id.clone());

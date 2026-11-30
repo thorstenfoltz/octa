@@ -61,6 +61,11 @@ impl Cli {
     fn stray_modifier(&self) -> Option<&'static str> {
         [
             (
+                self.hmac_env.is_some(),
+                self.add_connection.is_some(),
+                "--hmac-env works with --add-connection",
+            ),
+            (
                 self.calc_column.is_some(),
                 self.calculate.is_some(),
                 "--calc-column works with --calculate",
@@ -459,7 +464,7 @@ impl Cli {
                 None => None,
             };
             return Ok(Some(Action::Sql {
-                path: p.clone(),
+                path: p.clone().unwrap_or_default(),
                 query: q,
                 extras,
                 attachments,
@@ -1432,10 +1437,23 @@ impl Cli {
             return Ok(Some(Action::AddConnection {
                 spec: spec.clone(),
                 secret_env: self.secret_env.clone(),
+                hmac_env: self.hmac_env.clone(),
             }));
         }
         if let Some(name) = &self.remove_connection {
             return Ok(Some(Action::RemoveConnection(name.clone())));
+        }
+        if self.list_libraries {
+            return Ok(Some(Action::ListLibraries));
+        }
+        if let Some(spec) = &self.add_library {
+            return Ok(Some(Action::AddLibrary(spec.clone())));
+        }
+        if let Some(name) = &self.remove_library {
+            return Ok(Some(Action::RemoveLibrary(name.clone())));
+        }
+        if let Some(name) = &self.test_library {
+            return Ok(Some(Action::TestLibrary(name.clone())));
         }
         if let Some(shell) = self.completions {
             return Ok(Some(Action::Completions(shell)));

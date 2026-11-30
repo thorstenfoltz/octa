@@ -269,7 +269,7 @@ fn large_file_mode_shows_nested_values_as_text() {
 }
 
 /// The driver panics on this type, which ended the process: `--sql` exited 101.
-/// SQL cannot be rewritten, so it says what to do. The rest read it as text.
+/// Everything reads it as text, and SQL that cannot be rewritten says what to do.
 #[test]
 fn a_nanosecond_time_is_never_a_crash() {
     let dir = tempfile::tempdir().unwrap();
@@ -283,21 +283,16 @@ fn a_nanosecond_time_is_never_a_crash() {
     let time = "12:34:56.123456789";
 
     let table = read(&parquet);
-    let result = octa::sql::run_query(&table, "SELECT '12:34:56.123456789'::TIME_NS AS v");
-    let Err(err) = result else {
+    let select = "SELECT '12:34:56.123456789'::TIME_NS AS v";
+    let result = octa::sql::run_query(&table, select).unwrap().table;
+    assert_eq!(cell(&result, 0, "v"), time);
+    let Err(err) = octa::sql::run_query(&table, &format!("SELECT 1; {select}; -- end")) else {
         panic!("refused, not read");
     };
     assert!(
-        format!("{err:#}").contains("CAST(\"v\" AS VARCHAR)"),
+        format!("{err:#}").contains("CAST(.. AS VARCHAR)"),
         "{err:#}"
     );
-    let as_text = octa::sql::run_query(
-        &table,
-        "SELECT CAST('12:34:56.123456789'::TIME_NS AS VARCHAR) AS v",
-    )
-    .unwrap()
-    .table;
-    assert_eq!(cell(&as_text, 0, "v"), time);
 
     let large = octa::formats::large::open(&parquet).unwrap();
     let page = large.page(0, 10, None, None).unwrap();

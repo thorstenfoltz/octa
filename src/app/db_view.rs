@@ -540,7 +540,7 @@ impl OctaApp {
         if let Some(msg) = self
             .tabs
             .get_mut(self.active_tab)
-            .and_then(TabState::close_hash_editor)
+            .and_then(TabState::close_locked_editor)
         {
             self.status_message = Some((msg, Instant::now()));
         }
@@ -942,15 +942,19 @@ impl OctaApp {
 }
 
 impl TabState {
-    /// Close a cell editor opened on a hash column the database computes
-    /// (typing, F2, the record view all open one), with the message why.
-    pub(crate) fn close_hash_editor(&mut self) -> Option<String> {
-        let (_, c, _) = self.table_state.editing_cell.as_ref()?;
-        let name = &self.table.columns.get(*c)?.name;
-        if !self.server_columns.iter().any(|h| h.name() == name) {
+    /// Close a cell editor (typing, F2, the record view all open one) on a
+    /// column that takes no edits: a hash the database computes, or a
+    /// `VARIANT`. With the message why.
+    pub(crate) fn close_locked_editor(&mut self) -> Option<String> {
+        let col = self.table_state.editing_cell.as_ref()?.1;
+        let name = &self.table.columns.get(col)?.name;
+        let msg = if self.server_columns.iter().any(|h| h.name() == name) {
+            t("hashcols.locked").replace("{name}", name)
+        } else if self.table.column_is_locked(col) || self.variant_columns.contains(name) {
+            t("greyed.column_variant")
+        } else {
             return None;
-        }
-        let msg = t("hashcols.locked").replace("{name}", name);
+        };
         self.table_state.editing_cell = None;
         Some(msg)
     }

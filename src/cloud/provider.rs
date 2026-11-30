@@ -60,6 +60,15 @@ pub trait CloudProvider: Send + Sync {
         let _ = stop;
         self.list_recursive(prefix, cap)
     }
+    /// Whether the object `key` is there. Object stores ask for it alone;
+    /// the default lists its folder, one request on a file server.
+    fn exists(&self, key: &str) -> Result<bool> {
+        let parent = key.rfind('/').map_or("", |i| &key[..=i]);
+        Ok(self
+            .list(parent)?
+            .iter()
+            .any(|e| !e.is_prefix && e.key == key))
+    }
     /// Download an object's full bytes.
     fn get(&self, key: &str) -> Result<Vec<u8>>;
     /// Upload bytes to `key` (overwrites).
@@ -71,6 +80,12 @@ pub trait CloudProvider: Send + Sync {
     /// supports it (S3/Azure/GCS all do), so the bytes never travel through
     /// this process. Overwrites `to`.
     fn copy(&self, from: &str, to: &str) -> Result<()>;
+
+    /// Whether [`Self::copy`] runs on the server. SFTP has no copy, so its
+    /// `copy` streams the bytes through Octa and says no here.
+    fn copies_on_server(&self) -> bool {
+        true
+    }
 
     /// Move `from` to `to` inside this store, overwriting `to`. The default is
     /// the copy + delete every object store needs; SFTP overrides it with the
@@ -318,6 +333,14 @@ impl CloudProvider for ObjectStoreProvider {
             })
             .with_context(|| format!("downloading cloud object {key}"))?;
         Ok(bytes.to_vec())
+    }
+
+    fn exists(&self, key: &str) -> Result<bool> {
+        match runtime().block_on(self.store.head(&ObjPath::from(key))) {
+            Ok(_) => Ok(true),
+            Err(object_store::Error::NotFound { .. }) => Ok(false),
+            Err(e) => Err(e).with_context(|| format!("looking up cloud object {key}")),
+        }
     }
 
     fn put(&self, key: &str, bytes: Vec<u8>) -> Result<()> {

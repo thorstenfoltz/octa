@@ -29,12 +29,7 @@ impl SettingsDialog {
             // Ensure it exists so the file manager has something to show
             // even before the first log line is written.
             let _ = std::fs::create_dir_all(&dir);
-            #[cfg(target_os = "linux")]
-            let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
-            #[cfg(target_os = "macos")]
-            let _ = std::process::Command::new("open").arg(&dir).spawn();
-            #[cfg(target_os = "windows")]
-            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+            let _ = crate::platform::open_with_system(&dir.to_string_lossy());
         }
     }
 }

@@ -48,23 +48,10 @@ impl FormatReader for ExcelReader {
         let mut tables = Vec::with_capacity(sheet_names.len());
         for name in &sheet_names {
             let (columns, row_count) = match workbook.worksheet_range(name) {
-                Ok(range) => {
-                    let mut rows = range.rows();
-                    let columns = rows
-                        .next()
-                        .map(|header| {
-                            header
-                                .iter()
-                                .enumerate()
-                                .map(|(i, cell)| ColumnInfo {
-                                    name: header_cell_name(cell, i),
-                                    data_type: "Utf8".to_string(),
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    (columns, range.rows().count().saturating_sub(1))
-                }
+                Ok(range) => (
+                    range.rows().next().map(header_columns).unwrap_or_default(),
+                    range.height().saturating_sub(1),
+                ),
                 Err(_) => (Vec::new(), 0),
             };
             tables.push(TableInfo {
@@ -80,6 +67,32 @@ impl FormatReader for ExcelReader {
     fn read_table(&self, path: &Path, table: &str) -> Result<DataTable> {
         let mut workbook = open_workbook_auto(path)?;
         read_sheet(&mut workbook, table, path)
+    }
+
+    /// Just the sheet names, from the workbook's index: the listing above
+    /// reads every sheet to its last row to count the rows.
+    fn table_names(&self, path: &Path) -> Result<Option<Vec<String>>> {
+        let names = open_workbook_auto(path)?.sheet_names();
+        Ok((!names.is_empty()).then_some(names))
+    }
+
+    /// Every sheet from one open of the workbook. Each open reads the text
+    /// all sheets share and the styles, which in a large workbook takes about
+    /// as long as reading a sheet.
+    fn read_tables(&self, path: &Path, names: &[String]) -> Vec<Result<DataTable>> {
+        match open_workbook_auto(path) {
+            Ok(mut workbook) => names
+                .iter()
+                .map(|name| read_sheet(&mut workbook, name, path))
+                .collect(),
+            Err(e) => {
+                let e = anyhow::Error::from(e);
+                names
+                    .iter()
+                    .map(|_| Err(anyhow::anyhow!("{e:#}")))
+                    .collect()
+            }
+        }
     }
 
     fn opens_all_tables(&self) -> bool {
@@ -125,73 +138,73 @@ fn header_cell_name(cell: &Data, idx: usize) -> String {
     }
 }
 
-/// Read a single worksheet by name into a `DataTable`.
-fn read_sheet(
-    workbook: &mut Sheets<std::io::BufReader<std::fs::File>>,
-    sheet: &str,
-    path: &Path,
-) -> Result<DataTable> {
-    let range = workbook
-        .worksheet_range(sheet)
-        .map_err(|e| anyhow::anyhow!("Failed to read sheet: {}", e))?;
-    // The formulas behind the values live in a parallel range. Read it
-    // best-effort: a sheet with no formulas is the normal case, and the older
-    // `.xls` path does not always carry one. A workbook must not fail to open
-    // because its formulas could not be read.
-    let formula_range = workbook.worksheet_formula(sheet).ok();
-
-    let mut rows_iter = range.rows();
-
-    // First row = headers
-    let header_row = match rows_iter.next() {
-        Some(r) => r,
-        None => return Ok(DataTable::empty()),
-    };
-
-    let columns: Vec<ColumnInfo> = header_row
+/// Column names from a header row, `Column{n}` where a cell gives none.
+fn header_columns(header: &[Data]) -> Vec<ColumnInfo> {
+    header
         .iter()
         .enumerate()
         .map(|(i, cell)| ColumnInfo {
             name: header_cell_name(cell, i),
             data_type: "Utf8".to_string(),
         })
-        .collect();
+        .collect()
+}
 
-    let col_count = columns.len();
-    let mut rows: Vec<Vec<CellValue>> = Vec::new();
-
-    for row in rows_iter {
-        let mut cells: Vec<CellValue> = row
-            .iter()
-            .map(|cell| match cell {
-                Data::Empty => CellValue::Null,
-                Data::String(s) => CellValue::String(s.clone()),
-                Data::Float(f) => CellValue::Float(*f),
-                Data::Int(i) => CellValue::Int(*i),
-                Data::Bool(b) => CellValue::Bool(*b),
-                // Excel stores a double, so 14:30:00 comes back as 0.6041666...;
-                // rounding the fraction of a day to the millisecond restores it.
-                Data::DateTime(dt) if dt.is_duration() => {
-                    CellValue::Duration(day_fraction_to_nanos(dt.as_f64()))
-                }
-                // A time-only cell is a serial below 1 (the date part is
-                // Excel's day zero); nobody stores a real 1899-12-30 datetime.
-                Data::DateTime(dt) if (0.0..1.0).contains(&dt.as_f64()) => {
-                    CellValue::Time(day_fraction_to_nanos(dt.as_f64()))
-                }
-                Data::DateTime(dt) => CellValue::DateTime(format!("{}", dt)),
-                Data::DateTimeIso(s) => CellValue::DateTime(s.clone()),
-                Data::DurationIso(s) => crate::data::times::parse_duration(s)
-                    .map_or_else(|| CellValue::String(s.clone()), CellValue::Duration),
-                Data::Error(e) => CellValue::String(format!("#ERR: {:?}", e)),
-            })
-            .collect();
-        // Pad or truncate to match column count
-        cells.resize(col_count, CellValue::Null);
-        rows.push(cells);
+/// One spreadsheet cell as a table cell, taking its text rather than copying it.
+fn cell_value(cell: Data) -> CellValue {
+    match cell {
+        Data::Empty => CellValue::Null,
+        Data::String(s) => CellValue::String(s),
+        Data::Float(f) => CellValue::Float(f),
+        Data::Int(i) => CellValue::Int(i),
+        Data::Bool(b) => CellValue::Bool(b),
+        // Excel stores a double, so 14:30:00 comes back as 0.6041666...;
+        // rounding the fraction of a day to the millisecond restores it.
+        Data::DateTime(dt) if dt.is_duration() => {
+            CellValue::Duration(day_fraction_to_nanos(dt.as_f64()))
+        }
+        // A time-only cell is a serial below 1 (the date part is
+        // Excel's day zero); nobody stores a real 1899-12-30 datetime.
+        Data::DateTime(dt) if (0.0..1.0).contains(&dt.as_f64()) => {
+            CellValue::Time(day_fraction_to_nanos(dt.as_f64()))
+        }
+        Data::DateTime(dt) => CellValue::DateTime(format!("{}", dt)),
+        Data::DateTimeIso(s) => CellValue::DateTime(s),
+        Data::DurationIso(s) => crate::data::times::parse_duration(&s)
+            .map_or_else(|| CellValue::String(s), CellValue::Duration),
+        Data::Error(e) => CellValue::String(format!("#ERR: {:?}", e)),
     }
+}
 
-    let formulas = collect_formulas(formula_range.as_ref(), &range, rows.len(), col_count);
+/// Formulas keyed by the table's own `(row, col)`.
+type FormulaMap = std::collections::HashMap<(usize, usize), String>;
+
+/// A sheet as the table needs it: the columns named by its first row that
+/// holds a value, the rows below that one, and the formulas behind their
+/// cells. `None` for a sheet without a single value.
+type SheetCells = Option<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, FormulaMap)>;
+
+/// Read a single worksheet by name into a `DataTable`.
+fn read_sheet(
+    workbook: &mut Sheets<std::io::BufReader<std::fs::File>>,
+    sheet: &str,
+    path: &Path,
+) -> Result<DataTable> {
+    // An `.xlsx` or `.xlsm` keeps each formula beside its value in the
+    // sheet's XML, so one pass reads both. Should that pass fail (a formula
+    // calamine cannot expand stops it), the sheet is read again the way the
+    // other formats are, where a formula never keeps the values from opening.
+    let one_pass = match workbook {
+        Sheets::Xlsx(book) => read_xlsx_cells(book, sheet).ok(),
+        _ => None,
+    };
+    let cells = match one_pass {
+        Some(cells) => cells,
+        None => read_cells_twice(workbook, sheet)?,
+    };
+    let Some((columns, mut rows, formulas)) = cells else {
+        return Ok(DataTable::empty());
+    };
 
     // Refine column types based on data
     let mut final_columns = columns;
@@ -263,46 +276,120 @@ fn read_sheet(
     })
 }
 
-/// Map the sheet's formula range onto `(row, col)` keys in the table's own
-/// coordinates.
+/// Values and formulas of an `.xlsx` sheet from one pass over its XML.
 ///
-/// Three offsets have to line up. The value range and the formula range each
-/// start at their own top-left cell of the sheet, and the table's first data
-/// row is one below the value range's first row, because that one is the
-/// header. Walking `used_cells` rather than every cell keeps this proportional
-/// to the number of formulas, not to the size of the sheet.
-fn collect_formulas(
-    formula_range: Option<&calamine::Range<String>>,
-    value_range: &calamine::Range<Data>,
-    row_count: usize,
-    col_count: usize,
-) -> std::collections::HashMap<(usize, usize), String> {
-    let mut out = std::collections::HashMap::new();
-    let (Some(fr), Some((value_row0, value_col0))) = (formula_range, value_range.start()) else {
-        return out;
-    };
-    let Some((formula_row0, formula_col0)) = fr.start() else {
-        return out;
-    };
-    for (r, c, text) in fr.used_cells() {
-        if text.is_empty() {
-            continue;
+/// The formulas go straight into the map. The two-pass read below gets them
+/// as a grid spanning every cell from the first formula to the last, so a
+/// sheet with totals in column A and in column Z holds 26 strings a row for
+/// two formulas. The values skip that grid too: they are placed in the rows
+/// directly, where calamine would build its own grid of the sheet first.
+fn read_xlsx_cells(
+    book: &mut calamine::Xlsx<std::io::BufReader<std::fs::File>>,
+    sheet: &str,
+) -> Result<SheetCells> {
+    let mut reader = book.worksheet_cells_reader(sheet)?;
+    let mut values = Vec::new();
+    let mut formulas = Vec::new();
+    while let Some(cell) = reader.next_cell_with_formula()? {
+        if let Some(text) = cell.formula.filter(|t| !t.is_empty()) {
+            formulas.push((cell.pos, text));
         }
-        let sheet_row = formula_row0 as usize + r;
-        let sheet_col = formula_col0 as usize + c;
-        let (Some(row), Some(col)) = (
-            sheet_row.checked_sub(value_row0 as usize + 1),
-            sheet_col.checked_sub(value_col0 as usize),
-        ) else {
-            continue;
-        };
-        if row < row_count && col < col_count {
-            // Stored without one; shown and written back with one, the way a
-            // spreadsheet spells it.
-            out.insert((row, col), format!("={text}"));
+        // Empty cells are left out, as calamine's own value range leaves them
+        // out: the first row holding a value is the header.
+        if !matches!(cell.value, calamine::DataRef::Empty) {
+            values.push((cell.pos, Data::from(cell.value)));
         }
     }
-    out
+    if values.is_empty() {
+        return Ok(None);
+    }
+    let (mut top, mut bottom, mut left, mut right) = (u32::MAX, 0, u32::MAX, 0);
+    for &((row, col), _) in &values {
+        top = top.min(row);
+        bottom = bottom.max(row);
+        left = left.min(col);
+        right = right.max(col);
+    }
+    let width = (right - left) as usize + 1;
+    let mut header = vec![Data::Empty; width];
+    let mut rows = vec![vec![CellValue::Null; width]; (bottom - top) as usize];
+    for ((row, col), value) in values {
+        let col = (col - left) as usize;
+        match (row - top).checked_sub(1) {
+            None => header[col] = value,
+            Some(row) => rows[row as usize][col] = cell_value(value),
+        }
+    }
+    let formulas = place_formulas(
+        formulas
+            .iter()
+            .map(|((row, col), text)| ((*row as usize, *col as usize), text.as_str())),
+        (top as usize, left as usize),
+        rows.len(),
+        width,
+    );
+    Ok(Some((header_columns(&header), rows, formulas)))
+}
+
+/// Values, then formulas, in two reads of the sheet: all that `.xls`, `.xlsb`
+/// and `.ods` offer, and the fallback for an `.xlsx`. The formulas are
+/// best-effort: a sheet with none is the normal case, and the older `.xls`
+/// path does not always carry them. A workbook must not fail to open because
+/// its formulas could not be read.
+fn read_cells_twice(
+    workbook: &mut Sheets<std::io::BufReader<std::fs::File>>,
+    sheet: &str,
+) -> Result<SheetCells> {
+    let mut range = workbook
+        .worksheet_range(sheet)
+        .map_err(|e| anyhow::anyhow!("Failed to read sheet: {}", e))?;
+    let formula_range = workbook.worksheet_formula(sheet).ok();
+    let (Some((top, left)), Some(header)) = (range.start(), range.rows().next()) else {
+        return Ok(None);
+    };
+    let columns = header_columns(header);
+    let rows: Vec<Vec<CellValue>> = (1..range.height())
+        .map(|row| {
+            range[row]
+                .iter_mut()
+                .map(|cell| cell_value(std::mem::take(cell)))
+                .collect()
+        })
+        .collect();
+    let formulas = match formula_range.as_ref().map(|f| (f, f.start())) {
+        Some((f, Some((f_top, f_left)))) => place_formulas(
+            f.used_cells().map(|(row, col, text)| {
+                ((f_top as usize + row, f_left as usize + col), text.as_str())
+            }),
+            (top as usize, left as usize),
+            rows.len(),
+            columns.len(),
+        ),
+        _ => FormulaMap::new(),
+    };
+    Ok(Some((columns, rows, formulas)))
+}
+
+/// Key formulas, given at their sheet positions, by the table's own
+/// `(row, col)`. `origin` is the sheet position of the header's first cell,
+/// so the table's first row is the one below it. A formula outside the
+/// table's `rows` x `cols` is dropped.
+fn place_formulas<'a>(
+    formulas: impl Iterator<Item = ((usize, usize), &'a str)>,
+    origin: (usize, usize),
+    rows: usize,
+    cols: usize,
+) -> FormulaMap {
+    formulas
+        .filter(|(_, text)| !text.is_empty())
+        .filter_map(|((sheet_row, sheet_col), text)| {
+            let row = sheet_row.checked_sub(origin.0 + 1)?;
+            let col = sheet_col.checked_sub(origin.1)?;
+            // Stored without one; shown and written back with one, the way a
+            // spreadsheet spells it.
+            (row < rows && col < cols).then(|| ((row, col), format!("={text}")))
+        })
+        .collect()
 }
 
 /// Resolve the background colour of one cell, in the same precedence the grid
@@ -923,3 +1010,7 @@ fn text_rule(
         _ => ConditionalFormatCellRule::EqualTo(text),
     }
 }
+
+#[cfg(test)]
+#[path = "excel_reader_tests.rs"]
+mod tests;

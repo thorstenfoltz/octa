@@ -12,13 +12,16 @@ with at least one other row is returned.
 
 ## Input schema
 
-| Parameter     | Type     | Required? | Default        | Description                                                                               |
-|---------------|----------|-----------|----------------|-------------------------------------------------------------------------------------------|
-| `path`        | string   | yes       | (no default)   | Path to the file                                                                          |
-| `key_columns` | string[] | yes       | (no default)   | Column names whose combined value is the duplicate key                                    |
-| `table`       | string   | no        | (no default)   | Specific table for multi-table sources                                                    |
-| `limit`       | integer  | no        | server default | Max duplicate rows to return in the response. `0` = unlimited.                            |
-| `unlimited`   | bool     | no        | `false`        | Lift the 2,000,000-row file-loader cap so duplicate detection scans every row in the file |
+| Parameter     | Type     | Required? | Default        | Description                                                                                                    |
+|---------------|----------|-----------|----------------|----------------------------------------------------------------------------------------------------------------|
+| `path`        | string   | no\*      | (no default)   | Path to the file                                                                                               |
+| `open_tab`    | string   | no        | (no default)   | Use an open GUI tab instead (name, or `@active`). Only in the Assistant: under `--mcp` there are no open tabs. |
+| `key_columns` | string[] | yes       | (no default)   | Column names whose combined value is the duplicate key                                                         |
+| `table`       | string   | no        | (no default)   | Specific table for multi-table sources                                                                         |
+| `limit`       | integer  | no        | server default | Max duplicate rows to return in the response. `0` = unlimited.                                                 |
+| `unlimited`   | bool     | no        | `false`        | Lift the 2,000,000-row file-loader cap so duplicate detection scans every row in the file                      |
+
+\* `path` or `open_tab` is required.
 
 In a number column a number counts by its value, so `1`, `1.0` and `1.00`
 are the same key; in a text column the text has to match.

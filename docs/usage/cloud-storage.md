@@ -30,6 +30,18 @@ The form fields:
 | **AWS profile**        | A named profile for SSO sign-in (resolved through the AWS CLI). Leave empty for ambient credentials.                                                             |
 | **Storage account**    | Azure only.                                                                                                                                                      |
 
+### Test the connection
+
+**Test connection**, beside **Save connection**, connects with what the form
+holds now, saved or not, and saves nothing. It asks one short question
+where the connection starts, so it stays quick however big the bucket is: a
+bucket or its path prefix is asked for its first object, an SFTP or WebDAV
+folder is listed, and an account-level connection lists the account's
+buckets. It says **Connection OK**, or why it could not connect. A secret typed into the
+form is tried before the stored one, so a new key can be tried before you
+save it. An SFTP test always signs in afresh, so a session the sidebar
+already holds never answers for a wrong password.
+
 ### Connection scope
 
 When you add a connection, the **Scope** field controls what it targets:
@@ -73,7 +85,12 @@ Octa resolves credentials in this order:
   CLI.
 - **GCS**: uses application-default credentials
   (`gcloud auth application-default login`) or `GOOGLE_*` environment
-  variables. There is no static-key field.
+  variables. The only keys the form takes are an **HMAC access ID** and
+  **HMAC secret**, which nothing but Delta and Iceberg tables in a
+  [library](libraries.md#delta-iceberg-and-lance-tables) uses: DuckDB reaches
+  Google Cloud Storage with HMAC keys alone. Google issues them under Cloud
+  Storage settings, Interoperability. They are kept like any saved secret,
+  and **Clear secret** removes them too.
 
 Saved secrets are stored in your operating system keyring when available,
 otherwise in `settings.toml`. **Clear secret** removes a stored secret.
@@ -85,6 +102,20 @@ access** in the connection form. Octa then skips request signing entirely, so
 it opens with no credentials and no sign-in. Without it, a public Azure
 container would redirect to a login and fail. The sidebar shows the connection
 as `(public)`.
+
+**Change the order** of saved connections with the `::` handle in front of
+each one: drag it up or down, or click the arrows to move it one place. The
+Cloud sidebar and every connection picker show them in this order once you
+press **Apply** or **Save**.
+
+When two saved connections cover the same address, the most specific one is
+used, whatever the order: a connection for the bucket over an account-level
+one, and of two for the same bucket the one with the longer folder. Its
+credentials, **Allow writes** and **Ask before the Assistant uses this
+connection** apply. Two that are equally specific, for example two
+connections to one bucket without a folder, or two account-level connections
+of one kind, are refused with both named: give one of them a **Path prefix**
+or remove one. Connection names are unique too, ignoring capitals.
 
 ## SFTP and WebDAV servers
 
@@ -103,9 +134,11 @@ folder** is where the sidebar opens, for example `/home/anna`.
 
 Saving back writes a hidden `.octa-part` file next to the target first and
 swaps it in when the upload is complete, so a dropped connection never
-leaves a half-written file under the real name. Copying within one server
-moves the bytes through Octa (SFTP has no server-side copy); moving is the
-server's own rename.
+leaves a half-written file under the real name. On a server that offers it
+(OpenSSH does) the swap is one step, so the old file keeps its name until
+the new one replaces it. Other servers have the old file removed just
+before the swap. Copying within one server moves the bytes through Octa
+(SFTP has no server-side copy); moving is the server's own rename.
 
 **WebDAV** asks for the server address, your user name and an app password.
 For Nextcloud and ownCloud the address is
@@ -262,7 +295,8 @@ Two things happen behind that dialog, and the difference matters for large
 objects:
 
 - **Within one bucket**, the provider copies server-side. No bytes travel
-  through Octa, so a 100 GB object costs one API call.
+  through Octa, so a 100 GB object costs one API call. An SFTP server is the
+  exception: it has no copy of its own, so there the bytes pass through Octa.
 - **Across buckets, accounts or providers** (S3 to GCS, a bucket to an SFTP
   server, one account to another), the object is streamed in 8 MiB blocks
   straight into the destination. Memory stays flat no matter how big the
@@ -321,6 +355,10 @@ cannot turn a one-object delete into a recursive one.
 The tools `copy_object`, `move_object` and `delete_object` do the same thing,
 and `list_objects` browses. They are **write tools**: `octa --mcp-read-only`
 drops them, and a chat profile without **Allow writes** never sees them.
+
+The in-app assistant asks you before it uses a connection, once per chat,
+unless the connection's **Ask before the Assistant uses this connection** box
+is off. See [Connections ask first](chatbot.md#connections-ask-first).
 
 ### How many objects at once
 

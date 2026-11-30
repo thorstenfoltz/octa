@@ -50,6 +50,23 @@ fn parses_sftp_with_user_and_port() {
 }
 
 #[test]
+fn an_address_built_from_a_location_reads_back_the_same() {
+    for url in [
+        "sftp://anna@files.example.com:2222/home/anna/x.csv",
+        "sftp://files.example.com/x.csv",
+        "s3://bucket/data/a.parquet",
+        "davs://nas/d/",
+    ] {
+        let loc = parse_cloud_url(url).unwrap();
+        assert_eq!(loc.url_for(&loc.key), url);
+        assert_eq!(
+            parse_cloud_url(&loc.url_for("other.csv")).unwrap().user,
+            loc.user
+        );
+    }
+}
+
+#[test]
 fn the_default_sftp_port_is_dropped_so_a_saved_host_matches() {
     assert_eq!(parse_cloud_url("sftp://h:22/x").unwrap().bucket, "h");
     assert_eq!(split_host_port("h:2222", 22), ("h".to_string(), 2222));

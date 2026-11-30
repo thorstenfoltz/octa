@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 
 use super::{AttachKind, SqlWorkspace};
 use crate::data::{CellValue, DataTable};
-use crate::sql::engine::{execute_query_cut, quote_ident};
+use crate::sql::engine::{execute_query_cut, quote_ident, returns_variant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteMode {
@@ -134,10 +134,24 @@ impl SqlWorkspace {
             .replace('\'', "''");
         // Auto-create the file if missing: DuckDB's ATTACH does that anyway
         // when given an inexistent path (it creates an empty database file).
+        //
+        // In the oldest format it can write, which every DuckDB since 1.0
+        // reads. From 2.0 on its own choice for a new file is a format 1.x
+        // refuses, and a table handed to someone else has to open there. A
+        // VARIANT column needs the 1.5 format. An existing file keeps the
+        // format it has either way.
+        let source = target.source_query.trim().trim_end_matches(';');
+        let format = if target.path.exists() {
+            ""
+        } else if returns_variant(&self.conn, source) {
+            ", STORAGE_VERSION 'v1.5.0'"
+        } else {
+            ", STORAGE_VERSION 'v1.0.0'"
+        };
         self.conn
             .execute(
                 &format!(
-                    "ATTACH '{path_str}' AS {} (READ_WRITE)",
+                    "ATTACH '{path_str}' AS {} (READ_WRITE{format})",
                     quote_ident(ATTACH_ALIAS)
                 ),
                 [],
@@ -172,7 +186,6 @@ impl SqlWorkspace {
                 quote_ident(schema),
                 quote_ident(&target.table)
             );
-            let source = target.source_query.trim().trim_end_matches(';');
             let stmt = match target.mode {
                 WriteMode::Create => {
                     format!("CREATE TABLE {qualified} AS {source}")

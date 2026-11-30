@@ -836,10 +836,37 @@ fn a_deleted_or_renamed_hash_column_leaves_the_view() {
 fn a_hash_cell_cannot_be_typed_into() {
     let mut tab = hashed_tab();
     tab.table_state.begin_edit(0, 0, "a".into());
-    assert_eq!(tab.close_hash_editor(), None, "an ordinary column edits");
+    assert_eq!(tab.close_locked_editor(), None, "an ordinary column edits");
     tab.table_state.begin_edit(0, 2, String::new());
-    assert!(tab.close_hash_editor().is_some());
+    assert!(tab.close_locked_editor().is_some());
     assert!(tab.table_state.editing_cell.is_none());
+}
+
+/// A `VARIANT` of a DuckDB file or connection, until its type is changed.
+#[test]
+fn a_variant_cell_cannot_be_typed_into() {
+    let mut tab = hashed_tab();
+    tab.server_columns.clear();
+    tab.table.columns[1].data_type = "VARIANT".into();
+    tab.table.db_meta = Some(octa::data::DbRowMeta {
+        table_name: "t".into(),
+        schema: None,
+        row_tags: vec![None; tab.table.row_count()],
+        original: Default::default(),
+        original_columns: tab.table.columns.iter().map(|c| c.name.clone()).collect(),
+    });
+    tab.table_state.begin_edit(0, 1, "a".into());
+    let why = tab.close_locked_editor().expect("locked");
+    assert!(why.contains("VARIANT"), "{why}");
+    assert!(tab.table_state.editing_cell.is_none());
+
+    // A file's column turned into text saves as text. On a connection that
+    // changes nothing on the server, so the column stays locked.
+    tab.table.columns[1].data_type = "Utf8".into();
+    tab.table_state.begin_edit(0, 1, "a".into());
+    assert_eq!(tab.close_locked_editor(), None);
+    tab.variant_columns = vec![tab.table.columns[1].name.clone()];
+    assert!(tab.close_locked_editor().is_some());
 }
 
 #[test]

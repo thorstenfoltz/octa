@@ -108,3 +108,102 @@ fn old_settings_without_new_fields_still_deserialize() {
     assert!(c.ssh_auth.is_none());
     assert!(!c.accept_new_host_key);
 }
+
+fn s3(id: &str, bucket: &str, prefix: Option<&str>, account_level: bool) -> CloudConnection {
+    CloudConnection {
+        id: id.into(),
+        name: id.into(),
+        kind: CloudKind::S3,
+        bucket: bucket.into(),
+        prefix: prefix.map(Into::into),
+        account_level,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_most_specific_connection_covers_an_address_whatever_the_order() {
+    let loc = crate::cloud::parse_cloud_url("s3://sales/2024/q1/x.csv").unwrap();
+    let account = s3("account", "", None, true);
+    let bucket = s3("bucket", "sales", None, false);
+    let folder = s3("folder", "sales", Some("2024/"), false);
+    let deeper = s3("deeper", "sales", Some("2024/q1"), false);
+    for list in [
+        vec![
+            account.clone(),
+            bucket.clone(),
+            folder.clone(),
+            deeper.clone(),
+        ],
+        vec![
+            deeper.clone(),
+            folder.clone(),
+            bucket.clone(),
+            account.clone(),
+        ],
+        vec![
+            folder.clone(),
+            account.clone(),
+            deeper.clone(),
+            bucket.clone(),
+        ],
+    ] {
+        assert_eq!(
+            covering(&list, &loc).unwrap().map(|c| c.id.as_str()),
+            Some("deeper")
+        );
+    }
+    assert_eq!(
+        covering(&[account.clone(), bucket.clone()], &loc)
+            .unwrap()
+            .map(|c| c.id.as_str()),
+        Some("bucket")
+    );
+    assert_eq!(
+        covering(&[bucket.clone(), account.clone()], &loc)
+            .unwrap()
+            .map(|c| c.id.as_str()),
+        Some("bucket")
+    );
+}
+
+#[test]
+fn equally_specific_connections_are_refused_whatever_the_order() {
+    let loc = crate::cloud::parse_cloud_url("s3://sales/x.csv").unwrap();
+    let a = s3("a", "sales", None, false);
+    let b = s3("b", "sales", None, false);
+    for list in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
+        let tied = covering(&list, &loc).unwrap_err();
+        let mut ids: Vec<&str> = tied.iter().map(|c| c.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["a", "b"]);
+        let msg = covering_tie_message("s3://sales/x.csv", &tied);
+        assert!(msg.contains("s3://sales/x.csv"), "{msg}");
+    }
+    // A more specific one still wins over the tied pair.
+    let folder = s3("folder", "sales", Some("x"), false);
+    let loc = crate::cloud::parse_cloud_url("s3://sales/x/y.csv").unwrap();
+    assert_eq!(
+        covering(&[a, b, folder], &loc)
+            .unwrap()
+            .map(|c| c.id.as_str()),
+        Some("folder")
+    );
+}
+
+#[test]
+fn two_account_level_connections_of_one_kind_are_a_tie() {
+    let loc = crate::cloud::parse_cloud_url("s3://any/x.csv").unwrap();
+    let list = [s3("work", "", None, true), s3("home", "", None, true)];
+    assert!(covering(&list, &loc).is_err());
+}
+
+#[test]
+fn nothing_covers_another_bucket() {
+    let loc = crate::cloud::parse_cloud_url("s3://other/x.csv").unwrap();
+    assert!(
+        covering(&[s3("bucket", "sales", None, false)], &loc)
+            .unwrap()
+            .is_none()
+    );
+}

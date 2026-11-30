@@ -611,3 +611,48 @@ fn other_engines_batch_by_rows_alone() {
         "no rows, no statement"
     );
 }
+
+/// A change stamp is a catalog read with the names as literals, per engine;
+/// the engines a library reads live, and those that cannot tell, have none.
+#[test]
+fn stamp_sql_reads_the_catalog_with_quoted_names() {
+    let sf = stamp_sql(DbEngine::Snowflake, Some("DB"), "S'X", "T").unwrap();
+    assert!(
+        sf.contains("\"DB\".INFORMATION_SCHEMA.TABLES") && sf.contains("'S''X'"),
+        "{sf}"
+    );
+    let dbx = stamp_sql(DbEngine::Databricks, Some("main"), "s", "t").unwrap();
+    assert_eq!(dbx, "DESCRIBE HISTORY `main`.`s`.`t` LIMIT 1");
+    let bq = stamp_sql(DbEngine::BigQuery, Some("proj"), "ds", "t").unwrap();
+    assert!(
+        bq.contains("`proj`.`ds`.__TABLES__") && bq.contains("table_id = 't'"),
+        "{bq}"
+    );
+    let ch = stamp_sql(DbEngine::ClickHouse, None, "db", "t").unwrap();
+    assert!(
+        ch.contains("system.parts") && ch.contains("count() = 0, NULL"),
+        "{ch}"
+    );
+    let ms = stamp_sql(DbEngine::Mssql, None, "dbo", "t").unwrap();
+    assert!(
+        ms.contains("OBJECT_ID('[dbo].[t]')") && ms.contains("sqlserver_start_time"),
+        "{ms}"
+    );
+    let ex = stamp_sql(DbEngine::Exasol, None, "s", "t").unwrap();
+    assert!(
+        ex.contains("EXA_ALL_OBJECTS") && ex.contains("UPPER(ROOT_NAME) = UPPER('s')"),
+        "{ex}"
+    );
+    for e in [
+        DbEngine::Oracle,
+        DbEngine::Trino,
+        DbEngine::Athena,
+        DbEngine::Postgres,
+        DbEngine::Redshift,
+        DbEngine::MySql,
+        DbEngine::DuckDb,
+        DbEngine::Sqlite,
+    ] {
+        assert_eq!(stamp_sql(e, None, "s", "t"), None, "{e:?}");
+    }
+}

@@ -19,7 +19,7 @@ use octa::data::{CellValue, ColumnInfo, DataTable};
 
 /// A throwaway table for printing. `DataTable` has no small constructor and
 /// every CLI action that prints a computed table builds one this way.
-fn table(columns: Vec<(&str, &str)>, rows: Vec<Vec<CellValue>>) -> DataTable {
+pub(super) fn table(columns: Vec<(&str, &str)>, rows: Vec<Vec<CellValue>>) -> DataTable {
     DataTable {
         columns: columns
             .into_iter()

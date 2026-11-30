@@ -19,11 +19,14 @@ CLI mirror: [`octa --describe`](../../cli/describe.md).
 
 | Parameter     | Type    | Required? | Default      | Description                                                                                                                                             |
 |---------------|---------|-----------|--------------|---------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `path`        | string  | yes       | (no default) | Path to the file.                                                                                                                                       |
+| `path`        | string  | no\*      | (no default) | Path to the file.                                                                                                                                       |
+| `open_tab`    | string  | no        | (no default) | Use an open GUI tab instead (name, or `@active`). Only in the Assistant: under `--mcp` there are no open tabs.                                          |
 | `table`       | string  | no        | (no default) | Specific table for multi-table sources.                                                                                                                 |
 | `sample_rows` | integer | no        | `5`          | Sample-row count. Clamped to `[0, 100]`.                                                                                                                |
 | `unlimited`   | boolean | no        | `false`      | Lift the 2,000,000-row file-loader cap so the row count is exact.                                                                                       |
 | `deep`        | boolean | no        | `false`      | Also report the file's physical layout: row groups, compression, encodings, column statistics, plus layout hints. Parquet only; ignored for `open_tab`. |
+
+\* `path` or `open_tab` is required.
 
 For multi-table sources called without `table`, the reader's default
 behaviour applies, so call `list_tables` first if you're unsure.

@@ -278,6 +278,35 @@ fn write_back_create_table_in_new_duckdb() {
     assert_eq!(n, 3);
 }
 
+/// DuckDB 2.0 would give a new file a format no 1.x can open. Bytes 12 to 19 of the
+/// header are the storage version, and 64 is the one every DuckDB since 1.0 reads.
+#[test]
+fn a_new_duckdb_file_opens_in_older_versions() {
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("shared.duckdb");
+    let write = |mode, table: &str| {
+        let mut ws = SqlWorkspace::new().unwrap();
+        ws.set_active_table(&sales_table()).unwrap();
+        ws.write_result_to_db(&WriteTarget {
+            path: target.clone(),
+            kind: AttachKind::DuckDb,
+            schema: None,
+            table: table.into(),
+            mode,
+            // 2.0 knows an untyped NULL, 1.x does not.
+            source_query: "SELECT *, NULL AS nothing, [NULL] AS nothings FROM data".into(),
+            create_schema_if_missing: false,
+        })
+        .unwrap();
+        let bytes = fs::read(&target).unwrap();
+        assert_eq!(&bytes[8..12], b"DUCK");
+        assert_eq!(u64::from_le_bytes(bytes[12..20].try_into().unwrap()), 64);
+    };
+    write(WriteMode::Create, "first");
+    // And a second write leaves the format alone.
+    write(WriteMode::Create, "second");
+}
+
 #[test]
 fn write_back_replace_drops_and_recreates_duckdb_target() {
     let dir = TempDir::new().unwrap();
@@ -457,80 +486,6 @@ fn write_back_create_into_open_duckdb_file_then_picker_sees_it() {
         listing
             .iter()
             .any(|t| t.schema.as_deref() == Some("reports") && t.name == "q4")
-    );
-}
-
-/// A three-level engine cannot be enumerated without naming a catalog.
-///
-/// The regression: `attach_import` asked for `list_schemas(None)`, which on
-/// Databricks means "the schemas of whatever catalog this session happens to
-/// sit in". The attach reported success as a fallback and imported nothing,
-/// while the sidebar - which walks catalog -> schema -> table - listed every
-/// table. The guard fires before any connection is opened, so this needs no
-/// server.
-#[test]
-fn attaching_a_catalog_engine_without_a_catalog_is_refused() {
-    use octa::db::{DbAuth, DbConnection, DbEngine};
-
-    let conn = DbConnection {
-        id: "t".into(),
-        name: "warehouse".into(),
-        engine: DbEngine::Databricks,
-        host: "example.cloud.databricks.com".into(),
-        port: 443,
-        database: "abc123".into(),
-        username: "token".into(),
-        auth: DbAuth::Password,
-        allow_writes: false,
-        oauth_client_id: None,
-        oauth_tenant: None,
-        athena_workgroup: None,
-        athena_output_location: None,
-        datetimeoffset_as_timestamp: false,
-        query_timeout_secs: octa::db::DEFAULT_QUERY_TIMEOUT_SECS,
-        ssh: None,
-        tls: Default::default(),
-        tunnel_port: None,
-    };
-
-    let mut ws = SqlWorkspace::new().unwrap();
-    let err = ws
-        .attach_db(
-            &conn,
-            Some("secret"),
-            None,
-            "wh",
-            &octa::sql::AttachScope::default(),
-        )
-        .expect_err("a catalog engine with no catalog must not attach");
-    let msg = format!("{err:#}");
-    assert!(
-        msg.contains("catalog"),
-        "the refusal has to say a catalog is needed, got: {msg}"
-    );
-    assert!(
-        ws.list_attached().is_empty(),
-        "nothing may be left attached after the refusal"
-    );
-
-    // A table without its schema addresses nothing, so it is refused before
-    // a connection is opened too (this test has no server to open one on).
-    let err = ws
-        .attach_db(
-            &conn,
-            Some("secret"),
-            None,
-            "wh",
-            &octa::sql::AttachScope {
-                catalog: Some("fab".into()),
-                schema: None,
-                table: Some("orders".into()),
-            },
-        )
-        .expect_err("a table with no schema must not attach");
-    assert!(
-        format!("{err:#}").contains("schema"),
-        "the refusal has to say the schema is missing, got: {err:#}"
     );
 }
 
@@ -802,19 +757,12 @@ fn a_saved_duckdb_file_connection_attaches_read_only() {
         true,
     );
     let mut ws = SqlWorkspace::new().unwrap();
-    ws.attach_db(
-        &conn,
-        None,
-        None,
-        "shop",
-        &octa::sql::AttachScope::default(),
-    )
-    .unwrap();
-    let out = ws.execute("SELECT name FROM shop.items").unwrap();
+    use_library(&mut ws, &conn, "SELECT name FROM shop.main.items");
+    let out = ws.execute("SELECT name FROM shop.main.items").unwrap();
     assert_eq!(out.table.rows[0][0].to_string(), "pen");
-    // Every workspace attachment is read-only, even with Allow writes on.
+    // Every library is read-only, even with Allow writes on.
     assert!(
-        ws.execute("INSERT INTO shop.items VALUES (2, 'ink')")
+        ws.execute("INSERT INTO shop.main.items VALUES (2, 'ink')")
             .is_err()
     );
 }
@@ -837,27 +785,41 @@ fn a_saved_sqlite_file_connection_attaches() {
         false,
     );
     let mut ws = SqlWorkspace::new().unwrap();
-    let octa::sql::AttachOutcome::Attached(att) = ws
-        .attach_db(
-            &conn,
-            None,
-            None,
-            "shop",
-            &octa::sql::AttachScope::default(),
-        )
-        .unwrap()
-    else {
-        panic!("a file attaches, it is not imported");
-    };
-    // With DuckDB's sqlite extension the table is shop.items; without it (no
-    // network) the fallback copies it as shop__items.
-    let sql = if att.native {
-        "SELECT name FROM shop.items"
-    } else {
-        "SELECT name FROM shop__items"
-    };
-    let out = ws.execute(sql).unwrap();
+    // With DuckDB's sqlite extension the table is attached; without it (no
+    // network) it is copied. Either way a query writes it `shop.items`.
+    use_library(&mut ws, &conn, "SELECT name FROM shop.items");
+    let out = ws.execute("SELECT name FROM shop.items").unwrap();
     assert_eq!(out.table.rows[0][0].to_string(), "pen");
+}
+
+/// Make the saved connection `conn` a library named after it and set up
+/// what `query` names.
+fn use_library(ws: &mut SqlWorkspace, conn: &octa::db::DbConnection, query: &str) {
+    use octa::sql::library::{Library, LibraryEnv, LibrarySource};
+    let env = LibraryEnv {
+        libraries: vec![Library::new(
+            conn.name.clone(),
+            LibrarySource::Db {
+                connection: conn.id.clone(),
+                catalog: None,
+                schema: None,
+                table: None,
+            },
+        )],
+        db: vec![conn.clone()],
+        cloud: Vec::new(),
+        db_secrets: Default::default(),
+        cloud_creds: Default::default(),
+        cloud_hmac: Default::default(),
+        row_cap: usize::MAX,
+        reuse_minutes: 0,
+        list_cap: usize::MAX,
+        parquet: Default::default(),
+        gui: false,
+        connect: None,
+    };
+    let notes = ws.use_libraries(env, query).unwrap().notes;
+    assert!(notes.is_empty(), "{notes:?}");
 }
 
 #[test]

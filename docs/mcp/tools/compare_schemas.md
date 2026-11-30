@@ -19,12 +19,15 @@ For ongoing validation against a fixed expected schema, use the
 
 ## Input schema
 
-| Parameter | Type   | Required? | Default      | Description                                     |
-|-----------|--------|-----------|--------------|-------------------------------------------------|
-| `path_a`  | string | yes       | (no default) | Path to the first file.                         |
-| `path_b`  | string | yes       | (no default) | Path to the second file.                        |
-| `table_a` | string | no        | (no default) | Specific table on file A (multi-table sources). |
-| `table_b` | string | no        | (no default) | Specific table on file B (multi-table sources). |
+| Parameter                   | Type   | Required? | Default      | Description                                                                              |
+|-----------------------------|--------|-----------|--------------|------------------------------------------------------------------------------------------|
+| `path_a`                    | string | no\*      | (no default) | Path to the first file.                                                                  |
+| `path_b`                    | string | no\*      | (no default) | Path to the second file.                                                                 |
+| `open_tab_a` / `open_tab_b` | string | no        | (no default) | Use an open GUI tab for side A or B instead (name, or `@active`). Only in the Assistant. |
+| `table_a`                   | string | no        | (no default) | Specific table on file A (multi-table sources).                                          |
+| `table_b`                   | string | no        | (no default) | Specific table on file B (multi-table sources).                                          |
+
+\* Each side needs its `path_*` or its `open_tab_*`.
 
 Column matching is by **exact, case-sensitive name**. `ID` and `id`
 are different columns.

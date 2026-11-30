@@ -142,3 +142,12 @@ fn conversions_to_and_from_the_time_types() {
         "numbers need an explicit unit (Date/Time calculation)"
     );
 }
+
+#[test]
+fn a_zero_padded_code_makes_its_column_text() {
+    let cells = [CellValue::String("0007".into()), CellValue::Int(12)];
+    assert_eq!(column_type_from_cells(&cells), "Utf8");
+    // Long digits without padding still read as an exact decimal.
+    let long = [CellValue::String("12345678901234567890".into())];
+    assert_ne!(column_type_from_cells(&long), "Utf8");
+}

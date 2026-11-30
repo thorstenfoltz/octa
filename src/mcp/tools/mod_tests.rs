@@ -23,7 +23,9 @@ fn sandbox_ctx(restrict: bool, allowed: &[&str], export: Option<&str>) -> ToolCo
         cloud_settings: None,
         db_connections: Vec::new(),
         read_only: false,
+        consent: None,
         api_connections: Vec::new(),
+        libraries: Vec::new(),
     }
 }
 
@@ -235,6 +237,52 @@ fn cloud_write_chat_needs_the_connection_to_allow_writes() {
             .is_ok(),
         "an allow_writes connection is sufficient on its own"
     );
+}
+
+#[test]
+fn cloud_address_resolves_to_the_most_specific_connection_whatever_the_order() {
+    // An account-level connection that allows writes is listed first; the
+    // bucket's own connection (read-only) is second and must still win.
+    let mut account = octa::cloud::CloudConnection::ephemeral_s3("");
+    account.id = "account".into();
+    account.name = "Account".into();
+    account.account_level = true;
+    account.allow_writes = true;
+    let mut bucket = octa::cloud::CloudConnection::ephemeral_s3("sales");
+    bucket.id = "bucket".into();
+    bucket.name = "Sales".into();
+    let mut c = sandbox_ctx(true, &[], None);
+    c.cloud_settings = Some(octa::ui::settings::AppSettings {
+        cloud_connections: vec![account, bucket],
+        ..Default::default()
+    });
+    let err = match c.resolve_write_dest(Path::new("s3://sales/out.parquet")) {
+        Ok(_) => panic!("the bucket connection disallows writes and must win"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("Sales"), "names the bucket connection: {err}");
+}
+
+#[test]
+fn two_equally_specific_cloud_connections_are_refused() {
+    // Two connections for the bucket `sales`, neither with a folder: the list
+    // order must not pick one, so the address is refused naming both.
+    let mut a = octa::cloud::CloudConnection::ephemeral_s3("sales");
+    a.id = "a".into();
+    a.name = "Sales".into();
+    let mut b = octa::cloud::CloudConnection::ephemeral_s3("sales");
+    b.id = "b".into();
+    b.name = "Sales admin".into();
+    let mut c = sandbox_ctx(true, &[], None);
+    c.cloud_settings = Some(octa::ui::settings::AppSettings {
+        cloud_connections: vec![a, b],
+        ..Default::default()
+    });
+    let err = match c.resolve_write_dest(Path::new("s3://sales/out.parquet")) {
+        Ok(_) => panic!("a tie must be refused"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("Sales, Sales admin"), "names both: {err}");
 }
 
 #[test]

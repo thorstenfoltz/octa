@@ -18,7 +18,7 @@ of these are dropped when the server is started with `--mcp-read-only`.
 
 All of the tools below exist in every build. What differs is how many of them
 are described to a model at any one time, because those descriptions are not
-free: together they are about **45,000 tokens** of text and JSON schema, and a
+free: together they are about **48,000 tokens** of text and JSON schema, and a
 model has to be told about a tool before it can call one.
 
 There are three separate switches, for three different jobs:
@@ -46,12 +46,12 @@ The groups, with roughly what each costs a request:
 
 | Group       | Tools | Approx. tokens | For                                                                                                        |
 |-------------|-------|----------------|------------------------------------------------------------------------------------------------------------|
-| `core`      | 12    | ~7,100         | reading, schemas, counting, search, profiling, SQL                                                         |
-| `quality`   | 14    | ~6,800         | duplicates, outliers, PII, rules, correlations, the report                                                 |
+| `core`      | 12    | ~7,400         | reading, schemas, counting, search, profiling, SQL                                                         |
+| `quality`   | 14    | ~7,100         | duplicates, outliers, PII, rules, correlations, the report                                                 |
 | `compare`   | 8     | ~4,800         | schema and row differences, drift, merging versions                                                        |
-| `combine`   | 7     | ~4,900         | unions, joins, join keys, reconciling column names                                                         |
-| `reshape`   | 20    | ~12,700        | pivot, resample, dedupe, impute, mask, forecast, seasonality, cohorts, funnels, RFM, bands, reference data |
-| `databases` | 10    | ~4,100         | live database connections, APIs, their tables and queries                                                  |
+| `combine`   | 7     | ~5,000         | unions, joins, join keys, reconciling column names                                                         |
+| `reshape`   | 20    | ~14,500        | pivot, resample, dedupe, impute, mask, forecast, seasonality, cohorts, funnels, RFM, bands, reference data |
+| `databases` | 11    | ~4,300         | live database connections, APIs, their tables and queries                                                  |
 | `cloud`     | 4     | ~1,200         | objects in S3, Azure, GCS, SFTP and WebDAV                                                                 |
 | `write`     | 6     | ~4,100         | writing files, converting, reports and workbooks                                                           |
 
@@ -179,6 +179,7 @@ Live database connections, apis, their tables and queries.
 |-----------------------------------------------------------|-------------|-------------------------------------------------|-----------------------------|
 | **[`sync_sql`](sync_sql.md)**                             | `databases` | SQL that would make a server table match a file | No                          |
 | **[`list_db_connections`](list_db_connections.md)** [^db] | `databases` | List saved live-database connections            | No                          |
+| **[`list_libraries`](list_libraries.md)**                 | `databases` | List saved libraries and how a query names them | No                          |
 | **[`list_db_tables`](list_db_tables.md)** [^db]           | `databases` | List schemas / tables on a live connection      | No                          |
 | **[`db_relationships`](db_relationships.md)** [^db]       | `databases` | Foreign keys a live database declares           | No                          |
 | **[`query_db`](query_db.md)** [^db]                       | `databases` | Run SQL on a live database server               | Mutations need Allow writes |
@@ -254,11 +255,11 @@ Row-returning tools (`read_table`, `tail`, `sample`, `run_sql`,
 `find_duplicates`, `search`, `diff_tables`) also share:
 
 - `limit` *(optional)*: maximum rows / hits to return.
-  - Omit → use the server's configured default (1000 unless changed
+    - Omit → use the server's configured default (1000 unless changed
       under **Settings → MCP**).
-  - `0` → unlimited (returns every row, so be careful with big
+    - `0` → unlimited (returns every row, so be careful with big
       files).
-  - Any positive integer → that many rows max.
+    - Any positive integer → that many rows max.
 
 ## Response shape
 

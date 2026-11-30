@@ -179,9 +179,9 @@ prefer `--sql-attach` so every inner table is reachable.
 
 `--sql-attach ALIAS=PATH` runs DuckDB's `ATTACH` against the target
 file. Every table inside is queryable as `ALIAS.schema.tbl` (DuckDB)
-or `ALIAS.tbl` (SQLite via the DuckDB sqlite extension when bundled;
-otherwise the workspace falls back to per-table loading under names
-like `ALIAS__table`).
+or `ALIAS.tbl` (SQLite through DuckDB's `sqlite` add-on, downloaded on
+first use; without it every table is loaded under a name like
+`ALIAS__table`).
 
 ```bash
 $ octa --sql sales.parquet \
@@ -227,7 +227,7 @@ Write modes:
 
 SQLite has no schemas, so `--sql-write-schema` must be omitted (or
 explicitly `main`). The write goes through `rusqlite` directly, so it
-works even on builds where the DuckDB sqlite extension isn't bundled.
+needs no add-on.
 
 ```bash
 # Append into an existing SQLite table.
@@ -325,6 +325,9 @@ This is the same execution path as the GUI's SQL view, so:
 
 - [SQL panel](../usage/sql.md) is the same engine inside
   the GUI.
+- [Libraries](libraries.md): your saved libraries are there by name in
+  every `--sql` query, and FILE may be left out when the query reads only
+  them.
 - [`octa --convert`](convert.md) writes the result to a different
   format.
 - [MCP `run_sql` tool](../mcp/tools/run_sql.md) is the same query

@@ -198,6 +198,10 @@ pub fn infer_cell_value(s: &str) -> CellValue {
     if s.eq_ignore_ascii_case("false") {
         return CellValue::Bool(false);
     }
+    if crate::data::num_parse::is_zero_padded(s) {
+        // `01067` is a postcode: as a number it would be saved as 1067.
+        return CellValue::String(s.to_string());
+    }
     if let Ok(i) = s.parse::<i64>() {
         return CellValue::Int(i);
     }

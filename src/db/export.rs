@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::bail;
 
 use super::{DbConnector, paged_sql};
-use crate::data::DataTable;
+use crate::data::{ColumnInfo, DataTable};
 use crate::formats::write_options::WriteOptions;
 
 /// Rows per page fetched from the server.
@@ -192,66 +192,126 @@ fn export_one(
         None => format!("{}.{}", q(&req.schema), q(table)),
     };
     let select = format!("SELECT * FROM {name}");
-    crate::formats::write_atomically(path, |tmp| {
+    let job = SelectExport {
+        select: &select,
+        path,
+        format: req.format,
+        options: &req.options,
+        max_rows: usize::MAX,
+    };
+    let done = export_select(conn, &job, cancel, progress, &mut |conn| {
+        catalog_columns(conn, req.catalog.as_deref(), &req.schema, table)
+    })?;
+    Ok(done.rows)
+}
+
+/// One statement's rows into one file: what [`export_select`] writes.
+pub struct SelectExport<'a> {
+    /// Any statement that returns rows.
+    pub select: &'a str,
+    pub path: &'a Path,
+    pub format: ExportFormat,
+    pub options: &'a WriteOptions,
+    /// Stop after this many rows; `usize::MAX` takes them all.
+    pub max_rows: usize,
+}
+
+/// What [`export_select`] wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectExported {
+    pub rows: usize,
+    /// The statement had more rows than `max_rows`, so the file holds part of
+    /// them. Found by reading on into the next row, so a result of exactly
+    /// `max_rows` is not called cut.
+    pub cut: bool,
+}
+
+/// Stream the rows of `job.select` into `job.path` one page at a time,
+/// through a temp file so a failure or a cancel leaves nothing under the
+/// real name. `cancel` is checked between pages. `empty_columns` names the
+/// columns of a result with no rows, which the drivers name none of.
+pub fn export_select(
+    conn: &mut dyn DbConnector,
+    job: &SelectExport,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(usize),
+    empty_columns: &mut dyn FnMut(&mut dyn DbConnector) -> anyhow::Result<Vec<ColumnInfo>>,
+) -> anyhow::Result<SelectExported> {
+    let engine = conn.engine();
+    crate::formats::write_atomically(job.path, |tmp| {
         let mut sink: Option<Sink> = None;
         let mut rows = 0usize;
-        conn.fetch_batches(&select, BATCH_ROWS, &mut |batch| {
+        let mut cut = false;
+        let fetched = conn.fetch_batches(job.select, BATCH_ROWS, &mut |batch| {
             if cancel.load(Ordering::Relaxed) {
                 bail!("cancelled");
             }
+            let room = job.max_rows - rows;
+            let batch = if batch.row_count() > room {
+                // One row past the cap says there are more; stop the read
+                // there instead of paging through the rest.
+                cut = true;
+                batch.clone_with_rows(&(0..room).collect::<Vec<_>>())
+            } else {
+                batch
+            };
             if sink.is_none() {
-                sink = Some(Sink::create(tmp, req, &batch)?);
+                sink = Some(Sink::create(tmp, job.format, job.options, &batch)?);
             }
             if let Some(sink) = sink.as_mut() {
                 sink.write(&batch)?;
             }
             rows += batch.row_count();
             progress(rows);
+            if cut {
+                bail!("enough rows");
+            }
             Ok(())
-        })?;
+        });
+        // The stop above is how a cut read ends, not a failure.
+        if !cut {
+            fetched?;
+        }
         // An empty table hands over no page at all, so the file's header and
         // schema have to come from somewhere else.
         let sink = match sink {
             Some(sink) => sink,
             None => {
-                let mut empty = conn.query(&paged_sql(engine, &select, 1, 0))?;
+                let mut empty = conn.query(&paged_sql(engine, job.select, 1, 0))?;
                 if empty.columns.is_empty() {
-                    empty.columns = catalog_columns(conn, req, table)?;
+                    empty.columns = empty_columns(conn)?;
                 }
                 if empty.columns.is_empty() {
                     bail!("the table is empty and the server does not list its columns");
                 }
-                let mut sink = Sink::create(tmp, req, &empty)?;
+                let mut sink = Sink::create(tmp, job.format, job.options, &empty)?;
                 sink.write(&empty)?;
                 rows = empty.row_count();
                 sink
             }
         };
         sink.finish()?;
-        Ok(rows)
+        Ok(SelectExported { rows, cut })
     })
 }
 
 /// The columns of an empty table, from the server's catalog: the drivers name
 /// a result's columns from the rows it returns, and an empty table returns
 /// none. Their types are unknown there, so they are written as text.
-fn catalog_columns(
+pub fn catalog_columns(
     conn: &mut dyn DbConnector,
-    req: &ExportRequest,
+    catalog: Option<&str>,
+    schema: &str,
     table: &str,
-) -> anyhow::Result<Vec<crate::data::ColumnInfo>> {
-    let all = super::relationships::scan_columns(
-        conn,
-        req.catalog.as_deref(),
-        std::slice::from_ref(&req.schema),
-        Some(table),
-    )?;
+) -> anyhow::Result<Vec<ColumnInfo>> {
+    let all =
+        super::relationships::scan_columns(conn, catalog, &[schema.to_string()], Some(table))?;
     let names = super::relationships::table_columns(&all, table)
         .map(|(_, columns)| columns)
         .unwrap_or_default();
     Ok(names
         .into_iter()
-        .map(|name| crate::data::ColumnInfo {
+        .map(|name| ColumnInfo {
             name,
             data_type: "Utf8".into(),
         })
@@ -293,20 +353,25 @@ enum Sink {
 
 impl Sink {
     /// Open `path`, taking the columns (and for CSV the header) from `first`.
-    fn create(path: &Path, req: &ExportRequest, first: &DataTable) -> anyhow::Result<Self> {
+    fn create(
+        path: &Path,
+        format: ExportFormat,
+        options: &WriteOptions,
+        first: &DataTable,
+    ) -> anyhow::Result<Self> {
         let file =
             || -> anyhow::Result<_> { Ok(std::io::BufWriter::new(std::fs::File::create(path)?)) };
-        Ok(match req.format {
+        Ok(match format {
             ExportFormat::Parquet => {
                 Self::Parquet(crate::formats::parquet_reader::ParquetStreamWriter::create(
                     path,
                     &first.columns,
-                    &req.options.parquet,
+                    &options.parquet,
                 )?)
             }
             ExportFormat::Csv | ExportFormat::Tsv => {
-                let csv = &req.options.csv;
-                let delimiter = if req.format == ExportFormat::Tsv {
+                let csv = &options.csv;
+                let delimiter = if format == ExportFormat::Tsv {
                     b'\t'
                 } else {
                     csv.delimiter

@@ -15,6 +15,7 @@ pub mod cohort_table;
 pub mod compare_distributions;
 pub mod compare_folders;
 pub mod compare_schemas;
+pub mod consent;
 pub mod convert;
 pub mod copy_db_table;
 pub mod copy_object;
@@ -51,6 +52,7 @@ pub mod join;
 pub mod list_api_connections;
 pub mod list_db_connections;
 pub mod list_db_tables;
+pub mod list_libraries;
 pub mod list_objects;
 pub mod list_tables;
 pub mod merge_tables;
@@ -340,12 +342,27 @@ pub struct ToolContext {
     /// invoke one **by name**; they can never be handed a raw URL, so the set
     /// of hosts reachable from here is exactly the set a human saved.
     pub api_connections: Vec<octa::api::ApiConnection>,
+    /// Saved libraries (Settings -> Libraries), named in `run_sql` queries.
+    /// Loaded once at server startup for MCP, from live settings for chat.
+    /// Nothing connects until a query names one.
+    pub libraries: Vec<octa::sql::library::Library>,
     /// `--mcp-read-only`: refuse database mutations in `query_db` even when
     /// the connection itself allows writes. Chat leaves this `false`.
     pub read_only: bool,
+    /// Chat only: asks the user before a saved connection is used (see
+    /// `consent.rs`). `None` for the MCP server and the CLI.
+    pub consent: Option<consent::ConsentGate>,
 }
 
 impl ToolContext {
+    /// The user's answer before `target` is used; `Ok` without a gate.
+    fn ask(&self, target: impl FnOnce() -> consent::ConsentTarget) -> anyhow::Result<()> {
+        match &self.consent {
+            Some(gate) => gate.check(target()),
+            None => Ok(()),
+        }
+    }
+
     /// Context for the MCP server: no open tabs, caps from `AppSettings`, no
     /// filesystem sandbox (the CLI / MCP client is trusted).
     pub fn for_mcp(
@@ -376,19 +393,78 @@ impl ToolContext {
             // Set by the caller that has them; `for_mcp`'s signature is
             // already long, and every existing call site would change.
             api_connections: Vec::new(),
+            libraries: Vec::new(),
             read_only,
+            consent: None,
         }
+    }
+
+    /// What `query`'s library work needs: the saved libraries with the
+    /// secrets of those `query` names, less any name in `exclude` (a one-off
+    /// table of this call). `None` when there are no libraries, so a call
+    /// that cannot name one reads no settings.
+    pub fn libraries_env(
+        &self,
+        query: &str,
+        exclude: &[&str],
+    ) -> anyhow::Result<Option<octa::sql::library::LibraryEnv>> {
+        if self.libraries.is_empty() {
+            return Ok(None);
+        }
+        // Chat: the live settings. MCP: a fresh load, as `db_secret` does,
+        // for the connections and secrets; the libraries stay the context's.
+        let mut settings = self
+            .cloud_settings
+            .clone()
+            .unwrap_or_else(octa::ui::settings::AppSettings::load);
+        settings.libraries = self.libraries.clone();
+        let env = octa::sql::library::LibraryEnv::for_query(&settings, query, false, exclude);
+        // A library asks about the connection under it; a local folder or
+        // file asks nothing.
+        for r in env.refs(query) {
+            let Some(lib) = env.library(&r.library) else {
+                continue;
+            };
+            match &lib.source {
+                octa::sql::library::LibrarySource::Db { connection, .. } => {
+                    if let Some(c) = env.db_conn(connection) {
+                        self.ask(|| consent::ConsentTarget::database(c))?;
+                    }
+                }
+                octa::sql::library::LibrarySource::Cloud { connection, .. } => {
+                    if let Some(c) = env.cloud_conn(connection) {
+                        self.ask(|| consent::ConsentTarget::cloud(c))?;
+                    }
+                }
+                octa::sql::library::LibrarySource::Local { .. } => {}
+            }
+        }
+        Ok(Some(env))
+    }
+
+    /// Look a saved API endpoint up by name or id, as `query_api` names it.
+    pub fn find_api_connection(&self, name: &str) -> anyhow::Result<octa::api::ApiConnection> {
+        let c = octa::api::find_connection(&self.api_connections, name)?;
+        self.ask(|| consent::ConsentTarget::api(&c))?;
+        Ok(c)
     }
 
     /// Look a saved database connection up by name (case-insensitive) or id.
     /// The error lists what exists so the model can self-correct.
     pub fn find_db_connection(&self, name: &str) -> anyhow::Result<octa::db::DbConnection> {
-        if let Some(c) = self
-            .db_connections
-            .iter()
-            .find(|c| c.name.eq_ignore_ascii_case(name) || c.id == name)
-        {
-            return Ok(c.clone());
+        use octa::ui::settings::named::{Named, describe_ambiguous, find_named};
+        match find_named(&self.db_connections, name) {
+            Named::Found(c) => {
+                self.ask(|| consent::ConsentTarget::database(c))?;
+                return Ok(c.clone());
+            }
+            Named::Ambiguous(found) => {
+                anyhow::bail!(
+                    "{}",
+                    describe_ambiguous("database connection", name, &found)
+                )
+            }
+            Named::Missing => {}
         }
         let names: Vec<&str> = self
             .db_connections
@@ -446,7 +522,7 @@ impl ToolContext {
         if self.read_only || self.restrict_filesystem {
             octa::db::connect_sandboxed(&conn, secret.as_deref(), ssh_secret.as_deref())
         } else {
-            octa::db::connect(&conn, secret.as_deref(), ssh_secret.as_deref())
+            octa::db::connect_for_agent(&conn, secret.as_deref(), ssh_secret.as_deref())
         }
     }
 
@@ -728,23 +804,30 @@ connection\" for it in Settings > Cloud storage",
     ) -> anyhow::Result<(octa::cloud::CloudConnection, octa::cloud::ProviderCreds)> {
         use octa::cloud::{CloudConnection, CloudKind, resolve_ambient_creds};
 
-        // A saved connection that covers this URL wins (carries the user's
-        // configured credentials / endpoint). `covers` matches an exact bucket,
+        // The most specific saved connection that covers this URL wins (carries
+        // the user's configured credentials / endpoint). `covers` matches an exact bucket,
         // a prefix-scoped connection (only keys under its prefix), or an
-        // account-level connection (any bucket of the same kind).
-        if let Some(settings) = &self.cloud_settings
-            && let Some(conn) = settings
-                .cloud_connections
-                .iter()
-                .find(|c| c.covers(loc))
-                .cloned()
-        {
-            let mut conn = conn;
+        // account-level connection (any bucket of the same kind). Two equally
+        // specific ones are refused, never picked by list order.
+        let found = match &self.cloud_settings {
+            Some(settings) => octa::cloud::covering(&settings.cloud_connections, loc)
+                .map_err(|tied| {
+                    anyhow::anyhow!(octa::cloud::covering_tie_message(
+                        &loc.url_for(&loc.key),
+                        &tied
+                    ))
+                })?
+                .map(|conn| (conn.clone(), settings)),
+            None => None,
+        };
+        if let Some((mut conn, settings)) = found {
             // An account-level connection has no fixed bucket; bind it to the
             // bucket named in the URL so the provider targets the right one.
             if conn.account_level {
                 conn.bucket = loc.bucket.clone();
             }
+            // Asked before its credentials are read.
+            self.ask(|| consent::ConsentTarget::cloud(&conn))?;
             let creds = octa::ui::settings::cloud_secrets::resolve_creds(&conn, settings);
             return Ok((conn, creds));
         }
@@ -975,7 +1058,7 @@ connection\" for it in Settings > Cloud storage",
                 .suffix(&format!(".{ext}"))
                 .tempfile()?;
             let path = tmp.path().to_path_buf();
-            let display = format!("{}://{}/{}", loc.kind.scheme(), loc.bucket, loc.key);
+            let display = loc.url_for(&loc.key);
             return Ok(WriteDest {
                 path,
                 cloud: Some(CloudUpload {
@@ -1516,6 +1599,10 @@ pub fn schema_to_json(table: &DataTable) -> Value {
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mod_consent_tests.rs"]
+mod consent_door_tests;
 
 #[cfg(test)]
 #[path = "mod_db_tab_tests.rs"]

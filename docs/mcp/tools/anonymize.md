@@ -18,6 +18,7 @@ This is a **write** tool, so it is removed under `--mcp-read-only` (alongside
 | Parameter     | Type     | Required? | Default          | Description                                                                     |
 |---------------|----------|-----------|------------------|---------------------------------------------------------------------------------|
 | `path`        | string   | yes       | (no default)     | Path to the source file                                                         |
+| `open_tab`    | string   | no        | (no default)     | Reserved: an open GUI tab is refused with an error here. Use `path`.            |
 | `rules`       | object[] | yes       | (no default)     | Rules: `{ "columns": NAME or [NAMES], "strategy": {...}, "new_column"?: NAME }` |
 | `salt`        | string   | no        | `""`             | Shared salt for all rules; makes output non-guessable                           |
 | `output`      | string   | no        | `in_place`       | `in_place` overwrites the columns; `new_columns` keeps originals and appends    |

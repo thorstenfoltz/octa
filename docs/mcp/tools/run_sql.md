@@ -89,6 +89,15 @@ For calls with **`write_to`**:
 }
 ```
 
+Saved [libraries](../../usage/libraries.md) always work here: the app's
+**Libraries** button exists because its queries can also run on a server,
+and `run_sql` always runs on local DuckDB. When the query names saved
+libraries, the answer can carry two more fields: `library_notes`, one line per library
+that could not be used (also put in front of the error when the query
+then fails), and `grouped_on_server`, the tables a SELECT of the query
+counted and grouped on their own server, so only its result was fetched
+(see [Counting and grouping run on the server](../../usage/libraries.md#counting-and-grouping-run-on-the-server)).
+
 !!! warning "Mutations don't persist"
 
     The in-memory DuckDB connection is created fresh per call and
@@ -206,9 +215,8 @@ instead so every inner table is reachable in one shot.
 
 Each `attach` entry runs DuckDB's `ATTACH` against the target file.
 Every table inside is queryable as `alias.schema.tbl` (DuckDB) or
-`alias.tbl` (SQLite via the DuckDB sqlite extension when bundled).
-For SQLite builds without the extension, the workspace falls back to
-per-table loading under names like `alias__table`.
+`alias.tbl` (SQLite through DuckDB's `sqlite` add-on, downloaded on first
+use). Without it every table is loaded under a name like `alias__table`.
 
 ```json
 {
@@ -255,8 +263,7 @@ Fields:
 | `mode`                     | string | no        | `create` | `create` (errors if table exists), `replace` (drop + recreate), or `append` (`INSERT` into existing).           |
 | `create_schema_if_missing` | bool   | no        | `false`  | When `true` and the target schema doesn't exist, create it (DuckDB only; ignored for SQLite).                   |
 
-SQLite writes go through `rusqlite` directly, so they work even on
-builds where the DuckDB sqlite extension isn't bundled.
+SQLite writes go through `rusqlite` directly, so they need no add-on.
 
 A DuckDB target takes every row of the result. A SQLite target or a plain file
 takes at most the initial-load row cap (2,000,000 by default). When rows stay
@@ -360,6 +367,11 @@ refused as well, with DuckDB's permission error, and SQL cannot lift the lock
 again. A statement that plainly changes data gets Octa's own refusal first when
 writes are off.
 
+On every one of them, the plain server included, the session leaves out the
+credentials DuckDB keeps on this computer (`CREATE PERSISTENT SECRET`, in
+`~/.duckdb/stored_secrets`): a query's own `read_parquet('s3://...')` or
+`COPY ... TO 'gs://...'` gets no keys made in DuckDB's command line.
+
 A query the assistant saves through `write_to` runs under the lock as well. Saving
 into a DuckDB or SQLite file, it runs first with an empty scratch database as its
 only way out, and Octa's own SQL then copies the result to the target. So the
@@ -400,6 +412,8 @@ answers from its loaded rows instead. See
 
 ## See also
 
+- In the app: [Libraries](../../usage/libraries.md); the saved libraries
+  are there by name in every call, see [`list_libraries`](list_libraries.md).
 - [Limits & truncation](../limits-and-truncation.md) covers
   `truncated` / `total_rows_available` semantics.
 - [`read_table`](read_table.md) is for when you want everything,

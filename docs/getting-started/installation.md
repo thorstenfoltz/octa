@@ -313,6 +313,16 @@ variant):
     xattr -cr /Applications/Octa.app
     ```
 
+### Open files from Finder
+
+Right-click a data file in Finder and choose **Open With > Octa**: Finder
+lists Octa for the formats it reads (CSV, Parquet, Excel, SQLite, DuckDB and
+the rest) without making it the default app, so a double click still opens
+what it opened before. To make Octa the default for one kind of file, select
+a file, press **Cmd+I**, pick Octa under **Open with** and click **Change
+All...**. A file dropped on Octa's Dock icon opens too. Files go to the Octa
+already open, or start it.
+
 ### Run from the command line
 
 ```bash
@@ -371,9 +381,9 @@ under **Settings -> Apps -> Default apps**, not by Octa.
 
 ### Pre-built binary
 
-Download `octa.exe` from the
-[releases page](https://github.com/thorstenfoltz/octa/releases) and
-run it directly, no installation step needed. Place it wherever you
+Download the Windows archive (`octa-<version>-windows-x86_64.zip`) from the
+[releases page](https://github.com/thorstenfoltz/octa/releases), extract it
+and run `octa.exe`, no installation step needed. Place it wherever you
 like (`Desktop`, `C:\Tools\`, etc.) and double-click to launch.
 
 !!! warning "First-launch SmartScreen prompt"
@@ -457,6 +467,63 @@ Octa uses the native window and file dialogs.
    Menu\Programs\Octa.lnk`.
 
 ---
+
+## Check a download
+
+This step is optional. It proves that a file from the
+[releases page](https://github.com/thorstenfoltz/octa/releases) was built by
+Octa's own release workflow on GitHub, from the public source code, and has
+not been changed since. It works for the files of release 0.22.2 and later,
+but not for the **Source code** archives GitHub adds to each release by itself.
+
+You need the [GitHub CLI](https://cli.github.com/) (`gh`), signed in once with
+`gh auth login`. Any GitHub account will do. Then run this in the folder you
+downloaded to:
+
+```bash
+gh attestation verify octa-0.22.2-linux-x86_64.tar.gz --repo thorstenfoltz/octa
+```
+
+Put in the name of the file you have, and check the file as you downloaded it:
+the archive, not the program inside it.
+
+- **Verification succeeded** means the file is genuine. The lines below it
+  name the workflow that built it, `.github/workflows/release.yml`.
+- **No attestations found** or **HTTP 404: Not Found** means GitHub knows no
+  such file. It was changed, it did not come from the releases page, or it is
+  older than 0.22.2. Download it again from the releases page.
+
+Without the GitHub CLI you can still check that a download arrived whole. Each
+release has a `SHA256SUMS` file with the checksum of every other file. Download
+it into the same folder, then compare:
+
+=== "Linux"
+
+    ```bash
+    sha256sum --check --ignore-missing SHA256SUMS
+    ```
+
+=== "macOS"
+
+    ```bash
+    shasum -a 256 --check --ignore-missing SHA256SUMS
+    ```
+
+=== "Windows"
+
+    ```powershell
+    Get-FileHash octa-0.22.2-windows-x86_64.zip
+    Get-Content SHA256SUMS
+    ```
+
+    The two values for the zip must be the same, in capital or small letters.
+
+A checksum shows a broken download. It does not show who built the file, since
+it comes from the same place. `get-octa.sh`, `install.ps1` and the update inside
+Octa compare the checksum by themselves.
+
+Copies from the Microsoft Store are signed by the Store and need no check. The
+Docker image has no such proof.
 
 ## Verify the install
 

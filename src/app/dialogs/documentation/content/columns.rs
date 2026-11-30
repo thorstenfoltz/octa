@@ -823,6 +823,9 @@ the hash, for every row:
   and replace, are never saved, and the next read from the database puts the
   database's hash back. Delete the column to remove it; **Refresh** reads the
   table fresh, without it.
+- After you save an edit, the rows already loaded keep the hash they had until
+  the table is read again, for example when you change the sort order or a
+  filter.
 - Each value is the database's own text of the cell. Dates and decimals can
   look different from the grid, so a hash can differ from the same row in a
   file. **Trim whitespace** strips spaces only on the database. SQL Server
@@ -1082,6 +1085,9 @@ column over every row, with window SQL, and the table is read again with it.
 Because the server changed the data, **Undo** cannot take that back. Save or
 undo your changes in the tab first.
 
+- After you save an edit, the rows already loaded keep the values they had, so
+  a rank or a running total can be out of date until the table is read again,
+  for example when you change the sort order or a filter.
 - Only NULL counts as empty on a server, so blank text ranks as a value there.
 - Text ranks follow the database's collation, which is case-blind on MySQL and
   SQL Server. A file compares text exactly.

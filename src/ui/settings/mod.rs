@@ -7,6 +7,7 @@ pub mod cli_models;
 pub mod cloud_secrets;
 pub mod db_secrets;
 mod dialog;
+pub mod named;
 pub mod secrets;
 pub mod write_options_ui;
 pub use write_options_ui::render_write_options;
@@ -18,7 +19,10 @@ pub use app_settings::*;
 pub use enums::*;
 // Declared inside `dialog/` so the per-section renderers, which are its
 // children, can reach `SettingsDialog`'s private fields.
-pub use dialog::{ChatTestRequest, SecretPurge, SettingsDialog, ShortcutTakeover};
+pub use dialog::{
+    ChatTestRequest, LibraryDrills, LibraryForm, LibraryFormKind, SecretPurge, SettingsDialog,
+    ShortcutTakeover,
+};
 // Chrome shared by ~70 dialogs. It lives in `ui::dialog_chrome` now; the
 // re-export keeps every `ui::settings::DialogSize` import working.
 pub use super::dialog_chrome::{

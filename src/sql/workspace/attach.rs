@@ -40,7 +40,7 @@ impl AttachKind {
 /// How a live-database connection is attached to the workspace.
 pub(super) enum AttachStrategy {
     /// A native DuckDB `ATTACH` via the named extension.
-    Native { ext: &'static str, kind: AttachKind },
+    Native { ext: &'static str },
     /// No DuckDB extension: import the tables as workspace tables.
     Import,
     /// A saved DuckDB or SQLite file: the same attach as **Attach
@@ -54,31 +54,11 @@ pub(super) enum AttachStrategy {
 pub(super) fn attach_kind_for(engine: crate::db::DbEngine) -> AttachStrategy {
     use crate::db::DbEngine;
     match engine {
-        DbEngine::Postgres | DbEngine::Redshift => AttachStrategy::Native {
-            ext: "postgres",
-            kind: AttachKind::Postgres,
-        },
-        DbEngine::MySql => AttachStrategy::Native {
-            ext: "mysql",
-            kind: AttachKind::MySql,
-        },
+        DbEngine::Postgres | DbEngine::Redshift => AttachStrategy::Native { ext: "postgres" },
+        DbEngine::MySql => AttachStrategy::Native { ext: "mysql" },
         DbEngine::DuckDb | DbEngine::Sqlite => AttachStrategy::File,
         _ => AttachStrategy::Import,
     }
-}
-
-/// Which part of a live server an attach should import.
-///
-/// `catalog` names the top level of a three-level engine
-/// ([`crate::db::DbEngine::has_catalogs`]) and is required there; `schema`
-/// and `table` narrow the import further. A Databricks catalog routinely
-/// holds hundreds of tables, which is far too many to import, so the attach
-/// menu drills down to the single table and passes what the user picked.
-#[derive(Debug, Clone, Default)]
-pub struct AttachScope {
-    pub catalog: Option<String>,
-    pub schema: Option<String>,
-    pub table: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,18 +70,6 @@ pub struct Attachment {
     /// workspace fell back to per-table loading for a SQLite file because the
     /// DuckDB `sqlite` extension wasn't available.
     pub native: bool,
-}
-
-/// What an attach did. A DuckDB `ATTACH` leaves the server queryable as
-/// `alias.schema.table` and shows up as an attachment; an engine DuckDB
-/// cannot attach has its picked tables **copied in** as ordinary workspace
-/// tables, which is not an attachment at all - listing one as well made a
-/// single import look like it had attached the connection twice.
-#[derive(Debug, Clone)]
-pub enum AttachOutcome {
-    Attached(Attachment),
-    /// Workspace table names the import registered, in the order it took them.
-    Imported(Vec<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -145,7 +113,7 @@ impl SqlWorkspace {
             kind,
             AttachKind::Postgres | AttachKind::MySql | AttachKind::Mssql
         ) {
-            bail!("live database connections attach via attach_db, not a file path");
+            bail!("a live database connection is reached through a library, not a file path");
         }
         let path = path.to_path_buf();
         let alias = alias.to_string();
@@ -252,133 +220,10 @@ impl SqlWorkspace {
         done.attachment
     }
 
-    /// Attach a saved live-database connection read-only. PostgreSQL, Redshift
-    /// and MySQL go through the DuckDB `postgres` / `mysql` extensions (which
-    /// install over the network on first use, like the lakehouse readers);
-    /// SQL Server, Oracle and the warehouse engines (ClickHouse, Exasol,
-    /// Snowflake, Databricks, BigQuery) have no extension, so the tables
-    /// `scope` covers are imported as workspace tables (mirrors the SQLite
-    /// fallback). `secret` is the stored password; IAM/AD auth modes mint their
-    /// own token inside `db::connect` / `duckdb_attach_sql`'s password.
-    ///
-    /// `scope` says which part of the server to import. A three-level engine
-    /// **requires** a catalog: without one the enumeration below runs against
-    /// whatever catalog the server happens to default to, which is how an
-    /// attached Databricks connection used to import nothing at all while the
-    /// sidebar listed every table. A schema (and a table) narrow it further,
-    /// which is the only way a catalog of several hundred tables can be
-    /// attached at all. Natively attachable engines ignore the scope: DuckDB
-    /// ATTACH is lazy, so the whole server stays queryable for free.
-    pub fn attach_db(
-        &mut self,
-        db_conn: &crate::db::DbConnection,
-        secret: Option<&str>,
-        ssh_secret: Option<&str>,
-        alias: &str,
-        scope: &AttachScope,
-    ) -> Result<AttachOutcome> {
-        match attach_kind_for(db_conn.engine) {
-            AttachStrategy::Native { .. } => {
-                let attachment = self.native_attach_job(db_conn, secret, ssh_secret, alias)?()?;
-                self.note_attachment(attachment.clone());
-                Ok(AttachOutcome::Attached(attachment))
-            }
-            AttachStrategy::File => {
-                let path = crate::db::file_db::file_path(db_conn)?;
-                let kind = match db_conn.engine {
-                    crate::db::DbEngine::DuckDb => AttachKind::DuckDb,
-                    _ => AttachKind::Sqlite,
-                };
-                Ok(AttachOutcome::Attached(self.attach(&path, alias, kind)?))
-            }
-            // SQL Server and the warehouse engines have no DuckDB extension, so
-            // their tables are imported as workspace tables.
-            AttachStrategy::Import => {
-                // Behind a jump host the imported connection has to name the
-                // loopback forward.
-                let tunnelled = crate::db::ssh_tunnel::with_tunnel(db_conn, ssh_secret)?;
-                Ok(AttachOutcome::Imported(
-                    self.attach_import(&tunnelled, secret, ssh_secret, scope)?,
-                ))
-            }
-        }
-    }
-
-    /// The native ATTACH of a PostgreSQL, Redshift or MySQL connection as a
-    /// job for a worker: the token command an IAM/AD connection runs, the
-    /// extension install (network on first use) and the handshake all happen
-    /// on the runner connection. DuckDB keeps an ATTACH per database, so the
-    /// window's connection sees it too. Once it worked, the caller calls
-    /// [`Self::note_attachment`].
-    pub fn native_attach_job(
-        &self,
-        db_conn: &crate::db::DbConnection,
-        secret: Option<&str>,
-        ssh_secret: Option<&str>,
-        alias: &str,
-    ) -> Result<impl FnOnce() -> Result<Attachment> + Send + 'static> {
-        if self.attachments.contains_key(alias) {
-            bail!("alias '{alias}' is already attached");
-        }
-        let AttachStrategy::Native { ext, kind } = attach_kind_for(db_conn.engine) else {
-            bail!("{} has no native ATTACH", db_conn.engine.label());
-        };
-        let runner = self.runner.clone();
-        let db_conn = db_conn.clone();
-        let secret = secret.map(str::to_string);
-        let ssh_secret = ssh_secret.map(str::to_string);
-        let alias = alias.to_string();
-        Ok(move || {
-            // Behind a jump host the ATTACH string has to name the loopback
-            // forward.
-            let db_conn = crate::db::ssh_tunnel::with_tunnel(&db_conn, ssh_secret.as_deref())?;
-            let display = PathBuf::from(format!(
-                "{}:{}/{}",
-                db_conn.host, db_conn.port, db_conn.database
-            ));
-            let password = crate::db::auth::resolve_password(&db_conn, secret.as_deref())?;
-            let conn = runner
-                .lock()
-                .map_err(|_| anyhow!("the SQL worker stopped"))?;
-            conn.execute_batch(&format!("INSTALL {ext}; LOAD {ext};"))
-                .with_context(|| {
-                    format!("installing the DuckDB {ext} extension (network on first use)")
-                })?;
-            duckdb_attach(&conn, &db_conn, &password, &alias, true)
-                .with_context(|| format!("ATTACHing {ext} server {}", display.display()))?;
-            Ok(Attachment {
-                alias,
-                path: display,
-                kind,
-                native: true,
-            })
-        })
-    }
-
-    /// List an attachment a [`Self::native_attach_job`] made.
+    /// List an attachment a file attach ([`Self::note_file_attach`]) made.
     pub fn note_attachment(&mut self, attachment: Attachment) {
         self.attachments
             .insert(attachment.alias.clone(), attachment);
-    }
-
-    /// Import the scoped tables of a non-attachable connection (SQL Server,
-    /// Oracle or a warehouse) as workspace tables, each capped at the
-    /// streaming initial-load row count. Returns the names it registered.
-    /// The CLI and MCP use this; the GUI runs [`import_scope`] on a worker
-    /// with progress and Cancel instead, then calls [`Self::note_imported`].
-    fn attach_import(
-        &mut self,
-        db_conn: &crate::db::DbConnection,
-        secret: Option<&str>,
-        ssh_secret: Option<&str>,
-        scope: &AttachScope,
-    ) -> Result<Vec<String>> {
-        check_import_scope(db_conn, scope)?;
-        let mut c = crate::db::connect(db_conn, secret, ssh_secret)?;
-        let mut sink = self.import_sink();
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let imported = import_scope(c.as_mut(), db_conn, scope, &mut sink, &stop, |_, _| {})?;
-        Ok(self.note_imported(imported))
     }
 
     /// Where a worker registers imported tables: the runner connection, so
@@ -392,7 +237,8 @@ impl SqlWorkspace {
         }
     }
 
-    /// List the tables an [`import_scope`] registered, after it finished.
+    /// List the tables a SQLite fallback ([`Self::file_attach_job`]) copied,
+    /// after it finished.
     /// Returns their names.
     pub fn note_imported(&mut self, imported: Vec<ImportedTable>) -> Vec<String> {
         imported
@@ -464,7 +310,7 @@ impl SqlWorkspace {
         let count_rows = matches!(attachment.kind, AttachKind::DuckDb | AttachKind::Sqlite);
         let mut stmt = self.conn.prepare(
             "SELECT table_schema, table_name FROM information_schema.tables \
-             WHERE table_catalog = ? AND table_type = 'BASE TABLE' \
+             WHERE table_catalog = ? AND table_type IN ('BASE TABLE', 'VIEW') \
              ORDER BY table_schema, table_name",
         )?;
         let rows: Vec<(String, String)> = stmt
@@ -543,6 +389,52 @@ pub fn duckdb_attach(
     conn.execute(&sql, [])
         .map(drop)
         .map_err(|e| anyhow!(mask_password(&e.to_string(), db_conn.engine, password)))
+}
+
+/// ATTACH a PostgreSQL, Redshift or MySQL connection READ_ONLY as `alias`
+/// on `conn`: through its jump host when it has one, with the token an
+/// IAM/AD connection mints, after installing the extension (network on first
+/// use). `schema` narrows the attach to one schema (a MySQL database), so
+/// `alias.table` reads it.
+pub fn attach_live(
+    conn: &duckdb::Connection,
+    db_conn: &crate::db::DbConnection,
+    secret: Option<&str>,
+    ssh_secret: Option<&str>,
+    alias: &str,
+    schema: Option<&str>,
+) -> Result<()> {
+    let AttachStrategy::Native { ext, .. } = attach_kind_for(db_conn.engine) else {
+        bail!("{} has no native ATTACH", db_conn.engine.label());
+    };
+    // Behind a jump host the ATTACH string has to name the loopback forward.
+    let db_conn = crate::db::ssh_tunnel::with_tunnel(db_conn, ssh_secret)?;
+    let display = format!("{}:{}/{}", db_conn.host, db_conn.port, db_conn.database);
+    let password = crate::db::auth::resolve_password(&db_conn, secret)?;
+    conn.execute_batch(&format!("INSTALL {ext}; LOAD {ext};"))
+        .with_context(|| format!("installing the DuckDB {ext} extension (network on first use)"))?;
+    let scoped;
+    let target = match (db_conn.engine, schema) {
+        // MySQL's database is the schema.
+        (crate::db::DbEngine::MySql, Some(s)) => {
+            let mut c = db_conn.clone();
+            c.database = s.to_string();
+            scoped = c;
+            &scoped
+        }
+        _ => &db_conn,
+    };
+    let mut sql = duckdb_attach_sql(target, &password, alias, true)?;
+    if let Some(s) = schema
+        && target.engine != crate::db::DbEngine::MySql
+        && let Some(open) = sql.rfind(')')
+    {
+        sql.insert_str(open, &format!(", SCHEMA '{}'", s.replace('\'', "''")));
+    }
+    conn.execute(&sql, [])
+        .map(drop)
+        .map_err(|e| anyhow!(mask_password(&e.to_string(), target.engine, &password)))
+        .with_context(|| format!("ATTACHing {ext} server {display}"))
 }
 
 /// `password=<value>` as [`duckdb_attach_sql`] wrote it, either as the
@@ -698,108 +590,6 @@ impl ImportSink {
             }
         }
     }
-}
-
-/// The refusals an import makes before it connects.
-pub fn check_import_scope(db_conn: &crate::db::DbConnection, scope: &AttachScope) -> Result<()> {
-    // A three-level engine enumerated with no catalog asks the server for
-    // "the schemas", which it answers from whatever catalog the session
-    // happens to sit in - usually none of the ones the user can see in the
-    // sidebar. Refuse instead of importing the wrong thing, or nothing.
-    if db_conn.engine.has_catalogs() && scope.catalog.is_none() {
-        bail!(
-            "'{}' has a catalog level: pick which catalog to attach. \
-             The sidebar's Databases section lists them.",
-            db_conn.name
-        );
-    }
-    // A table names nothing on its own: `schema.table` is the address the
-    // import selects by.
-    if scope.schema.is_none() && scope.table.is_some() {
-        bail!("a table can only be attached together with its schema");
-    }
-    Ok(())
-}
-
-/// Import every table `scope` covers on `c` into `sink`: one SELECT each,
-/// capped at the streaming initial-load row count. A table is named after
-/// **itself** (`orders`), because the name exists to be typed in a `FROM`
-/// clause; where it is from is on the row as its origin, and a name the
-/// workspace already has takes the usual `_2` suffix.
-///
-/// All or nothing: raising `stop` ends it between tables, and a stop or any
-/// failure takes the tables already made back out, so an attach never
-/// leaves part of a schema behind. `progress(done, total)` reports each
-/// table.
-pub fn import_scope(
-    c: &mut dyn crate::db::DbConnector,
-    db_conn: &crate::db::DbConnection,
-    scope: &AttachScope,
-    sink: &mut ImportSink,
-    stop: &std::sync::atomic::AtomicBool,
-    mut progress: impl FnMut(usize, usize),
-) -> Result<Vec<ImportedTable>> {
-    check_import_scope(db_conn, scope)?;
-    let catalog = scope.catalog.as_deref();
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    match (&scope.schema, &scope.table) {
-        // One table: no enumeration at all.
-        (Some(schema), Some(t)) => pairs.push((schema.clone(), t.clone())),
-        (Some(schema), None) => {
-            for t in c.list_tables(catalog, schema)? {
-                pairs.push((schema.clone(), t));
-            }
-        }
-        (None, _) => {
-            for schema in c.list_schemas(catalog)? {
-                for t in c.list_tables(catalog, &schema)? {
-                    pairs.push((schema.clone(), t));
-                }
-            }
-        }
-    }
-    if pairs.is_empty() {
-        let mut where_ = format!("'{}'", db_conn.name);
-        if let Some(cat) = catalog {
-            where_.push_str(&format!(" catalog '{cat}'"));
-        }
-        if let Some(schema) = &scope.schema {
-            where_.push_str(&format!(" schema '{schema}'"));
-        }
-        bail!("{where_} reported no tables to import");
-    }
-    let total = pairs.len();
-    progress(0, total);
-    let cap = crate::formats::initial_load_rows();
-    let mut imported: Vec<ImportedTable> = Vec::new();
-    let result = (|| -> Result<()> {
-        for (done, (schema, t)) in pairs.into_iter().enumerate() {
-            if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                bail!("the import was stopped; nothing was attached");
-            }
-            let sql = crate::db::select_sample_sql(db_conn.engine, catalog, &schema, &t, cap);
-            let table = c
-                .query(&sql)
-                .with_context(|| format!("importing {schema}.{t}"))?;
-            let name = sink.add(&t, &table)?;
-            let origin = match catalog {
-                Some(cat) => format!("{} {cat}.{schema}.{t}", db_conn.name),
-                None => format!("{} {schema}.{t}", db_conn.name),
-            };
-            imported.push(ImportedTable {
-                name,
-                origin: TableOrigin::Db(origin),
-                rows: table.row_count(),
-            });
-            progress(done + 1, total);
-        }
-        Ok(())
-    })();
-    if let Err(e) = result {
-        sink.roll_back();
-        return Err(e);
-    }
-    Ok(imported)
 }
 
 /// What a [`SqlWorkspace::file_attach_job`] did: the attachment, the tables

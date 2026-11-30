@@ -8,6 +8,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use duckdb::Connection;
+use duckdb::core::{LogicalTypeHandle, LogicalTypeId};
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
 
@@ -221,30 +222,91 @@ pub(crate) fn query_table(conn: &Connection, query: &str, typed: bool) -> Result
     query_table_cut(conn, query, typed).map(|(table, _)| table)
 }
 
+/// Whether the driver refuses a column of this type: a `VARIANT`, or a list, struct
+/// or map of them.
+fn holds_variant(ty: &LogicalTypeHandle) -> bool {
+    ty.id() == LogicalTypeId::Variant || (0..ty.num_children()).any(|i| holds_variant(&ty.child(i)))
+}
+
+/// Whether `query` has a `VARIANT` column in its result. Prepared, never run.
+pub(super) fn returns_variant(conn: &Connection, query: &str) -> bool {
+    conn.prepare(query).is_ok_and(|stmt| {
+        (0..stmt.column_count()).any(|i| holds_variant(&stmt.column_logical_type(i)))
+    })
+}
+
+/// The first result column whose values the driver cannot hand over, if any. It
+/// refuses a `VARIANT`, and on a nanosecond time it panics (`unreachable!`, row.rs),
+/// which took the whole process down.
+fn undecodable(stmt: &duckdb::Statement<'_>) -> Option<usize> {
+    (0..stmt.column_count()).find(|&i| {
+        let ty = stmt.column_logical_type(i);
+        ty.id() == LogicalTypeId::TimeNs || holds_variant(&ty)
+    })
+}
+
+/// `query` with those columns as DuckDB's own text, prepared. The columns are picked
+/// by position, so names that repeat or need quoting come through unchanged. `None`
+/// for what cannot be a subquery (`RETURNING`), and for several statements: preparing
+/// those runs all but the last, so `DESCRIBE` on them would run one a second time.
+fn columns_as_text<'c>(conn: &'c Connection, query: &str) -> Option<duckdb::Statement<'c>> {
+    if has_inner_semicolon(query) {
+        return None;
+    }
+    let inner = query.trim_end_matches(|c: char| c == ';' || c.is_whitespace());
+    let columns: Vec<(String, String)> = conn
+        .prepare(&format!("DESCRIBE {inner}"))
+        .ok()?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .ok()?
+        .collect::<duckdb::Result<_>>()
+        .ok()?;
+    let slots: Vec<String> = (0..columns.len()).map(|i| format!("c{i}")).collect();
+    let list: Vec<String> = columns
+        .iter()
+        .zip(&slots)
+        .map(|((name, ty), slot)| {
+            let name = quote_ident(name);
+            if crate::formats::duckdb_reader::reads_as_text(ty) {
+                format!("CAST({slot} AS VARCHAR) AS {name}")
+            } else {
+                format!("{slot} AS {name}")
+            }
+        })
+        .collect();
+    // The line break ends a trailing `--` comment.
+    conn.prepare(&format!(
+        "SELECT {} FROM ({inner}\n) AS octa_result({})",
+        list.join(", "),
+        slots.join(", ")
+    ))
+    .ok()
+}
+
 /// [`query_table`], and whether the row cap left rows behind: it looks one row
 /// past the cap, so a result that only just fits is not called cut.
 fn query_table_cut(conn: &Connection, query: &str, typed: bool) -> Result<(DataTable, bool)> {
     let trimmed = query.trim();
     let mut stmt = conn.prepare(trimmed)?;
+    // Asked before the statement runs, so nothing ever runs twice.
+    let variants: Vec<usize> = (0..stmt.column_count())
+        .filter(|&i| holds_variant(&stmt.column_logical_type(i)))
+        .collect();
+    if let Some(first) = undecodable(&stmt) {
+        stmt = columns_as_text(conn, trimmed).ok_or_else(|| {
+            anyhow!(
+                "Octa cannot read column {} of this result, a VARIANT or a TIME_NS. Select it as \
+                 text instead, with CAST(.. AS VARCHAR).",
+                first + 1
+            )
+        })?;
+    }
     let mut q = stmt.query([])?;
 
     let stmt_ref = q
         .as_ref()
         .ok_or_else(|| anyhow!("Query produced no statement"))?;
     let col_count = stmt_ref.column_count();
-    // The driver panics on a nanosecond time (`unreachable!`, row.rs), which took
-    // the whole process down. This SQL is the user's, so it cannot be rewritten to
-    // fetch the column as text; they can.
-    for i in 0..col_count {
-        if format!("{}", stmt_ref.column_type(i)) == "Time64(ns)" {
-            let name = stmt_ref.column_name(i).map_or("?", |s| s.as_str());
-            return Err(anyhow!(
-                "Octa cannot read column {name}, a TIME_NS. Select it as text instead: \
-                 CAST({} AS VARCHAR)",
-                quote_ident(name)
-            ));
-        }
-    }
     // DuckDB already bakes the session timezone into a TIMESTAMPTZ result
     // column's Arrow type (`Timestamp(us, "Europe/Berlin")`), so the zone the
     // values should be read on comes straight off the statement.
@@ -268,7 +330,10 @@ fn query_table_cut(conn: &Connection, query: &str, typed: bool) -> Result<(DataT
                 } else {
                     ty
                 };
-                if typed || crate::data::times::TimeKind::of_type(&ty).is_some() {
+                if typed && variants.contains(&i) {
+                    // Not `Utf8`, so a connection tab knows not to write it back.
+                    "VARIANT".to_string()
+                } else if typed || crate::data::times::TimeKind::of_type(&ty).is_some() {
                     ty
                 } else {
                     "Utf8".to_string()

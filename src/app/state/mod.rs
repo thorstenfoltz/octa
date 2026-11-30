@@ -247,8 +247,12 @@ pub(crate) struct TabState {
     pub(crate) sql_active_pane: usize,
     /// The SQL panel fills the window instead of docking beside the table.
     pub(crate) sql_maximised: bool,
-    /// Text in the SQL panel's plain-language Ask box (session only).
+    /// Text in the SQL panel's plain-language Ask box (session only). It stays
+    /// after an answer, so the question can be changed and asked again.
     pub(crate) sql_ask_input: String,
+    /// What the Ask box says about its last question.
+    pub(crate) sql_ask_note: Option<AskNote>,
+    pub(crate) sql_ask_last: Option<LastSqlAsk>,
     /// Whether the SQL panel is currently visible alongside the table view.
     pub(crate) sql_panel_open: bool,
     /// `take_reload_slot` emptied this tab for the read of a refresh, which
@@ -260,6 +264,11 @@ pub(crate) struct TabState {
     /// local DuckDB workspace. A tab opened from a database starts on its own
     /// connection; any tab can pick any connection.
     pub(crate) sql_target: Option<String>,
+    /// The SQL panel's **Libraries** button: library names work in this
+    /// tab's queries only while it is on, and only on Local DuckDB, so
+    /// switching it on moves Run on there and picking a server switches it
+    /// off. Off for every new tab and never saved (user, 2026-11-27).
+    pub(crate) sql_libraries: bool,
     /// Per-tab multi-table SQL workspace. Lazily constructed on the first
     /// SQL action (panel open or query run). Carries the tab's `data`
     /// table plus any extras the user has added and any ATTACH-ed DBs.
@@ -324,9 +333,6 @@ pub(crate) struct TabState {
     pub(crate) chunk_casts: Vec<(usize, crate::app::bg_rows::ChunkCast)>,
     /// Picker answers being converted on workers; see `column_cast_job`.
     pub(crate) column_casts: Vec<crate::app::column_cast_job::ColumnCastJob>,
-    /// A live-database import into this tab's SQL workspace, running on a
-    /// worker; see `sql_panel::workspace`.
-    pub(crate) sql_import: Option<crate::app::sql_panel::workspace::SqlImport>,
     /// The other open tabs being copied into this tab's SQL workspace on a
     /// worker; see `sync_open_tabs_into_workspace`.
     pub(crate) sql_other_tabs: Option<crate::app::sql_panel::workspace::OtherTabsCopy>,
@@ -539,6 +545,10 @@ pub(crate) struct TabState {
     /// Every name ever added to `server_columns`: such a column is never
     /// written back, even renamed or put back by Undo.
     pub(crate) server_column_seen: Vec<String>,
+    /// The connection table's `VARIANT` columns, read only whatever type the
+    /// tab gives them. A `.duckdb` file's tab needs none, see
+    /// `DataTable::column_is_locked`.
+    pub(crate) variant_columns: Vec<String>,
     /// The view the loaded rows came from; `None` is the plain table.
     pub(crate) server_view: Option<octa::db::pushdown::view::ServerView>,
     /// A Columns > Detect dates in flight; the tab is read-only meanwhile.
@@ -569,6 +579,12 @@ pub(crate) struct TabState {
     /// Ask mode: the search box sends its text to an assistant instead of
     /// matching it. Session-only, per tab.
     pub(crate) search_ask_mode: bool,
+    /// The question in the search bar while Ask mode is on. Apart from
+    /// `search_text`, which filters: a question must not, and it stays after
+    /// the answer.
+    pub(crate) search_ask_input: String,
+    /// What the search bar's Ask says about its last question.
+    pub(crate) search_ask_note: Option<AskNote>,
     /// Which chat profile answers an Ask. Session-only; seeded from the active
     /// profile the first time the toolbar renders.
     pub(crate) search_ask_profile: String,
@@ -849,6 +865,8 @@ pub(crate) struct OctaApp {
     /// `<config_dir>/search_history.json`. Surfaced in the search-box history
     /// dropdown; capped at `settings.search_history_limit`.
     pub(crate) search_history: Vec<String>,
+    /// Questions asked in the two Ask boxes.
+    pub(crate) ask_history: crate::app::ask_history::AskHistory,
     /// Saved SQL snippets (named query library), persisted to
     /// `<config_dir>/sql_snippets.json`. Offered in the SQL panel's Snippets
     /// dropdown.
@@ -861,6 +879,9 @@ pub(crate) struct OctaApp {
     pub(crate) sql_snippets_window_open: bool,
     /// Snippet awaiting the "Delete it?" answer.
     pub(crate) pending_snippet_delete: Option<String>,
+    /// A Run or Explain held back by the same-source question.
+    pub(crate) pending_same_source:
+        Option<crate::app::dialogs::library_same_source::PendingSameSource>,
     /// Window-size mode for the SQL snippets manager window.
     pub(crate) sql_snippets_window_size: ui::settings::DialogSize,
     /// Saved chat prompts (named prompt library), persisted to
@@ -916,9 +937,6 @@ pub(crate) struct OctaApp {
     /// a working-days calculation, so the next one starts from them. Kept
     /// until Octa closes.
     pub(crate) last_work_calendar: Option<([bool; 7], bool, String)>,
-    /// Open cloud object picker for the SQL workspace, if any.
-    pub(crate) cloud_ws_picker:
-        Option<crate::app::dialogs::cloud_workspace_picker::CloudWorkspacePicker>,
     /// Show the Documentation dialog
     pub(crate) show_documentation_dialog: bool,
     /// Window-size mode for the Documentation dialog.

@@ -41,6 +41,9 @@ the hash, for every row:
   and replace, are never saved, and the next read from the database puts the
   database's hash back. Delete the column to remove it; **Refresh** reads the
   table fresh, without it.
+- After you save an edit, the rows already loaded keep the hash they had until
+  the table is read again, for example when you change the sort order or a
+  filter.
 - Each value is the database's own text of the cell. Dates and decimals can
   look different from the grid, so a hash can differ from the same row in a
   file. **Trim whitespace** strips spaces only on the database. SQL Server

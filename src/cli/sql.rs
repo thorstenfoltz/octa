@@ -31,6 +31,7 @@ pub struct SqlWriteSpec {
 /// Everything `--sql` needs, bundled so the function keeps a readable
 /// signature as the flag list grows.
 pub struct Args {
+    /// Empty when the query reads only libraries: there is no `data` then.
     pub path: PathBuf,
     pub query: String,
     pub extras: Vec<NamedPath>,
@@ -71,20 +72,22 @@ pub fn run(args: Args, format: OutputFormat) -> anyhow::Result<()> {
     // primary file is *always* loaded as `data`; this is the contract the
     // single-file form has carried since the CLI shipped.
     let mut ws = SqlWorkspace::new()?;
+    let no_file = path.as_os_str().is_empty();
     // Streaming registers `data` as a view over the file, so an aggregate can
     // cover every row of a file far larger than memory. Only the formats
     // DuckDB can scan qualify; anything else falls back with a note rather
     // than failing, because the query itself is still perfectly runnable.
     let streamed = stream
+        && !no_file
         && octa::formats::large::ScanKind::for_path(&path).is_some()
         && ws.add_view_from_scan("data", &path).is_ok();
-    if stream && !streamed {
+    if stream && !streamed && !no_file {
         eprintln!(
             "note: --stream does not apply to {}, reading it normally",
             path.display()
         );
     }
-    if !streamed {
+    if !streamed && !no_file {
         let active = super::read_table(&path)?;
         ws.set_active_table(&active)?;
     }
@@ -112,19 +115,52 @@ pub fn run(args: Args, format: OutputFormat) -> anyhow::Result<()> {
         })?;
     }
 
+    // Saved libraries, minus any name a one-off table above already took.
+    // Only the ones the query names are reached.
+    let taken: Vec<&str> = extras
+        .iter()
+        .chain(&attachments)
+        .map(|e| e.name.as_str())
+        .collect();
+    let settings = octa::ui::settings::AppSettings::load();
+    let env = octa::sql::library::LibraryEnv::for_query(&settings, &query, false, &taken);
+    let used = ws.use_libraries(env, &query)?;
+    for note in &used.notes {
+        eprintln!("warning: {note}");
+    }
+    for table in &used.pushed {
+        eprintln!(
+            "{}",
+            octa::i18n::t_english("library.pushed").replace("{table}", table)
+        );
+    }
+    // Parts that ran on their servers are read from their answers.
+    let query = used.query;
+    // A table DuckDB cannot find may be a library's name mistyped.
+    let hint = |e, ws: &SqlWorkspace| {
+        octa::sql::library::refs::with_library_hint_err(
+            e,
+            &settings.libraries,
+            ws.libraries(),
+            octa::i18n::t_english,
+        )
+    };
+
     if explain {
-        return print_plan(&ws.explain(&query)?, format);
+        return print_plan(&ws.explain(&query).map_err(|e| hint(e, &ws))?, format);
     }
     if let Some(target) = write_target {
-        let report = ws.write_result_to_db(&WriteTarget {
-            path: target.path.clone(),
-            kind: AttachKind::from_path(&target.path),
-            schema: target.schema.clone(),
-            table: target.table.clone(),
-            mode: target.mode,
-            source_query: query.clone(),
-            create_schema_if_missing: true,
-        })?;
+        let report = ws
+            .write_result_to_db(&WriteTarget {
+                path: target.path.clone(),
+                kind: AttachKind::from_path(&target.path),
+                schema: target.schema.clone(),
+                table: target.table.clone(),
+                mode: target.mode,
+                source_query: query.clone(),
+                create_schema_if_missing: true,
+            })
+            .map_err(|e| hint(e, &ws))?;
         eprintln!(
             "wrote {} row(s) to {}",
             report.rows_written, report.target_display
@@ -145,7 +181,7 @@ pub fn run(args: Args, format: OutputFormat) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let outcome = ws.execute(&query)?;
+    let outcome = ws.execute(&query).map_err(|e| hint(e, &ws))?;
     match outcome.kind {
         QueryKind::Select => {
             write_table(&outcome.table, format)?;

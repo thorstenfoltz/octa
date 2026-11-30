@@ -277,7 +277,7 @@ pub(crate) fn render_binary_viewer(app: &mut OctaApp, ctx: &egui::Context) {
 }
 
 /// Write a copy into Octa's temp folder (deleted on exit) and hand it to the
-/// system. `open_with_system` runs `xdg-open` / `open` / `start`, which take a
+/// system. `open_with_system` (`xdg-open`, `open`, the Windows shell) takes a
 /// path as readily as a URL.
 fn open_in_default_app(
     dir: &mut Option<tempfile::TempDir>,
@@ -296,8 +296,7 @@ fn open_in_default_app(
         .map(|d| d.path().join(file_name(st)))
         .ok_or_else(|| octa::i18n::t("gui.no_temp_folder"))?;
     std::fs::write(&path, &st.bytes).map_err(|e| format!("{e:#}"))?;
-    octa::auth::oauth_browser::open_with_system(&path.to_string_lossy())
-        .map_err(|e| format!("{e:#}"))
+    octa::platform::open_with_system(&path.to_string_lossy()).map_err(|e| format!("{e:#}"))
 }
 
 #[cfg(test)]

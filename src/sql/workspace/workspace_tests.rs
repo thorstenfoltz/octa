@@ -290,14 +290,11 @@ fn attach_kind_native_vs_import() {
     use crate::db::DbEngine;
     assert!(matches!(
         attach_kind_for(DbEngine::Redshift),
-        AttachStrategy::Native {
-            ext: "postgres",
-            ..
-        }
+        AttachStrategy::Native { ext: "postgres" }
     ));
     assert!(matches!(
         attach_kind_for(DbEngine::MySql),
-        AttachStrategy::Native { ext: "mysql", .. }
+        AttachStrategy::Native { ext: "mysql" }
     ));
     // SQL Server and the warehouse engines have no DuckDB extension.
     for e in [
@@ -420,7 +417,7 @@ fn explain_names_the_table_it_reads() {
         "{plan:?}"
     );
     assert!(
-        plan.server_text.contains("SEQ_SCAN"),
+        plan.server_text.contains("Seq Scan"),
         "{}",
         plan.server_text
     );
@@ -505,7 +502,7 @@ fn a_job_copies_data_then_runs_the_query_off_the_window_connection() {
         page_rows: 2,
         slot: 9,
     };
-    let (job, _) = ws.run_job(Some(feed), Some(query)).unwrap();
+    let (job, _) = ws.run_job(Some(feed), None, Some(query)).unwrap();
     let done = std::thread::spawn(job).join().unwrap();
     assert_eq!(done.copied, Some(Ok(3)));
     let paged = done.query.unwrap().unwrap();
@@ -530,7 +527,7 @@ fn a_job_copies_data_then_runs_the_query_off_the_window_connection() {
         columns: t.columns.clone(),
         rows: rx,
     };
-    let (job, _) = ws.run_job(Some(feed), None).unwrap();
+    let (job, _) = ws.run_job(Some(feed), None, None).unwrap();
     let done = std::thread::spawn(job).join().unwrap();
     assert!(matches!(done.copied, Some(Err(_))));
     assert!(done.query.is_none());
@@ -541,143 +538,6 @@ fn a_job_copies_data_then_runs_the_query_off_the_window_connection() {
             .get(0, 0),
         Some(&CellValue::Int(3))
     );
-}
-
-/// A SQL Server with `n` tables of one row each; `broken` fails to read.
-struct ImportFake {
-    tables: Vec<String>,
-    broken: Option<String>,
-}
-
-impl crate::db::DbConnector for ImportFake {
-    fn list_schemas(&mut self, _: Option<&str>) -> anyhow::Result<Vec<String>> {
-        Ok(vec!["dbo".into()])
-    }
-    fn list_tables(&mut self, _: Option<&str>, _: &str) -> anyhow::Result<Vec<String>> {
-        Ok(self.tables.clone())
-    }
-    fn query(&mut self, sql: &str) -> anyhow::Result<DataTable> {
-        if let Some(b) = &self.broken
-            && sql.contains(b.as_str())
-        {
-            anyhow::bail!("permission denied for {b}");
-        }
-        let mut t = DataTable::empty();
-        t.columns = vec![ColumnInfo {
-            name: "id".into(),
-            data_type: "Int64".into(),
-        }];
-        t.rows = vec![vec![CellValue::Int(1)]];
-        Ok(t)
-    }
-    fn engine(&self) -> crate::db::DbEngine {
-        crate::db::DbEngine::Mssql
-    }
-    fn execute(&mut self, _: &str) -> anyhow::Result<u64> {
-        Ok(0)
-    }
-    fn write_table(
-        &mut self,
-        _: Option<&str>,
-        _: &str,
-        _: &str,
-        _: crate::db::DbWriteMode,
-        _: &DataTable,
-    ) -> anyhow::Result<crate::db::DbWriteReport> {
-        anyhow::bail!("read only")
-    }
-}
-
-fn mssql_conn() -> crate::db::DbConnection {
-    crate::db::DbConnection {
-        id: "db-mssql".into(),
-        name: "erp".into(),
-        engine: crate::db::DbEngine::Mssql,
-        host: "db.example.com".into(),
-        port: 1433,
-        database: "erp".into(),
-        username: "octa".into(),
-        auth: crate::db::DbAuth::Password,
-        allow_writes: false,
-        oauth_client_id: None,
-        oauth_tenant: None,
-        athena_workgroup: None,
-        athena_output_location: None,
-        datetimeoffset_as_timestamp: false,
-        ssh: None,
-        query_timeout_secs: crate::db::DEFAULT_QUERY_TIMEOUT_SECS,
-        tls: Default::default(),
-        tunnel_port: None,
-    }
-}
-
-/// The old 60-table cap is gone: a schema of 100 tables imports whole, every
-/// table queryable from the workspace, with progress reported per table.
-#[test]
-fn an_import_takes_every_table_with_no_cap() {
-    let mut ws = SqlWorkspace::new().unwrap();
-    let mut fake = ImportFake {
-        tables: (0..100).map(|i| format!("t{i}")).collect(),
-        broken: None,
-    };
-    let mut sink = ws.import_sink();
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let mut last = (0, 0);
-    let imported = import_scope(
-        &mut fake,
-        &mssql_conn(),
-        &AttachScope::default(),
-        &mut sink,
-        &stop,
-        |d, t| last = (d, t),
-    )
-    .unwrap();
-    assert_eq!(last, (100, 100));
-    let names = ws.note_imported(imported);
-    assert_eq!(names.len(), 100);
-    let out = ws.execute("SELECT count(*) FROM t99").unwrap();
-    assert_eq!(out.table.get(0, 0).unwrap().to_string(), "1");
-}
-
-/// All or nothing: a failure halfway, or a stop, takes back the tables
-/// already made, so no attachment is ever partly there.
-#[test]
-fn a_failed_or_stopped_import_leaves_nothing_behind() {
-    let mut ws = SqlWorkspace::new().unwrap();
-    let mut fake = ImportFake {
-        tables: vec!["a".into(), "b".into(), "broken".into()],
-        broken: Some("broken".into()),
-    };
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let mut sink = ws.import_sink();
-    let err = import_scope(
-        &mut fake,
-        &mssql_conn(),
-        &AttachScope::default(),
-        &mut sink,
-        &stop,
-        |_, _| {},
-    )
-    .err()
-    .expect("the broken table fails the import");
-    assert!(format!("{err:#}").contains("permission denied"));
-    assert!(ws.execute("SELECT * FROM a").is_err(), "a was taken back");
-
-    fake.broken = None;
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    let mut sink = ws.import_sink();
-    assert!(
-        import_scope(
-            &mut fake,
-            &mssql_conn(),
-            &AttachScope::default(),
-            &mut sink,
-            &stop,
-            |_, _| {},
-        )
-        .is_err()
-    );
-    assert!(ws.list_tables().iter().all(|t| t.sql_name != "a"));
 }
 
 /// DuckDB keeps ATTACHed databases per database instance, not per
@@ -787,4 +647,70 @@ fn a_write_says_whether_the_row_cap_cut_it() {
     let whole = write("whole.duckdb", "SELECT i FROM range(5) t(i)");
     assert_eq!(whole.rows_written, 5);
     assert!(!whole.cut);
+}
+
+/// The pushdown walks DuckDB's own parse tree: `json_serialize_sql` must give
+/// a tree, and serialise -> deserialise must hand back SQL that means the
+/// same, on every shape a query can take. Run each original and its round
+/// trip over the same tables and compare the answers.
+#[test]
+fn the_parse_tree_round_trips_every_query_shape() {
+    let c = duckdb::Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE t AS SELECT range AS id, range % 3 AS g, 'x' || range AS \"Odd Name\" FROM range(10);",
+    )
+    .unwrap();
+    let shapes = [
+        "WITH a AS (SELECT g, count(*) AS n FROM t GROUP BY g) SELECT * FROM a ORDER BY g",
+        "SELECT id FROM t WHERE g IN (SELECT g FROM t WHERE id > 5) ORDER BY id",
+        "SELECT id FROM t WHERE id < 2 UNION ALL SELECT id FROM t WHERE id > 8 ORDER BY 1",
+        "SELECT id, row_number() OVER (PARTITION BY g ORDER BY id DESC) AS r FROM t ORDER BY id",
+        "SELECT id, g FROM t QUALIFY row_number() OVER (PARTITION BY g ORDER BY id) = 1 ORDER BY g",
+        "SELECT list_transform([1, 2, 3], lambda x: x * id) AS l FROM t ORDER BY id LIMIT 2",
+        "SELECT \"Odd Name\" FROM t WHERE \"Odd Name\" LIKE 'x1%' ORDER BY 1",
+        "SELECT (SELECT max(id) FROM t AS u WHERE u.g = t.g) AS m FROM t ORDER BY id",
+        "SELECT g, sum(id) FROM t GROUP BY g HAVING sum(id) > 10 ORDER BY g NULLS FIRST",
+    ];
+    let answer = |sql: &str| -> Vec<String> {
+        let mut stmt = c.prepare(sql).unwrap();
+        let n = stmt.column_count();
+        let _ = n;
+        stmt.query_map([], |r| {
+            let cols = r.as_ref().column_count();
+            Ok((0..cols)
+                .map(|i| format!("{:?}", r.get_ref(i).unwrap()))
+                .collect::<Vec<_>>()
+                .join(","))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    for sql in shapes {
+        let tree: String = c
+            .query_row("SELECT json_serialize_sql(?)", [sql], |r| r.get(0))
+            .unwrap();
+        assert!(tree.contains("\"error\":false"), "{sql}: {tree}");
+        let back: String = c
+            .query_row(
+                "SELECT json_deserialize_sql(json_serialize_sql(?))",
+                [sql],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(answer(sql), answer(&back), "{sql}\n=> {back}");
+    }
+}
+
+#[test]
+fn only_an_agents_workspace_leaves_the_stored_secrets_out() {
+    let setting = |mut ws: SqlWorkspace| {
+        ws.execute("SELECT current_setting('allow_persistent_secrets')::VARCHAR AS s")
+            .unwrap()
+            .table
+            .rows[0][0]
+            .to_string()
+    };
+    assert_eq!(setting(SqlWorkspace::new_for_agent().unwrap()), "false");
+    assert_eq!(setting(SqlWorkspace::new().unwrap()), "true");
 }
