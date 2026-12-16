@@ -6,6 +6,29 @@ use serde::{Deserialize, Serialize};
 use super::DbAuthKind;
 
 /// Supported database engines.
+/// What a query for an engine is written in ([`DbEngine::query_language`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QueryLanguage {
+    /// SQL, or the engine's own dialect of it (CQL, PartiQL).
+    #[default]
+    Sql,
+    /// MongoDB's, as `mongosh` writes it: `db.orders.find({ .. })`.
+    MongoShell,
+}
+
+/// How a service bills the queries Octa sends, for the summary shown before
+/// a run. `None` from [`DbEngine::charge`]: the server costs the same however
+/// much it is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Charge {
+    /// By the bytes a query reads (BigQuery, Athena).
+    BytesScanned,
+    /// By the time the warehouse runs (Snowflake, Databricks).
+    ComputeTime,
+    /// Per request (DynamoDB, Cosmos DB, Firestore).
+    PerRequest,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum DbEngine {
     #[default]
@@ -14,6 +37,9 @@ pub enum DbEngine {
     Mssql,
     Oracle,
     Redshift,
+    CockroachDb,
+    YugabyteDb,
+    Hana,
     ClickHouse,
     Exasol,
     Trino,
@@ -21,6 +47,13 @@ pub enum DbEngine {
     Snowflake,
     Databricks,
     BigQuery,
+    MongoDb,
+    Cassandra,
+    Elasticsearch,
+    OpenSearch,
+    DynamoDb,
+    CosmosDb,
+    Firestore,
     DuckDb,
     Sqlite,
 }
@@ -32,6 +65,9 @@ impl DbEngine {
         DbEngine::Mssql,
         DbEngine::Oracle,
         DbEngine::Redshift,
+        DbEngine::CockroachDb,
+        DbEngine::YugabyteDb,
+        DbEngine::Hana,
         DbEngine::ClickHouse,
         DbEngine::Exasol,
         DbEngine::Trino,
@@ -39,6 +75,13 @@ impl DbEngine {
         DbEngine::Snowflake,
         DbEngine::Databricks,
         DbEngine::BigQuery,
+        DbEngine::MongoDb,
+        DbEngine::Cassandra,
+        DbEngine::Elasticsearch,
+        DbEngine::OpenSearch,
+        DbEngine::DynamoDb,
+        DbEngine::CosmosDb,
+        DbEngine::Firestore,
         DbEngine::DuckDb,
         DbEngine::Sqlite,
     ];
@@ -51,6 +94,16 @@ impl DbEngine {
             DbEngine::Mssql => "SQL Server",
             DbEngine::Oracle => "Oracle",
             DbEngine::Redshift => "Amazon Redshift",
+            DbEngine::CockroachDb => "CockroachDB",
+            DbEngine::YugabyteDb => "YugabyteDB",
+            DbEngine::Hana => "SAP HANA",
+            DbEngine::MongoDb => "MongoDB",
+            DbEngine::Cassandra => "Apache Cassandra",
+            DbEngine::Elasticsearch => "Elasticsearch",
+            DbEngine::OpenSearch => "OpenSearch",
+            DbEngine::DynamoDb => "Amazon DynamoDB",
+            DbEngine::CosmosDb => "Azure Cosmos DB",
+            DbEngine::Firestore => "Google Firestore",
             DbEngine::ClickHouse => "ClickHouse",
             DbEngine::Exasol => "Exasol",
             DbEngine::Trino => "Trino",
@@ -71,14 +124,31 @@ impl DbEngine {
             DbEngine::Mssql => 1433,
             DbEngine::Oracle => 1521,
             DbEngine::Redshift => 5439,
+            DbEngine::CockroachDb => 26257,
+            // YSQL, the PostgreSQL side; 5432 is taken by YugabyteDB's own
+            // processes on the same machine.
+            DbEngine::YugabyteDb => 5433,
+            DbEngine::MongoDb => 27017,
+            DbEngine::Cassandra => 9042,
+            DbEngine::Elasticsearch | DbEngine::OpenSearch => 9200,
             DbEngine::ClickHouse => 8123,
             DbEngine::Exasol => 8563,
             // Trino's own default is 8080, but that is the plaintext port a
             // laptop coordinator listens on; a served cluster is TLS.
             DbEngine::Trino => 8443,
-            DbEngine::Athena | DbEngine::Snowflake | DbEngine::Databricks | DbEngine::BigQuery => {
-                443
-            }
+            // HANA Cloud listens on 443; an on-premise server on 3<instance>15
+            // (or 3<instance>41 for a tenant), which the field hint names.
+            // DynamoDB, Cosmos DB and Firestore are HTTPS services; a local
+            // stand-in (DynamoDB Local, the emulators) is given as an address
+            // in Host, port included.
+            DbEngine::Athena
+            | DbEngine::Snowflake
+            | DbEngine::Databricks
+            | DbEngine::BigQuery
+            | DbEngine::Hana
+            | DbEngine::DynamoDb
+            | DbEngine::CosmosDb
+            | DbEngine::Firestore => 443,
             // A file has no port; the field is hidden for these two.
             DbEngine::DuckDb | DbEngine::Sqlite => 0,
         }
@@ -92,7 +162,10 @@ impl DbEngine {
                 format!("`{}`", ident.replace('`', "``"))
             }
             DbEngine::Mssql => format!("[{}]", ident.replace(']', "]]")),
-            // Postgres, Redshift, Oracle, Exasol, Trino, Snowflake
+            // Postgres and its relatives, Oracle, Exasol, Trino, Snowflake,
+            // HANA, Cassandra (CQL), and the document stores (MongoDB,
+            // Elasticsearch, OpenSearch, DynamoDB, Cosmos DB, Firestore),
+            // whose connectors read the SELECT Octa itself writes for them.
             _ => format!("\"{}\"", ident.replace('"', "\"\"")),
         }
     }
@@ -113,6 +186,8 @@ impl DbEngine {
             DbEngine::Exasol => format!("CAST({expr} AS VARCHAR(2000000))"),
             // A bare VARCHAR is VARCHAR(256) on Redshift, too short for text.
             DbEngine::Redshift => format!("CAST({expr} AS VARCHAR(65535))"),
+            // A bare NVARCHAR is one character long on HANA.
+            DbEngine::Hana => format!("TO_NVARCHAR({expr})"),
             // Postgres, Trino, Athena, Snowflake
             _ => format!("CAST({expr} AS VARCHAR)"),
         }
@@ -174,10 +249,27 @@ impl DbEngine {
                 | DbEngine::Mssql
                 | DbEngine::Oracle
                 | DbEngine::Redshift
+                | DbEngine::CockroachDb
+                | DbEngine::YugabyteDb
+                | DbEngine::Hana
                 | DbEngine::Exasol
                 | DbEngine::DuckDb
                 | DbEngine::Sqlite
         )
+    }
+
+    /// Whether Save to database can update the rows that are already there by
+    /// their key: an UPDATE per row, a MERGE on the warehouses, or the document
+    /// store's own write by id. ClickHouse changes rows in the background
+    /// (`ALTER TABLE ... UPDATE`), after the save has said it is done.
+    pub fn supports_upsert(self) -> bool {
+        self != DbEngine::ClickHouse
+    }
+
+    /// Whether an update finds the rows by the store's own key and by no other
+    /// columns: the document stores' id, Cassandra's primary key.
+    pub fn updates_by_own_key(self) -> bool {
+        self.stores_documents() || self == DbEngine::Cassandra
     }
 
     /// Whether the server itself keeps a connection without "Allow writes"
@@ -190,6 +282,8 @@ impl DbEngine {
         matches!(
             self,
             DbEngine::Postgres
+                | DbEngine::CockroachDb
+                | DbEngine::YugabyteDb
                 | DbEngine::MySql
                 | DbEngine::Mssql
                 | DbEngine::ClickHouse
@@ -199,12 +293,14 @@ impl DbEngine {
     }
 
     /// Whether DuckDB can `ATTACH` this engine natively (via its
-    /// `postgres`/`mysql` extensions). Redshift speaks the Postgres wire
-    /// protocol so it rides the same extension.
+    /// `postgres`/`mysql` extensions). Redshift and YugabyteDB speak the
+    /// Postgres wire protocol so they ride the same extension. CockroachDB
+    /// does too, but refuses the binary `COPY` the extension reads with
+    /// (checked against v26.4), so its tables are fetched one by one.
     pub fn duckdb_attachable(self) -> bool {
         matches!(
             self,
-            DbEngine::Postgres | DbEngine::MySql | DbEngine::Redshift
+            DbEngine::Postgres | DbEngine::MySql | DbEngine::Redshift | DbEngine::YugabyteDb
         )
     }
 
@@ -219,6 +315,14 @@ impl DbEngine {
             DbEngine::Oracle => &[Password],
             DbEngine::Redshift => &[Password, AwsIam],
             DbEngine::ClickHouse | DbEngine::Exasol => &[Password],
+            // Each signs in with a user and password (SCRAM on CockroachDB,
+            // YugabyteDB and MongoDB, PasswordAuthenticator on Cassandra);
+            // their cloud services use the same, over TLS.
+            DbEngine::CockroachDb
+            | DbEngine::YugabyteDb
+            | DbEngine::Hana
+            | DbEngine::MongoDb
+            | DbEngine::Cassandra => &[Password],
             // Basic auth over TLS, or the bearer a Trino cluster's OIDC
             // provider issues (browser SSO is the common enterprise setup).
             DbEngine::Trino => &[Password, OAuthBrowser, Token],
@@ -228,6 +332,15 @@ impl DbEngine {
             DbEngine::Snowflake => &[KeyPairJwt, Password, OAuthBrowser, OAuthClientCredentials],
             DbEngine::Databricks => &[Token, AzureAd, OAuthClientCredentials, OAuthBrowser],
             DbEngine::BigQuery => &[GcpAdc, GcpServiceAccount],
+            // Basic auth (an empty user sends none, for a local server), an
+            // Elasticsearch API key, or SigV4 for Amazon OpenSearch Service.
+            DbEngine::Elasticsearch => &[Password, Token],
+            DbEngine::OpenSearch => &[Password, AwsIam],
+            // The AWS chain, or an access key id and secret as user and password.
+            DbEngine::DynamoDb => &[AwsIam, Password],
+            // The account key as the password, or Microsoft Entra ID.
+            DbEngine::CosmosDb => &[Password, AzureAd],
+            DbEngine::Firestore => &[GcpAdc, GcpServiceAccount],
             // A file on this computer: nothing to sign in to.
             DbEngine::DuckDb | DbEngine::Sqlite => &[],
         }
@@ -242,6 +355,20 @@ impl DbEngine {
             self,
             DbEngine::Trino | DbEngine::Snowflake | DbEngine::Databricks | DbEngine::BigQuery
         )
+    }
+
+    /// How this service bills a query, for the Before-running summary.
+    /// Databricks is here although the app's auto-refresh does not treat it
+    /// as billed (`app::live::is_billed`): a run may start its warehouse.
+    pub fn charge(self) -> Option<Charge> {
+        match self {
+            DbEngine::BigQuery | DbEngine::Athena => Some(Charge::BytesScanned),
+            DbEngine::Snowflake | DbEngine::Databricks => Some(Charge::ComputeTime),
+            DbEngine::DynamoDb | DbEngine::CosmosDb | DbEngine::Firestore => {
+                Some(Charge::PerRequest)
+            }
+            _ => None,
+        }
     }
 
     /// Whether the engine reaches its results by asking "are you done yet?"
@@ -272,7 +399,16 @@ impl DbEngine {
     pub fn has_foreign_keys(self) -> bool {
         !matches!(
             self,
-            DbEngine::ClickHouse | DbEngine::Trino | DbEngine::Athena
+            DbEngine::ClickHouse
+                | DbEngine::Trino
+                | DbEngine::Athena
+                | DbEngine::MongoDb
+                | DbEngine::Cassandra
+                | DbEngine::Elasticsearch
+                | DbEngine::OpenSearch
+                | DbEngine::DynamoDb
+                | DbEngine::CosmosDb
+                | DbEngine::Firestore
         )
     }
 
@@ -286,6 +422,9 @@ impl DbEngine {
         matches!(
             self,
             DbEngine::Postgres
+                | DbEngine::CockroachDb
+                | DbEngine::YugabyteDb
+                | DbEngine::Hana
                 | DbEngine::MySql
                 | DbEngine::Mssql
                 | DbEngine::Oracle
@@ -301,6 +440,19 @@ impl DbEngine {
         matches!(self, DbEngine::DuckDb | DbEngine::Sqlite)
     }
 
+    /// Whether a connection cannot be saved without a Host. DynamoDB,
+    /// Firestore and Athena reach the cloud service when it is empty (an
+    /// address is only for DynamoDB Local or an emulator), and BigQuery
+    /// never reads it. The Database field is never demanded on a server:
+    /// the engines that need one refuse at connect and say what to put there.
+    pub fn needs_host(self) -> bool {
+        !self.is_file()
+            && !matches!(
+                self,
+                DbEngine::DynamoDb | DbEngine::Firestore | DbEngine::Athena | DbEngine::BigQuery
+            )
+    }
+
     /// Whether sort, filter and the analyses run as SQL on the connection.
     ///
     /// SQLite is the one that does not: the bundled build has no math
@@ -308,8 +460,85 @@ impl DbEngine {
     /// `md5` and no regex, its `LIKE` ignores ASCII case only and `lower()`
     /// knows ASCII only, so half of the dialect would be missing or wrong. A
     /// SQLite tab works on the rows it loaded, like a file tab.
+    ///
+    /// MongoDB and Cassandra do not either: MongoDB has no SQL, and CQL
+    /// filters and groups only on key columns and joins nothing. Nor do the
+    /// other document stores: their SQL dialects (Elasticsearch, OpenSearch,
+    /// PartiQL on DynamoDB, Cosmos DB's) lack joins and most of what the
+    /// analyses send, and Firestore has none.
     pub fn pushes_down(self) -> bool {
-        self != DbEngine::Sqlite
+        !matches!(
+            self,
+            DbEngine::Sqlite
+                | DbEngine::MongoDb
+                | DbEngine::Cassandra
+                | DbEngine::Elasticsearch
+                | DbEngine::OpenSearch
+                | DbEngine::DynamoDb
+                | DbEngine::CosmosDb
+                | DbEngine::Firestore
+        )
+    }
+
+    /// What the user writes a query in for this engine: in the SQL editor's
+    /// **Run on**, `--db-query` and `query_db`. Each engine's own language,
+    /// since that is what its users already write: Cassandra's CQL,
+    /// Elasticsearch's and OpenSearch's SQL, DynamoDB's PartiQL and Cosmos
+    /// DB's SQL count as SQL, MongoDB's is its own. Firestore has none (its
+    /// queries are built in code), so `None`: its collections reach SQL
+    /// through a library.
+    pub fn query_language(self) -> Option<QueryLanguage> {
+        use DbEngine::*;
+        match self {
+            MongoDb => Some(QueryLanguage::MongoShell),
+            Firestore => None,
+            Postgres | MySql | Mssql | Oracle | Redshift | CockroachDb | YugabyteDb | Hana
+            | ClickHouse | Exasol | Trino | Athena | Snowflake | Databricks | BigQuery
+            | Cassandra | Elasticsearch | OpenSearch | DynamoDb | CosmosDb | DuckDb | Sqlite => {
+                Some(QueryLanguage::Sql)
+            }
+        }
+    }
+
+    /// Whether a table's rows are documents that may each hold other fields
+    /// (MongoDB, Elasticsearch, OpenSearch, DynamoDB, Cosmos DB, Firestore).
+    /// Its tab shows them in the JSON view and holds the first page only: a
+    /// later page can bring fields the tab has no column for.
+    pub fn stores_documents(self) -> bool {
+        matches!(
+            self,
+            DbEngine::MongoDb
+                | DbEngine::Elasticsearch
+                | DbEngine::OpenSearch
+                | DbEngine::DynamoDb
+                | DbEngine::CosmosDb
+                | DbEngine::Firestore
+        )
+    }
+
+    /// Whether a write can make the table it writes into (Create, Replace).
+    /// Cassandra cannot: CQL makes a table only with a primary key, which
+    /// Octa has no way to choose. Writes there append to a table made first.
+    pub fn creates_tables(self) -> bool {
+        self != DbEngine::Cassandra
+    }
+
+    /// Whether a table tab can be edited and saved back cell by cell.
+    /// MongoDB, Cassandra and the other document stores cannot (yet): their
+    /// saves are not one transaction with a conflict check, which is what the
+    /// editing save promises. Their tabs open read-only and skip the key
+    /// lookup.
+    pub fn edits_rows(self) -> bool {
+        !matches!(
+            self,
+            DbEngine::MongoDb
+                | DbEngine::Cassandra
+                | DbEngine::Elasticsearch
+                | DbEngine::OpenSearch
+                | DbEngine::DynamoDb
+                | DbEngine::CosmosDb
+                | DbEngine::Firestore
+        )
     }
 }
 

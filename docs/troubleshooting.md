@@ -384,8 +384,7 @@ anything.
 
 Things that add to the time:
 
-- [**Detect dates on load**](reference/settings.md#opening-files): about
-  three seconds per date column at five million rows. Off by default;
+- [**Detect dates on load**](reference/settings.md#opening-files): three to four seconds per date column at five million rows. Off by default;
   **Columns > Detect dates** does the same later, on demand.
 - A raised row cap: every row loaded costs reading time and memory.
   A file far bigger than memory is better opened in

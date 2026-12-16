@@ -16,6 +16,8 @@ pub enum ReorderList {
     Api,
     Library,
     ChatProfile,
+    /// The values of one Multi-sort key, in its own order.
+    SortOrder,
 }
 
 /// What a drag carries: the list and the row it started on.
@@ -117,7 +119,10 @@ impl RowControls {
                 ui.label(HANDLE);
             })
             .response
-            .on_hover_text(t("reorder.drag_hint"));
+            .on_hover_text(t(match list {
+                ReorderList::SortOrder => "reorder.drag_value_hint",
+                _ => "reorder.drag_hint",
+            }));
             for (up, hint, end_hint) in [
                 (true, "reorder.up_hint", "reorder.first_hint"),
                 (false, "reorder.down_hint", "reorder.last_hint"),

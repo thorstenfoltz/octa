@@ -24,6 +24,7 @@ fn sandbox_ctx(restrict: bool, allowed: &[&str], export: Option<&str>) -> ToolCo
         db_connections: Vec::new(),
         read_only: false,
         consent: None,
+        run_gate: None,
         api_connections: Vec::new(),
         libraries: Vec::new(),
     }
@@ -396,6 +397,9 @@ fn read_only_query_db_refuses_a_second_mysql_statement_before_connecting() {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
+        billing_project: None,
+        srv: false,
+        auth_database: None,
         ssh: None,
         query_timeout_secs: octa::db::DEFAULT_QUERY_TIMEOUT_SECS,
         tls: Default::default(),

@@ -15,7 +15,7 @@ impl FormatReader for YamlReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = std::fs::read_to_string(path)?;
+        let content = crate::data::encoding::read_to_string_detected(path)?;
         let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(&content)?;
         let json_value = yaml_to_json(&value);
         crate::formats::json_reader::json_to_table(json_value, path, "YAML")

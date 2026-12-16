@@ -44,7 +44,12 @@ pub(crate) struct AutoRefresh {
 pub(crate) fn is_billed(e: DbEngine) -> bool {
     matches!(
         e,
-        DbEngine::BigQuery | DbEngine::Athena | DbEngine::Snowflake
+        DbEngine::BigQuery
+            | DbEngine::Athena
+            | DbEngine::Snowflake
+            | DbEngine::DynamoDb
+            | DbEngine::CosmosDb
+            | DbEngine::Firestore
     )
 }
 
@@ -174,7 +179,7 @@ impl OctaApp {
         let Some(path) = self.tabs[idx].table.source_path.clone() else {
             return;
         };
-        match start_follow(&path) {
+        match start_follow(&path, self.tabs[idx].table.source_charset) {
             Ok(f) => self.tabs[idx].follow = Some(f),
             Err(e) => self.status_message = Some((format!("{e:#}"), Instant::now())),
         }
@@ -344,6 +349,7 @@ impl OctaApp {
             return;
         };
         let reloading = self.reload_target.as_ref().is_some_and(|t| t.tab == idx);
+        let charset = self.tabs[idx].table.source_charset;
         let Some(f) = self.tabs[idx].follow.as_mut() else {
             return;
         };
@@ -352,7 +358,7 @@ impl OctaApp {
         let Some(state) = f.state.as_mut() else {
             if !reloading {
                 let back = f.return_to.take();
-                match start_follow(&path) {
+                match start_follow(&path, charset) {
                     Ok(fresh) => {
                         self.tabs[idx].follow = Some(fresh);
                         if let Some(b) = back.filter(|&b| b < self.tabs.len())
@@ -427,16 +433,18 @@ impl OctaApp {
     }
 }
 
-fn start_follow(path: &str) -> std::io::Result<Follow> {
+/// `charset` is the set the tab was read in (`DataTable.source_charset`).
+fn start_follow(path: &str, charset: Option<&str>) -> std::io::Result<Follow> {
     let p = Path::new(path);
+    let state = FollowState::start(p, charset)?;
     Ok(Follow {
-        state: Some(FollowState::start(p)?),
-        next_check: Instant::now() + FOLLOW_EVERY,
         header: if is_delimited(&extension(path)) {
-            Some(first_line(p)?)
+            Some(first_line(p, state.encoding)?)
         } else {
             None
         },
+        state: Some(state),
+        next_check: Instant::now() + FOLLOW_EVERY,
         return_to: None,
     })
 }

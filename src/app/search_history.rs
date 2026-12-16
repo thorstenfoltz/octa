@@ -1,9 +1,9 @@
 //! Persistent search history. The last N distinct search queries are kept in
-//! `<config_dir>/search_history.json` (most-recent first) and offered back in
+//! `<config_dir>/state/search_history.json` (most-recent first) and offered back in
 //! a dropdown next to the search box. N is the `search_history_limit` setting
 //! (0 disables it).
 
-const FILE: &str = "search_history.json";
+const FILE: octa::config_paths::Item = octa::config_paths::SEARCH_HISTORY;
 
 /// Load the saved history (most-recent first). Missing / unreadable file -> empty.
 pub(crate) fn load() -> Vec<String> {

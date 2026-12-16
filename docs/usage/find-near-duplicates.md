@@ -92,11 +92,44 @@ Tick any combination of:
   table, and your own manual marks are left alone.
 - **Open clusters in a new tab** - a detached report: a `cluster` id and `score`
   column followed by the original columns, grouped by cluster.
+- **Merge each group into one row** - see
+  [Merging near-duplicates](#merging-near-duplicates).
 
 The scan runs in the background with a **Cancel** button. Clusters are formed
 transitively: if A is near B and B is near C, all three land in one cluster. The
 reported cluster score is the lowest linking similarity inside it (the honest
 worst case).
 
+## Merging near-duplicates
+
+**Merge each group into one row** fills each column of the merged row
+by a rule you pick per column: the same nine rules as
+[Find duplicates](editing.md#merging-duplicates), with the same
+**Newest by** column. Ticking it turns **Add a cluster_id column** and
+**Highlight** off and greys them, since the rows they would mark go
+away.
+
+After the search the dialog does not merge at once. It says how many
+rows in how many groups will become how many rows, and offers
+**Merge now** and **Cancel**. Merge now merges every group as one undo
+step; if the table changed since the search, it refuses and asks you to
+run the search again. The option is greyed in read-only mode and on a
+very large file.
+
+### Check the groups before merging
+
+A near-duplicate group can hold a row that does not belong. To review
+the groups first:
+
+1. Tick **Add a cluster_id column to the table** and run the search.
+2. Sort or filter by `cluster_id`, and clear the `cluster_id` cell of
+   every row that does not belong to its group.
+3. Open **Data → Find duplicates…**, tick only `cluster_id` as the key
+   and pick **Merge duplicate rows into one**. Rows with an empty
+   `cluster_id` are never merged.
+
+## Command line and MCP
+
 The same scan is available as the [`fuzzy_duplicates`](../mcp/tools/fuzzy_duplicates.md)
-MCP / assistant tool.
+MCP / assistant tool; with `merge: true` its answer also carries the
+merged table.

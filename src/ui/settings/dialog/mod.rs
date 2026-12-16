@@ -199,6 +199,9 @@ pub struct SettingsDialog {
     /// Buffer backing the Compare folders file limit. Comma-separated
     /// integer, parsed on Apply and refused below 1.
     folder_compare_max_files_buf: String,
+    /// Buffer backing the personal data map's rows per table.
+    /// Comma-separated integer, parsed on Apply and refused below 1.
+    pii_map_sample_rows_buf: String,
     /// Buffer backing the cloud-download concurrency input. Comma-separated
     /// integer, parsed on Apply and refused below 1.
     cloud_download_concurrency_buf: String,
@@ -235,6 +238,8 @@ pub struct SettingsDialog {
     /// The app's background downloads, shared so Download now and the
     /// running spinners work from here. Set by the app on its first frame.
     pub reference_jobs: Option<crate::reference::jobs::Jobs>,
+    /// The app's text recognition job, for the Online data section.
+    pub ocr_work: Option<crate::formats::ocr::work::Work>,
     /// Buffer backing the Multi-search file-size cap input. Comma-separated
     /// integer in megabytes; parsed back into `grep_max_file_size_mb` on Apply.
     /// Lives here (not on the field directly) so hover over the input doesn't
@@ -252,6 +257,8 @@ pub struct SettingsDialog {
     table_picker_visible_rows_buf: String,
     /// Buffer backing the Excel max-auto-sheets input.
     excel_max_auto_sheets_buf: String,
+    /// Buffer backing the Word and Writer max-auto-tables input.
+    doc_max_auto_tables_buf: String,
     /// Buffer backing the search-history-size input (text, not a DragValue, so
     /// Settings shows no horizontal-drag cursor). Parsed on Apply.
     search_history_limit_buf: String,
@@ -363,6 +370,11 @@ pub struct SettingsDialog {
     /// One-shot: also expand the add/edit-connection sub-section inside
     /// Cloud storage (the sidebar's "+ Add" sets it; consumed on render).
     pub focus_cloud_form: bool,
+    /// One-shot, set by Edit in any saved list (databases, cloud, API,
+    /// libraries, chat profiles): scroll the add/edit form under the list
+    /// to the top of the view. With a long list the form opened below the
+    /// last row, out of sight, and Edit looked like it did nothing.
+    scroll_to_form: bool,
     /// When the user clicks "Record" for a shortcut, the action is stored here
     /// and the next key press captures a new binding. `None` = not recording.
     recording: Option<ShortcutAction>,
@@ -384,6 +396,9 @@ pub struct SettingsDialog {
     cloud_form_kind: crate::cloud::CloudKind,
     cloud_form_bucket: String,
     cloud_form_region: String,
+    /// A Hugging Face dataset's revision (branch, tag or commit); empty =
+    /// `main`. Folded into the bucket as `owner/name@revision` on save.
+    cloud_form_revision: String,
     cloud_form_endpoint: String,
     cloud_form_account: String,
     cloud_form_profile: String,
@@ -484,12 +499,18 @@ pub struct SettingsDialog {
     db_form_query_timeout: String,
     /// Athena workgroup buffer; maps to `DbConnection.athena_workgroup`.
     db_form_athena_workgroup: String,
+    /// BigQuery billing project buffer; maps to `DbConnection.billing_project`.
+    db_form_bq_billing: String,
     /// Athena S3 result location buffer; maps to
     /// `DbConnection.athena_output_location`.
     db_form_athena_output: String,
     /// SQL Server DATETIMEOFFSET as a UTC timestamp; maps to
     /// `DbConnection.datetimeoffset_as_timestamp`.
     db_form_dto_as_timestamp: bool,
+    /// MongoDB DNS seed list (SRV); maps to `DbConnection.srv`.
+    db_form_srv: bool,
+    /// MongoDB auth database buffer; maps to `DbConnection.auth_database`.
+    db_form_auth_database: String,
     /// SSL mode, CA file and Connect via buffers; map to `DbConnection.tls`
     /// for the engines `db::tls::applies_to`.
     db_form_ssl_mode: crate::db::tls::TlsMode,
@@ -624,6 +645,7 @@ impl SettingsDialog {
         self.online_error = None;
         // And for the Databases tree's "+ Add" button.
         self.focus_db_section = false;
+        self.scroll_to_form = false;
         self.recording = None;
         self.shortcut_conflict = None;
         self.shortcut_takeover = None;
@@ -736,6 +758,7 @@ impl SettingsDialog {
             crate::ui::status_bar::format_number(d.retype_layout_sample);
         self.folder_compare_max_files_buf =
             crate::ui::status_bar::format_number(d.folder_compare_max_files);
+        self.pii_map_sample_rows_buf = crate::ui::status_bar::format_number(d.pii_map_sample_rows);
         self.cloud_download_concurrency_buf =
             crate::ui::status_bar::format_number(d.cloud_download_concurrency);
         self.db_page_rows_buf = crate::ui::status_bar::format_number(d.db_page_rows);
@@ -762,6 +785,7 @@ impl SettingsDialog {
             crate::ui::status_bar::format_number(d.table_picker_visible_rows);
         self.excel_max_auto_sheets_buf =
             crate::ui::status_bar::format_number(d.excel_max_auto_sheets);
+        self.doc_max_auto_tables_buf = crate::ui::status_bar::format_number(d.doc_max_auto_tables);
         self.search_history_limit_buf = d.search_history_limit.to_string();
         self.ask_history_limit_buf = d.ask_history_limit.to_string();
         self.auto_save_interval_buf = d.auto_save_interval_minutes.to_string();
@@ -808,6 +832,8 @@ impl SettingsDialog {
         // The chat panel's own profile dropdown and Ollama model list.
         keep_live!(chat_active_profile);
         keep_live!(chat_profiles);
+        // Hide and Show in the Databases, Cloud and SQL workspace trees.
+        keep_live!(hidden_in_sidebar);
         // "Do not show this again" on the read-only notice.
         keep_live!(show_readonly_notice);
         // "Don't ask again" on the refresh dialog.
@@ -818,6 +844,9 @@ impl SettingsDialog {
         keep_live!(last_release_notes_version);
         // The status bar, the View menu and the zoom keys.
         keep_live!(zoom_percent);
+        // Remembered by the SEPA transfer file dialog after a file is written.
+        keep_live!(sepa_debtor);
+        keep_live!(sepa_version);
     }
 
     /// After Save, which leaves the window open: carry on from what was just
@@ -1002,6 +1031,11 @@ impl SettingsDialog {
                             {
                                 self.draft.folder_compare_max_files = n;
                             }
+                            if let Ok(n) = parse_comma_number(&self.pii_map_sample_rows_buf)
+                                && n >= 1
+                            {
+                                self.draft.pii_map_sample_rows = n;
+                            }
                             // Minimum 1: zero workers would mean no download
                             // at all, so a 0 is ignored rather than stored.
                             if let Ok(n) = parse_comma_number(&self.cloud_download_concurrency_buf)
@@ -1070,6 +1104,9 @@ impl SettingsDialog {
                             }
                             if let Ok(n) = parse_comma_number(&self.excel_max_auto_sheets_buf) {
                                 self.draft.excel_max_auto_sheets = n.max(1);
+                            }
+                            if let Ok(n) = parse_comma_number(&self.doc_max_auto_tables_buf) {
+                                self.draft.doc_max_auto_tables = n.max(1);
                             }
                             // Search history size: 0 is valid (disables history).
                             if let Ok(n) = parse_comma_number(&self.search_history_limit_buf) {
@@ -1405,6 +1442,15 @@ impl SettingsDialog {
             .id_salt(salt)
             .default_open(open)
             .show(ui, body);
+    }
+
+    /// Scroll a form's `heading` to the top of the view after an Edit
+    /// click. A collapsing form still opening is fine: the scroll target
+    /// holds while it grows.
+    fn bring_form_into_view(&mut self, heading: &egui::Response) {
+        if std::mem::take(&mut self.scroll_to_form) {
+            heading.scroll_to_me(Some(egui::Align::TOP));
+        }
     }
 
     fn draw_sections(&mut self, ui: &mut egui::Ui) {

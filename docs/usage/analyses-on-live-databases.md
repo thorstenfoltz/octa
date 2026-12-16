@@ -46,6 +46,9 @@ their own table that they cover the loaded rows.
 | SQL Server      | server                           | server (sums) | loaded rows                              | loaded rows                     | block sampling     |
 | Oracle          | server                           | server (CORR) | server                                   | server                          | block sampling     |
 | Amazon Redshift | server                           | server (sums) | server                                   | server                          | exact only         |
+| CockroachDB     | server                           | server (CORR) | server                                   | server                          | exact only         |
+| YugabyteDB      | server                           | server (CORR) | server                                   | server                          | exact only         |
+| SAP HANA        | server                           | server (CORR) | server                                   | server                          | block sampling     |
 | ClickHouse      | server                           | server (CORR) | server                                   | server                          | exact only         |
 | Exasol          | server                           | server (CORR) | server                                   | server                          | exact only         |
 | Trino           | server (approximate)             | server (CORR) | server                                   | server                          | block sampling     |
@@ -60,6 +63,12 @@ A SQLite connection is not in the table because nothing runs on it: SQLite
 has no square root, standard deviation, percentile, `md5` or regex, so a
 SQLite tab sorts, filters and analyses the rows it loaded, like a file tab
 (**Load all rows** brings in the rest).
+
+MongoDB, Cassandra, Elasticsearch, OpenSearch, DynamoDB, Cosmos DB and
+Firestore are not in the table either. MongoDB has no SQL and Firestore no
+query language, Cassandra's CQL filters and groups only on a table's key columns and joins
+nothing, and the SQL of the others reads one table or index at a time, so
+their tabs work on the rows they loaded in the same way.
 
 ## Keys and relationships
 

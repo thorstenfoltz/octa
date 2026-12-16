@@ -45,10 +45,18 @@ pub fn build_s3_provider(
         }
     }
 
-    let store = builder
-        .build()
-        .with_context(|| format!("building S3 client for bucket {}", conn.bucket))?;
-    Ok(ObjectStoreProvider::new(Arc::new(store)))
+    let (base, region) = super::versions::s3_target(&builder);
+    let store = Arc::new(
+        builder
+            .build()
+            .with_context(|| format!("building S3 client for bucket {}", conn.bucket))?,
+    );
+    let versioning = super::versions::Versioning::S3 {
+        store: (!conn.anonymous).then(|| store.clone()),
+        base,
+        region,
+    };
+    Ok(ObjectStoreProvider::new(store).with_versioning(versioning))
 }
 
 #[cfg(test)]

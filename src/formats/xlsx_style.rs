@@ -159,6 +159,19 @@ pub fn num_format_code(fmt: &NumberFormat, thousands: bool) -> String {
 /// and truncating by bytes would both undershoot the limit and risk splitting a
 /// character.
 pub fn sanitize_sheet_name(raw: &str, taken: &mut Vec<String>) -> String {
+    sanitize_sheet_name_with(raw, taken, |n| format!("_{n}"))
+}
+
+/// As [`sanitize_sheet_name`], numbering a repeat with `suffix(n)` (n from 2):
+/// the export workbook writes `Sales_2`, Split into sheets `Berlin (2)`.
+///
+/// Names are compared ignoring case, as Excel does: `Sales` and `SALES`
+/// cannot share a workbook.
+pub fn sanitize_sheet_name_with(
+    raw: &str,
+    taken: &mut Vec<String>,
+    suffix: impl Fn(usize) -> String,
+) -> String {
     const FORBIDDEN: [char; 7] = ['[', ']', ':', '*', '?', '/', '\\'];
     const LIMIT: usize = 31;
 
@@ -170,14 +183,24 @@ pub fn sanitize_sheet_name(raw: &str, taken: &mut Vec<String>) -> String {
     let base: String = if cleaned.trim().is_empty() {
         "Sheet".to_string()
     } else {
-        cleaned.chars().take(LIMIT).collect()
+        // Trimmed after the cut too: a cut at a space would leave one at the
+        // end, which the writer trims, renaming the sheet behind our back.
+        cleaned
+            .chars()
+            .take(LIMIT)
+            .collect::<String>()
+            .trim_end()
+            .to_string()
     };
-
+    let is_taken = |name: &str, taken: &[String]| {
+        let lower = name.to_lowercase();
+        taken.iter().any(|t| t.to_lowercase() == lower)
+    };
     let mut candidate = base.clone();
     let mut n = 1usize;
-    while taken.contains(&candidate) {
+    while is_taken(&candidate, taken) {
         n += 1;
-        let suffix = format!("_{n}");
+        let suffix = suffix(n);
         let room = LIMIT.saturating_sub(suffix.chars().count());
         let stem: String = base.chars().take(room).collect();
         candidate = format!("{stem}{suffix}");

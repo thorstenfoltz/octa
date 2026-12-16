@@ -12,6 +12,11 @@ with their columns and row counts; pick one and it opens as a normal
 tab. From there it is an ordinary table: filter it, fix it, save it as
 xlsx or csv.
 
+A ZUGFeRD or Factur-X invoice carries its data as an attachment, and the
+picker lists that first, as **Invoice** and **Invoice lines**: exact
+amounts and dates instead of text read off the page. See
+[E-invoices](e-invoices.md).
+
 The first row of a table becomes the column names. Numbers and dates are
 recognised the same way as in a CSV.
 
@@ -31,22 +36,18 @@ That covers most machine-made PDFs. It gets it wrong when:
 
 ## Scanned pages
 
-A scanned page is a **picture** of a page. There is no text in it, only
-pixels, and Octa does no OCR (text recognition). So a table on a
-scanned page cannot be read.
+A scanned page is a **picture** of a page: no text, only pixels. Octa
+reads it with [text recognition](text-recognition.md), on your computer,
+once its models are downloaded (Octa asks the first time).
 
-Octa tells you instead of showing nothing:
-
-- A PDF that is **only** scanned pages: *This PDF is made of scanned
-  images with no text layer, so its tables are pictures. Octa reads
-  tables stored as text, not pictures. Run the PDF through OCR first,
-  then open the result.*
-- A PDF where **some** pages are scanned: the tables from the other
-  pages open as usual, and a note above the table names the scanned
-  pages that were not read.
-
-Most scanners and PDF tools can add a text layer ("OCR", "make
-searchable"). Open that version in Octa.
+- Tables on recognised pages join the others in the picker, and a note
+  above the table names the pages that came from pictures. Check their
+  figures: recognition can confuse 0 and O, or 1 and l.
+- Pages whose picture Octa cannot decode (JBIG2, JPEG 2000) are named in
+  the note with the kind of picture.
+- Without the models (you chose **Not now**), the tables from the other
+  pages open as usual and the note names the scanned pages that were not
+  read. A PDF made only of scans says how to get the models.
 
 ## Other messages
 
@@ -58,9 +59,9 @@ searchable"). Open that version in Octa.
 
 ## Command line and MCP
 
-Every command that reads a file reads PDFs too. Commands that take a
-single table (`--convert`, `--head`, ...) read the first one; `--describe`
-lists them all and `--table` picks one of several there:
+Every command that reads a file reads PDFs too, and reads the first
+table. `--describe`, `--validate-schema` and `--unique-columns` take
+`--table` to read another by its name:
 
 ```bash
 octa --convert invoice.pdf invoice.csv

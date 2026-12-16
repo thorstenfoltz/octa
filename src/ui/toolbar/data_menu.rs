@@ -22,6 +22,7 @@ pub(super) fn data_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut ToolbarAct
         current_view_mode,
         mark_filter_active,
         source_has_more,
+        load_all_why,
         edits_blocked,
         ..
     } = cx;
@@ -61,7 +62,8 @@ pub(super) fn data_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut ToolbarAct
             }
             let why_load = no_table
                 .clone()
-                .or_else(|| (!source_has_more).then(|| t("loadall.menu_disabled_hint")));
+                .or_else(|| (!source_has_more).then(|| t("loadall.menu_disabled_hint")))
+                .or_else(|| load_all_why.map(str::to_string));
             if entry(ui, "loadall.menu", "loadall.menu_hint", why_load) {
                 action.load_whole_table = true;
                 ui.close();
@@ -119,6 +121,19 @@ pub(super) fn data_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut ToolbarAct
             }
             if entry(ui, "anonymize.menu", "anonymize.menu_hint", base.clone()) {
                 action.open_anonymize = true;
+                ui.close();
+            }
+            if entry(ui, "pseudo.menu", "pseudo.menu_hint", base.clone()) {
+                action.open_pseudonymise = true;
+                ui.close();
+            }
+            if entry(
+                ui,
+                "pseudo.restore_menu",
+                "pseudo.restore_menu_hint",
+                base.clone(),
+            ) {
+                action.open_restore_values = true;
                 ui.close();
             }
             if entry(ui, "testdata.menu", "testdata.menu_hint", no_table.clone()) {

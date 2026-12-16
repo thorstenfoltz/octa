@@ -9,7 +9,8 @@
 
 use eframe::egui;
 
-use super::state::OctaApp;
+use super::state::{OctaApp, TabState};
+use octa::data::CellValue;
 
 impl OctaApp {
     /// Per-frame auto-save tick. Cheap when disabled or the interval has not yet
@@ -77,23 +78,34 @@ impl OctaApp {
         if !self.cloud_tab_writable(idx) {
             return false;
         }
+        let into_workbook = tab.table.source_path.as_ref().is_some_and(|path| {
+            crate::app::file_io::workbook_save::saves_into_workbook(tab, std::path::Path::new(path))
+        });
         // A read-only format (SAS, HDF5, ...) can't be written, so a save would
         // only toast an error every tick. Raw-text edits still save (they write
         // the buffer directly, bypassing the reader), so only gate table edits.
         // A folder format is left alone too: each save of a Lance dataset stores
         // the whole table again as a new version, which on a timer fills the disk.
+        // An `.xls` is read but written only as `.xlsx`, which needs a new name,
+        // so a save would raise Save As. An `.xlsm` read as a sheet is saved
+        // into itself.
         if !tab.saves_text()
             && let Some(path) = tab.table.source_path.as_ref()
             && let Some(reader) = self.registry.reader_for_path(std::path::Path::new(path))
-            && (!reader.supports_write() || reader.writes_a_folder())
+            && (!reader.supports_write()
+                || reader.writes_a_folder()
+                || (!octa::formats::writes_ending(reader, std::path::Path::new(path))
+                    && !into_workbook))
         {
             return false;
         }
         // A display-rounding format would pop the "save rounded values?" prompt.
-        if tab
-            .column_number_formats
-            .values()
-            .any(|f| f.rounds_values())
+        // A save into a workbook writes the values as they are and never asks.
+        if !into_workbook
+            && tab
+                .column_number_formats
+                .values()
+                .any(|f| f.rounds_values())
         {
             return false;
         }
@@ -101,6 +113,12 @@ impl OctaApp {
         // would pop the "include formatting?" prompt.
         if let Some(path) = tab.table.source_path.as_ref()
             && self.save_would_ask_about_style(idx, std::path::Path::new(path))
+        {
+            return false;
+        }
+        // A time zone the file cannot hold would raise its question.
+        if let Some(path) = tab.table.source_path.as_ref()
+            && self.save_would_ask_about_zones(idx, std::path::Path::new(path))
         {
             return false;
         }
@@ -112,6 +130,11 @@ impl OctaApp {
             if cur != orig {
                 return false;
             }
+        }
+        // A file in a legacy character set that now holds a character the
+        // set cannot store: the save would stop and raise the refusal window.
+        if tab.save_would_refuse() {
+            return false;
         }
         // Do not commit a half-typed cell: skip a tab being edited this instant
         // (it saves on the next tick once the edit is committed).
@@ -128,3 +151,38 @@ impl OctaApp {
         true
     }
 }
+
+impl TabState {
+    /// A save in place would stop to list characters the file's own
+    /// character set cannot store. Only a legacy set read from a text
+    /// format can refuse, so every other tab answers at once.
+    pub(crate) fn save_would_refuse(&self) -> bool {
+        let raw = self.raw_content.as_deref().filter(|_| self.saves_text());
+        // The set `raw_text_bytes` writes in: the file's own for a text
+        // format, else the one XML or HTML declares.
+        let target = if self.reads_as_text() {
+            self.table
+                .source_charset
+                .and_then(|cs| octa::formats::charset::Target::new(cs, false).ok())
+        } else {
+            raw.and_then(octa::formats::charset::declared_target)
+        };
+        let Some(target) = target.filter(|t| !t.is_unicode()) else {
+            return false;
+        };
+        let fits = |s: &str| s.is_ascii() || s.chars().all(|c| target.fits(c));
+        if let Some(text) = raw {
+            return !fits(text);
+        }
+        let t = &self.table;
+        !t.columns.iter().all(|c| fits(&c.name))
+            || (0..t.row_count()).any(|r| {
+                (0..t.col_count())
+                    .any(|c| matches!(t.get(r, c), Some(CellValue::String(s)) if !fits(s)))
+            })
+    }
+}
+
+#[cfg(test)]
+#[path = "auto_save_tests.rs"]
+mod tests;

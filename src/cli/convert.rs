@@ -20,6 +20,23 @@ pub(crate) fn passphrase_from_env(var: &str) -> anyhow::Result<String> {
     }
 }
 
+/// Say which time zones `output` does not hold, unless the user asked for
+/// that. On stderr, so piped data stays data.
+pub(crate) fn say_zones_lost(
+    output: &std::path::Path,
+    columns: &[String],
+    opts: &octa::formats::write_options::WriteOptions,
+) {
+    if columns.is_empty() || opts.zones.save != octa::data::zone_save::ZoneSave::Ask {
+        return;
+    }
+    eprintln!(
+        "note: {} does not hold the time zone of {}; --time-zones text or column keeps it",
+        output.display(),
+        columns.join(", ")
+    );
+}
+
 pub fn run(
     input: PathBuf,
     output: PathBuf,
@@ -54,6 +71,18 @@ pub fn run(
         step.apply(&mut table)?;
     }
 
+    // `-` is written in the format --to names.
+    let named = match &to {
+        Some(ext) if output.as_os_str() == "-" => {
+            PathBuf::from(format!("x.{}", ext.trim_start_matches('.')))
+        }
+        _ => output.clone(),
+    };
+    let keeps = FormatRegistry::new()
+        .reader_for_path(&named)
+        .is_some_and(|r| r.keeps_time_zones());
+    let zones_lost = octa::data::zone_save::settle(&mut table, keeps, &write_options.zones);
+
     if let Some(pass) = &pass {
         let zip = octa::formats::encrypt::zip_path_for(&output);
         let entry = output
@@ -67,6 +96,7 @@ pub fn run(
             table.col_count(),
             zip.display()
         );
+        say_zones_lost(&zip, &zones_lost, &write_options);
         return Ok(());
     }
 
@@ -110,6 +140,7 @@ pub fn run(
             table.row_count(),
             table.col_count()
         );
+        say_zones_lost(std::path::Path::new("stdout"), &zones_lost, &write_options);
         return Ok(());
     }
 
@@ -133,5 +164,6 @@ pub fn run(
         table.col_count(),
         output.display()
     );
+    say_zones_lost(&output, &zones_lost, &write_options);
     Ok(())
 }

@@ -64,3 +64,67 @@ fn ods_time_and_duration_cells_round_trip_typed() {
     assert!(crate::data::times::TimeKind::of_type(&back.columns[0].data_type).is_some());
     assert!(crate::data::times::TimeKind::of_type(&back.columns[1].data_type).is_some());
 }
+
+/// LibreOffice stores `=1/0` as an error cell whose text is what it shows.
+/// calamine 0.39 read that as the text; 0.40 hands it over as an error value,
+/// so the cell must still read `#DIV/0!` (not a debug name like `Div0`).
+#[test]
+fn an_error_cell_reads_as_the_text_the_spreadsheet_shows() {
+    let table = DataTable {
+        columns: vec![ColumnInfo {
+            name: "ratio".into(),
+            data_type: "Utf8".into(),
+        }],
+        rows: vec![vec![CellValue::String("PLACEHOLDER".into())]],
+        ..DataTable::empty()
+    };
+    let mut xml = Vec::new();
+    write_content_xml(&mut xml, &table).unwrap();
+    let xml = String::from_utf8(xml).unwrap().replace(
+        r#"<table:table-cell office:value-type="string"><text:p>PLACEHOLDER</text:p>"#,
+        r#"<table:table-cell table:formula="of:=1/0" office:value-type="string" office:string-value="" calcext:value-type="error"><text:p>#DIV/0!</text:p>"#,
+    );
+    assert!(xml.contains("calcext:value-type"), "cell was not marked");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("errors.ods");
+    let mut zip = ZipWriter::new(File::create(&path).unwrap());
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    zip.start_file("mimetype", stored).unwrap();
+    zip.write_all(b"application/vnd.oasis.opendocument.spreadsheet")
+        .unwrap();
+    zip.start_file("META-INF/manifest.xml", stored).unwrap();
+    zip.write_all(MANIFEST_XML.as_bytes()).unwrap();
+    zip.start_file("content.xml", stored).unwrap();
+    zip.write_all(xml.as_bytes()).unwrap();
+    zip.finish().unwrap();
+
+    let back = OdsReader.read_file(&path).unwrap();
+    assert_eq!(back.rows[0][0], CellValue::String("#DIV/0!".into()));
+}
+
+/// ODS keeps one number type, like Excel: a column of whole numbers reads as
+/// whole numbers, a fraction keeps its column a float.
+#[test]
+fn a_column_of_whole_numbers_reads_as_whole_numbers() {
+    let column = |name: &str| ColumnInfo {
+        name: name.into(),
+        data_type: "Float64".into(),
+    };
+    let table = DataTable {
+        columns: vec![column("qty"), column("price")],
+        rows: vec![
+            vec![CellValue::Float(3.0), CellValue::Float(1.5)],
+            vec![CellValue::Float(-4.0), CellValue::Float(2.0)],
+        ],
+        ..DataTable::empty()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("whole.ods");
+    OdsReader.write_file(&path, &table).unwrap();
+
+    let back = OdsReader.read_file(&path).unwrap();
+    assert_eq!(back.columns[0].data_type, "Int64");
+    assert_eq!(back.columns[1].data_type, "Float64");
+    assert_eq!(back.rows[1], [CellValue::Int(-4), CellValue::Float(2.0)]);
+}

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 
 use octa::data::num_format::NumberFormat;
+use octa::data::zone_save::ZoneFix;
 use octa::data::{ColumnInfo, DataTable};
 
 use crate::app::file_io::save::round_table_in_place;
@@ -50,6 +51,38 @@ impl RowsStamp {
     }
 }
 
+/// What the written rows get that the tab on screen does not.
+#[derive(Default)]
+pub(crate) struct Reshape {
+    /// "Save rounded values".
+    pub(crate) round: Option<HashMap<usize, NumberFormat>>,
+    /// What becomes of time zones the format cannot hold.
+    pub(crate) zones: Option<ZoneFix>,
+}
+
+impl Reshape {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.round.is_none() && self.zones.is_none()
+    }
+
+    pub(crate) fn apply(&self, table: &mut DataTable) {
+        if let Some(formats) = &self.round {
+            round_table_in_place(table, formats);
+        }
+        if let Some(fix) = &self.zones {
+            fix.apply(table);
+        }
+    }
+
+    /// The columns [`Self::apply`] leaves, for a writer told them up front.
+    pub(crate) fn columns(&self, columns: &[ColumnInfo]) -> Vec<ColumnInfo> {
+        match &self.zones {
+            Some(fix) => fix.columns(columns),
+            None => columns.to_vec(),
+        }
+    }
+}
+
 /// The window thread's side of handing a worker a table a slice at a time:
 /// each [`SliceFeed::feed`] copies what the channel has room for.
 pub(crate) struct SliceFeed {
@@ -59,7 +92,7 @@ pub(crate) struct SliceFeed {
     total: usize,
     next: usize,
     slice_rows: usize,
-    round: Option<HashMap<usize, NumberFormat>>,
+    reshape: Reshape,
     /// A slice, or the end (`None`), the worker had no room for yet.
     held: Option<Option<DataTable>>,
     /// `None` once the end was handed over, or to stop the worker.
@@ -67,13 +100,13 @@ pub(crate) struct SliceFeed {
 }
 
 impl SliceFeed {
-    /// A feed of `rows` of `table` (all when `None`), rounded by `round`,
+    /// A feed of `rows` of `table` (all when `None`), changed by `reshape`,
     /// and the worker's end of it. One slice queued beside the one being
     /// written and the one held.
     pub(crate) fn new(
         table: &DataTable,
         rows: Option<Vec<usize>>,
-        round: Option<HashMap<usize, NumberFormat>>,
+        reshape: Reshape,
         slice_rows: usize,
     ) -> (Self, Receiver<Option<DataTable>>) {
         let (tx, rx) = sync_channel::<Option<DataTable>>(1);
@@ -82,7 +115,7 @@ impl SliceFeed {
             rows,
             next: 0,
             slice_rows: slice_rows.max(1),
-            round,
+            reshape,
             held: None,
             tx: Some(tx),
         };
@@ -106,9 +139,7 @@ impl SliceFeed {
                     // Pending edits are read into the slice, as every save
                     // writes them.
                     let mut slice = table.clone_with_rows(&picked);
-                    if let Some(formats) = &self.round {
-                        round_table_in_place(&mut slice, formats);
-                    }
+                    self.reshape.apply(&mut slice);
                     self.next = end;
                     Some(slice)
                 }

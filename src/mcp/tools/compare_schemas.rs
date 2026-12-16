@@ -11,7 +11,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use octa::data::compare_schemas::{SchemaDiff, compare_schemas};
+use octa::data::compare_schemas::{SchemaDiff, compare_tables};
 
 use crate::mcp::OctaMcpServer;
 
@@ -53,7 +53,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     let dt_b = ctx.resolve(&source_from(&p.open_tab_b, &p.path_b, &p.table_b))?;
     // The columns are the same however many rows were read.
     octa::formats::partial_reads::take();
-    Ok(diff_to_json(&compare_schemas(&dt_a.columns, &dt_b.columns)))
+    Ok(diff_to_json(&compare_tables(&dt_a, &dt_b)))
 }
 
 pub async fn handle(server: &OctaMcpServer, p: Params) -> Result<CallToolResult, McpError> {

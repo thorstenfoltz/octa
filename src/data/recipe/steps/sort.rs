@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::data::{DataTable, TextOrder};
+use crate::data::{DataTable, SortSpec, TextOrder};
 use crate::i18n::t;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8,6 +8,10 @@ pub struct SortKey {
     pub column: String,
     #[serde(default)]
     pub descending: bool,
+    /// The column's values in the user's own order; values not listed come
+    /// after them (see `data::custom_order`). Empty = the usual order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
 }
 
 /// Sort rows by one or more columns, first key first.
@@ -23,13 +27,25 @@ pub struct Sort {
 
 impl Sort {
     pub fn apply(&self, table: &mut DataTable) -> anyhow::Result<()> {
-        let keys: Vec<(usize, bool)> = self
+        let keys: Vec<SortSpec> = self
             .by
             .iter()
-            .map(|k| Ok((table.column_index(&k.column)?, !k.descending)))
+            .map(|k| {
+                Ok(SortSpec {
+                    col: table.column_index(&k.column)?,
+                    ascending: !k.descending,
+                    order: k.order.clone(),
+                })
+            })
             .collect::<anyhow::Result<_>>()?;
-        table.sort_rows_by_columns(&keys, TextOrder::from_natural(self.natural));
+        table.sort_rows_by(&keys, TextOrder::from_natural(self.natural));
         Ok(())
+    }
+
+    /// Whether only Octa can sort this way: natural text or an own order,
+    /// which a database's ORDER BY or a page-by-page scan cannot do.
+    pub fn needs_octa(&self) -> bool {
+        self.natural || self.by.iter().any(|k| !k.order.is_empty())
     }
 
     pub fn describe(&self) -> String {
@@ -42,7 +58,11 @@ impl Sort {
                 } else {
                     t("recipe.ascending")
                 };
-                format!("{} ({dir})", k.column)
+                if k.order.is_empty() {
+                    format!("{} ({dir})", k.column)
+                } else {
+                    format!("{} ({dir}, {})", k.column, t("recipe.own_order"))
+                }
             })
             .collect();
         let text = t("recipe.step_sort").replace("{keys}", &keys.join(", "));

@@ -1,9 +1,15 @@
 use super::*;
 
+/// The program's name. On Windows `az` is started as `az.cmd` where installed.
+fn program(c: &Command) -> String {
+    let name = c.get_program().to_string_lossy();
+    name.trim_end_matches(".cmd").to_string()
+}
+
 #[test]
 fn login_command_uses_the_right_program_and_args() {
     let c = login_command(CloudKind::S3, Some("prod"));
-    assert_eq!(c.get_program().to_string_lossy(), "aws");
+    assert_eq!(program(&c), "aws");
     let args: Vec<String> = c
         .get_args()
         .map(|a| a.to_string_lossy().to_string())
@@ -11,7 +17,7 @@ fn login_command_uses_the_right_program_and_args() {
     assert_eq!(args, ["sso", "login", "--profile", "prod"]);
 
     let az = login_command(CloudKind::AzureBlob, None);
-    assert_eq!(az.get_program().to_string_lossy(), "az");
+    assert_eq!(program(&az), "az");
     let az_args: Vec<String> = az
         .get_args()
         .map(|a| a.to_string_lossy().to_string())

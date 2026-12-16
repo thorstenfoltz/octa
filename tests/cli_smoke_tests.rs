@@ -76,12 +76,18 @@ impl Fx {
     /// writes) the developer's real `settings.toml`. It is honoured on
     /// every platform, unlike `XDG_CONFIG_HOME`.
     fn run(&self, args: &[&str]) -> Out {
+        self.run_with(args, &[])
+    }
+
+    /// [`Self::run`] with extra environment variables.
+    fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> Out {
         let out = Command::new(env!("CARGO_BIN_EXE_octa"))
             .args(args)
             .env("OCTA_CONFIG_DIR", self.dir.path().join("config"))
             // A developer who switched Classify with Jev on in their shell
             // must not have a test run send data to TypeSafe.
             .env_remove("OCTA_JEV_ENABLED")
+            .envs(env.iter().copied())
             .current_dir(self.dir.path())
             .output()
             .unwrap_or_else(|e| panic!("failed to run octa {args:?}: {e}"));
@@ -189,7 +195,7 @@ fn every_file_action_runs_and_prints_its_header() {
         (vec!["--union", &a, "--union-file", &b], "id\tcity\tamount"),
         (
             vec!["--join", &a, "--join-file", &b, "--join-on", "id"],
-            "id\tcity\tamount\tcity\tamount",
+            "id\tcity\tamount\tcity_2\tamount_2",
         ),
         // Anti: a's rows with no partner in b, a's columns only; id 3 is the one.
         (
@@ -230,6 +236,74 @@ fn every_file_action_runs_and_prints_its_header() {
             expect_first_line,
             "`octa {label}` printed an unexpected first line\nfull stdout:\n{}",
             out.stdout
+        );
+    }
+}
+
+/// The files a user writes or redirects by hand (schema, rules, recipe,
+/// anonymise spec) are read in any character set: Windows PowerShell 5's
+/// `octa --export-schema .. > schema.json` writes UTF-16 with a byte order
+/// mark, Notepad may add a UTF-8 one, and both were refused ("not valid
+/// JSON", "stream did not contain valid UTF-8").
+#[test]
+fn hand_written_input_files_read_with_a_bom_or_as_utf16() {
+    let fx = Fx::new();
+    let schema = std::fs::read_to_string(fx.json_schema_of_a()).unwrap();
+    std::fs::write(fx.path("d.csv"), "Stra\u{df}e\nHauptstra\u{df}e\n").unwrap();
+    let rules = "[[rule]]\ncolumn = \"Stra\u{df}e\"\nkind = \"not_null\"\n";
+    let recipe = "version = 1\n\n[[steps]]\nstep = \"rename\"\nrenames = [{ from = \"Stra\u{df}e\", to = \"Weg\" }]\n";
+    let spec = r#"{"salt": "s", "rules": [{"columns": ["Stra\u00dfe"], "strategy": {"type": "hash", "algo": "sha256", "length": 8}}]}"#;
+    let utf16 = |text: &str| -> Vec<u8> {
+        let mut out = vec![0xFF, 0xFE];
+        out.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        out
+    };
+    let bom = |text: &str| -> Vec<u8> { [b"\xEF\xBB\xBF".as_slice(), text.as_bytes()].concat() };
+    for (how, enc) in [("bom", &bom as &dyn Fn(&str) -> Vec<u8>), ("utf16", &utf16)] {
+        std::fs::write(fx.path(&format!("s_{how}.json")), enc(&schema)).unwrap();
+        std::fs::write(fx.path(&format!("r_{how}.toml")), enc(rules)).unwrap();
+        std::fs::write(fx.path(&format!("c_{how}.ocp")), enc(recipe)).unwrap();
+        std::fs::write(fx.path(&format!("a_{how}.json")), enc(spec)).unwrap();
+
+        let run = fx.run(&[
+            "--validate-schema",
+            &fx.path("a.csv"),
+            "--expect-schema",
+            &fx.path(&format!("s_{how}.json")),
+        ]);
+        assert_eq!(run.code, Some(0), "schema {how}: {}", run.stderr);
+        let run = fx.run(&[
+            "--check",
+            &fx.path("d.csv"),
+            "--rules",
+            &fx.path(&format!("r_{how}.toml")),
+        ]);
+        assert_eq!(run.code, Some(0), "rules {how}: {}", run.stderr);
+        let run = fx.run(&[
+            "--recipe",
+            &fx.path(&format!("c_{how}.ocp")),
+            &fx.path("d.csv"),
+            "-f",
+            "tsv",
+        ]);
+        assert_eq!(run.code, Some(0), "recipe {how}: {}", run.stderr);
+        assert!(
+            run.stdout.starts_with("Weg"),
+            "recipe {how}: {}",
+            run.stdout
+        );
+        let run = fx.run(&[
+            "--anonymize",
+            &fx.path(&format!("a_{how}.json")),
+            &fx.path("d.csv"),
+            "-f",
+            "csv",
+        ]);
+        assert_eq!(run.code, Some(0), "spec {how}: {}", run.stderr);
+        assert!(
+            !run.stdout.contains("Hauptstra"),
+            "spec {how}: {}",
+            run.stdout
         );
     }
 }
@@ -307,6 +381,129 @@ fn format_flag_switches_the_output_writer() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], serde_json::json!(1));
     assert_eq!(rows[0]["city"], serde_json::json!("Tokyo"));
+}
+
+#[test]
+fn convert_to_xls_is_refused_and_names_xlsx() {
+    let fx = Fx::new();
+    let out_path = fx.path("out.xls");
+    let o = fx.run(&["--convert", &fx.path("a.csv"), &out_path]);
+    assert_ne!(o.code, Some(0), "{}", o.stderr);
+    assert!(o.stderr.contains("out.xlsx"), "{}", o.stderr);
+    assert!(!std::path::Path::new(&out_path).exists());
+}
+
+/// `--encoding` writes the chosen character set; a character it cannot
+/// store stops the write before any file appears, and `--replace-unstorable`
+/// writes the closest plain letter instead.
+#[test]
+fn convert_writes_the_chosen_charset_and_refuses_what_does_not_fit() {
+    let fx = Fx::new();
+    write(fx.dir.path(), "de.csv", "name\nM\u{fc}ller\n");
+    let out = fx.run(&[
+        "--convert",
+        &fx.path("de.csv"),
+        &fx.path("w.csv"),
+        "--encoding",
+        "windows-1252",
+    ]);
+    out.ok("--convert --encoding windows-1252");
+    let bytes = std::fs::read(fx.path("w.csv")).unwrap();
+    assert!(bytes.contains(&0xFC) && !bytes.contains(&0xC3), "{bytes:?}");
+
+    write(fx.dir.path(), "hu.csv", "name\n\u{150}rs\n");
+    let out = fx.run(&[
+        "--convert",
+        &fx.path("hu.csv"),
+        &fx.path("x.csv"),
+        "--encoding",
+        "windows-1252",
+    ]);
+    assert_ne!(out.code, Some(0));
+    assert!(out.stderr.contains("cannot be stored"), "{}", out.stderr);
+    assert!(!fx.dir.path().join("x.csv").exists());
+
+    let out = fx.run(&[
+        "--convert",
+        &fx.path("hu.csv"),
+        &fx.path("x.csv"),
+        "--encoding",
+        "windows-1252",
+        "--replace-unstorable",
+    ]);
+    out.ok("--replace-unstorable");
+    let text = std::fs::read(fx.path("x.csv")).unwrap();
+    assert!(text.windows(3).any(|w| w == b"Ors"), "{text:?}");
+}
+
+/// `--convert` to `.fwf` pads to automatic widths, or to the widths given
+/// (aligned by type), and refuses a wrong count or a value too long.
+#[test]
+fn convert_writes_fixed_width_with_and_without_widths() {
+    let fx = Fx::new();
+    write(
+        fx.dir.path(),
+        "t.csv",
+        "id,city,amount\n1,Tokyo,10\n2,Ulm,7\n",
+    );
+    let out = fx.run(&["--convert", &fx.path("t.csv"), &fx.path("a.fwf")]);
+    out.ok("--convert to .fwf");
+    let text = std::fs::read_to_string(fx.path("a.fwf")).unwrap();
+    assert_eq!(text, "id city  amount\n 1 Tokyo     10\n 2 Ulm        7\n");
+
+    let out = fx.run(&[
+        "--convert",
+        &fx.path("t.csv"),
+        &fx.path("b.fwf"),
+        "--fwf-widths",
+        "3,10,6",
+        "--fwf-no-header",
+        "--fwf-no-gap",
+    ]);
+    out.ok("--fwf-widths");
+    let text = std::fs::read_to_string(fx.path("b.fwf")).unwrap();
+    assert_eq!(text.lines().next(), Some("  1Tokyo         10"), "{text}");
+
+    let out = fx.run(&[
+        "--convert",
+        &fx.path("t.csv"),
+        &fx.path("c.fwf"),
+        "--fwf-widths",
+        "3,10",
+    ]);
+    assert_ne!(out.code, Some(0));
+    assert!(
+        out.stderr.contains("2 widths") && out.stderr.contains("3 columns"),
+        "{}",
+        out.stderr
+    );
+
+    let out = fx.run(&[
+        "--convert",
+        &fx.path("t.csv"),
+        &fx.path("d.fwf"),
+        "--fwf-widths",
+        "1,2,2",
+    ]);
+    assert_ne!(out.code, Some(0));
+    assert!(
+        out.stderr.contains("longer than their column"),
+        "{}",
+        out.stderr
+    );
+    assert!(!fx.dir.path().join("d.fwf").exists());
+
+    let out = fx.run(&[
+        "--convert",
+        &fx.path("t.csv"),
+        &fx.path("d.fwf"),
+        "--fwf-widths",
+        "1,2,2",
+        "--fwf-cut",
+    ]);
+    out.ok("--fwf-cut");
+    let text = std::fs::read_to_string(fx.path("d.fwf")).unwrap();
+    assert_eq!(text.lines().nth(1), Some("1 To 10"), "{text}");
 }
 
 /// `--convert` and `--partition-by` write files instead of printing a
@@ -1253,6 +1450,60 @@ fn to_workbook_needs_more_than_one_input() {
 }
 
 #[test]
+fn to_workbook_with_a_pivot_takes_one_input_and_adds_the_pivot_sheet() {
+    let fx = Fx::new();
+    let out = fx.path("pivot.xlsx");
+    let run = fx.run(&[
+        "--to-workbook",
+        &out,
+        &fx.path("a.csv"),
+        "--pivot-on",
+        "city",
+        "--pivot-value",
+        "amount",
+        "--pivot-agg",
+        "avg",
+        "--pivot-group",
+        "id",
+    ]);
+    run.ok("--to-workbook --pivot-on");
+    assert!(
+        run.stdout.contains("pivot\tPivot"),
+        "stdout was: {}",
+        run.stdout
+    );
+
+    use std::io::Read;
+    let bytes = std::fs::read(&out).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("xl/pivotTables/pivotTable1.xml")
+        .expect("the workbook holds a pivot table")
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains("subtotal=\"average\""), "{xml}");
+}
+
+#[test]
+fn a_pivot_flag_alone_or_away_from_to_workbook_is_refused() {
+    let fx = Fx::new();
+    let out = fx.path("half.xlsx");
+    let half = fx.run(&[
+        "--to-workbook",
+        &out,
+        &fx.path("a.csv"),
+        "--pivot-on",
+        "city",
+    ]);
+    assert_ne!(half.code, Some(0));
+    assert!(half.stderr.contains("--pivot-value"), "{}", half.stderr);
+
+    let stray = fx.run(&["--schema", &fx.path("a.csv"), "--pivot-on", "city"]);
+    assert_ne!(stray.code, Some(0));
+    assert!(stray.stderr.contains("--to-workbook"), "{}", stray.stderr);
+}
+
+#[test]
 fn reads_a_table_from_stdin() {
     use std::io::Write;
     use std::process::Stdio;
@@ -1328,6 +1579,32 @@ fn convert_writes_to_stdout() {
         "expected JSON on stdout, got:\n{}",
         run.stdout
     );
+}
+
+#[test]
+fn partition_workbook_writes_one_xlsx_with_a_sheet_per_value() {
+    use octa::formats::FormatReader;
+    let fx = Fx::new();
+    let out = fx.path("by_city.xlsx");
+    let run = fx.run(&[
+        "--partition-by",
+        "city",
+        "--partition-workbook",
+        &out,
+        &fx.path("a.csv"),
+    ]);
+    run.ok("--partition-by --partition-workbook");
+    // stdout lists `sheet<TAB>rows`, one line per sheet.
+    assert!(
+        run.stdout.contains("Tokyo\t2"),
+        "stdout was: {}",
+        run.stdout
+    );
+    let names = octa::formats::excel_reader::ExcelReader
+        .table_names(std::path::Path::new(&out))
+        .unwrap()
+        .unwrap();
+    assert_eq!(names, ["Helsinki", "Tokyo"]);
 }
 
 #[test]
@@ -2831,6 +3108,133 @@ fn convert_with_password_env_writes_an_encrypted_zip() {
     assert!(!String::from_utf8_lossy(&run.stderr).contains("s3cret"));
 }
 
+/// `--pseudonymize` writes the key and prints codes, `--restore-values` brings
+/// the values back, and neither shows the passphrase.
+#[test]
+fn pseudonymize_and_restore_values_round_trip() {
+    let fx = Fx::new();
+    let people = fx.path("people.csv");
+    std::fs::write(
+        &people,
+        "sender,receiver,zip\nAnn,Bob,01234\nBob,Ann,01234\nCy,,9\n",
+    )
+    .unwrap();
+    let key = fx.path("people-key.csv.zip");
+    let octa = |args: &[&str]| {
+        let run = Command::new(env!("CARGO_BIN_EXE_octa"))
+            .args(args)
+            .args(["--key-file", &key, "--password-env", "OCTA_TEST_PW"])
+            .env("OCTA_CONFIG_DIR", fx.dir.path().join("config"))
+            .env("OCTA_TEST_PW", "s3cret")
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let (out, err) = (text(&run.stdout), text(&run.stderr));
+        assert!(!out.contains("s3cret") && !err.contains("s3cret"), "{err}");
+        (run.status.code(), out, err)
+    };
+
+    let (code, coded, err) = octa(&[
+        "--pseudonymize",
+        "sender,receiver,zip",
+        &people,
+        "-f",
+        "csv",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(std::path::Path::new(&key).exists());
+    assert_eq!(coded.matches("TDZAFJ-").count(), 8, "{coded}");
+    assert!(
+        !coded.contains("Ann") && !coded.contains("01234"),
+        "{coded}"
+    );
+    let rows: Vec<Vec<&str>> = coded.lines().map(|l| l.split(',').collect()).collect();
+    assert_eq!(rows[1][0], rows[2][1], "Ann has one code in both columns");
+
+    // A key is never written over, and the refusal says how to go on.
+    let (code, _, err) = octa(&["--pseudonymize", "sender", &people]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("already there"), "{err}");
+
+    // Next month: known people keep their code.
+    let next = fx.path("next.csv");
+    std::fs::write(&next, "sender\nAnn\nDee\n").unwrap();
+    let (code, more, err) = octa(&[
+        "--pseudonymize",
+        "sender",
+        &next,
+        "--extend-key",
+        "-f",
+        "csv",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(more.lines().nth(1), Some(rows[1][0]));
+
+    let sent = fx.path("sent.csv");
+    std::fs::write(&sent, &coded).unwrap();
+    let (code, back, err) = octa(&[
+        "--restore-values",
+        "sender,receiver,zip",
+        &sent,
+        "-f",
+        "csv",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(back, std::fs::read_to_string(&people).unwrap());
+
+    let (code, _, err) = octa(&["--restore-values", "sender", &people]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.contains("note: 3 cells"), "{err}");
+}
+
+#[test]
+fn pseudonymize_says_what_is_missing() {
+    let fx = Fx::new();
+    let a = fx.path("a.csv");
+    for (args, want) in [
+        (vec!["--pseudonymize", "id", &a], "--key-file"),
+        (
+            vec!["--pseudonymize", "id", &a, "--key-file", "k.zip"],
+            "--password-env",
+        ),
+        (
+            vec![
+                "--restore-values",
+                "id",
+                &a,
+                "--key-file",
+                "k.zip",
+                "--extend-key",
+            ],
+            "--extend-key works with --pseudonymize",
+        ),
+        (
+            vec!["--head", &a, "--key-file", "k.zip"],
+            "--key-file works with",
+        ),
+        (
+            vec!["--head", &a, "--password-env", "X"],
+            "--password-env works with",
+        ),
+        (
+            vec![
+                "--pseudonymize",
+                "id",
+                &a,
+                "--key-file",
+                "k.zip",
+                "--password-env",
+                "OCTA_NOT_SET_ANYWHERE",
+            ],
+            "OCTA_NOT_SET_ANYWHERE",
+        ),
+    ] {
+        let run = fx.run(&args);
+        assert_ne!(run.code, Some(0), "{args:?}");
+        assert!(run.stderr.contains(want), "{args:?}: {}", run.stderr);
+    }
+}
+
 #[test]
 fn password_env_names_a_missing_variable() {
     let fx = Fx::new();
@@ -3164,6 +3568,77 @@ fn bands_add_a_column_both_ways() {
     assert_eq!(out.code, Some(1), "{}", out.stderr);
 }
 
+/// `--convert-units`: units read from the cells, from one fixed unit and
+/// from a unit column; an unknown unit is an error.
+#[test]
+fn convert_units_adds_the_converted_column() {
+    let fx = Fx::new();
+    write(
+        fx.dir.path(),
+        "w.csv",
+        "item,weight,temp,unit\nbox,12 kg,212,km\nbag,500g,32,mi\nrock,heavy,100,kg\n",
+    );
+    let file = fx.path("w.csv");
+    let out = fx.run(&[
+        "--convert-units",
+        &file,
+        "--convert-column",
+        "weight",
+        "--to-unit",
+        "pounds",
+    ]);
+    out.ok("--convert-units");
+    assert_eq!(out.first_line(), "item\tweight\tweight_lb\ttemp\tunit");
+    assert_eq!(
+        out.stdout.lines().nth(1),
+        Some("box\t12 kg\t26.4554714622\t212\tkm")
+    );
+    assert_eq!(out.stdout.lines().nth(3), Some("rock\theavy\t\t100\tkg"));
+
+    let out = fx.run(&[
+        "--convert-units",
+        &file,
+        "--convert-column",
+        "temp",
+        "--from-unit",
+        "F",
+        "--to-unit",
+        "C",
+    ]);
+    out.ok("--from-unit");
+    assert_eq!(
+        out.stdout.lines().nth(1),
+        Some("box\t12 kg\t212\t100.0\tkm")
+    );
+
+    let out = fx.run(&[
+        "--convert-units",
+        &file,
+        "--convert-column",
+        "temp",
+        "--from-unit-column",
+        "unit",
+        "--to-unit",
+        "m",
+    ]);
+    out.ok("--from-unit-column");
+    assert_eq!(
+        out.stdout.lines().nth(2),
+        Some("bag\t500g\t32\t51499.008\tmi")
+    );
+
+    let out = fx.run(&[
+        "--convert-units",
+        &file,
+        "--convert-column",
+        "temp",
+        "--to-unit",
+        "parsec",
+    ]);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(out.stderr.contains("parsec"), "{}", out.stderr);
+}
+
 /// A mail file reads like any table: `--head` prints its Mail table.
 #[test]
 fn head_reads_a_mail_file() {
@@ -3177,6 +3652,41 @@ fn head_reads_a_mail_file() {
         "{}",
         out.stdout
     );
+}
+
+/// A CSV saved in Windows-1252 (German Excel) reads through the CLI.
+#[test]
+fn head_reads_a_windows_1252_csv() {
+    let fx = Fx::new();
+    std::fs::write(
+        fx.dir.path().join("w.csv"),
+        b"Name;Ort\nM\xfcller;K\xf6ln\n",
+    )
+    .unwrap();
+    let out = fx.run(&["--head", &fx.path("w.csv")]);
+    out.ok("--head w.csv");
+    assert!(out.stdout.contains("Müller"), "{}", out.stdout);
+}
+
+/// `--sql --stream` scans the file in place, which DuckDB does in UTF-8
+/// only: a Windows-1252 file is read through a UTF-8 copy, every row.
+#[test]
+fn sql_stream_reads_a_windows_1252_csv() {
+    let fx = Fx::new();
+    std::fs::write(
+        fx.dir.path().join("w.csv"),
+        b"Name;Ort\nM\xfcller;K\xf6ln\nGr\xfc\xdfe;Z\xfcrich\n",
+    )
+    .unwrap();
+    let out = fx.run(&[
+        "--sql",
+        &fx.path("w.csv"),
+        "--query",
+        "SELECT string_agg(Ort, '/' ORDER BY Ort) AS o FROM data",
+        "--stream",
+    ]);
+    out.ok("--sql --stream w.csv");
+    assert!(out.stdout.contains("Köln/Zürich"), "{}", out.stdout);
 }
 
 /// `--reference` refuses while its download is switched off, naming the key.
@@ -3291,7 +3801,7 @@ M,Monthly,DE,Germany,628,Index,P1M,Monthly,,,2,Two,t,M:DE,100.0,132.0\n";
             .unwrap()
             .starts_with("GET /static/bulk/WS_LONG_CPI_csv_col.zip")
     );
-    assert!(cfg.join("reference").join("inflation.parquet").exists());
+    assert!(cfg.join("cache/reference/inflation.parquet").exists());
 }
 
 /// Libraries: add a folder and a DuckDB file connection as libraries, list
@@ -3389,4 +3899,599 @@ fn libraries_are_added_listed_tested_queried_and_removed() {
         &format!("name=deep2,path={},subfolders=deeper", deep.display()),
     ]);
     assert_ne!(bad.code, Some(0), "an unknown subfolders word was accepted");
+}
+
+#[test]
+fn sepa_writes_a_transfer_file_or_lists_every_problem() {
+    let fx = Fx::new();
+    write(
+        fx.dir.path(),
+        "pay.csv",
+        "payee,iban,amount,memo\nMüller & Co,NL91ABNA0417164300,12.5,R 17\n,,,\nAnn,AT611904300234573201,7,\n",
+    );
+    let file = fx.path("pay.csv");
+    let xml = fx.path("pay.xml");
+    let args = |iban: &'static str, version: &'static str| {
+        vec![
+            "--sepa".to_string(),
+            file.clone(),
+            "--sepa-out".into(),
+            xml.clone(),
+            "--sepa-name".into(),
+            "payee".into(),
+            "--sepa-iban".into(),
+            "iban".into(),
+            "--sepa-amount".into(),
+            "amount".into(),
+            "--sepa-reference".into(),
+            "memo".into(),
+            "--debtor-name".into(),
+            "Octa e.V.".into(),
+            "--debtor-iban".into(),
+            iban.into(),
+            "--sepa-version".into(),
+            version.into(),
+        ]
+    };
+    let run = |a: Vec<String>| fx.run(&a.iter().map(String::as_str).collect::<Vec<_>>());
+
+    let out = run(args("DE89 3704 0044 0532 0130 00", "03"));
+    out.ok("--sepa");
+    assert_eq!(
+        out.first_line(),
+        "Transfer file written. Payments 2, total 19.50 EUR."
+    );
+    let written = std::fs::read_to_string(&xml).unwrap();
+    assert!(written.contains("pain.001.001.03"), "{written}");
+    assert!(written.contains("<Nm>Mueller + Co</Nm>"), "{written}");
+    assert!(written.contains("<Ustrd>R 17</Ustrd>"), "{written}");
+
+    std::fs::remove_file(&xml).unwrap();
+    let out = run(args("DE00", "09"));
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("The paying IBAN DE00"),
+        "{}",
+        out.stderr
+    );
+    assert!(!std::path::Path::new(&xml).exists(), "nothing is written");
+
+    let mut missing = args("DE89370400440532013000", "09");
+    missing.truncate(4);
+    let out = run(missing);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(out.stderr.contains("--sepa needs"), "{}", out.stderr);
+}
+
+/// A folder of data files reads as one table, in file name order; a file of
+/// another format is named on stderr, and a folder with no table says so.
+#[test]
+fn a_folder_of_parts_reads_as_one_table() {
+    let fx = Fx::new();
+    let parts = fx.dir.path().join("parts");
+    std::fs::create_dir(&parts).unwrap();
+    write(&parts, "part-01.csv", "id,city\n3,Rome\n");
+    write(&parts, "part-00.csv", "id,city\n1,Oslo\n2,Bern\n");
+    write(&parts, "stray.jsonl", "{\"x\": 1}\n");
+    let run = fx.run(&["--head", &fx.path("parts"), "-f", "csv"]);
+    run.ok("--head on a folder");
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(lines, ["id,city", "1,Oslo", "2,Bern", "3,Rome"]);
+    assert!(run.stderr.contains("stray.jsonl"), "{}", run.stderr);
+
+    std::fs::create_dir(fx.dir.path().join("empty")).unwrap();
+    let run = fx.run(&["--schema", &fx.path("empty")]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("no table in it"), "{}", run.stderr);
+}
+
+/// The overview prints what it will touch and runs nothing without a
+/// terminal to ask on, unless --yes; then it prints the tables table, or
+/// with --overview-columns the columns table.
+#[test]
+fn db_overview_asks_first_and_then_lists_tables_and_columns() {
+    let fx = Fx::new();
+    let db = fx.dir.path().join("shop.duckdb");
+    duckdb::Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE items (id INTEGER NOT NULL, name VARCHAR);")
+        .unwrap();
+    let spec = format!("kind=duckdb,name=shop,file={}", db.display());
+    fx.run(&["--add-connection", &spec]).ok("--add-connection");
+
+    let refused = fx.run(&["--db-overview", "--in-db", "shop"]);
+    assert_ne!(refused.code, Some(0), "it ran without asking");
+    assert!(refused.stderr.contains("--yes"), "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("shop"),
+        "no summary: {}",
+        refused.stderr
+    );
+    assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+
+    let tables = fx.run(&["--db-overview", "--in-db", "shop", "--yes"]);
+    tables.ok("--db-overview --yes");
+    assert!(
+        tables
+            .first_line()
+            .starts_with("connection\tcatalog\tschema\ttable\tkind"),
+        "{}",
+        tables.stdout
+    );
+    assert!(tables.stdout.contains("items"), "{}", tables.stdout);
+
+    let columns = fx.run(&[
+        "--db-overview",
+        "--in-db",
+        "shop/main",
+        "--yes",
+        "--overview-columns",
+    ]);
+    columns.ok("--db-overview --overview-columns");
+    assert!(
+        columns.first_line().contains("nullable"),
+        "{}",
+        columns.stdout
+    );
+    assert!(columns.stdout.contains("\tid\t1\t"), "{}", columns.stdout);
+}
+
+/// The search and the map ask first, then read a database and a folder.
+#[test]
+fn search_and_pii_map_read_a_database_and_a_folder() {
+    let fx = Fx::new();
+    let db = fx.dir.path().join("crm.duckdb");
+    duckdb::Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE customers (email VARCHAR); INSERT INTO customers VALUES ('ada@b.de'), ('c@d.fr');")
+        .unwrap();
+    let files = fx.dir.path().join("files");
+    std::fs::create_dir(&files).unwrap();
+    std::fs::write(files.join("people.csv"), "email,city\nada@b.de,Paris\n").unwrap();
+    let spec = format!("kind=duckdb,name=crm,file={}", db.display());
+    fx.run(&["--add-connection", &spec]).ok("--add-connection");
+    let folder = files.to_string_lossy().to_string();
+
+    let refused = fx.run(&["--search", "ada", "--in-folder", &folder]);
+    assert_ne!(refused.code, Some(0), "it ran without asking");
+    assert!(refused.stderr.contains("--yes"), "{}", refused.stderr);
+    assert!(refused.stdout.is_empty(), "{}", refused.stdout);
+
+    let found = fx.run(&[
+        "--search",
+        "ada",
+        "--in-db",
+        "crm",
+        "--in-folder",
+        &folder,
+        "--yes",
+    ]);
+    found.ok("--search");
+    assert_eq!(found.first_line(), "source\trow\tcolumn\tvalue");
+    assert_eq!(found.stdout.lines().count(), 3, "{}", found.stdout);
+
+    let regex = fx.run(&[
+        "--search",
+        "^ada",
+        "--search-mode",
+        "regex",
+        "--in-db",
+        "crm",
+        "--yes",
+    ]);
+    assert_ne!(regex.code, Some(0));
+    assert!(
+        regex.stderr.contains("regular expression"),
+        "{}",
+        regex.stderr
+    );
+
+    let map = fx.run(&[
+        "--pii-map",
+        "--in-db",
+        "crm",
+        "--in-folder",
+        &folder,
+        "--yes",
+        "--pii-sample",
+        "1",
+    ]);
+    map.ok("--pii-map");
+    assert!(
+        map.first_line()
+            .starts_with("source\tlocation\ttable\tcolumn\tkind"),
+        "{}",
+        map.stdout
+    );
+    assert_eq!(map.stdout.lines().count(), 3, "{}", map.stdout);
+    assert!(map.stderr.contains("column name only"), "{}", map.stderr);
+}
+
+/// Port 9 (discard) refuses at once; the run must say which address failed
+/// and leave no part of a model behind.
+#[test]
+fn download_ocr_models_names_the_address_it_could_not_reach() {
+    let fx = Fx::new();
+    let out = fx.run_with(
+        &["--download-ocr-models"],
+        &[("OCTA_OCR_BASE_URL", "http://127.0.0.1:9")],
+    );
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(out.stderr.contains("127.0.0.1:9"), "{}", out.stderr);
+    let left = std::fs::read_dir(fx.dir.path().join("config/cache/ocr"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_picture_without_the_models_says_how_to_get_them() {
+    let fx = Fx::new();
+    let blank = image::GrayImage::from_pixel(32, 16, image::Luma([255]));
+    std::fs::write(fx.path("p.png"), octa::formats::ocr::testing::png(&blank)).unwrap();
+    let out = fx.run(&["--head", &fx.path("p.png")]);
+    assert_eq!(out.code, Some(1), "{}", out.stdout);
+    assert!(
+        out.stderr.contains("--download-ocr-models"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// The `--sql` workspace flags as a script uses them: a second table joined in,
+/// a database file attached, and a result appended to a saved table.
+#[test]
+fn sql_joins_a_second_table_attaches_a_file_and_appends() {
+    let fx = Fx::new();
+    let a = fx.path("a.csv");
+    let db = fx.path("out.sqlite");
+    let sql = |extra: &[&str]| {
+        let mut args = vec!["--sql", a.as_str()];
+        args.extend_from_slice(extra);
+        fx.run(&args)
+    };
+
+    let join = sql(&[
+        "--sql-table",
+        &format!("b={}", fx.path("b.csv")),
+        "-q",
+        "SELECT data.id, b.amount FROM data JOIN b USING (id) ORDER BY data.id",
+    ]);
+    join.ok("--sql --sql-table");
+    assert_eq!(join.stdout, "id\tamount\n1\t10\n2\t99\n");
+
+    for mode in ["create", "append"] {
+        sql(&[
+            "-q",
+            "SELECT id, city FROM data",
+            "--sql-write-to",
+            &db,
+            "--sql-write-table",
+            "cities",
+            "--sql-write-mode",
+            mode,
+        ])
+        .ok(mode);
+    }
+    let count = sql(&[
+        "--sql-attach",
+        &format!("saved={db}"),
+        "-q",
+        "SELECT count(*) AS n FROM saved.cities",
+    ]);
+    count.ok("--sql --sql-attach");
+    assert_eq!(
+        count.stdout, "n\n6\n",
+        "create then append writes the rows twice"
+    );
+}
+
+/// A file validates against the JSON Schema exported from it, whatever its
+/// types: a decimal column was refused as `Float64` vs `Decimal128`.
+#[test]
+fn every_file_validates_against_its_own_exported_json_schema() {
+    let fx = Fx::new();
+    write(
+        fx.dir.path(),
+        "typed.csv",
+        "price,day,at\n120.50,2026-01-03,2026-01-03 10:00:00\n80.25,2026-01-05,2026-01-05 11:30:00\n",
+    );
+    let file = fx.path("typed.csv");
+    let schema = fx.run(&["--export-schema", &file, "-t", "json-schema"]);
+    schema.ok("--export-schema");
+    let schema_path = fx.path("typed.schema.json");
+    std::fs::write(&schema_path, &schema.stdout).unwrap();
+
+    let check = fx.run(&["--validate-schema", &file, "--expect-schema", &schema_path]);
+    check.ok("--validate-schema on its own schema");
+    assert_eq!(
+        check.stdout.lines().count(),
+        1,
+        "only the header:\n{}",
+        check.stdout
+    );
+}
+
+/// `--table-a` / `--table-b` pick the tables of multi-table files.
+#[test]
+fn compare_schemas_reads_the_named_tables() {
+    let fx = Fx::new();
+    let db = fx.path("two.sqlite");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE old (id INTEGER, name TEXT);
+         CREATE TABLE new (id INTEGER, name TEXT, email TEXT);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let run = fx.run(&[
+        "--compare-schemas",
+        &db,
+        &db,
+        "--table-a",
+        "old",
+        "--table-b",
+        "new",
+    ]);
+    run.ok("--compare-schemas --table-a --table-b");
+    assert!(
+        run.stdout
+            .lines()
+            .any(|l| l.starts_with("only_in_b\temail")),
+        "{}",
+        run.stdout
+    );
+}
+
+/// A mistyped name says it is missing, by name, and creates nothing: a DuckDB
+/// read used to make an empty database there.
+#[test]
+fn a_missing_file_is_named_and_not_created() {
+    let fx = Fx::new();
+    for name in ["typo.csv", "typo.parquet", "typo.duckdb"] {
+        let run = fx.run(&["--schema", &fx.path(name)]);
+        assert_eq!(run.code, Some(1), "{name}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("does not exist") && run.stderr.contains(name),
+            "{name}: {}",
+            run.stderr
+        );
+        assert!(!fx.dir.path().join(name).exists(), "{name} was created");
+    }
+}
+
+/// `octa .. | head` closes the pipe early. That ends the run quietly: no
+/// `error: Broken pipe`, and no panic (exit 101) when stderr is the same
+/// closed pipe, as with `2>&1 | head`.
+#[cfg(unix)]
+#[test]
+fn a_reader_that_stops_early_ends_the_run_quietly() {
+    use std::process::Stdio;
+    let fx = Fx::new();
+    let mut body = String::from("n\n");
+    for i in 0..200_000 {
+        body.push_str(&format!("{i}\n"));
+    }
+    write(fx.dir.path(), "many.csv", &body);
+
+    for both in [false, true] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let err = if both {
+            Stdio::from(writer.try_clone().unwrap())
+        } else {
+            Stdio::piped()
+        };
+        let child = Command::new(env!("CARGO_BIN_EXE_octa"))
+            .args(["--head", &fx.path("many.csv"), "-n", "200000"])
+            .env("OCTA_CONFIG_DIR", fx.dir.path().join("config"))
+            .stdout(writer)
+            .stderr(err)
+            .spawn()
+            .unwrap();
+        drop(reader);
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_ne!(
+            out.status.code(),
+            Some(101),
+            "panicked (both={both}): {stderr}"
+        );
+        assert!(!stderr.contains("Broken pipe"), "both={both}: {stderr}");
+    }
+}
+
+/// Update matching rows through the real binary: the counts on stderr, an
+/// unchanged row left alone, the key from the table or from `--db-key`, and a
+/// refusal that writes nothing. Same through `--db-copy`.
+#[test]
+fn db_write_mode_update_changes_adds_and_counts() {
+    let fx = Fx::new();
+    let db = fx.dir.path().join("shop.sqlite");
+    let sql = |s: &str| {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(s)
+            .unwrap()
+    };
+    sql(
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, note TEXT);
+         INSERT INTO items VALUES (1, 'pen', 'a'), (2, 'ink', 'b');
+         CREATE TABLE loose (id INTEGER, name TEXT);
+         INSERT INTO loose VALUES (2, 'old');",
+    );
+    let spec = format!(
+        "kind=sqlite,name=shop,file={},allow_writes=true",
+        db.display()
+    );
+    fx.run(&["--add-connection", &spec]).ok("--add-connection");
+    let file = |name: &str, text: &str| {
+        std::fs::write(fx.dir.path().join(name), text).unwrap();
+        fx.path(name)
+    };
+    let items = file("items.csv", "id,name\n1,pen\n2,quill\n3,cap\n");
+    let write = |table: &str, file: &str, more: &[&str]| {
+        let mut args = vec!["--db", "shop", "--db-write-table", table];
+        args.extend(["--db-write-mode", "update"]);
+        args.extend(more);
+        args.push(file);
+        fx.run(&args)
+    };
+    let names = || {
+        let sql = "SELECT group_concat(name || coalesce(note, '-'), ' ') FROM items";
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(sql, [], |r| r.get::<_, String>(0))
+            .unwrap()
+    };
+
+    let out = write("main.items", &items, &[]);
+    out.ok("--db-write-mode update");
+    let counts = "updated 1, added 1, unchanged 1 in main.items";
+    assert!(out.stderr.contains(counts), "{}", out.stderr);
+    assert_eq!(names(), "pena quillb cap-");
+
+    let twice = file("twice.csv", "id,name\n4,tape\n1,x\n1,y\n");
+    let refused = write("main.items", &twice, &["--db-key", "id"]);
+    assert_ne!(refused.code, Some(0));
+    assert_eq!(names(), "pena quillb cap-", "a refusal writes nothing");
+
+    // No primary key: `--db-key` is needed, and then works.
+    let refused = write("main.loose", &items, &[]);
+    assert_ne!(refused.code, Some(0), "{}", refused.stderr);
+    let out = write("main.loose", &items, &["--db-key", "id"]);
+    out.ok("--db-key");
+    let counts = "updated 1, added 2, unchanged 0";
+    assert!(out.stderr.contains(counts), "{}", out.stderr);
+
+    sql("UPDATE loose SET name = 'nib' WHERE id = 3");
+    let target = fx.dir.path().join("copy.duckdb");
+    duckdb::Connection::open(&target)
+        .unwrap()
+        .execute_batch("CREATE TABLE items (id BIGINT PRIMARY KEY, name VARCHAR); INSERT INTO items VALUES (3, 'cap');")
+        .unwrap();
+    let spec = format!(
+        "kind=duckdb,name=tgt,file={},allow_writes=true",
+        target.display()
+    );
+    fx.run(&["--add-connection", &spec]).ok("--add-connection");
+    let out = fx.run(&[
+        "--db",
+        "shop",
+        "--db-copy",
+        "main.loose",
+        "--db-copy-to",
+        "tgt",
+        "--db-copy-target",
+        "main.items",
+        "--db-write-mode",
+        "update",
+    ]);
+    out.ok("--db-copy with update");
+    let counts = "updated 1, added 2, unchanged 0 in main.items, from main.loose";
+    assert!(out.stderr.contains(counts), "{}", out.stderr);
+}
+
+/// Files an Octa before 0.23.0 left loose in the config folder are moved by
+/// the first start, and an unreadable `settings.toml` is kept in `backups/`.
+#[test]
+fn a_start_sorts_the_config_folder() {
+    let fx = Fx::new();
+    let config = fx.dir.path().join("config");
+    std::fs::create_dir_all(config.join("chat_sessions")).unwrap();
+    std::fs::write(config.join("chat_sessions/a.json"), "{}").unwrap();
+    std::fs::write(config.join("recent.toml"), "files = []").unwrap();
+    std::fs::write(config.join("settings.toml.bak-1781252358"), "x").unwrap();
+    std::fs::write(config.join("settings.toml"), "theme = ").unwrap();
+    let out = fx.run(&["--head", &fx.path("a.csv")]);
+    out.ok("--head");
+    assert!(out.stderr.contains("backups"), "{}", out.stderr);
+    for moved in [
+        "assistant/chat_sessions/a.json",
+        "state/recent.toml",
+        "backups/settings.toml.bak-1781252358",
+    ] {
+        assert!(config.join(moved).exists(), "{moved}");
+    }
+    assert!(!config.join("recent.toml").exists());
+    let copies = std::fs::read_dir(config.join("backups")).unwrap().count();
+    assert_eq!(copies, 2, "the old copy and the one of this start");
+}
+
+/// A time zone the format cannot hold is named on stderr, and `--time-zones`
+/// keeps it as text or in a column of its own.
+#[test]
+fn conversions_say_which_time_zones_they_lose() {
+    use octa::formats::FormatReader;
+
+    let fx = Fx::new();
+    let table = octa::data::DataTable {
+        columns: vec![octa::data::ColumnInfo {
+            name: "pickup".into(),
+            data_type: octa::data::date_infer::datetime_type(Some("UTC")),
+        }],
+        rows: vec![vec![octa::data::CellValue::DateTime(
+            "2020-07-01 07:35:48".into(),
+        )]],
+        ..octa::data::DataTable::empty()
+    };
+    let zoned = fx.path("z.parquet");
+    octa::formats::parquet_reader::ParquetReader
+        .write_file(std::path::Path::new(&zoned), &table)
+        .unwrap();
+    let csv = fx.path("z.csv");
+    // Parquet is read with its milliseconds.
+    let read = || std::fs::read_to_string(&csv).unwrap().replace(".000", "");
+
+    let out = fx.run(&["--convert", &zoned, &csv]);
+    out.ok("--convert a zoned column");
+    assert_eq!(read(), "pickup\n2020-07-01 07:35:48\n");
+    assert!(
+        out.stderr.contains("time zone of pickup") && out.stderr.contains("--time-zones"),
+        "{}",
+        out.stderr
+    );
+
+    for (way, want) in [
+        ("lose", "pickup\n2020-07-01 07:35:48\n"),
+        ("text", "pickup\n2020-07-01 07:35:48 UTC\n"),
+        ("column", "pickup,pickup_zone\n2020-07-01 07:35:48,UTC\n"),
+    ] {
+        let out = fx.run(&["--convert", &zoned, &csv, "--time-zones", way]);
+        out.ok(way);
+        assert_eq!(read(), want, "{way}");
+        assert!(!out.stderr.contains("does not hold"), "{}", out.stderr);
+    }
+
+    let dir = fx.path("out");
+    let out = fx.run(&[
+        "--batch-convert",
+        &zoned,
+        "--to",
+        "csv",
+        "--out-dir",
+        &dir,
+        "--time-zones",
+        "text",
+    ]);
+    out.ok("--batch-convert --time-zones");
+    assert!(
+        std::fs::read_to_string(fx.path("out/z.csv"))
+            .unwrap()
+            .contains("07:35:48.000 UTC")
+    );
+
+    // Parquet keeps zones, so there is nothing to say.
+    let out = fx.run(&["--convert", &zoned, &fx.path("y.parquet")]);
+    out.ok("--convert to parquet");
+    assert!(!out.stderr.contains("time zone"), "{}", out.stderr);
+
+    let wrong = fx.run(&["--convert", &zoned, &csv, "--time-zones", "drop"]);
+    assert!(
+        wrong.stderr.contains("lose, text or column"),
+        "{}",
+        wrong.stderr
+    );
+    let stray = fx.run(&["--head", &zoned, "--time-zones", "text"]);
+    assert_eq!(stray.code, Some(1), "{}", stray.stderr);
 }

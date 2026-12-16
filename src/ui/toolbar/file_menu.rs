@@ -247,6 +247,10 @@ pub(super) fn file_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut ToolbarAct
                 action.open_report = true;
                 ui.close();
             }
+            if entry(ui, "sepa.menu", "sepa.menu_hint", why_table.clone()) {
+                action.open_sepa = true;
+                ui.close();
+            }
             if entry(
                 ui,
                 "file_menu.export_pdf",
@@ -257,41 +261,7 @@ pub(super) fn file_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut ToolbarAct
                 ui.close();
             }
             ui.separator();
-            ui.menu_button(crate::i18n::t("menu.recent_files"), |ui| {
-                ui.set_min_width(250.0);
-                if recent_files.is_empty() {
-                    ui.add_enabled(
-                        false,
-                        egui::Button::new(crate::i18n::t("file_menu.recent_none")),
-                    );
-                } else {
-                    for path in recent_files {
-                        let filename = std::path::Path::new(path)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| path.clone());
-                        let resp = ui.button(&filename).on_hover_text(path);
-                        if resp.clicked() {
-                            action.open_recent = Some(path.clone());
-                            ui.close();
-                        }
-                        resp.context_menu(|ui| {
-                            if ui
-                                .button(crate::i18n::t("file_menu.remove_from_list"))
-                                .clicked()
-                            {
-                                action.remove_recent = Some(path.clone());
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button(crate::i18n::t("file_menu.clear_all")).clicked() {
-                                action.clear_recent = true;
-                                ui.close();
-                            }
-                        });
-                    }
-                }
-            });
+            recent_files_menu(ui, recent_files, action);
             ui.separator();
             if entry(ui, "file_menu.exit", "file_menu.exit_hint", None) {
                 action.exit = true;
@@ -300,3 +270,75 @@ pub(super) fn file_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut ToolbarAct
         },
     );
 }
+
+/// **File -> Recent files**: open one, take one off the list with the cross
+/// at its right, or clear the list.
+///
+/// There is no right-click menu, and there cannot be one: egui 0.36 keeps one
+/// popup open per window (`Memory::popups`), so a context menu opening inside
+/// this menu closes the menu around it. The one that was here never showed
+/// (2026-12-01, "right mouse doesn't do anything"); the cross and Clear list
+/// do what it offered.
+///
+/// The submenu closes only on a click outside it, so the list stays open
+/// while several files are taken off. Opening a file closes it explicitly.
+fn recent_files_menu(ui: &mut Ui, recent_files: &[String], action: &mut ToolbarAction) {
+    let config = egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    egui::containers::menu::SubMenuButton::new(t("menu.recent_files"))
+        .config(config)
+        .ui(ui, |ui| {
+            ui.set_min_width(250.0);
+            if recent_files.is_empty() {
+                ui.add_enabled(false, egui::Button::new(t("file_menu.recent_none")));
+            }
+            let h = ui.spacing().interact_size.y;
+            for path in recent_files {
+                let filename = std::path::Path::new(path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.clone());
+                // (the name was clicked, the cross was clicked)
+                let (picked, crossed) = ui
+                    .push_id(path, |ui| {
+                        egui::containers::Sides::new().height(h).show(
+                            ui,
+                            |ui| ui.button(&filename).on_hover_text(path).clicked(),
+                            |ui| {
+                                crate::ui::dialog_chrome::caption_button(
+                                    ui,
+                                    crate::ui::dialog_chrome::Caption::Close,
+                                    false,
+                                    egui::vec2(h, h),
+                                )
+                                .on_hover_text(t("file_menu.remove_from_list_hint"))
+                                .clicked()
+                            },
+                        )
+                    })
+                    .inner;
+                if picked {
+                    action.open_recent = Some(path.clone());
+                    ui.close();
+                }
+                if crossed {
+                    action.remove_recent = Some(path.clone());
+                }
+            }
+            ui.separator();
+            let why = recent_files.is_empty().then(|| t("greyed.no_recent_files"));
+            if menu_entry(
+                ui,
+                &t("file_menu.clear_recent"),
+                &t("file_menu.clear_recent_hint"),
+                why.as_deref(),
+            ) {
+                action.clear_recent = true;
+                ui.close();
+            }
+        });
+}
+
+#[cfg(test)]
+#[path = "file_menu_tests.rs"]
+mod tests;

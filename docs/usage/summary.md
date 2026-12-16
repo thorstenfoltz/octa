@@ -93,6 +93,11 @@ fresh snapshot.
 For a deeper look at a single column, use
 [Value Frequency](value-frequency.md) instead.
 
+## Which rows are these?
+
+Right-click a figure and choose **Show rows behind this number** to see the rows
+it was counted from. See [Rows behind a number](rows-behind-a-number.md).
+
 ## Command line and MCP
 
 The same job without the GUI:

@@ -109,6 +109,35 @@ pub(crate) fn multi_col_picker_sized(
     });
 }
 
+/// The tick list of columns with its All and None buttons, label first.
+pub(crate) fn column_ticks(
+    ui: &mut egui::Ui,
+    id: &str,
+    sel: &mut Vec<usize>,
+    cols: &[String],
+    hint: &str,
+) {
+    use octa::i18n::t;
+    octa::ui::control_row::control_row(ui, |ui| {
+        ui.label(t("new_table.columns")).on_hover_text(hint);
+        if ui
+            .button(t("dialog.dbx_all"))
+            .on_hover_text(t("relmap.select_all_hint"))
+            .clicked()
+        {
+            *sel = (0..cols.len()).collect();
+        }
+        if ui
+            .button(t("dialog.dbx_none"))
+            .on_hover_text(t("relmap.select_none_hint"))
+            .clicked()
+        {
+            sel.clear();
+        }
+    });
+    multi_col_picker(ui, id, sel, cols);
+}
+
 /// Render a small, bounded preview table (header + a few rows, capped columns).
 pub(crate) fn render_preview_grid(ui: &mut egui::Ui, id: &str, table: &octa::data::DataTable) {
     let ncols = table.col_count().min(PREVIEW_MAX_COLS);
@@ -141,4 +170,52 @@ pub(crate) fn render_preview_grid(ui: &mut egui::Ui, id: &str, table: &octa::dat
                     }
                 });
         });
+}
+
+/// Every IANA zone whose name holds `filter`, ignoring case. 597 zones are
+/// far too many to scroll, so the zone lists narrow from one filter box.
+pub(crate) fn zones_matching(filter: &str) -> Vec<chrono_tz::Tz> {
+    let needle = filter.to_ascii_lowercase();
+    chrono_tz::TZ_VARIANTS
+        .iter()
+        .copied()
+        .filter(|z| needle.is_empty() || z.name().to_ascii_lowercase().contains(&needle))
+        .collect()
+}
+
+/// The filter box above one or more [`zone_combo`]s.
+pub(crate) fn tz_filter_row(ui: &mut egui::Ui, filter: &mut String) -> egui::Response {
+    let hint = octa::i18n::t("dialog.tc_tz_filter_hint");
+    octa::ui::control_row::control_line(ui, |ui| {
+        ui.label(octa::i18n::t("dialog.tc_tz_filter"))
+            .on_hover_text(&hint);
+        octa::ui::control_row::control_text_edit(ui, 200.0, egui::TextEdit::singleline(filter))
+            .on_hover_text(&hint)
+    })
+    .inner
+}
+
+/// A labelled list of `zones` that sets `target`.
+pub(crate) fn zone_combo(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    hint: &str,
+    zones: &[chrono_tz::Tz],
+    target: &mut chrono_tz::Tz,
+) -> egui::Response {
+    octa::ui::control_row::control_line(ui, |ui| {
+        ui.label(label).on_hover_text(hint);
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(target.name())
+            .height(420.0)
+            .show_ui(ui, |ui| {
+                for z in zones {
+                    ui.selectable_value(target, *z, z.name());
+                }
+            })
+            .response
+            .on_hover_text(hint)
+    })
+    .inner
 }

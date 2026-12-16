@@ -1,0 +1,50 @@
+{
+  "explainVersion": "1",
+  "queryPlanner": {
+    "namespace": "shop.orders",
+    "parsedQuery": {},
+    "indexFilterSet": false,
+    "queryHash": "9DFEAF65",
+    "planCacheShapeHash": "9DFEAF65",
+    "planCacheKey": "BC055D45",
+    "optimizationTimeMillis": 0,
+    "maxIndexedOrSolutionsReached": false,
+    "maxIndexedAndSolutionsReached": false,
+    "maxScansToExplodeReached": false,
+    "prunedSimilarIndexes": false,
+    "winningPlan": {
+      "isCached": false,
+      "stage": "PROJECTION_COVERED",
+      "transformBy": {
+        "_id": 0,
+        "status": 1
+      },
+      "inputStage": {
+        "stage": "DISTINCT_SCAN",
+        "keyPattern": {
+          "status": 1,
+          "total": -1
+        },
+        "indexName": "status_1_total_-1",
+        "isMultiKey": false,
+        "multiKeyPaths": {
+          "status": [],
+          "total": []
+        },
+        "isUnique": false,
+        "isSparse": false,
+        "isPartial": false,
+        "isShardFiltering": false,
+        "isFetching": false,
+        "indexVersion": 2,
+        "direction": "forward",
+        "indexBounds": {
+          "status": ["[MinKey, MaxKey]"],
+          "total": ["[MaxKey, MinKey]"]
+        }
+      }
+    },
+    "rejectedPlans": []
+  },
+  "ok": 1
+}

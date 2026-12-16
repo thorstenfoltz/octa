@@ -19,6 +19,13 @@ octa --compare-schemas FILE_A FILE_B [--table-a NAME] [--table-b NAME] [-f FORMA
 Column matching is by **exact, case-sensitive name**: `ID` and `id`
 are different columns.
 
+A text file (CSV, JSON and the like) states no decimal width, so Octa
+gives such a column the narrowest decimal that holds its values: `123.45`
+and `12.3` read as `Decimal128(5, 2)` and `Decimal128(4, 1)`. When either
+file is a text file, two decimal columns count as the same type whatever
+their widths. Two typed sources (Parquet, a database) are still compared
+exactly.
+
 ## Output
 
 A four-column table with one row per finding:

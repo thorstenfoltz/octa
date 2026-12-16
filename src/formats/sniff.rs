@@ -115,11 +115,12 @@ fn sniff_text(path: &Path) -> Option<&'static str> {
     if bytes.is_empty() {
         return None;
     }
-    // Embedded NUL bytes mean it's binary; don't guess a text format.
-    if bytes.contains(&0) {
+    // Decoded first, since UTF-16 is full of NUL bytes. NULs left after that
+    // mean it's binary; don't guess a text format.
+    let (text, _) = crate::data::encoding::decode_bytes(&bytes);
+    if text.contains('\0') {
         return None;
     }
-    let text = String::from_utf8_lossy(&bytes);
     let trimmed = text.trim_start();
     match trimmed.chars().next() {
         Some('[') => return Some("JSON"),
@@ -140,13 +141,14 @@ fn sniff_text(path: &Path) -> Option<&'static str> {
         }
         _ => {}
     }
-    // Delimited text: reuse the CSV reader's consistency-based detector, which
-    // only succeeds when a candidate delimiter appears with a stable count
-    // across the sampled lines (so prose doesn't read as CSV).
-    if let Some(delim) = super::csv_reader::detect_delimiter(path) {
-        return Some(if delim == b'\t' { "TSV" } else { "CSV" });
-    }
-    None
+    sniff_delimited(path)
+}
+
+/// Delimited text: reuse the CSV reader's consistency-based detector, which
+/// only succeeds when a candidate delimiter appears with a stable count
+/// across the sampled lines (so prose doesn't read as CSV).
+fn sniff_delimited(path: &Path) -> Option<&'static str> {
+    super::csv_reader::detect_delimiter(path).map(|d| if d == b'\t' { "TSV" } else { "CSV" })
 }
 
 #[cfg(test)]

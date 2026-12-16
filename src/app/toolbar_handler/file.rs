@@ -121,6 +121,9 @@ impl OctaApp {
         if action.open_report && self.tabs[self.active_tab].table.col_count() > 0 {
             crate::app::dialogs::report::open_report_dialog(self);
         }
+        if action.open_sepa {
+            self.open_sepa();
+        }
         if action.export_pdf && self.tabs[self.active_tab].table.col_count() > 0 {
             self.pdf_export_dialog = Some(crate::app::state::PdfExportState::default());
         }

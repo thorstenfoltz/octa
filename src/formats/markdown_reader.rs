@@ -21,7 +21,19 @@ impl FormatReader for MarkdownReader {
         true
     }
 
+    /// One column (a Markdown file reads in as its lines) is written back as
+    /// those lines; several are a Markdown table, so no column is dropped.
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
+        if table.col_count() > 1 {
+            let block = crate::data::copy_formats::Block {
+                table,
+                cols: (0..table.col_count()).collect(),
+                rows: (0..table.row_count()).collect(),
+                only: None,
+            };
+            std::fs::write(path, crate::data::copy_formats::to_markdown(&block))?;
+            return Ok(());
+        }
         let mut lines = Vec::with_capacity(table.row_count());
         for row in 0..table.row_count() {
             match table.get(row, 0) {
@@ -57,3 +69,7 @@ impl FormatReader for MarkdownReader {
         Ok(table)
     }
 }
+
+#[cfg(test)]
+#[path = "markdown_reader_tests.rs"]
+mod tests;

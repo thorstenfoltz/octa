@@ -107,6 +107,28 @@ fn a_closed_library_asks_for_no_listing() {
     assert!(!dir.path().join("none.duckdb").exists());
 }
 
+/// A hidden library is not drawn, so even left open it asks for no listing;
+/// its row stays, marked hidden, for the editor's completion.
+#[test]
+fn a_hidden_library_asks_for_no_listing_and_stays_for_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = tree_app(dir.path());
+    app.tabs[0]
+        .sql_workspace_tree_expanded
+        .insert("lib:shop".into());
+    let shop_id = app.settings.libraries[1].id.clone();
+    app.settings
+        .hidden_in_sidebar
+        .insert(crate::app::sidebar_hidden::key(
+            crate::app::sidebar_hidden::Kind::Library,
+            &shop_id,
+        ));
+    let (libs, wanted) = rows(&app, &HashMap::new());
+    assert!(wanted.is_empty(), "{wanted:?}");
+    assert!(libs[1].hidden && !libs[0].hidden);
+    assert_eq!(libs[1].name, "shop");
+}
+
 /// Opening a database library asks the Databases sidebar's worker for its
 /// schemas once; a listing already there is shown and asks for nothing; an
 /// opened schema asks for its tables.
@@ -273,4 +295,110 @@ fn an_opened_files_library_groups_its_tables_by_folder() {
     };
     let names: Vec<&str> = schemas.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["main", "crm"]);
+}
+
+/// A tab with `source_path`, as a file tab has.
+fn file_tab(path: &str) -> TabState {
+    let mut tab = TabState::new(Default::default());
+    tab.table.source_path = Some(path.to_string());
+    tab
+}
+
+#[test]
+fn a_file_tab_becomes_a_file_library_named_after_it() {
+    let tab = file_tab("/data/orders.csv.gz");
+    let (name, source) = library_source_of(&tab, std::path::Path::new("/tmp")).unwrap();
+    assert_eq!(name, "orders");
+    assert_eq!(
+        source,
+        LibrarySource::Local {
+            path: "/data/orders.csv.gz".into(),
+            table: None
+        }
+    );
+}
+
+#[test]
+fn a_sheet_tab_names_its_sheet() {
+    let mut tab = file_tab("/data/book.xlsx");
+    tab.sheet_name = Some("Sales".into());
+    let (name, source) = library_source_of(&tab, std::path::Path::new("/tmp")).unwrap();
+    assert_eq!(name, "Sales");
+    assert_eq!(
+        source,
+        LibrarySource::Local {
+            path: "/data/book.xlsx".into(),
+            table: Some("Sales".into())
+        }
+    );
+}
+
+#[test]
+fn a_database_tab_becomes_its_table_and_a_cloud_tab_its_object() {
+    let mut tab = file_tab("/tmp/copy.csv");
+    tab.db_origin = Some(crate::app::state::DbOrigin {
+        conn_id: "pg".into(),
+        catalog: None,
+        schema: "sales".into(),
+        table: "orders".into(),
+        identity: None,
+    });
+    let (name, source) = library_source_of(&tab, std::path::Path::new("/tmp")).unwrap();
+    assert_eq!(name, "orders");
+    assert_eq!(
+        source,
+        LibrarySource::Db {
+            connection: "pg".into(),
+            catalog: None,
+            schema: Some("sales".into()),
+            table: Some("orders".into())
+        }
+    );
+
+    let mut tab = file_tab("/tmp/octa-cloud/x.parquet");
+    tab.cloud_origin = Some(crate::app::state::CloudOrigin {
+        conn_id: "s3".into(),
+        key: "exports/2026/x.parquet".into(),
+    });
+    let (name, source) = library_source_of(&tab, std::path::Path::new("/tmp")).unwrap();
+    assert_eq!(name, "x");
+    assert_eq!(
+        source,
+        LibrarySource::Cloud {
+            connection: "s3".into(),
+            key: "exports/2026/x.parquet".into()
+        }
+    );
+}
+
+#[test]
+fn a_compressed_tab_points_at_the_compressed_file_not_its_temp_copy() {
+    let mut tab = file_tab("/tmp/octa-x/orders.csv");
+    tab.compressed_origin = Some(crate::app::state::CompressedOrigin {
+        original: "/data/orders.csv.gz".into(),
+        codec: octa::formats::compression::Codec::Gzip,
+        temp: "/tmp/octa-x/orders.csv".into(),
+    });
+    let (_, source) = library_source_of(&tab, std::path::Path::new("/tmp")).unwrap();
+    assert_eq!(
+        source,
+        LibrarySource::Local {
+            path: "/data/orders.csv.gz".into(),
+            table: None
+        }
+    );
+}
+
+#[test]
+fn a_temp_copy_or_a_tab_without_a_source_says_why_not() {
+    let tab = file_tab("/tmp/archive-entry/inner.csv");
+    assert_eq!(
+        library_source_of(&tab, std::path::Path::new("/tmp")),
+        Err("greyed.library_temp_copy")
+    );
+    let tab = TabState::new(Default::default());
+    assert_eq!(
+        library_source_of(&tab, std::path::Path::new("/tmp")),
+        Err("greyed.library_no_source")
+    );
 }

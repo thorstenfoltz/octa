@@ -119,7 +119,7 @@ fn partition_path_shapes() {
 }
 
 /// Only the folder layouts keep the value intact; Flat folds it down to a
-/// SQL-safe stem, which is the whole reason the other three exist.
+/// stem in lower case, which is the whole reason the other three exist.
 #[test]
 fn folder_layouts_keep_the_value_flat_does_not() {
     let v = "New-York 2024";
@@ -131,6 +131,20 @@ fn folder_layouts_keep_the_value_flat_does_not() {
         partition_path(PartitionLayout::Folder, "c", v, "csv"),
         "New-York 2024/part-0001.csv"
     );
+}
+
+/// Flat names keep the letters and digits of every alphabet (folded to lower
+/// case like `new_york.csv`); only ASCII ones were kept, so Moscow and Tokyo
+/// both became `table.csv`, `table_2.csv`.
+#[test]
+fn flat_names_keep_letters_of_every_alphabet() {
+    let flat = |v| partition_path(PartitionLayout::Flat, "c", v, "csv");
+    assert_eq!(flat("Москва"), "москва.csv");
+    assert_eq!(flat("Köln am Rhein"), "köln_am_rhein.csv");
+    assert_eq!(flat("東京 2024"), "東京_2024.csv");
+    assert_eq!(flat("São Paulo"), "são_paulo.csv");
+    assert_eq!(flat("2024"), "t_2024.csv");
+    assert_eq!(flat("!!"), "table.csv");
 }
 
 /// A character that cannot appear in a path is replaced in every layout
@@ -474,4 +488,140 @@ fn cancelling_part_way_keeps_the_parts_written() {
     .unwrap();
     assert!(out.cancelled);
     assert_eq!(out.parts.len(), 1);
+}
+
+fn cities(values: &[Option<&str>]) -> DataTable {
+    DataTable {
+        columns: vec![
+            ColumnInfo {
+                name: "city".into(),
+                data_type: "Utf8".into(),
+            },
+            ColumnInfo {
+                name: "n".into(),
+                data_type: "Int64".into(),
+            },
+        ],
+        rows: values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                vec![
+                    v.map(|s| CellValue::String(s.into()))
+                        .unwrap_or(CellValue::Null),
+                    CellValue::Int(i as i64),
+                ]
+            })
+            .collect(),
+        ..DataTable::empty()
+    }
+}
+
+#[test]
+fn sheet_names_follow_excel_rules_and_number_repeats() {
+    let mut taken = Vec::new();
+    assert_eq!(
+        sheet_name("Q1/Q2: [draft]*?", &mut taken),
+        "Q1_Q2_ _draft___"
+    );
+    let long = "Nordrhein-Westfalen Regierungsbezirk Koeln";
+    let first = sheet_name(long, &mut taken);
+    assert_eq!(first, "Nordrhein-Westfalen Regierungsb");
+    // The same first 31 characters in other case: one sheet to Excel.
+    let second = sheet_name(&long.to_uppercase(), &mut taken);
+    assert_eq!(second, "NORDRHEIN-WESTFALEN REGIERU (2)");
+    assert_eq!(second.chars().count(), 31);
+    assert_eq!(sheet_name("", &mut taken), "(empty)");
+    assert_eq!(sheet_name("__null__", &mut taken), "(empty) (2)");
+}
+
+#[test]
+fn the_workbook_is_named_after_the_source_and_the_column() {
+    assert_eq!(
+        workbook_name("sales 2024", "region"),
+        "sales 2024_by_region.xlsx"
+    );
+    assert_eq!(workbook_name("a", "x/y"), "a_by_x_y.xlsx");
+}
+
+#[test]
+fn rows_past_the_limit_continue_on_a_numbered_sheet() {
+    let t = cities(&[
+        Some("Berlin"),
+        Some("Hamburg"),
+        Some("Berlin"),
+        Some("Berlin"),
+        Some("Hamburg"),
+        None,
+    ]);
+    let plan = plan_sheets(&t, 0, Some(2));
+    let names: Vec<&str> = plan.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Berlin", "Berlin (2)", "Hamburg", "(empty)"]);
+    let rows: Vec<&[usize]> = plan.iter().map(|s| s.rows.as_slice()).collect();
+    assert_eq!(rows, [&[0, 2][..], &[3], &[1, 4], &[5]]);
+    assert_eq!(plan[3].value, None);
+    assert_eq!(plan[0].value.as_deref(), Some("Berlin"));
+}
+
+#[test]
+fn a_sheet_never_holds_more_than_excel_allows() {
+    assert_eq!(MAX_SHEET_ROWS, 1_048_575);
+    assert_eq!(rows_per_sheet(None), MAX_SHEET_ROWS);
+    assert_eq!(rows_per_sheet(Some(5_000_000)), MAX_SHEET_ROWS);
+    assert_eq!(rows_per_sheet(Some(10)), 10);
+}
+
+#[test]
+fn distinct_count_counts_groups_as_the_split_makes_them() {
+    let t = cities(&[Some("Berlin"), None, Some("Berlin"), Some("Bonn"), None]);
+    assert_eq!(distinct_count(&t, 0), 3);
+}
+
+/// What the dialog, the CLI and the tool write: one file whose sheets read
+/// back with their own rows, the column kept on every sheet.
+#[test]
+fn write_sheets_writes_one_workbook_that_reads_back_sheet_by_sheet() {
+    use crate::formats::FormatReader;
+    let t = cities(&[Some("Berlin"), Some("Hamburg"), Some("Berlin")]);
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("sub").join("cities_by_city.xlsx");
+    let outcome = write_sheets(&t, 0, None, &out, &AtomicBool::new(false)).unwrap();
+    assert!(!outcome.cancelled);
+    assert_eq!(outcome.parts.len(), 1);
+    assert_eq!(outcome.parts[0].path, out);
+    let written: Vec<(&str, usize)> = outcome
+        .sheets
+        .iter()
+        .map(|s| (s.name.as_str(), s.rows))
+        .collect();
+    assert_eq!(written, [("Berlin", 2), ("Hamburg", 1)]);
+
+    let reader = crate::formats::excel_reader::ExcelReader;
+    assert_eq!(
+        reader.table_names(&out).unwrap().unwrap(),
+        ["Berlin", "Hamburg"]
+    );
+    let berlin = reader.read_table(&out, "Berlin").unwrap();
+    assert_eq!(berlin.row_count(), 2);
+    assert_eq!(berlin.columns[0].name, "city");
+}
+
+#[test]
+fn a_cancelled_workbook_split_writes_nothing() {
+    let t = cities(&[Some("Berlin")]);
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("x.xlsx");
+    let outcome = write_sheets(&t, 0, None, &out, &AtomicBool::new(true)).unwrap();
+    assert!(outcome.cancelled);
+    assert!(!out.exists());
+}
+
+#[test]
+fn write_sheets_refuses_an_empty_table_and_a_zero_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("x.xlsx");
+    let none = AtomicBool::new(false);
+    assert!(write_sheets(&cities(&[]), 0, None, &out, &none).is_err());
+    assert!(write_sheets(&cities(&[Some("a")]), 0, Some(0), &out, &none).is_err());
+    assert!(write_sheets(&cities(&[Some("a")]), 5, None, &out, &none).is_err());
 }

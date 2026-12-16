@@ -1,6 +1,6 @@
 //! The Save As questions, asked after the OS file picker: which rows (only
 //! while a search or filter hides some), whether to open the new file, and for
-//! a `.csv` how to write it. Set up by `OctaApp::begin_save_as`; Save hands
+//! a text file (CSV, TSV, fixed width, text) how to write it. Set up by `OctaApp::begin_save_as`; Save hands
 //! the answers to `finish_save_as`. Each section shows only when it applies,
 //! so with both questions switched off in Settings a Save As to Parquet never
 //! opens this at all.
@@ -18,7 +18,7 @@ use octa::ui::settings::{
     DialogSize, center_on_first_show, dialog_header, remember_dialog_rect, size_dialog_window,
 };
 
-use super::super::state::{CsvChoice, OctaApp, SaveAsPrompt};
+use super::super::state::{CsvChoice, OctaApp, SaveAsPrompt, TextKind};
 
 /// Rows shown in the CSV preview, below the header.
 const PREVIEW_ROWS: usize = 3;
@@ -54,7 +54,10 @@ pub(crate) fn render_save_as_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     }
     let mut save = false;
     let mut cancel = false;
-    let preview = prompt.csv.map(|choice| preview_text(app, &prompt, choice));
+    let preview = prompt
+        .csv
+        .filter(|_| matches!(prompt.text_kind, Some(TextKind::Csv | TextKind::Tsv)))
+        .map(|choice| preview_text(app, &prompt, choice));
 
     // The standard dialog chrome. The prompt itself is rebuilt for every
     // Save As, so the size mode lives in egui's memory like the other
@@ -85,7 +88,10 @@ pub(crate) fn render_save_as_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             "dialog.saveas_save_hint",
         )
     };
-    let default = if prompt.csv.is_some() {
+    let default = if matches!(
+        prompt.text_kind,
+        Some(TextKind::Csv | TextKind::Tsv | TextKind::Fwf)
+    ) {
         egui::vec2(520.0, 600.0)
     } else {
         egui::vec2(440.0, 260.0)
@@ -151,9 +157,19 @@ pub(crate) fn render_save_as_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                         section(ui);
                         rows_section(ui, &mut prompt);
                     }
-                    if let Some(choice) = prompt.csv.as_mut() {
+                    if let (Some(choice), Some(kind)) = (prompt.csv.as_mut(), prompt.text_kind) {
                         section(ui);
-                        csv_section(ui, choice, preview.as_deref());
+                        csv_section(ui, choice, kind, preview.as_deref());
+                    }
+                    let decimal_comma = prompt.csv.is_some_and(|c| c.decimal_comma);
+                    if let Some(draft) = prompt.fwf.as_mut() {
+                        section(ui);
+                        super::save_as_fwf::fwf_section(
+                            ui,
+                            draft,
+                            &app.tabs[prompt.tab_idx].table,
+                            decimal_comma,
+                        );
                     }
                     if prompt.ask_open {
                         section(ui);
@@ -189,6 +205,10 @@ pub(crate) fn render_save_as_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(size_key, keep));
 
     if save {
+        app.tabs[prompt.tab_idx].fwf_save_choice = prompt
+            .fwf
+            .as_ref()
+            .map(super::save_as_fwf::FwfDraft::options);
         let filtered = prompt.filtered && prompt.visible < prompt.total;
         app.finish_save_as(
             prompt.tab_idx,
@@ -220,22 +240,55 @@ fn rows_section(ui: &mut egui::Ui, prompt: &mut SaveAsPrompt) {
     .on_hover_text(t("dialog.saveas_rows_visible_hint"));
 }
 
-fn csv_section(ui: &mut egui::Ui, choice: &mut CsvChoice, preview: Option<&str>) {
-    ui.label(RichText::new(t("dialog.saveas_sep")).strong());
-    ui.label(RichText::new(t("dialog.saveas_sep_intro")).small().weak());
-    ui.add_space(2.0);
-    // A grid, so the plain-words notes start in one column whatever the
-    // length of the separator names in this language.
-    octa::ui::control_row::control_grid(ui, "save_as_separators", |ui| {
-        for &(delimiter, label, note) in SEPARATORS {
-            ui.radio_value(&mut choice.delimiter, delimiter, t(label))
-                .on_hover_text(t(note));
-            ui.label(RichText::new(t(note)).small().weak());
-            ui.end_row();
-        }
+fn csv_section(ui: &mut egui::Ui, choice: &mut CsvChoice, kind: TextKind, preview: Option<&str>) {
+    if kind == TextKind::Csv {
+        ui.label(RichText::new(t("dialog.saveas_sep")).strong());
+        ui.label(RichText::new(t("dialog.saveas_sep_intro")).small().weak());
+        ui.add_space(2.0);
+        // A grid, so the plain-words notes start in one column whatever the
+        // length of the separator names in this language.
+        octa::ui::control_row::control_grid(ui, "save_as_separators", |ui| {
+            for &(delimiter, label, note) in SEPARATORS {
+                ui.radio_value(&mut choice.delimiter, delimiter, t(label))
+                    .on_hover_text(t(note));
+                ui.label(RichText::new(t(note)).small().weak());
+                ui.end_row();
+            }
+        });
+        ui.add_space(8.0);
+    }
+
+    if kind != TextKind::Text {
+        decimal_section(ui, choice, kind == TextKind::Csv);
+        ui.add_space(4.0);
+    }
+    octa::ui::control_row::control_line(ui, |ui| {
+        ui.label(t("charset.label"))
+            .on_hover_text(t("charset.pick_hint"));
+        octa::ui::charset_combo(ui, "saveas_charset", &mut choice.charset);
     });
 
-    ui.add_space(8.0);
+    if let Some(text) = preview {
+        ui.add_space(8.0);
+        ui.label(RichText::new(t("dialog.saveas_preview")).strong())
+            .on_hover_text(t("dialog.saveas_preview_hint"));
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(text).monospace())
+                    .wrap_mode(egui::TextWrapMode::Truncate),
+            )
+            .on_hover_text(t("dialog.saveas_preview_hint"));
+        });
+    }
+    if kind == TextKind::Csv {
+        ui.add_space(4.0);
+        ui.label(RichText::new(t("dialog.saveas_tip")).small().weak());
+    }
+}
+
+/// The decimal mark radios; `csv` adds the note that a comma inside a
+/// comma-separated file is quoted.
+fn decimal_section(ui: &mut egui::Ui, choice: &mut CsvChoice, csv: bool) {
     ui.label(RichText::new(t("dialog.saveas_decimal")).strong());
     octa::ui::control_row::control_line(ui, |ui| {
         ui.radio_value(
@@ -251,32 +304,13 @@ fn csv_section(ui: &mut egui::Ui, choice: &mut CsvChoice, preview: Option<&str>)
         )
         .on_hover_text(t("dialog.saveas_decimal_hint"));
     });
-    if choice.decimal_comma && choice.delimiter == b',' {
+    if csv && choice.decimal_comma && choice.delimiter == b',' {
         ui.label(
             RichText::new(t("dialog.saveas_quoted_note"))
                 .small()
                 .color(ui.visuals().warn_fg_color),
         );
     }
-
-    ui.add_space(4.0);
-    ui.checkbox(&mut choice.bom, t("dialog.saveas_bom"))
-        .on_hover_text(t("dialog.saveas_bom_hint"));
-
-    if let Some(text) = preview {
-        ui.add_space(8.0);
-        ui.label(RichText::new(t("dialog.saveas_preview")).strong())
-            .on_hover_text(t("dialog.saveas_preview_hint"));
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(text).monospace())
-                    .wrap_mode(egui::TextWrapMode::Truncate),
-            )
-            .on_hover_text(t("dialog.saveas_preview_hint"));
-        });
-    }
-    ui.add_space(4.0);
-    ui.label(RichText::new(t("dialog.saveas_tip")).small().weak());
 }
 
 /// The first lines of the file as it will be written: the rows the save will
@@ -295,9 +329,12 @@ fn preview_text(app: &OctaApp, prompt: &SaveAsPrompt, choice: CsvChoice) -> Stri
     };
     let head = tab.table.clone_with_rows(&rows);
     let opts = octa::formats::write_options::CsvOptions {
-        delimiter: choice.delimiter,
+        delimiter: if prompt.text_kind == Some(TextKind::Tsv) {
+            b'\t'
+        } else {
+            choice.delimiter
+        },
         decimal_comma: choice.decimal_comma,
-        bom: choice.bom,
         ..app.settings.write_options.csv.clone()
     };
     // A tab character has no glyph in the UI font; show it as a gap.

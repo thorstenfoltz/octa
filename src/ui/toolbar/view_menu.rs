@@ -22,6 +22,7 @@ pub(super) fn view_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut ToolbarAct
         colors,
         has_data,
         has_source_path,
+        charset_reopen_why,
         current_view_mode,
         has_raw_content,
         has_markdown,
@@ -226,6 +227,24 @@ pub(super) fn view_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut ToolbarAct
                                 ui.close();
                             }
                         }
+                        ui.separator();
+                        ui.menu_button(t("reopen.charset"), |ui| {
+                            for c in crate::formats::charset::CHARSETS {
+                                // Reading UTF-8 finds the byte order mark itself.
+                                if c.id == crate::formats::charset::UTF8_BOM {
+                                    continue;
+                                }
+                                if menu_entry(
+                                    ui,
+                                    &t(c.key),
+                                    &t("reopen.charset_hint"),
+                                    charset_reopen_why,
+                                ) {
+                                    action.reopen_charset = Some(c.id);
+                                    ui.close();
+                                }
+                            }
+                        });
                     })
                     .response
                 })

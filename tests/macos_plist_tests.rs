@@ -62,3 +62,25 @@ fn the_release_bundle_is_built_from_this_plist() {
     let release = read(".github/workflows/release.yml");
     assert!(release.contains("pkg/macos/Info.plist"));
 }
+
+/// A picture opens through text recognition, which asks to download models
+/// first; offering Octa as the program for every photo would be wrong.
+#[test]
+fn pictures_are_never_offered_as_file_types() {
+    let offered = plist_extensions();
+    let windows = read("windows/AppxManifest.xml").to_ascii_lowercase();
+    for ext in octa::formats::image_reader::EXTENSIONS {
+        assert!(
+            !offered.contains(*ext),
+            "pkg/macos/Info.plist offers .{ext}"
+        );
+        assert!(
+            !windows.contains(&format!("<uap:filetype>.{ext}<")),
+            "windows/AppxManifest.xml offers .{ext}"
+        );
+    }
+    assert!(
+        !read("pkg/linux/octa.desktop").contains("image/"),
+        "pkg/linux/octa.desktop offers pictures"
+    );
+}

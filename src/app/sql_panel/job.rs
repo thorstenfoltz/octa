@@ -204,7 +204,7 @@ impl OctaApp {
         };
         let (feed, data_feed) = if copy {
             let rows = slice_rows(tab.table.col_count());
-            let (feed, rx) = SliceFeed::new(&tab.table, None, None, rows);
+            let (feed, rx) = SliceFeed::new(&tab.table, None, Default::default(), rows);
             let data_feed = DataFeed {
                 columns: tab.table.columns.clone(),
                 rows: rx,

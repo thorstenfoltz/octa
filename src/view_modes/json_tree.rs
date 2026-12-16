@@ -10,7 +10,7 @@ use ui::theme::ThemeMode;
 /// Which TabState field the tree view is bound to, plus how to serialize
 /// edits back into `raw_content`. Lets `render_json_tree_view` and
 /// `render_yaml_tree_view` share one implementation.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum TreeKind {
     Json,
     Yaml,
@@ -59,17 +59,30 @@ impl TreeKind {
 /// lands the target row in the same place `show_rows` painted it.
 const JSON_ROW_HEIGHT: f32 = 20.0;
 
+/// The tree's rows as last flattened, kept on the tab between frames.
+///
+/// `flatten` walks every open node and allocates a path per row, so doing it
+/// each frame cost a frame's time on a big open tree (100,000 MongoDB
+/// documents) although only a screenful is drawn. The rows are rebuilt only
+/// when what they show changes: every place that changes the tree's value,
+/// its open nodes or its unfolded strings drops them (`TabState::
+/// json_tree_rows = None`).
+pub(crate) struct TreeRows {
+    kind: TreeKind,
+    rows: Vec<JsonRow>,
+}
+
 /// One renderable row in the flattened JSON tree.
-struct JsonRow<'a> {
+struct JsonRow {
     path: String,
     depth: usize,
     key: Option<String>,
     is_index: bool,
     is_last: bool,
-    kind: JsonRowKind<'a>,
+    kind: JsonRowKind,
 }
 
-enum JsonRowKind<'a> {
+enum JsonRowKind {
     /// Opening line of an object/array (with arrow).
     Open {
         is_object: bool,
@@ -78,8 +91,9 @@ enum JsonRowKind<'a> {
     },
     /// Closing brace/bracket of an object/array.
     Close { is_object: bool },
-    /// Leaf value (string/number/bool/null).
-    Leaf { value: &'a serde_json::Value },
+    /// Leaf value (string/number/bool/null), a copy so the rows can be kept
+    /// between frames.
+    Leaf { value: serde_json::Value },
 }
 
 /// Cheap shape test for "this string might be a JSON document". Runs per
@@ -254,6 +268,9 @@ fn render_value_tree(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMod
     });
     ui.add_space(4.0);
 
+    if expand_all || collapse_all || apply_depth.is_some() {
+        tab.json_tree_rows = None;
+    }
     if expand_all {
         if let Some(v) = kind.value(tab) {
             tab.json_tree_expanded = json_util::collect_json_paths(v, None);
@@ -274,27 +291,32 @@ fn render_value_tree(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMod
         egui::Sense::click(),
     );
 
-    // Bind directly to the matching tab field rather than going through
-    // `kind.value(tab)` so the borrow targets a specific field, leaving the
-    // closure below free to mutably borrow `tab.json_edit_*` and `tab.json_tree_expanded`.
-    let value_ref: &serde_json::Value = match kind {
-        TreeKind::Json => tab.json_value.as_ref().expect("checked above"),
-        TreeKind::Yaml => tab.yaml_value.as_ref().expect("checked above"),
-    };
-    let mut rows: Vec<JsonRow<'_>> = Vec::new();
-    flatten(
-        value_ref,
-        "",
-        NodePos {
-            key: None,
-            is_index: false,
-            depth: 0,
-            is_last: true,
-        },
-        &tab.json_tree_expanded,
-        &tab.json_nested_docs,
-        &mut rows,
-    );
+    // The rows of the last frame unless something they show changed (see
+    // `TreeRows`). Taken out of the tab while drawing, so the closure below
+    // can still borrow the tab's edit fields, and put back at the end.
+    let cached = tab.json_tree_rows.take().filter(|c| c.kind == kind);
+    let cache = cached.unwrap_or_else(|| {
+        let value_ref: &serde_json::Value = match kind {
+            TreeKind::Json => tab.json_value.as_ref().expect("checked above"),
+            TreeKind::Yaml => tab.yaml_value.as_ref().expect("checked above"),
+        };
+        let mut rows: Vec<JsonRow> = Vec::new();
+        flatten(
+            value_ref,
+            "",
+            NodePos {
+                key: None,
+                is_index: false,
+                depth: 0,
+                is_last: true,
+            },
+            &tab.json_tree_expanded,
+            &tab.json_nested_docs,
+            &mut rows,
+        );
+        TreeRows { kind, rows }
+    });
+    let rows = &cache.rows;
 
     // Highlight search (always on for tree views): find the rows whose key or
     // leaf value matches, drive the toolbar count, and let the user step
@@ -585,6 +607,16 @@ fn render_value_tree(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMod
         } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             add_key_commit = true;
         }
+    }
+
+    // Kept for the next frame unless this one changed what the rows show.
+    if toggle_path.is_none()
+        && nested_toggle.is_none()
+        && !edit_commit
+        && !key_edit_commit
+        && !add_key_commit
+    {
+        tab.json_tree_rows = Some(cache);
     }
 
     if let Some(p) = toggle_path
@@ -895,13 +927,13 @@ struct NodePos<'a> {
     is_last: bool,
 }
 
-fn flatten<'a>(
-    value: &'a serde_json::Value,
+fn flatten(
+    value: &serde_json::Value,
     path: &str,
     pos: NodePos<'_>,
     expanded: &std::collections::HashSet<String>,
-    nested: &'a std::collections::HashMap<String, serde_json::Value>,
-    out: &mut Vec<JsonRow<'a>>,
+    nested: &std::collections::HashMap<String, serde_json::Value>,
+    out: &mut Vec<JsonRow>,
 ) {
     let NodePos {
         key,
@@ -1010,7 +1042,9 @@ fn flatten<'a>(
                 key: key.map(str::to_string),
                 is_index,
                 is_last,
-                kind: JsonRowKind::Leaf { value },
+                kind: JsonRowKind::Leaf {
+                    value: value.clone(),
+                },
             });
             // A string holding a whole JSON document. Unfolded, it becomes
             // the same rows the file's own structure gets - keys, arrays,

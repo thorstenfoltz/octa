@@ -14,10 +14,13 @@ mod compare;
 mod lakehouse;
 pub(crate) mod large_save;
 mod open_as;
+pub(crate) mod open_order;
 pub(crate) mod passes;
 mod repair;
 pub(crate) mod save;
 pub(crate) mod save_job;
+pub(crate) mod workbook_save;
+mod zone_save;
 
 /// Whether a native file dialog can actually open on this system.
 ///
@@ -102,6 +105,32 @@ fn executable_in(path: &std::ffi::OsStr, name: &str) -> bool {
     })
 }
 
+/// The text of `path`, which `table` was read from, for the Raw view and the
+/// text diff: in the character set the reader found, so a Windows-1252 CSV
+/// shows its letters. Only then, or for a text format that records none (a
+/// UTF-16 JSON): a binary file is not UTF-8 either and must keep no raw text.
+pub(crate) fn raw_text(path: &std::path::Path, table: &DataTable) -> Option<String> {
+    raw_text_as(path, table.source_charset, table.format_name.as_deref())
+}
+
+/// [`raw_text`] by charset and format name, for a file whose table did not
+/// read (the right side of a compare): `format` is then its reader's name.
+pub(crate) fn raw_text_as(
+    path: &std::path::Path,
+    charset: Option<&'static str>,
+    format: Option<&str>,
+) -> Option<String> {
+    match charset {
+        Some(cs) => octa::data::encoding::read_to_string_as(path, Some(cs)).ok(),
+        None => std::fs::read_to_string(path).ok().or_else(|| {
+            format
+                .is_some_and(format_is_text_fallback_eligible)
+                .then(|| octa::data::encoding::read_to_string_detected(path).ok())
+                .flatten()
+        }),
+    }
+}
+
 /// Whether a format-name string belongs to a text-shaped reader (one whose
 /// `read_file` opens UTF-8 text on disk). Only these formats are eligible to
 /// fall back to a raw text view when parsing fails - binary formats would
@@ -114,6 +143,7 @@ fn format_is_text_fallback_eligible(format_name: &str) -> bool {
             | "JSON"
             | "JSONL"
             | "XML"
+            | "E-invoice"
             | "YAML"
             | "TOML"
             | "Markdown"
@@ -369,12 +399,17 @@ impl OctaApp {
     pub(crate) fn drain_pending_open_queue(&mut self) {
         // Wait for any in-flight background read to finish before starting the
         // next queued file (one load at a time).
-        if self.pending_load.is_some() {
+        if !self.pending_loads.is_empty() || self.ocr_work.file().is_some() {
             return;
         }
         if self.pending_table_picker.is_some()
             || self.pending_sheet_picker.is_some()
             || self.pending_file_repair.is_some()
+            || self.pending_ocr_prompt.is_some()
+            || self.passphrase_prompt.is_some()
+            || self.pending_large_file_notice.is_some()
+            || self.large_convert_job.is_some()
+            || self.large_open_job.is_some()
             || !self.pending_date_pickers.is_empty()
         {
             return;
@@ -408,7 +443,10 @@ impl OctaApp {
     /// table, opening into a new tab).
     pub(crate) fn blank_or_new_tab(&mut self) -> usize {
         let blank = self.tabs.get(self.active_tab).is_some_and(|t| {
-            t.table.col_count() == 0 && t.raw_content.is_none() && !t.is_modified()
+            t.table.col_count() == 0
+                && t.raw_content.is_none()
+                && !t.is_modified()
+                && t.cloud_file.is_none()
         });
         if !blank {
             self.tabs
@@ -428,6 +466,11 @@ impl OctaApp {
     }
 
     pub(crate) fn load_file(&mut self, path: std::path::PathBuf) {
+        let open = self.begin_open(&path.to_string_lossy());
+        self.place_open(open, |app| app.read_file_to_tab(path, open));
+    }
+
+    fn read_file_to_tab(&mut self, path: std::path::PathBuf, open: open_order::Open) {
         // One data file of a Lance dataset is a piece of a table, so opening
         // it opens the dataset it belongs to.
         let path = match formats::lance_reader::dataset_of(&path) {
@@ -442,7 +485,7 @@ impl OctaApp {
             // Lance goes to a worker at any size: its extension is a download
             // of about 100 MB on first use, and the window must not freeze.
             if formats::lance_reader::is_dataset(&path) {
-                self.start_background_read(path, "Lance".to_string(), false);
+                self.start_background_read(path, "Lance".to_string(), false, open);
             } else {
                 self.load_lakehouse_dir(path);
             }
@@ -487,8 +530,9 @@ impl OctaApp {
                         ));
                         return;
                     }
-                    self.pending_compressed_origin = Some((path, codec, inner.clone()));
-                    self.load_file(inner);
+                    self.pending_compressed_origins
+                        .push((path, codec, inner.clone()));
+                    self.read_file_to_tab(inner, open);
                     return;
                 }
                 Err(e) => {
@@ -546,6 +590,13 @@ impl OctaApp {
         {
             return;
         }
+        // A scanned PDF or a picture is read by text recognition: asked
+        // about first without the models, else recognised in the
+        // background and opened again when it is done.
+        if matches!(probe_name.as_deref(), Some("PDF" | "Picture")) && self.intercept_scanned(&path)
+        {
+            return;
+        }
 
         let text_reader: formats::text_reader::TextReader = formats::text_reader::TextReader;
         let reader: &dyn formats::FormatReader = if force_text {
@@ -591,11 +642,15 @@ impl OctaApp {
         };
         match listed {
             // Multi-table sources that open *all* tables at once (Excel
-            // sheets). Open up to `excel_max_auto_sheets` directly; above
-            // that, prompt with a multi-select picker.
+            // sheets, Word and Writer tables). Open up to the limit
+            // directly; above that, prompt with a multi-select picker.
             Ok(Some(tables)) if reader.opens_all_tables() && !tables.is_empty() => {
                 let names: Vec<String> = tables.into_iter().map(|t| t.name).collect();
-                let cap = self.settings.excel_max_auto_sheets.max(1);
+                let cap = match reader.name() {
+                    "Word" | "Writer" => self.settings.doc_max_auto_tables,
+                    _ => self.settings.excel_max_auto_sheets,
+                }
+                .max(1);
                 if names.len() <= cap {
                     // Read every sheet while the reader borrow is alive, then
                     // apply (apply_loaded_table needs `&mut self`).
@@ -654,11 +709,11 @@ impl OctaApp {
             }
             Ok(Some(_)) => {}
             Ok(None) => {}
-            // A PDF that yields no table (scanned pages, prose, a password)
+            // A PDF or picture with no table (scanned pages, prose, a password)
             // gets a tab carrying the reason, which stays until dismissed and
             // can be copied: the scanned-page advice is long, and a status-bar
             // line vanishes before it can be read.
-            Err(e) if reader.name() == "PDF" => {
+            Err(e) if matches!(reader.name(), "PDF" | "Picture") => {
                 self.apply_loaded_table(path, DataTable::empty());
                 self.tabs[self.active_tab].parse_error_banner = Some(format!("{e:#}"));
                 return;
@@ -676,7 +731,7 @@ impl OctaApp {
         let format_name = reader.name().to_string();
         let file_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         if file_len >= BACKGROUND_LOAD_MIN_BYTES {
-            self.start_background_read(path, format_name, force_text);
+            self.start_background_read(path, format_name, force_text, open);
             return;
         }
         let result = reader.read_file(&path).map(|table| (table, None));
@@ -695,6 +750,7 @@ impl OctaApp {
         path: std::path::PathBuf,
         format_name: String,
         force_text: bool,
+        open: open_order::Open,
     ) {
         let (tx, rx) = std::sync::mpsc::channel();
         let worker_path = path.clone();
@@ -719,38 +775,40 @@ impl OctaApp {
                 (table, Some(passes))
             }));
         });
-        self.pending_load = Some(super::state::PendingLoad {
+        self.pending_loads.push(super::state::PendingLoad {
             path,
             format_name,
+            open,
             rx,
         });
     }
 
-    /// Poll the background file-read worker (if any). On completion, apply the
-    /// result; while it runs, keep repainting so the status-bar spinner
+    /// Poll the background file-read workers (if any). On completion, apply the
+    /// result; while one runs, keep repainting so the status-bar spinner
     /// animates and the window stays responsive.
     pub(crate) fn drive_pending_load(&mut self, ctx: &eframe::egui::Context) {
-        let Some(pending) = self.pending_load.as_ref() else {
+        if self.pending_loads.is_empty() {
             return;
-        };
-        match pending.rx.try_recv() {
-            Ok(result) => {
-                let pending = self.pending_load.take().unwrap();
-                self.finish_single_load(pending.path, pending.format_name, result);
-                self.restore_load_cap();
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint();
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                let pending = self.pending_load.take().unwrap();
-                self.finish_single_load(
-                    pending.path,
-                    pending.format_name,
-                    Err(anyhow::anyhow!(octa::i18n::t("gui.worker_stopped"))),
-                );
-                self.restore_load_cap();
-            }
+        }
+        for pending in std::mem::take(&mut self.pending_loads) {
+            let result = match pending.rx.try_recv() {
+                Ok(result) => result,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.pending_loads.push(pending);
+                    continue;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Err(anyhow::anyhow!(octa::i18n::t("gui.worker_stopped")))
+                }
+            };
+            self.place_open(pending.open, |app| {
+                app.finish_single_load(pending.path, pending.format_name, result)
+            });
+        }
+        if self.pending_loads.is_empty() {
+            self.restore_load_cap();
+        } else {
+            ctx.request_repaint();
         }
     }
 
@@ -786,7 +844,55 @@ impl OctaApp {
     /// the tab strip can tell three sheets of one workbook apart.
     fn label_active_tab_sheet(&mut self, name: String) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            // A workbook sheet holding several tables offers them; the
+            // reader noted them while it read the sheet.
+            tab.sheet_tables = match (&tab.table.format_name, &tab.table.source_path) {
+                (Some(format), Some(path)) if format == "Excel" => {
+                    octa::formats::excel_reader::tables_in_sheet(std::path::Path::new(path), &name)
+                }
+                _ => Vec::new(),
+            };
+            // What Excel hides: its rows came hidden in the table, its
+            // columns are the tab's to hide, unless Excel hides every one: then all show.
+            tab.excel_note = match (&tab.table.format_name, &tab.table.source_path) {
+                (Some(format), Some(path)) if format == "Excel" => {
+                    octa::formats::excel_reader::layout_in_sheet(std::path::Path::new(path), &name)
+                }
+                _ => None,
+            };
+            if let Some(note) = &tab.excel_note {
+                let mut hidden = tab.hidden_columns.clone();
+                hidden.extend(note.hidden_cols.iter().copied());
+                if hidden.len() < tab.table.col_count() {
+                    tab.hidden_columns = hidden;
+                }
+            }
+            if !tab.table.hidden_rows.is_empty() {
+                tab.filter_dirty = true;
+            }
             tab.sheet_name = Some(name);
+        }
+    }
+
+    /// The sheet banner's **Open as N tables**: each table found on the
+    /// active tab's sheet in a tab of its own, then the sheet's tab closes
+    /// unless it was changed.
+    pub(crate) fn open_sheet_tables(&mut self) {
+        let tab = &mut self.tabs[self.active_tab];
+        let names = std::mem::take(&mut tab.sheet_tables);
+        let (id, Some(path)) = (tab.id, tab.table.source_path.clone()) else {
+            return;
+        };
+        if names.is_empty() {
+            return;
+        }
+        // Read before the sheet's tab goes: a copy out of a protected zip
+        // lives only as long as some tab holds it.
+        self.load_tables(std::path::PathBuf::from(path), names, Some("Excel"));
+        if let Some(idx) = self.tabs.iter().position(|t| t.id == id)
+            && !self.tabs[idx].is_modified()
+        {
+            self.close_tab(idx);
         }
     }
 
@@ -834,6 +940,13 @@ impl OctaApp {
         self.apply_loaded_table_with(path, table, None);
     }
 
+    /// Whether the active tab is the empty one a cloud file is still being
+    /// read for, and `path` is not that file, nor what was unpacked from it.
+    pub(crate) fn waits_for_another(&self, path: &std::path::Path) -> bool {
+        self.tabs[self.active_tab].cloud_file.is_some()
+            && !self.is_cloud_tab_of(self.active_tab, path)
+    }
+
     /// [`Self::apply_loaded_table`] for a table the load passes already ran
     /// on (`Some`, the reader thread did it) or have yet to (`None`: a small
     /// or multi-table read, run here).
@@ -851,8 +964,12 @@ impl OctaApp {
         if self.take_reload_slot(&path.to_string_lossy()) == super::refresh::ReloadSlot::Dropped {
             return;
         }
+        if let Some(i) = self.waiting_tab(&path) {
+            self.active_tab = i;
+        }
         let current_empty = self.tabs[self.active_tab].table.col_count() == 0
-            && !self.tabs[self.active_tab].is_modified();
+            && !self.tabs[self.active_tab].is_modified()
+            && !self.waits_for_another(&path);
         if !current_empty {
             let new_tab = TabState::new(self.settings.default_search_mode);
             self.tabs.push(new_tab);
@@ -862,14 +979,15 @@ impl OctaApp {
         // Compressed-file provenance: stamp the original path + codec on the
         // tab and show the original name (`data.csv.gz`), not the temp's.
         // Claimed only when this apply is for the recorded temp path.
-        let compressed_origin = match std::mem::take(&mut self.pending_compressed_origin) {
-            Some((orig, codec, temp)) if temp == path => Some(super::state::CompressedOrigin {
-                original: orig,
+        let mut unpacked = self.pending_compressed_origins.iter();
+        let compressed_origin = unpacked
+            .position(|(_, _, temp)| *temp == path)
+            .map(|i| self.pending_compressed_origins.swap_remove(i))
+            .map(|(original, codec, temp)| super::state::CompressedOrigin {
+                original,
                 codec,
                 temp,
-            }),
-            _ => None,
-        };
+            });
 
         // A decrypted copy of a protected zip: the tab saves back into it.
         self.claim_protected_origin(self.active_tab, &path);
@@ -933,6 +1051,7 @@ impl OctaApp {
             // of a multi-table file (see `load_table`), so a reused tab cannot
             // keep the previous file's sheet name.
             tab.sheet_name = None;
+            tab.excel_note = None;
 
             if tab.table.format_name.as_deref() == Some("CSV") {
                 tab.csv_delimiter = formats::csv_reader::detect_delimiter(&path).unwrap_or(b',');
@@ -944,10 +1063,11 @@ impl OctaApp {
             tab.csv_bom = matches!(tab.table.format_name.as_deref(), Some("CSV" | "TSV"))
                 && starts_with_bom(&path);
             tab.csv_save_choice = None;
+            tab.zone_answer = None;
 
             let file_size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             if self.settings.raw_view_allows(file_size) {
-                tab.raw_content = std::fs::read_to_string(&path).ok();
+                tab.raw_content = raw_text(&path, &tab.table);
             } else {
                 tab.raw_content = None;
             }
@@ -1065,13 +1185,15 @@ impl OctaApp {
                 tab.sql.focus_pending = tab.sql_panel_open;
             }
 
-            // A PDF whose other pages are scanned images: say those pages
-            // were not read, rather than letting the table look complete.
-            tab.parse_error_banner = octa::formats::pdf_reader::scan_note(&path)
+            // A PDF with scanned pages, or a picture: say which pages were
+            // read from pictures, or not read, so the table never looks
+            // more complete or more certain than it is.
+            tab.parse_error_banner = octa::formats::ocr::note(&path)
                 .or_else(|| octa::formats::log::unmatched_note(&tab.table));
             tab.json_value = None;
             tab.yaml_value = None;
             tab.json_tree_expanded.clear();
+            tab.json_tree_rows = None;
             tab.json_nested_docs.clear();
             // A notebook is a JSON file too, so it gets the tree beside its
             // Notebook view.
@@ -1163,7 +1285,7 @@ impl OctaApp {
 
         // "Compare these files..." from a folder comparison: when this was
         // the left copy, compare it with the right one now that it is here.
-        // Taken by whatever lands next, like `pending_compressed_origin`, so
+        // Taken by whatever lands next, so
         // a left copy that never arrives (a failed read) cannot start a
         // compare when that file is opened again later. A `.gz` left copy
         // lands as its temp, hence the compressed original too.
@@ -1174,10 +1296,25 @@ impl OctaApp {
                     .as_ref()
                     .is_some_and(|o| o.original == *left)
         };
-        if let Some((left, right)) = self.pending_pair_compare.take()
-            && landed_as(&left)
+        let compare_landed = self
+            .pending_pair_compare
+            .as_ref()
+            .is_some_and(|(left, _)| landed_as(left));
+        let hit_landed = match &self.pending_hit {
+            // A hit still waiting for its cloud download is left alone.
+            Some(crate::app::multi_search::HitFocus {
+                at: crate::app::multi_search::HitAt::Path(p),
+                ..
+            }) => Some(landed_as(p)),
+            _ => None,
+        };
+        if let Some((_, right)) = self.pending_pair_compare.take()
+            && compare_landed
         {
             self.begin_compare_with_path(right);
+        }
+        if let Some(landed) = hit_landed {
+            self.focus_pending_hit(landed);
         }
     }
 
@@ -1186,7 +1323,8 @@ impl OctaApp {
     /// genuinely-empty files; renders ASCII art on the central panel instead.
     pub(crate) fn open_empty_file_placeholder(&mut self, path: std::path::PathBuf) {
         let current_empty = self.tabs[self.active_tab].table.col_count() == 0
-            && !self.tabs[self.active_tab].is_modified();
+            && !self.tabs[self.active_tab].is_modified()
+            && !self.waits_for_another(&path);
         if !current_empty {
             let new_tab = TabState::new(self.settings.default_search_mode);
             self.tabs.push(new_tab);
@@ -1240,6 +1378,10 @@ mod notebook_views_tests;
 #[cfg(test)]
 #[path = "mod_multi_table_tests.rs"]
 mod multi_table_tests;
+
+#[cfg(test)]
+#[path = "mod_doc_tables_tests.rs"]
+mod doc_tables_tests;
 
 #[cfg(test)]
 #[path = "mod_xpt_qvd_tests.rs"]

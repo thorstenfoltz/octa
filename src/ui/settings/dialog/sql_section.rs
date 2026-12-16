@@ -242,6 +242,12 @@ impl SettingsDialog {
                 .on_hover_text(crate::i18n::t("settings_hint.autocomplete"));
             ui.end_row();
 
+            ui.label(crate::i18n::t("settings.sql_mark_problems"))
+                .on_hover_text(crate::i18n::t("settings_hint.sql_mark_problems"));
+            ui.checkbox(&mut self.draft.sql_mark_problems, "")
+                .on_hover_text(crate::i18n::t("settings_hint.sql_mark_problems"));
+            ui.end_row();
+
             ui.label(crate::i18n::t("settings.editor_font"))
                 .on_hover_text(crate::i18n::t("settings_hint.editor_font"));
             egui::ComboBox::from_id_salt("sql_editor_font_combo")

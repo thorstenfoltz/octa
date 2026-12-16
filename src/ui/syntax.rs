@@ -139,10 +139,16 @@ pub fn syntax_by_name(name: &str) -> Option<&'static SyntaxReference> {
 /// for dark). Indexing into the BTreeMap returns a reference that lives
 /// for `'static` thanks to the OnceLock.
 pub fn theme_for_mode(mode: ThemeMode) -> &'static Theme {
-    let ts = theme_set();
     // By brightness, not by name: every light theme (Warm, Manga, Frost,
     // Solarized Light) needs the light colouring, not only `Light`.
-    let key = if mode.is_dark() {
+    theme_for_dark(mode.is_dark())
+}
+
+/// The syntect theme for a dark or a light background, for callers that
+/// know only `ui.visuals().dark_mode` (the SQL editor).
+pub fn theme_for_dark(dark: bool) -> &'static Theme {
+    let ts = theme_set();
+    let key = if dark {
         "base16-mocha.dark"
     } else {
         "InspiredGitHub"
@@ -164,17 +170,24 @@ pub fn theme_for_mode(mode: ThemeMode) -> &'static Theme {
 /// raw view was open. Memoizing is what egui's own `TextEdit::layouter`
 /// documentation tells you to do.
 ///
-/// One entry, because one raw editor is on screen at a time. A notebook with
-/// many source cells cycles the entry between cells and simply gets no
-/// benefit, which is the behaviour it had before this existed.
+/// [`MEMO_ENTRIES`] entries, most recently used first, because several
+/// highlighted editors can be on screen at once: the raw view beside a SQL
+/// editor, several SQL panes, tiled tabs. With one entry they took turns
+/// evicting each other, so every frame re-tokenised every buffer, a 1 MB raw
+/// buffer included (2026-12-01, when the SQL editor started colouring). A
+/// notebook with more source cells than entries still cycles and simply
+/// gets no benefit, which is the behaviour it had before this existed.
 ///
-/// The entry outlives the tab that produced it: it holds the buffer plus one
-/// section per token until something else is highlighted. The text half is
-/// bounded by `syntax_highlight_max_bytes` (1 MB); the sections are not
+/// Entries outlive the tab that produced them: each holds its buffer plus one
+/// section per token until pushed out. The text half is bounded by
+/// `syntax_highlight_max_bytes` (1 MB) per entry; the sections are not
 /// bounded by anything but the token count, so a token-dense megabyte can
-/// retain some tens of MB. Replaced, never grown, so it is a ceiling rather
-/// than a leak - clear it on tab close if that ever matters.
-static HIGHLIGHT_MEMO: Mutex<Option<Memo>> = Mutex::new(None);
+/// retain some tens of MB. A fixed number of entries, never grown, so it is a
+/// ceiling rather than a leak - clear it on tab close if that ever matters.
+static HIGHLIGHT_MEMO: Mutex<Vec<Memo>> = Mutex::new(Vec::new());
+
+/// How many highlighted buffers stay memoized at once.
+const MEMO_ENTRIES: usize = 8;
 
 struct Memo {
     syntax: String,
@@ -222,20 +235,29 @@ pub fn highlight_layout_job(
     theme: &Theme,
     font_id: egui::FontId,
 ) -> egui::text::LayoutJob {
-    if let Ok(memo) = HIGHLIGHT_MEMO.lock()
-        && let Some(entry) = memo.as_ref()
-        && entry.answers(text, syntax, theme, &font_id)
+    if let Ok(mut memo) = HIGHLIGHT_MEMO.lock()
+        && let Some(i) = memo
+            .iter()
+            .position(|e| e.answers(text, syntax, theme, &font_id))
     {
-        return entry.job.clone();
+        // Move to the front, so the buffers in use are the last to go.
+        let entry = memo.remove(i);
+        let job = entry.job.clone();
+        memo.insert(0, entry);
+        return job;
     }
     let job = highlight_uncached(text, syntax, theme, font_id.clone());
     if let Ok(mut memo) = HIGHLIGHT_MEMO.lock() {
-        *memo = Some(Memo {
-            syntax: syntax.name.clone(),
-            theme: theme.name.clone().unwrap_or_default(),
-            font: font_id,
-            job: job.clone(),
-        });
+        memo.insert(
+            0,
+            Memo {
+                syntax: syntax.name.clone(),
+                theme: theme.name.clone().unwrap_or_default(),
+                font: font_id,
+                job: job.clone(),
+            },
+        );
+        memo.truncate(MEMO_ENTRIES);
     }
     job
 }

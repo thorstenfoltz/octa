@@ -15,7 +15,7 @@ use crate::mcp::OctaMcpServer;
 
 use super::{ToolContext, source_from};
 
-pub const DESCRIPTION: &str = "Split a table into files: one file per distinct value of a column, and/or parts of at most max_rows rows or max_bytes bytes (files then get a part number). Pass at least one of column, max_rows, max_bytes. out_dir is created if absent; format overrides the output extension (defaults to the source file's, required for an open tab without a path). Returns { files: [{value, path, rows}], count, partial }; partial is true when the source was cut at the load cap (pass unlimited: true). This is a write tool and is unavailable in read-only mode.";
+pub const DESCRIPTION: &str = "Split a table into files: one file per distinct value of a column, and/or parts of at most max_rows rows or max_bytes bytes (files then get a part number). Pass at least one of column, max_rows, max_bytes. out_dir is created if absent; format overrides the output extension (defaults to the source file's, required for an open tab without a path). Returns { files: [{value, path, rows}], count, partial }; partial is true when the source was cut at the load cap (pass unlimited: true). With one_workbook: true (needs column) it writes ONE .xlsx named <stem>_by_<column>.xlsx into out_dir, a sheet per value, and returns { workbook, sheets: [{value, sheet, rows}], count, partial }. This is a write tool and is unavailable in read-only mode.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct Params {
@@ -61,6 +61,13 @@ pub struct Params {
     #[serde(default)]
     pub max_bytes: Option<u64>,
 
+    /// Write ONE Excel workbook `<source stem>_by_<column>.xlsx` into
+    /// `out_dir`, a sheet per value, instead of a file per value. Needs
+    /// `column`; `max_rows` then applies per sheet (more rows continue on
+    /// "Name (2)"); `format`, `layout` and `max_bytes` do not apply.
+    #[serde(default)]
+    pub one_workbook: bool,
+
     /// Lift the streaming load cap so every source row is split. Default
     /// `false`; the response's `partial` says when rows were left out.
     #[serde(default)]
@@ -68,6 +75,9 @@ pub struct Params {
 }
 
 pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
+    if p.one_workbook {
+        return run_workbook(ctx, p);
+    }
     let source = source_from(&p.open_tab, &p.path, &p.table);
 
     // Determine the output extension before resolving the table, so we can
@@ -209,6 +219,66 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     out.insert("files".to_string(), Value::Array(files));
     out.insert("partial".to_string(), Value::Bool(table.is_partial()));
     Ok(Value::Object(out))
+}
+
+/// `one_workbook: true`: the dialog's "All in one Excel workbook".
+fn run_workbook(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
+    let Some(name) = &p.column else {
+        anyhow::bail!("one_workbook needs `column`: the sheets are its values");
+    };
+    if p.max_bytes.is_some() || p.layout.is_some() {
+        anyhow::bail!("one_workbook writes one file, so `max_bytes` and `layout` do not apply");
+    }
+    if p.format
+        .as_deref()
+        .is_some_and(|f| !f.trim_start_matches('.').eq_ignore_ascii_case("xlsx"))
+    {
+        anyhow::bail!("one_workbook always writes .xlsx; leave out `format`");
+    }
+    let source = source_from(&p.open_tab, &p.path, &p.table);
+    let _g = p
+        .unlimited
+        .then(|| octa::formats::InitialLoadRowsGuard::new(usize::MAX));
+    let table = ctx.resolve(&source)?;
+    let col = table
+        .columns
+        .iter()
+        .position(|c| &c.name == name)
+        .ok_or_else(|| anyhow::anyhow!("column \"{name}\" not found"))?;
+    let stem = p
+        .path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .or_else(|| p.open_tab.clone())
+        .unwrap_or_else(|| "data".to_string());
+    let out = PathBuf::from(&p.out_dir).join(octa::data::partition::workbook_name(&stem, name));
+    if ctx.backup_before_modify && out.exists() {
+        octa::formats::backup_existing_file(&out)?;
+    }
+    let outcome = octa::data::partition::write_sheets(
+        &table,
+        col,
+        p.max_rows,
+        &out,
+        &std::sync::atomic::AtomicBool::new(false),
+    )?;
+    let sheets: Vec<Value> = outcome
+        .sheets
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "value": s.value,
+                "sheet": s.name,
+                "rows": s.rows,
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "workbook": out.display().to_string(),
+        "count": sheets.len(),
+        "sheets": sheets,
+        "partial": table.is_partial(),
+    }))
 }
 
 pub async fn handle(server: &OctaMcpServer, p: Params) -> Result<CallToolResult, McpError> {

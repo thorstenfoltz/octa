@@ -104,6 +104,11 @@ the run, exactly as they do for [`--convert`](convert.md):
 octa --batch-convert *.csv --to parquet --out-dir out/ --compression zstd
 ```
 
+`--time-zones lose|text|column` says what becomes of a
+[time zone the target cannot hold](convert.md#time-zones), for every file in
+the run. Without it a note on standard error names the columns of each file
+that lost theirs.
+
 Options a target format cannot honour are ignored rather than rejected,
 since one option set covers the whole batch.
 

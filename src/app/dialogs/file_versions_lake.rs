@@ -301,6 +301,7 @@ impl OctaApp {
             file: dir.to_path_buf(),
             versions: Vec::new(),
             selected,
+            cloud: None,
             lake: Some(LakeVersions {
                 kind,
                 history,

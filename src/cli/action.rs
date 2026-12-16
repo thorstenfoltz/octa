@@ -170,6 +170,12 @@ pub enum Action {
         spec: PathBuf,
         file: PathBuf,
     },
+    Pseudonymize {
+        args: super::pseudonymize::KeyArgs,
+        prefix: Option<String>,
+        extend: bool,
+    },
+    RestoreValues(super::pseudonymize::KeyArgs),
     Union {
         files: Vec<PathBuf>,
         union_file: Vec<PathBuf>,
@@ -187,6 +193,9 @@ pub enum Action {
         path: PathBuf,
         dedupe_on: Option<String>,
         dedupe_keep: Option<String>,
+        merge: bool,
+        merge_rules: Vec<String>,
+        merge_newest_by: Option<String>,
     },
     Impute {
         path: PathBuf,
@@ -283,6 +292,9 @@ pub enum Action {
         max_rows: Option<usize>,
         /// `--split-size`, in bytes.
         max_bytes: Option<u64>,
+        /// `--partition-workbook`: one workbook, a sheet per value, instead
+        /// of files in `out_dir` (empty then).
+        workbook: Option<PathBuf>,
     },
     DbQuery {
         conn: String,
@@ -296,6 +308,8 @@ pub enum Action {
     ToWorkbook {
         out: PathBuf,
         inputs: Vec<PathBuf>,
+        /// A native Excel pivot over the first input's sheet.
+        pivot: Option<octa::formats::xlsx_pivot::ExcelPivot>,
     },
     SyncSql {
         path: PathBuf,
@@ -306,6 +320,22 @@ pub enum Action {
     DbTables {
         conn: String,
         catalog: Option<String>,
+    },
+    DbOverview {
+        /// `--in-db` values as given.
+        places: Vec<String>,
+        yes: bool,
+        /// Print the columns table instead of the tables table.
+        columns: bool,
+    },
+    SearchSources {
+        find: octa::data::sources::Find,
+        places: PlaceArgs,
+    },
+    PiiMap {
+        /// `--pii-sample`; `None` takes the Settings row.
+        sample: Option<usize>,
+        places: PlaceArgs,
     },
     DbWrite {
         conn: String,
@@ -339,10 +369,14 @@ pub enum Action {
     CloudLs {
         url: String,
         recursive: bool,
+        /// List the stored versions of one file instead.
+        versions: bool,
     },
     CloudGet {
         url: String,
         out: PathBuf,
+        /// A stored version's id, else the current file.
+        version: Option<String>,
     },
     CloudPut {
         file: PathBuf,
@@ -353,6 +387,8 @@ pub enum Action {
         from: String,
         to: String,
         move_it: bool,
+        /// Copy this stored version of the source (copy only).
+        version: Option<String>,
     },
     CloudDelete {
         url: String,
@@ -367,6 +403,8 @@ pub enum Action {
     RemoveConnection(String),
     /// `--list-libraries`.
     ListLibraries,
+    /// `--download-ocr-models`.
+    DownloadOcrModels,
     /// `--add-library SPEC`.
     AddLibrary(String),
     /// `--remove-library NAME`.
@@ -389,6 +427,10 @@ pub enum Action {
     Rfm(Box<super::rfm::Args>),
     /// Number bands, or bands back to numbers. `--bands FILE`.
     Bands(Box<super::bands::Args>),
+    /// Measurements into another unit. `--convert-units FILE`.
+    ConvertUnits(Box<super::convert_units::Args>),
+    /// Rows as a SEPA credit transfer file. `--sepa FILE`.
+    Sepa(Box<super::sepa::Args>),
     /// Reference data: currency, inflation, places. `--reference FILE`.
     Reference(Box<super::reference::Args>),
     Mcp,
@@ -407,6 +449,11 @@ pub(super) fn parse_codec(s: &str) -> Result<String, String> {
             octa::formats::write_options::PARQUET_CODECS.join(", ")
         ))
     }
+}
+
+pub(super) fn parse_time_zones(s: &str) -> Result<octa::data::zone_save::ZoneSave, String> {
+    octa::data::zone_save::ZoneSave::parse(s)
+        .ok_or_else(|| format!("unknown way '{s}'; expected lose, text or column"))
 }
 
 /// `--sort-by`, `--sort-desc` and `--natural` as typed. Checked when the
@@ -437,9 +484,21 @@ impl SortArgs {
                 .map(|c| octa::data::recipe::SortKey {
                     column: c.clone(),
                     descending: self.desc.contains(c),
+                    order: Vec::new(),
                 })
                 .collect(),
             natural: self.natural,
         }))
     }
+}
+
+/// The places `--search` and `--pii-map` read, as given.
+#[derive(Debug, Clone)]
+pub struct PlaceArgs {
+    pub db: Vec<String>,
+    pub cloud: Vec<String>,
+    pub folders: Vec<PathBuf>,
+    /// `--recursive`: subfolders of every cloud and local folder.
+    pub recursive: bool,
+    pub yes: bool,
 }

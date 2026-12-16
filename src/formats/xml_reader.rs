@@ -18,7 +18,7 @@ impl FormatReader for XmlFormatReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = std::fs::read_to_string(path)?;
+        let content = crate::data::encoding::read_to_string_detected(path)?;
         parse_xml_to_table(&content, path)
     }
 
@@ -271,13 +271,15 @@ fn xml_elements_to_table(elements: &[XmlElement], path: &Path) -> Result<DataTab
         rows.push(row);
     }
 
-    Ok(DataTable {
+    let mut table = DataTable {
         columns,
         rows,
         source_path: Some(path.to_string_lossy().to_string()),
         format_name: Some("XML".to_string()),
         ..DataTable::empty()
-    })
+    };
+    crate::formats::csv_reader::type_text_columns(&mut table);
+    Ok(table)
 }
 
 fn child_to_string(elem: &XmlElement) -> String {

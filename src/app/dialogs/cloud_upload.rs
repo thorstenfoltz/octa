@@ -135,6 +135,9 @@ impl OctaApp {
         let Some(conn) = self.find_cloud_conn(&st.conn_id) else {
             return Some(t("upload.pick_conn"));
         };
+        if !conn.kind.writable() {
+            return Some(t("greyed.hf_read_only"));
+        }
         if !conn.allow_writes {
             return Some(t("cloud.conn_writes_off").replace("{name}", &conn.name));
         }

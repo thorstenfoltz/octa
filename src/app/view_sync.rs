@@ -12,6 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use anyhow::Context;
+use octa::data::zone_save::{self, ZoneSave};
 use octa::data::{CompareMode, DataTable, ViewMode};
 use octa::formats::{FormatReader, FormatRegistry, write_options::WriteOptions};
 use octa::i18n::t;
@@ -164,6 +165,7 @@ impl TabState {
         }
         let depth = octa::data::json_util::max_json_depth(&value);
         *slot = Some(value);
+        self.json_tree_rows = None;
         self.json_nested_docs.clear();
         self.json_file_max_depth = depth;
         self.json_expand_depth = depth;
@@ -189,6 +191,14 @@ impl TabState {
     ) -> anyhow::Result<String> {
         let mut table = self.table.clone();
         table.apply_edits();
+        // Every format shown as text loses a time zone, so the text names it
+        // unless Settings says otherwise: shown without it, nobody would see
+        // that the save is going to ask.
+        let mut zones = opts.zones.clone();
+        if zones.save == ZoneSave::Ask {
+            zones.save = ZoneSave::Text;
+        }
+        zone_save::settle(&mut table, false, &zones);
         let dir = tempfile::tempdir()?;
         let path = dir.path().join(self.scratch_name());
         // Same choice of writer as `do_save_tab_inner`, by the file's
@@ -217,7 +227,9 @@ impl TabState {
             };
             writer.write_file_with_options(&path, &table, &opts)?;
         }
-        Ok(std::fs::read_to_string(&path)?)
+        // In the file's character set, which the writer used: as UTF-8 only,
+        // a Windows-1252 or UTF-16 file refused the switch.
+        super::file_io::raw_text(&path, &table).context("the written text does not read back")
     }
 
     /// `text` read by the reader that produced the table.
@@ -226,7 +238,12 @@ impl TabState {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join(self.scratch_name());
         std::fs::write(&path, text)?;
-        reader.read_file(&path)
+        // A tab holding the second table of a file (an HTML page's, an
+        // e-invoice's lines) must come back as that table, not the first.
+        match &self.sheet_name {
+            Some(name) => reader.read_table(&path, name),
+            None => reader.read_file(&path),
+        }
     }
 
     fn reader<'a>(&self, registry: &'a FormatRegistry) -> Option<&'a dyn FormatReader> {
@@ -264,6 +281,9 @@ impl TabState {
         let same_shape = table.row_count() == self.table.row_count()
             && table.col_count() == self.table.col_count();
         table.source_path = self.table.source_path.take();
+        // The text was read back from a UTF-8 copy; a save still writes the
+        // file's own character set.
+        table.source_charset = self.table.source_charset;
         if same_shape {
             table.marks = std::mem::take(&mut self.table.marks);
         } else {

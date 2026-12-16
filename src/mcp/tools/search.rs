@@ -36,7 +36,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn to_search_mode(self) -> SearchMode {
+    pub(super) fn to_search_mode(self) -> SearchMode {
         match self {
             Self::Plain => SearchMode::Plain,
             Self::Wildcard => SearchMode::Wildcard,

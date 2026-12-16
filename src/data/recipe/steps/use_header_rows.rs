@@ -27,6 +27,7 @@ impl UseHeaderRows {
             );
         }
         crate::data::header_rows::use_header_rows(table, self.first - 1, self.last - 1, self.dates)
+            .map(drop)
     }
 
     pub fn describe(&self) -> String {

@@ -36,9 +36,16 @@ impl OctaApp {
                 readonly,
                 self.settings.tab_size,
             );
+            if let Some(table) = action.open_table {
+                let tab = &self.tabs[self.active_tab];
+                let what = format!("{} / {}", tab.name(), tab.compare_right_name());
+                self.open_compare_table(table, &what, Vec::new());
+                return true;
+            }
             if action.close {
                 let tab = &mut self.tabs[self.active_tab];
                 tab.compare_right_path = None;
+                tab.compare_right_label = None;
                 tab.compare_right_raw = None;
                 tab.compare_right_table = None;
                 tab.compare_cache = None;
@@ -240,6 +247,9 @@ impl OctaApp {
         )
         .is_some()
             || self.tabs[self.active_tab].large.is_some();
+        let drill = self.tabs[self.active_tab].drill.as_ref();
+        let drill_columns = drill.and_then(|d| self.drill_columns(d));
+        let rows_behind_busy = self.rows_behind_job.is_some();
         let tab = &mut self.tabs[self.active_tab];
         tab.table_state.facet_external = facet_external;
         tab.table_state.facet_from_file = tab.large.is_some();
@@ -272,6 +282,16 @@ impl OctaApp {
         let validation_violations = tab.validation_violations.clone();
         let outlier_cells = tab.outlier_cells.clone();
         let folder_labels = tab.folder_compare.as_ref().map(|o| o.labels.clone());
+        // Asked only for the cell whose menu is open.
+        let drill = tab.drill.as_ref();
+        let rows_behind_why = |table: &octa::data::DataTable, row: usize, col: usize| {
+            use crate::app::rows_behind::{NoRows, figure_at};
+            let why = match rows_behind_busy && drill.is_some() {
+                true => Some(NoRows::Busy),
+                false => figure_at(drill, drill_columns.as_deref(), table, row, col).err(),
+            };
+            why.map(|w| octa::i18n::t(w.key()))
+        };
         let table_cx = ui::table_view::TableCtx {
             theme_mode: self.theme_mode,
             filtered_rows: &filtered,
@@ -293,6 +313,7 @@ impl OctaApp {
             folder_compare_labels: folder_labels.as_deref(),
             header_row_unavailable: header_row_unavailable.as_deref(),
             hide_rows_unavailable: hide_rows_unavailable.as_deref(),
+            rows_behind_unavailable: &rows_behind_why,
             column_filters: &tab.column_filters,
             hidden_columns: &hidden_cols,
             thousands_separators: self.settings.thousands_separators_in_cells,

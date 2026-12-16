@@ -12,7 +12,13 @@ fn live_snowflake_ddl_uses_snowflake_types() {
             data_type: "Utf8".to_string(),
         },
     ];
-    let sql = create_table_qualified(&cols, LiveSqlDialect::Snowflake, "analytics", "orders");
+    let sql = create_table_qualified(
+        &cols,
+        LiveSqlDialect::Snowflake,
+        None,
+        "analytics",
+        "orders",
+    );
     assert_eq!(
         sql,
         "CREATE TABLE \"analytics\".\"orders\" (\"id\" BIGINT, \"label\" VARCHAR)"
@@ -25,7 +31,7 @@ fn live_databricks_ddl_uses_databricks_types() {
         name: "label".to_string(),
         data_type: "Utf8".to_string(),
     }];
-    let sql = create_table_qualified(&cols, LiveSqlDialect::Databricks, "main", "t");
+    let sql = create_table_qualified(&cols, LiveSqlDialect::Databricks, None, "main", "t");
     assert_eq!(sql, "CREATE TABLE `main`.`t` (`label` STRING)");
 }
 
@@ -41,7 +47,7 @@ fn live_clickhouse_ddl_wraps_nullable_and_adds_engine() {
             data_type: "Utf8".to_string(),
         },
     ];
-    let sql = create_table_qualified(&cols, LiveSqlDialect::ClickHouse, "default", "events");
+    let sql = create_table_qualified(&cols, LiveSqlDialect::ClickHouse, None, "default", "events");
     assert_eq!(
         sql,
         "CREATE TABLE `default`.`events` (`id` Nullable(Int64), `label` Nullable(String)) \
@@ -65,7 +71,7 @@ fn live_bigquery_ddl_uses_standard_sql_types() {
             data_type: "Utf8".to_string(),
         },
     ];
-    let sql = create_table_qualified(&cols, LiveSqlDialect::BigQuery, "analytics", "orders");
+    let sql = create_table_qualified(&cols, LiveSqlDialect::BigQuery, None, "analytics", "orders");
     assert_eq!(
         sql,
         "CREATE TABLE `analytics`.`orders` (`id` INT64, `ok` BOOL, `label` STRING)"
@@ -84,7 +90,7 @@ fn live_exasol_ddl_uses_exasol_types() {
             data_type: "Utf8".to_string(),
         },
     ];
-    let sql = create_table_qualified(&cols, LiveSqlDialect::Exasol, "s", "t");
+    let sql = create_table_qualified(&cols, LiveSqlDialect::Exasol, None, "s", "t");
     assert_eq!(
         sql,
         "CREATE TABLE \"s\".\"t\" (\"id\" DECIMAL(19,0), \"label\" VARCHAR(2000000))"
@@ -195,7 +201,7 @@ fn bigquery_quotes_awkward_identifiers_with_backticks() {
         name: "order total".to_string(),
         data_type: "Float64".to_string(),
     }];
-    let sql = create_table_qualified(&cols, LiveSqlDialect::BigQuery, "", "t");
+    let sql = create_table_qualified(&cols, LiveSqlDialect::BigQuery, None, "", "t");
     assert_eq!(sql, "CREATE TABLE `t` (`order total` FLOAT64)");
 }
 
@@ -221,7 +227,7 @@ fn live_ddl_quotes_identifiers_so_the_insert_can_find_them() {
         (LiveSqlDialect::BigQuery, "`FL_DATE`"),
         (LiveSqlDialect::Mssql, "[FL_DATE]"),
     ] {
-        let sql = create_table_qualified(&cols, dialect, "public", "MyTable");
+        let sql = create_table_qualified(&cols, dialect, None, "public", "MyTable");
         assert!(
             sql.contains(quoted),
             "{dialect:?} emitted {sql}, which does not quote the column"
@@ -241,7 +247,7 @@ fn existing_dialects_gain_no_table_suffix() {
         data_type: "Int64".to_string(),
     }];
     assert_eq!(
-        create_table_qualified(&cols, LiveSqlDialect::Postgres, "public", "t"),
+        create_table_qualified(&cols, LiveSqlDialect::Postgres, None, "public", "t"),
         "CREATE TABLE \"public\".\"t\" (\"id\" BIGINT)"
     );
 }

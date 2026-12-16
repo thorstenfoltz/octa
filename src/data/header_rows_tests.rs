@@ -315,3 +315,34 @@ fn header_block_uses_a_consecutive_selection_around_the_click() {
     let gaps: std::collections::HashSet<usize> = [1, 4].into_iter().collect();
     assert_eq!(header_block(&gaps, 4), (4, 4), "not one block");
 }
+
+/// A column whose values mix zones stays text, and the action names it so
+/// the app can say why, as opening the file would.
+#[test]
+fn a_column_mixing_zones_is_named_back() {
+    let mut t = table(
+        &["column_1", "column_2"],
+        vec![
+            vec![s("id"), s("when")],
+            vec![s("1"), s("2020-07-01 07:35:48 UTC")],
+            vec![s("2"), s("2020-07-01 09:35:48")],
+        ],
+    );
+    let mixed = use_header_rows(&mut t, 0, 0, true).unwrap();
+    assert_eq!(types(&t)[1], "Utf8");
+    let [(col, name, mix)] = mixed.as_slice() else {
+        panic!("one mixed column expected, got {mixed:?}");
+    };
+    assert_eq!(
+        (*col, name.as_str(), mix.zoned(), mix.none),
+        (1, "when", 1, 1)
+    );
+    let mut off = table(
+        &["a"],
+        vec![
+            vec![s("2020-07-01 07:35:48 UTC")],
+            vec![s("2020-07-01 09:35:48")],
+        ],
+    );
+    assert!(header_is_data(&mut off, false).unwrap().is_empty());
+}

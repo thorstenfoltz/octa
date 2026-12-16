@@ -315,14 +315,11 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     // The one that matters most: registering a big file as a view over the
     // scan means an aggregate covers every row of it, where loading it would
     // answer from the first few million or run out of memory trying not to.
-    let scanned = match &source {
-        Source::Path { path, table: None }
-            if ctx.scan_for(&source).is_some() && ws.add_view_from_scan("data", path).is_ok() =>
-        {
-            Some(path.as_path())
-        }
-        _ => None,
-    };
+    // The path the view reads: the file, or its UTF-8 copy.
+    let scanned_path = ctx
+        .streams(&source)
+        .and_then(|path| ws.add_view_from_scan("data", path).ok());
+    let scanned = scanned_path.as_deref();
     let streamed = scanned.is_some();
     let mut holds_part_of_source = false;
     let mut server_hit_cap = false;

@@ -91,7 +91,8 @@ pub(crate) fn render_value_frequency_picker_dialog(app: &mut OctaApp, ctx: &egui
             let tab = &app.tabs[app.active_tab];
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (idx, col) in tab.table.columns.iter().enumerate() {
-                    let label = format!("{} [{}]", col.name, col.data_type);
+                    let label =
+                        format!("{} [{}]", col.name, octa::data::type_label(&col.data_type));
                     if ui.selectable_label(false, label).clicked() {
                         chosen = Some(idx);
                     }

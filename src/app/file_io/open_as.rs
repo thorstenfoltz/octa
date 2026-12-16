@@ -1,7 +1,7 @@
 //! "Open as..." / "Reopen as...": re-read a file through an explicitly chosen
 //! reader (for files whose extension lies). Split out of `file_io/mod.rs`.
 
-use crate::app::state::{OctaApp, TabState};
+use crate::app::state::OctaApp;
 use octa::data::DataTable;
 
 impl OctaApp {
@@ -37,16 +37,7 @@ impl OctaApp {
         for path in paths {
             // One tab per file, except that a blank tab is reused rather than
             // left stranded (same rule as every other open path).
-            let blank = self
-                .tabs
-                .get(self.active_tab)
-                .map(|t| t.table.col_count() == 0 && t.raw_content.is_none() && !t.is_modified())
-                .unwrap_or(false);
-            if !blank {
-                let placeholder = TabState::new(self.settings.default_search_mode);
-                self.tabs.push(placeholder);
-                self.active_tab = self.tabs.len() - 1;
-            }
+            self.blank_or_new_tab();
             self.read_into_active_tab_as(path, reader_name);
         }
     }
@@ -85,7 +76,17 @@ impl OctaApp {
             Ok(Some(tables)) if tables.len() == 1 => reader.read_table(&path, &tables[0].name),
             _ => reader.read_file(&path),
         };
+        self.place_read_in_active_tab(path, read);
+    }
 
+    /// Put a table read for the active tab's file into that tab, or report
+    /// why the read failed. Blanks the tab first so `apply_loaded_table`
+    /// reuses it.
+    pub(crate) fn place_read_in_active_tab(
+        &mut self,
+        path: std::path::PathBuf,
+        read: anyhow::Result<DataTable>,
+    ) {
         match read {
             Ok(table) => {
                 // `apply_loaded_table` spills into a new tab unless the active
@@ -102,5 +103,30 @@ impl OctaApp {
                 ));
             }
         }
+    }
+
+    /// View > Reopen as > Character set: read the active tab's file again in
+    /// the character set `id` (from `charset::CHARSETS`).
+    pub(crate) fn reopen_active_with_charset(&mut self, id: &str) {
+        let tab = &self.tabs[self.active_tab];
+        let (Some(path), Some(format)) =
+            (tab.table.source_path.clone(), tab.table.format_name.clone())
+        else {
+            return;
+        };
+        let Some(enc) = octa::formats::charset::encoding_for(id) else {
+            return;
+        };
+        let path = std::path::PathBuf::from(path);
+        let read = match format.as_str() {
+            "CSV" => octa::formats::csv_reader::read_delimited_auto(&path, None, "CSV", Some(enc)),
+            "TSV" => {
+                octa::formats::csv_reader::read_delimited_auto(&path, Some(b'\t'), "TSV", Some(enc))
+            }
+            "Fixed-Width" => octa::formats::fwf_reader::read_file_as(&path, Some(enc)),
+            "Text" => octa::formats::text_reader::read_file_as(&path, Some(enc)),
+            _ => return,
+        };
+        self.place_read_in_active_tab(path, read);
     }
 }

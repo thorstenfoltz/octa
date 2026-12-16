@@ -90,13 +90,54 @@ pub fn ls(url: String, recursive: bool, format: OutputFormat) -> Result<()> {
     Ok(())
 }
 
-/// `--cloud-get URL --out PATH` - download one object to a local file.
-pub fn get(url: String, out: PathBuf) -> Result<()> {
+/// `--cloud-ls URL --versions` - the versions the bucket keeps of one file,
+/// newest first.
+pub fn ls_versions(url: String, format: OutputFormat) -> Result<()> {
+    let (provider, loc) = provider_for(&url)?;
+    if loc.key.is_empty() || cloud::is_prefix(&loc.key) {
+        bail!("{url} names a folder; --versions lists the versions of one file");
+    }
+    let rows = provider
+        .versions(&loc.key)?
+        .into_iter()
+        .map(|v| {
+            vec![
+                CellValue::String(v.id),
+                v.modified
+                    .map(|m| CellValue::String(m.to_rfc3339()))
+                    .unwrap_or(CellValue::Null),
+                v.size
+                    .map(|s| CellValue::Int(s as i64))
+                    .unwrap_or(CellValue::Null),
+                CellValue::Bool(v.is_latest),
+            ]
+        })
+        .collect();
+    write_table(
+        &table(
+            vec![
+                ("version_id", "Utf8"),
+                ("modified", "Utf8"),
+                ("size", "Int64"),
+                ("current", "Boolean"),
+            ],
+            rows,
+        ),
+        format,
+    )
+}
+
+/// `--cloud-get URL --out PATH [--version-id ID]` - download one object, or
+/// one stored version of it, to a local file.
+pub fn get(url: String, out: PathBuf, version: Option<String>) -> Result<()> {
     let (provider, loc) = provider_for(&url)?;
     if cloud::is_prefix(&loc.key) {
         bail!("{url} names a folder; --cloud-get downloads a single object");
     }
-    let bytes = provider.get(&loc.key)?;
+    let bytes = match &version {
+        Some(id) => provider.get_version(&loc.key, id)?,
+        None => provider.get(&loc.key)?,
+    };
     std::fs::write(&out, &bytes).with_context(|| format!("writing {}", out.display()))?;
     eprintln!("wrote {} bytes to {}", bytes.len(), out.display());
     Ok(())
@@ -146,6 +187,18 @@ pub fn transfer(from: String, to: String, move_it: bool) -> Result<()> {
         String::new()
     };
     eprintln!("{verb} {} object(s){size} ({how})", report.objects);
+    Ok(())
+}
+
+/// `--cloud-copy FROM --to TO --version-id ID`: one stored version of FROM
+/// written as TO, read once and written once. TO the same as FROM restores
+/// it; the bucket keeps what the file held until now as a version.
+pub fn copy_version(from: String, to: String, id: String) -> Result<()> {
+    let settings = AppSettings::load();
+    let (src, src_loc) = cloud::provider_for_url(&from, &settings)?;
+    let (dst, dst_loc) = cloud::provider_for_url(&to, &settings)?;
+    let n = cloud::copy_version(src.as_ref(), &src_loc.key, &id, dst.as_ref(), &dst_loc.key)?;
+    eprintln!("copied version {id} ({n} bytes)");
     Ok(())
 }
 

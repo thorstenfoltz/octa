@@ -5,8 +5,6 @@
 //!
 //! Shell-outs block: call this on a worker thread, never the UI thread.
 
-use std::process::Command;
-
 use anyhow::{Context, Result, bail};
 
 use super::{DbAuth, DbConnection, DbEngine};
@@ -15,6 +13,7 @@ pub use crate::auth::oauth_browser::{CachedToken, token_still_valid};
 use crate::auth::oauth_browser::{
     OAuthBrowserConfig, bind_ephemeral_listener, percent_decode, unix_now,
 };
+use crate::platform::tool_command;
 
 /// The CLI invocation a token-auth mode runs, split out pure for tests.
 /// `None` for password auth (no command involved).
@@ -142,7 +141,7 @@ pub fn cli_login(conn: &DbConnection) -> Result<()> {
             conn.name
         )
     };
-    match Command::new(bin).args(&args).output() {
+    match tool_command(bin).args(&args).output() {
         // The CLI is not installed. This is the one failure with a concrete
         // remedy, so it gets the OS-specific instructions rather than a raw
         // "No such file or directory".
@@ -238,6 +237,7 @@ fn azure_resource_for(engine: super::DbEngine) -> &'static str {
         super::DbEngine::Mssql => "https://database.windows.net/",
         // Azure Databricks programmatic-access application id.
         super::DbEngine::Databricks => "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d",
+        super::DbEngine::CosmosDb => "https://cosmos.azure.com",
         _ => "https://ossrdbms-aad.database.windows.net",
     }
 }
@@ -247,6 +247,7 @@ fn azure_resource_for(engine: super::DbEngine) -> &'static str {
 fn azure_browser_scope(engine: DbEngine) -> &'static str {
     match engine {
         DbEngine::Mssql => "https://database.windows.net/.default",
+        DbEngine::CosmosDb => "https://cosmos.azure.com/.default",
         // Postgres / MySQL (Azure Database) and anything else map to the
         // OSS-RDBMS resource.
         _ => "https://ossrdbms-aad.database.windows.net/.default",
@@ -326,7 +327,7 @@ pub fn browser_oauth_config(
 ///
 /// Blocks (shells out); call off the UI thread.
 pub fn gcp_adc_token() -> Result<String> {
-    let output = Command::new("gcloud")
+    let output = tool_command("gcloud")
         .args(["auth", "application-default", "print-access-token"])
         .output()
         .context("running `gcloud` (is the CLI installed and on PATH?)")?;
@@ -517,7 +518,7 @@ pub fn resolve_password(conn: &DbConnection, stored: Option<&str>) -> Result<Str
 
 fn run_token_command(conn: &DbConnection, login_hint: &str) -> Result<String> {
     let (bin, args) = auth_command(conn).expect("token auth modes have a command");
-    let output = match Command::new(&bin).args(&args).output() {
+    let output = match tool_command(&bin).args(&args).output() {
         // "No such file or directory" tells the user nothing they can act on.
         // A missing CLI is the one failure here with a concrete remedy, so it
         // gets the install command for this OS and the no-CLI alternative.
@@ -721,19 +722,19 @@ pub fn resolve_password_with_cache(
 
 /// Parse an unencrypted RSA private key from a PKCS#8 (`BEGIN PRIVATE KEY`) or
 /// PKCS#1 (`BEGIN RSA PRIVATE KEY`) PEM.
-fn parse_rsa_pem(pem: &str) -> Result<rsa::RsaPrivateKey> {
-    use rsa::RsaPrivateKey;
+fn parse_rsa_pem(pem: &str) -> Result<rsa::PrivateKey> {
+    use rsa::PrivateKey;
     use rsa::pkcs1::DecodeRsaPrivateKey;
     use rsa::pkcs8::DecodePrivateKey;
-    RsaPrivateKey::from_pkcs8_pem(pem)
-        .or_else(|_| RsaPrivateKey::from_pkcs1_pem(pem))
+    PrivateKey::from_pkcs8_pem(pem)
+        .or_else(|_| PrivateKey::from_pkcs1_pem(pem))
         .context("parsing the RSA private key (expected unencrypted PKCS#8/PKCS#1 PEM)")
 }
 
 /// Encode + RS256-sign a JWT (`header.claims.signature`, all base64url) with
 /// `key`.
 fn rs256_jwt(
-    key: &rsa::RsaPrivateKey,
+    key: &rsa::PrivateKey,
     header: &serde_json::Value,
     claims: &serde_json::Value,
 ) -> Result<String> {
@@ -1154,7 +1155,7 @@ pub(crate) fn aws_role_credentials(
 /// with a native SigV4 presign if dropping the CLI dependency ever matters.
 fn aws_rds_token_with_creds(conn: &DbConnection, creds: &AwsCreds) -> Result<String> {
     let (bin, args) = auth_command(conn).expect("AwsIam auth has a token command");
-    let output = Command::new(&bin)
+    let output = tool_command(&bin)
         .args(&args)
         .env("AWS_ACCESS_KEY_ID", &creds.access_key_id)
         .env("AWS_SECRET_ACCESS_KEY", &creds.secret_access_key)

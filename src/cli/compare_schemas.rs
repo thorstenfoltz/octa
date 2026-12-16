@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use octa::data::compare_schemas::{SchemaDiff, compare_schemas};
+use octa::data::compare_schemas::{SchemaDiff, compare_tables};
 use octa::data::{CellValue, ColumnInfo, DataTable};
 
 use super::OutputFormat;
@@ -23,7 +23,7 @@ pub fn run(
 ) -> anyhow::Result<()> {
     let dt_a = super::read_one(&path_a, table_a.as_deref())?;
     let dt_b = super::read_one(&path_b, table_b.as_deref())?;
-    let diff = compare_schemas(&dt_a.columns, &dt_b.columns);
+    let diff = compare_tables(&dt_a, &dt_b);
     let table = build_diff_table(&diff);
     write_table(&table, format)?;
     Ok(())

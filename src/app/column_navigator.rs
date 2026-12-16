@@ -235,7 +235,7 @@ fn draw_navigator_row(
         }
 
         ui.label(&entry.name);
-        ui.weak(&entry.data_type);
+        ui.weak(octa::data::type_label(&entry.data_type));
 
         if ui
             .selectable_label(entry.frozen, t("navigator.freeze"))

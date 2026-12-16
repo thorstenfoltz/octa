@@ -288,7 +288,7 @@ impl OctaApp {
         self.reload_active_file();
         // A file under the background-load threshold is already read by the
         // time `load_file` returns, so there is no pending load to wait for.
-        if self.pending_load.is_none() {
+        if self.pending_loads.is_empty() {
             self.restore_load_cap();
         }
     }

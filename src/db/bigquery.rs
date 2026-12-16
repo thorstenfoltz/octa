@@ -4,8 +4,11 @@
 //! response into a [`DataTable`]. Bearer auth is a Google access token from
 //! Application Default Credentials or a service-account key.
 //!
-//! The connection's `database` field carries the **GCP project id** (the REST
-//! path is scoped by project; datasets are this connector's "schemas").
+//! The connection's `database` field carries the **GCP project id** browsed
+//! (datasets are this connector's "schemas"); query jobs run in
+//! `billing_project`, else that same project. They differ for a public
+//! project such as `bigquery-public-data`, where anyone may read and nobody
+//! but Google may run a job.
 //! BigQuery has no enforced primary keys, so its tabs open read-only.
 //!
 //! Live-only: the parser ([`parse_bq_result`]) is unit-tested; the HTTP flow is
@@ -33,7 +36,10 @@ const BQ_WAIT_SECS: u32 = 30;
 pub struct BigQueryConnector {
     client: RestClient,
     bearer: String,
-    project: String,
+    /// The Database field: what the sidebar browses by default.
+    data_project: String,
+    /// Where every query job runs and is billed: [`job_project`].
+    job_project: String,
     conn_label: String,
     /// Seconds to keep asking BigQuery whether the job is done.
     timeout_secs: u32,
@@ -43,8 +49,8 @@ pub struct BigQueryConnector {
 
 impl BigQueryConnector {
     pub fn connect(conn: &DbConnection, _secret: Option<&str>) -> Result<Self> {
-        let project = conn.database.trim().to_string();
-        if project.is_empty() {
+        let data_project = conn.database.trim().to_string();
+        if data_project.is_empty() {
             bail!("BigQuery needs a GCP project id; put it in the connection's Database field");
         }
         let bearer = resolve_bearer(conn)?;
@@ -52,7 +58,8 @@ impl BigQueryConnector {
             client: RestClient::new("https://bigquery.googleapis.com")
                 .with_header("Accept", "application/json"),
             bearer,
-            project,
+            data_project,
+            job_project: job_project(conn),
             conn_label: conn.name.clone(),
             timeout_secs: conn.query_timeout_secs,
             cancel: CancelFlag::new(),
@@ -77,10 +84,11 @@ impl BigQueryConnector {
         let first = self
             .client
             .post_json(
-                &format!("bigquery/v2/projects/{}/queries", self.project),
+                &format!("bigquery/v2/projects/{}/queries", self.job_project),
                 &self.bearer,
                 &body,
             )
+            .map_err(jobs_create_hint)
             .with_context(|| format!("querying '{}'", self.conn_label))?;
         if first["jobComplete"].as_bool().unwrap_or(false) {
             return Ok(first);
@@ -93,7 +101,7 @@ impl BigQueryConnector {
         let wait_ms = BQ_WAIT_SECS * 1000;
         let path = format!(
             "bigquery/v2/projects/{}/queries/{job_id}?maxResults={max_results}&timeoutMs={wait_ms}",
-            self.project
+            self.job_project
         );
         let cancel = self.cancel.clone();
         let result = poll(
@@ -138,7 +146,10 @@ impl BigQueryConnector {
             }
             let v = self
                 .client
-                .get_json(&bq_page_path(&self.project, job_id, cap, &t), &self.bearer)
+                .get_json(
+                    &bq_page_path(&self.job_project, job_id, cap, &t),
+                    &self.bearer,
+                )
                 .with_context(|| {
                     format!("fetching the next result page on '{}'", self.conn_label)
                 })?;
@@ -148,20 +159,105 @@ impl BigQueryConnector {
         Ok(())
     }
 
-    /// GET a listing endpoint and pull a nested id string from each element of
-    /// the named array.
+    /// GET a listing endpoint, every page of it, and pull a nested id string
+    /// from each element of the named array.
     fn list_ids(&self, path: &str, array: &str, id_ptr: &str) -> Result<Vec<String>> {
-        let v = self.client.get_json(path, &self.bearer)?;
-        Ok(v[array]
-            .as_array()
-            .map(|items| {
+        list_all(&self.client, &self.bearer, path, array, id_ptr)
+    }
+}
+
+/// Every page of a Google listing on `client` (BigQuery's datasets and
+/// tables, Resource Manager's projects).
+fn list_all(
+    client: &RestClient,
+    bearer: &str,
+    path: &str,
+    array: &str,
+    id_ptr: &str,
+) -> Result<Vec<String>> {
+    collect_pages(
+        |token| match token {
+            None => client.get_json(path, bearer),
+            Some(t) => client.get_json(&with_page_token(path, t), bearer),
+        },
+        array,
+        id_ptr,
+    )
+}
+
+/// Walk a paged listing: `fetch(None)` is the first page, `fetch(Some(t))`
+/// the page `nextPageToken` `t` names. Google answers `datasets.list` 50 at a
+/// time, so reading one page left most of `bigquery-public-data` out.
+/// Bounded like [`BigQueryConnector::read_pages`], so a server repeating a
+/// token cannot spin the worker.
+pub(crate) fn collect_pages(
+    mut fetch: impl FnMut(Option<&str>) -> Result<Value>,
+    array: &str,
+    id_ptr: &str,
+) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..MAX_RESULT_PAGES {
+        let v = fetch(token.as_deref())?;
+        if let Some(items) = v[array].as_array() {
+            ids.extend(
                 items
                     .iter()
                     .filter_map(|it| it.pointer(id_ptr).and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default())
+                    .map(str::to_string),
+            );
+        }
+        token = v["nextPageToken"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
+        if token.is_none() {
+            break;
+        }
+    }
+    Ok(ids)
+}
+
+/// `path` asking for the page `token` names.
+fn with_page_token(path: &str, token: &str) -> String {
+    let join = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{join}pageToken={}", query_escape(token))
+}
+
+/// The project a connection's query jobs run in and are billed to: the
+/// billing project when one is set, else the Database project.
+pub(crate) fn job_project(conn: &DbConnection) -> String {
+    conn.billing_project
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .unwrap_or(conn.database.trim())
+        .to_string()
+}
+
+/// The catalog list with the Database project in it. Resource Manager lists
+/// only projects the account belongs to, so a public project browsed through
+/// Database would otherwise be missing from the sidebar.
+pub(crate) fn with_project(mut ids: Vec<String>, project: &str) -> Vec<String> {
+    if !project.is_empty() && !ids.iter().any(|p| p == project) {
+        ids.push(project.to_string());
+    }
+    ids.sort();
+    ids
+}
+
+/// Say what to do when Google refuses to start the job: the message names
+/// a permission, not the field that decides the project.
+pub(crate) fn jobs_create_hint(e: anyhow::Error) -> anyhow::Error {
+    if format!("{e:#}").contains("bigquery.jobs.create") {
+        e.context(
+            "BigQuery runs every query, a SELECT too, as a job billed to a project. Put a \
+             project you may run jobs in under Billing project (Settings -> Databases; \
+             billing_project= in --add-connection) and keep the project you browse in \
+             Database",
+        )
+    } else {
+        e
     }
 }
 
@@ -175,23 +271,12 @@ impl DbConnector for BigQueryConnector {
         // paths onto one base, so use a throwaway client for that host.
         let rm = RestClient::new("https://cloudresourcemanager.googleapis.com")
             .with_header("Accept", "application/json");
-        let v = rm.get_json("v1/projects", &self.bearer)?;
-        let mut ids: Vec<String> = v["projects"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|it| it.pointer("/projectId").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        ids.sort();
-        Ok(ids)
+        let ids = list_all(&rm, &self.bearer, "v1/projects", "projects", "/projectId")?;
+        Ok(with_project(ids, &self.data_project))
     }
 
     fn list_schemas(&mut self, catalog: Option<&str>) -> Result<Vec<String>> {
-        let project = catalog.unwrap_or(&self.project);
+        let project = catalog.unwrap_or(&self.data_project);
         self.list_ids(
             &format!("bigquery/v2/projects/{project}/datasets"),
             "datasets",
@@ -200,7 +285,7 @@ impl DbConnector for BigQueryConnector {
     }
 
     fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
-        let project = catalog.unwrap_or(&self.project);
+        let project = catalog.unwrap_or(&self.data_project);
         self.list_ids(
             &format!("bigquery/v2/projects/{project}/datasets/{schema}/tables"),
             "tables",
@@ -259,7 +344,7 @@ impl DbConnector for BigQueryConnector {
         let in_flight = self.in_flight.clone();
         let client = self.client.clone();
         let bearer = self.bearer.clone();
-        let project = self.project.clone();
+        let project = self.job_project.clone();
         Some(Box::new(move || {
             // Stop the client-side wait first: that always works, and the
             // vendor call below is best-effort.
@@ -283,17 +368,19 @@ impl DbConnector for BigQueryConnector {
         let v = self
             .client
             .post_json(
-                &format!("bigquery/v2/projects/{}/queries", self.project),
+                &format!("bigquery/v2/projects/{}/queries", self.job_project),
                 &self.bearer,
                 &body,
             )
+            .map_err(jobs_create_hint)
             .with_context(|| format!("dry run on '{}'", self.conn_label))?;
         crate::sql::explain::bigquery::bytes_from_dry_run(&v)
     }
 }
 
-/// Resolve a Google access token for the connection's auth mode.
-fn resolve_bearer(conn: &DbConnection) -> Result<String> {
+/// Resolve a Google access token for the connection's auth mode, with the
+/// cloud-platform scope, which also covers Firestore.
+pub(crate) fn resolve_bearer(conn: &DbConnection) -> Result<String> {
     match &conn.auth {
         DbAuth::GcpAdc => super::auth::gcp_adc_token(),
         DbAuth::GcpServiceAccount { key_path } => {
@@ -304,8 +391,9 @@ fn resolve_bearer(conn: &DbConnection) -> Result<String> {
             super::auth::gcp_sa_token(&key_json, BQ_SCOPE)
         }
         other => bail!(
-            "BigQuery needs Application Default Credentials or a service-account \
+            "{} needs Application Default Credentials or a service-account \
              key; got {:?}",
+            conn.engine.label(),
             other.kind()
         ),
     }

@@ -26,10 +26,13 @@ pub mod text_diff;
 pub mod tolerance;
 
 /// User actions emitted by the Compare view in one frame.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Default)]
 pub struct CompareAction {
     /// Clear the right-side and exit Compare back to Table view.
     pub close: bool,
+    /// **Open as table** on an Ordered or Join result: the whole result,
+    /// for the app to open in a tab of its own.
+    pub open_table: Option<octa::data::DataTable>,
 }
 
 /// Render the Compare view. Returns user actions for the app shell to dispatch.
@@ -73,7 +76,8 @@ pub fn render_compare_view(
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| octa::i18n::t("views.no_file"));
         let left_label = short_filename(&left_full);
-        let right_label = short_filename(&right_full);
+        // The name the status column uses: another tab's name, else the file.
+        let right_label = tab.compare_right_name();
         // The text diff's left pane is a real editor, so say so on the row
         // that names the side, and say why when it is not.
         // A binary format has no text on either side, so neither note is
@@ -162,10 +166,10 @@ pub fn render_compare_view(
             row_diff::render(ui, tab, theme_mode);
         }
         CompareMode::Ordered => {
-            key_diff::render(ui, tab, theme_mode, false);
+            action.open_table = key_diff::render(ui, tab, theme_mode, false);
         }
         CompareMode::Join => {
-            key_diff::render(ui, tab, theme_mode, true);
+            action.open_table = key_diff::render(ui, tab, theme_mode, true);
         }
     }
 

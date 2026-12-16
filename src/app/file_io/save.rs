@@ -3,7 +3,7 @@
 //! out of `file_io/mod.rs`.
 
 use super::save_job::{Carry, JobWriter, PreStep, Steps};
-use crate::app::state::{OctaApp, SaveMode};
+use crate::app::state::{OctaApp, SaveMode, TabState, TextKind};
 use octa::formats;
 
 /// Whether `path` names a `.csv` file.
@@ -134,6 +134,11 @@ pub(crate) struct WrittenSave {
     pub(crate) delimited: Option<(octa::formats::write_options::CsvOptions, u8)>,
     pub(crate) filtered_copy: bool,
     pub(crate) written_rows: usize,
+    /// What the save ran with, so a refused one can run again unchanged.
+    pub(crate) choice: Option<crate::app::state::CsvChoice>,
+    pub(crate) fwf: Option<octa::formats::fwf_writer::FwfOptions>,
+    pub(crate) decisions: [Option<bool>; 3],
+    pub(crate) fix: crate::app::state::SaveFix,
 }
 
 /// The version of `path` a save of `tab` is about to replace, to keep first
@@ -144,7 +149,7 @@ pub(crate) struct WrittenSave {
 /// a decompressed or protected tab the kept file is [`save_target`]'s.
 /// Auto-save (`automatic`) keeps a file's version only the first time this
 /// run, which `versioned` remembers.
-fn keep_version(
+pub(super) fn keep_version(
     settings: &octa::ui::settings::AppSettings,
     tab: &crate::app::state::TabState,
     versioned: &mut std::collections::HashSet<std::path::PathBuf>,
@@ -203,7 +208,9 @@ impl crate::app::state::TabState {
             Some(choice) => {
                 csv.delimiter = choice.delimiter;
                 csv.decimal_comma = choice.decimal_comma;
-                csv.bom = choice.bom;
+                let (encoding, bom) = octa::formats::charset::from_choice(choice.charset);
+                csv.encoding = encoding;
+                csv.bom = bom;
             }
             None => {
                 // The Settings delimiter applies only while the tab's own is
@@ -214,6 +221,11 @@ impl crate::app::state::TabState {
                 }
                 csv.decimal_comma |= self.csv_decimal_comma;
                 csv.bom |= self.csv_bom;
+                // A file read from a text format is written back in its own
+                // character set; anything else takes the Settings one.
+                if self.reads_as_text() {
+                    csv.encoding = self.table.source_charset.unwrap_or("utf-8").to_string();
+                }
             }
         }
         // A CSV is written with its chosen delimiter; a TSV always with tabs.
@@ -224,6 +236,67 @@ impl crate::app::state::TabState {
         };
         (csv, delimiter)
     }
+
+    /// The tab's table was read from a text format that has a character set
+    /// (CSV, TSV, fixed width, text).
+    pub(crate) fn reads_as_text(&self) -> bool {
+        self.table
+            .format_name
+            .as_deref()
+            .is_some_and(octa::formats::charset::reopens_in_charset)
+    }
+
+    /// The character set picker entry a save of this tab starts on: the
+    /// file's own for a text format, else `settings`'.
+    pub(crate) fn charset_choice(
+        &self,
+        settings: &octa::formats::write_options::CsvOptions,
+    ) -> &'static str {
+        if self.reads_as_text() {
+            octa::formats::charset::choice_id(
+                self.table.source_charset.unwrap_or("utf-8"),
+                self.csv_bom,
+            )
+        } else {
+            octa::formats::charset::choice_id(&settings.encoding, settings.bom)
+        }
+    }
+}
+
+/// The bytes a save of `tab`'s own text writes. A text format (or a Save As
+/// that picked a character set) is written in its character set, the byte
+/// order mark the file had kept; XML or HTML in the set it declares;
+/// anything else, JSON say, as typed.
+/// `Ok(Err(_))` lists the characters the set cannot store.
+fn raw_text_bytes(
+    tab: &TabState,
+    settings: &octa::formats::write_options::CsvOptions,
+    choice: Option<crate::app::state::CsvChoice>,
+    fix: crate::app::state::SaveFix,
+) -> anyhow::Result<Result<Vec<u8>, octa::formats::charset::Unstorable>> {
+    let text = tab.raw_content.as_deref().unwrap_or_default();
+    if choice.is_none() && !tab.reads_as_text() {
+        // XML or HTML is written in the character set it declares.
+        return Ok(match octa::formats::charset::declared_target(text) {
+            Some(target) => octa::formats::charset::encode_text(
+                text.trim_start_matches('\u{FEFF}'),
+                target,
+                fix.replace_unstorable,
+            ),
+            None => Ok(text.as_bytes().to_vec()),
+        });
+    }
+    let (csv, _) = tab.delimited_options(settings, choice, b',');
+    // A byte order mark read into the text is the target's to write, never
+    // a character to store (Windows-1252 has none).
+    let body = text.strip_prefix('\u{FEFF}');
+    let keep_bom = choice.is_none() && body.is_some();
+    let target = octa::formats::charset::Target::new(&csv.encoding, csv.bom || keep_bom)?;
+    Ok(octa::formats::charset::encode_text(
+        body.unwrap_or(text),
+        target,
+        fix.replace_unstorable,
+    ))
 }
 
 impl OctaApp {
@@ -258,12 +331,13 @@ impl OctaApp {
         self.save_tab_as(self.active_tab);
     }
 
-    /// A save-file picker with every writable format as a filter.
+    /// A save-file picker with every writable format as a named filter, in
+    /// [`octa::formats::SAVE_ORDER`].
     pub(crate) fn save_filters(&self) -> rfd::FileDialog {
         let mut dialog = rfd::FileDialog::new();
-        for (label, exts) in self.registry.save_format_descriptions() {
-            let ext_refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
-            dialog = dialog.add_filter(&label, &ext_refs);
+        for choice in self.registry.save_choices() {
+            let ext_refs: Vec<&str> = choice.exts.iter().map(|s| s.as_str()).collect();
+            dialog = dialog.add_filter(choice.label(), &ext_refs);
         }
         dialog
     }
@@ -347,7 +421,22 @@ impl OctaApp {
         };
         let ask_rows = !text && visible < total && self.settings.save_as_ask_rows;
         let ask_open = upload.is_none() && self.settings.save_as_ask_open;
-        let csv = (!text && is_csv_path(&path)).then(|| self.default_csv_choice(tab_idx));
+        // A tab saving its own text is asked only for the character set.
+        let text_kind = match delimited_target(&path) {
+            Some(b'\t') => Some(TextKind::Tsv),
+            Some(_) => Some(TextKind::Csv),
+            None => match self.registry.reader_for_path(&path).map(|r| r.name()) {
+                Some("Text") => Some(TextKind::Text),
+                Some("Fixed-Width") => Some(TextKind::Fwf),
+                _ => None,
+            },
+        }
+        .map(|kind| if text { TextKind::Text } else { kind });
+        let csv = text_kind.map(|_| self.default_csv_choice(tab_idx));
+        let fwf = (text_kind == Some(TextKind::Fwf)).then(|| {
+            let decimal_comma = csv.is_some_and(|c| c.decimal_comma);
+            crate::app::dialogs::save_as_fwf::FwfDraft::new(&tab.table, decimal_comma)
+        });
         let filtered = !text && visible < total && self.settings.save_as_filtered_rows;
         let open = upload.is_none() && self.settings.save_as_open_new_file;
         let duration_note = !text
@@ -358,7 +447,7 @@ impl OctaApp {
                 &tab.table,
                 &self.settings.write_options.parquet,
             );
-        if ask_rows || ask_open || csv.is_some() || duration_note {
+        if ask_rows || ask_open || csv.is_some() || fwf.is_some() || duration_note {
             self.pending_save_as = Some(crate::app::state::SaveAsPrompt {
                 tab_idx,
                 path,
@@ -369,6 +458,8 @@ impl OctaApp {
                 visible,
                 total,
                 csv,
+                text_kind,
+                fwf,
                 duration_note,
                 upload,
             });
@@ -394,6 +485,8 @@ impl OctaApp {
             return;
         };
         tab.csv_save_choice = csv;
+        // A new Save As asks about time zones again.
+        tab.zone_answer = None;
         // Writing the whole table over the tab's own file is a Save, whatever
         // the open question said: a copy would leave the tab believing it
         // still differs from its file.
@@ -434,7 +527,7 @@ impl OctaApp {
             return crate::app::state::CsvChoice {
                 delimiter,
                 decimal_comma: csv.decimal_comma,
-                bom: csv.bom,
+                charset: octa::formats::charset::choice_id(&csv.encoding, csv.bom),
             };
         }
         let decimal_comma = csv.decimal_comma
@@ -450,7 +543,7 @@ impl OctaApp {
                 b','
             },
             decimal_comma,
-            bom: csv.bom,
+            charset: tab.charset_choice(csv),
         }
     }
 
@@ -554,6 +647,27 @@ impl OctaApp {
             return;
         };
 
+        self.write_sql_result(path, result, None);
+    }
+
+    /// Write a SQL result to `path`. `zones` answers what becomes of time
+    /// zones the format cannot hold; without it the user is asked when needed.
+    pub(super) fn write_sql_result(
+        &mut self,
+        path: std::path::PathBuf,
+        mut result: octa::data::DataTable,
+        zones: Option<octa::data::zone_save::ZoneFix>,
+    ) {
+        match zones.or_else(|| self.zones_unasked(&path, &result)) {
+            Some(fix) => fix.apply(&mut result),
+            None => {
+                self.ask_about_zones(
+                    crate::app::state::ZoneSaveOf::SqlResult(Box::new(result)),
+                    path,
+                );
+                return;
+            }
+        }
         match self.registry.reader_for_path(&path) {
             Some(reader) if reader.supports_write() => {
                 match reader.write_file_with_options(&path, &result, &self.settings.write_options) {
@@ -593,9 +707,33 @@ impl OctaApp {
         }
     }
 
+    /// The `.xlsx` file name a plain Save of tab `tab_idx` should offer in
+    /// Save As, when its file has an Excel ending Octa cannot write.
+    pub(crate) fn xlsx_reroute(&self, tab_idx: usize) -> Option<String> {
+        let tab = self.tabs.get(tab_idx)?;
+        if tab.saves_text() {
+            return None;
+        }
+        let path = tab.table.source_path.as_deref()?;
+        // An `.xlsm` read as a sheet is saved into itself, macros kept.
+        if super::workbook_save::saves_into_workbook(tab, std::path::Path::new(path)) {
+            return None;
+        }
+        let xlsx = octa::formats::excel_reader::xlsx_instead(std::path::Path::new(path))?;
+        Some(xlsx.file_name()?.to_string_lossy().into_owned())
+    }
+
     /// Save one tab back over its own file. The single in-place save path:
     /// Ctrl+S, the close prompt, and auto-save all arrive here.
     pub(crate) fn save_tab(&mut self, tab_idx: usize) {
+        // A fresh save asks afresh: a "Replace the whole workbook" whose save
+        // was then cancelled or failed must not overwrite it now, unasked.
+        self.tabs[tab_idx].replace_whole_file = false;
+        self.save_in_place(tab_idx);
+    }
+
+    /// [`Self::save_tab`] with the tab's `replace_whole_file` left as it is.
+    pub(super) fn save_in_place(&mut self, tab_idx: usize) {
         // Consumed on every attempt, whichever branch it leaves by: a "Save
         // anyway" that then runs into a different prompt must not leave the
         // acknowledgement lying around for an unrelated later save.
@@ -626,6 +764,16 @@ impl OctaApp {
             ));
             return;
         }
+        if let Some(name) = self.xlsx_reroute(tab_idx) {
+            self.status_message = Some((
+                octa::i18n::t("xlsxonly.save_as").replace("{name}", &name),
+                std::time::Instant::now(),
+            ));
+            if let Some(path) = self.save_picker(tab_idx).set_file_name(&name).save_file() {
+                self.begin_save_as(tab_idx, path);
+            }
+            return;
+        }
         if let Some(ref path) = self.tabs[tab_idx].table.source_path.clone() {
             let path = std::path::Path::new(path);
             // Something else rewrote the file while this tab held it. Saving
@@ -647,15 +795,20 @@ impl OctaApp {
             // Regular save writes the full table back to the source path,
             // never the filtered view - the file on disk represents the
             // user's data, not their current view.
-            let busy = self.tabs[tab_idx].saving.is_some();
-            self.do_save_tab(tab_idx, path.to_path_buf(), SaveMode::Rebase);
-            match self.tabs[tab_idx].saving.as_mut() {
-                // Written in the background: upload once it lands.
-                Some(job) if !busy => job.upload = true,
-                // Refused: another save of this tab is still writing.
-                Some(_) => {}
-                None => self.maybe_upload_cloud(tab_idx, path),
-            }
+            self.save_own_file(tab_idx, path);
+        }
+    }
+
+    /// Write the whole tab to `path`, its own file, then upload a cloud tab's.
+    pub(super) fn save_own_file(&mut self, tab_idx: usize, path: &std::path::Path) {
+        let busy = self.tabs[tab_idx].saving.is_some();
+        self.do_save_tab(tab_idx, path.to_path_buf(), SaveMode::Rebase);
+        match self.tabs[tab_idx].saving.as_mut() {
+            // Written in the background: upload once it lands.
+            Some(job) if !busy => job.upload = true,
+            // Refused: another save of this tab is still writing.
+            Some(_) => {}
+            None => self.maybe_upload_cloud(tab_idx, path),
         }
     }
 
@@ -732,6 +885,12 @@ impl OctaApp {
             self.start_large_export(tab_idx, path, mode);
             return;
         }
+        // A time zone the format cannot hold: asked about, or settled the way
+        // the user said before. Before the workbook route, which writes the
+        // table as it then is.
+        let Ok(zones) = self.settle_zones(tab_idx, &path, mode) else {
+            return;
+        };
         // Whatever this write does to the file, the sidebar's git marks for
         // its repository are stale after it. Noted now, refreshed next tick.
         self.git_marks.note_saved(&path);
@@ -748,7 +907,60 @@ impl OctaApp {
         let assistant_backup =
             self.settings.backup_before_modify && self.tabs[tab_idx].assistant_modified;
 
+        // A worksheet tab saved over its own workbook writes only what changed
+        // into it; a change cells cannot carry asks first. The formatting
+        // question's predicate says no for this route.
+        match self.workbook_route(tab_idx, &path, mode) {
+            super::workbook_save::WorkbookRoute::Write => {}
+            super::workbook_save::WorkbookRoute::Patch(patch) => {
+                self.save_into_workbook(tab_idx, &path, patch, assistant_backup);
+                return;
+            }
+            super::workbook_save::WorkbookRoute::Ask(prompt) => {
+                self.forget_upload(&path);
+                if self.saving_automatically {
+                    let reason = prompt.reasons.first().cloned().unwrap_or_default();
+                    self.say_autosave_skipped(&path, &reason);
+                } else {
+                    self.pending_workbook_prompt = Some(prompt);
+                }
+                return;
+            }
+        }
+
         if self.tabs[tab_idx].saves_text() && self.tabs[tab_idx].raw_content.is_some() {
+            // Encoded first: a refusal must leave no backup or earlier
+            // version behind, the retry takes its own.
+            let tab = &mut self.tabs[tab_idx];
+            let choice = tab.csv_save_choice.take();
+            let fix = std::mem::take(&mut tab.save_fix);
+            // The text is written as typed: a layout has nothing to lay out.
+            tab.fwf_save_choice = None;
+            let bytes = match raw_text_bytes(tab, &self.settings.write_options.csv, choice, fix) {
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(u)) => {
+                    // The upload waits for the retry; Cancel drops it.
+                    self.write_refusal = Some(crate::app::state::WriteRefusal {
+                        tab: tab.id,
+                        path,
+                        mode,
+                        choice,
+                        fwf: None,
+                        decisions: [round_decision, schema_decision, style_decision],
+                        fix,
+                        refusal: octa::formats::charset::Refusal::Unstorable(u),
+                    });
+                    return;
+                }
+                Err(e) => {
+                    self.forget_upload(&path);
+                    self.status_message = Some((
+                        octa::i18n::t("msg.save_failed").replace("{error}", &format!("{e:#}")),
+                        std::time::Instant::now(),
+                    ));
+                    return;
+                }
+            };
             let mut before = Vec::new();
             if assistant_backup {
                 before.push(PreStep::Backup(save_target(&self.tabs[tab_idx], &path)));
@@ -770,8 +982,7 @@ impl OctaApp {
                 self.tabs[tab_idx].assistant_modified = false;
             }
             let tab = &mut self.tabs[tab_idx];
-            let content = tab.raw_content.as_deref().unwrap_or_default();
-            match std::fs::write(&path, content) {
+            match std::fs::write(&path, bytes) {
                 Ok(()) if mode == SaveMode::Rebase => {
                     tab.table.source_path = Some(path.to_string_lossy().to_string());
                     // The table catches up with the text it was saved from.
@@ -829,7 +1040,10 @@ impl OctaApp {
             return;
         }
         let apply_rounding = has_rounding && round_decision == Some(true);
-        let formats = tab.column_number_formats.clone();
+        let reshape = crate::app::slice_feed::Reshape {
+            round: apply_rounding.then(|| tab.column_number_formats.clone()),
+            zones,
+        };
 
         // Formatting is display-only until a writer is asked to carry it.
         // Only `.xlsx` can hold it, so only that extension raises the prompt.
@@ -875,9 +1089,15 @@ impl OctaApp {
         // the delimiter, decimal mark and byte order mark its file had, or
         // what the Save As dialog picked. Keyed on the TARGET's extension: a
         // `;` CSV saved as Parquet is written as Parquet.
+        let choice = tab.csv_save_choice.take();
+        let fwf = tab.fwf_save_choice.take();
+        let fix = std::mem::take(&mut tab.save_fix);
+        let decisions = [round_decision, schema_decision, style_decision];
         let delimited = delimited_target(&path).map(|format_delimiter| {
-            let choice = tab.csv_save_choice.take();
-            tab.delimited_options(&self.settings.write_options.csv, choice, format_delimiter)
+            let (mut csv, delim) =
+                tab.delimited_options(&self.settings.write_options.csv, choice, format_delimiter);
+            csv.replace_unstorable = fix.replace_unstorable;
+            (csv, delim)
         });
 
         let Some(reader) = self.registry.reader_for_path(&path) else {
@@ -915,6 +1135,18 @@ impl OctaApp {
             s
         });
         opts.notebook = self.tabs[tab_idx].notebook_text();
+        // Fixed-width and text files are written in a character set too: the
+        // Save As pick, else the file's own, else the Settings one.
+        if matches!(reader.name(), "Fixed-Width" | "Text") {
+            opts.csv = self.tabs[tab_idx]
+                .delimited_options(&opts.csv, choice, b',')
+                .0;
+        }
+        opts.csv.replace_unstorable = fix.replace_unstorable;
+        // A fixed-width layout from Save As; a plain Save sizes the columns
+        // to their values again.
+        opts.fwf = fwf.clone().unwrap_or_default();
+        opts.fwf.cut_to_fit = fix.cut_to_fit;
 
         let tab = &mut self.tabs[tab_idx];
         // DB schema-change detection (only DB tabs have db_meta).
@@ -1051,12 +1283,16 @@ impl OctaApp {
                 delimited,
                 filtered_copy,
                 written_rows,
+                choice,
+                fwf,
+                decisions,
+                fix,
             };
             let mut job = super::save_job::SaveJob::start(
                 &tab.table,
                 snapshot_rows,
                 writer,
-                apply_rounding.then_some(formats),
+                reshape,
                 Steps { before, back },
                 save,
                 slice_rows,
@@ -1081,18 +1317,17 @@ impl OctaApp {
             .as_ref()
             .map(|rows| tab.table.clone_with_rows(rows));
         // When rounding is requested, the bytes on disk are rounded; the live
-        // table is left at full precision (rounding stays display-only).
-        if apply_rounding && let Some(t) = snapshot.as_mut() {
-            round_table_in_place(t, &formats);
+        // table is left at full precision (rounding stays display-only). The
+        // same for a zone written as text: the tab keeps its date and time.
+        if let Some(t) = snapshot.as_mut() {
+            reshape.apply(t);
         }
-        let rounded_live = if apply_rounding && mode == SaveMode::Rebase {
+        let reshaped_live = (mode == SaveMode::Rebase && !reshape.is_empty()).then(|| {
             let mut t = tab.table.clone();
             t.apply_edits();
-            round_table_in_place(&mut t, &formats);
-            Some(t)
-        } else {
-            None
-        };
+            reshape.apply(&mut t);
+            t
+        });
         // The Settings write-option defaults apply to every GUI save,
         // except what the Save As dialog picked for a `.csv` (above).
         // `opts` (built above) additionally carries the resolved
@@ -1107,7 +1342,7 @@ impl OctaApp {
                 .map(|()| None),
             (None, _) => {
                 pending_edits = Some(tab.table.apply_edits_recoverable());
-                let to_write = rounded_live.as_ref().unwrap_or(&tab.table);
+                let to_write = reshaped_live.as_ref().unwrap_or(&tab.table);
                 match &delimited {
                     Some((csv, delim)) => {
                         formats::csv_reader::write_delimited_with(&path, to_write, csv, *delim)
@@ -1128,6 +1363,10 @@ impl OctaApp {
                     delimited,
                     filtered_copy,
                     written_rows,
+                    choice,
+                    fwf,
+                    decisions,
+                    fix,
                 };
                 self.finish_table_save(tab_idx, save, new_tags, back);
             }
@@ -1138,6 +1377,20 @@ impl OctaApp {
                 if let Some(edits) = pending_edits {
                     self.tabs[tab_idx].table.edits = edits;
                 }
+                if let Some(refusal) = octa::formats::charset::Refusal::of(&e) {
+                    // The upload waits for the retry; Cancel drops it.
+                    self.write_refusal = Some(crate::app::state::WriteRefusal {
+                        tab: self.tabs[tab_idx].id,
+                        path,
+                        mode,
+                        choice,
+                        fwf,
+                        decisions,
+                        fix,
+                        refusal,
+                    });
+                    return;
+                }
                 self.forget_upload(&path);
                 self.status_message = Some((
                     octa::i18n::t("msg.save_failed").replace("{error}", &format!("{e:#}")),
@@ -1145,6 +1398,30 @@ impl OctaApp {
                 ));
             }
         }
+    }
+
+    /// Run a refused save again with its fix switched on, keeping every answer
+    /// the first try had (Save As choices, rounding, schema, formatting).
+    pub(crate) fn retry_refused_save(&mut self, r: crate::app::state::WriteRefusal) {
+        let Some(tab_idx) = self.tabs.iter().position(|t| t.id == r.tab) else {
+            return; // the tab closed meanwhile
+        };
+        let add = match r.refusal {
+            octa::formats::charset::Refusal::Unstorable(_) => crate::app::state::SaveFix {
+                replace_unstorable: true,
+                ..Default::default()
+            },
+            octa::formats::charset::Refusal::TooLong(_) => crate::app::state::SaveFix {
+                cut_to_fit: true,
+                ..Default::default()
+            },
+        };
+        let tab = &mut self.tabs[tab_idx];
+        tab.csv_save_choice = r.choice;
+        tab.fwf_save_choice = r.fwf;
+        tab.save_fix = r.fix.merge(add);
+        let [round, schema, style] = r.decisions;
+        self.do_save_tab_inner(tab_idx, r.path, r.mode, round, schema, style);
     }
 
     /// Land a table save whose write worked, written at once or by a
@@ -1164,15 +1441,32 @@ impl OctaApp {
             delimited,
             filtered_copy,
             written_rows,
+            ..
         } = save;
         if mode == SaveMode::Rebase {
             let tab = &mut self.tabs[tab_idx];
             // A background save wrote the edits without merging them first.
             tab.table.apply_edits();
-            tab.table.source_path = Some(path.to_string_lossy().to_string());
+            let written = path.to_string_lossy().to_string();
+            // Moved to a local file: a later Save must not upload that one over
+            // the cloud object. Here and not only in `finish_save_as`, whose
+            // write can land later (a worker, a question first).
+            if tab.table.source_path.as_deref() != Some(written.as_str()) {
+                tab.cloud_origin = None;
+            }
+            tab.table.source_path = Some(written);
             tab.table.clear_modified();
             tab.raw_content_modified = false;
             tab.file_stamp = super::file_stamp(&path);
+            // Written whole: an `.xlsx` is now one sheet `Sheet1` from A1, so the
+            // next Save writes into it; any other file has no sheet. The sheet
+            // the tab was named after is gone either way, and a Refresh would
+            // look for it.
+            if tab.table.sheet_origin.is_some() {
+                tab.sheet_name = None;
+            }
+            octa::data::sheet_origin::rebase_after_whole_write(&mut tab.table, &path);
+            tab.replace_whole_file = false;
             // A diff-based writer (SQLite / DuckDB) reports the identity the
             // saved rows now have. Without it the rows added this session stay
             // untagged and the next save INSERTs them again.
@@ -1185,6 +1479,9 @@ impl OctaApp {
                 tab.csv_delimiter = *delim;
                 tab.csv_decimal_comma = csv.decimal_comma;
                 tab.csv_bom = csv.bom;
+                tab.table.source_charset = octa::formats::charset::encoding_for(&csv.encoding)
+                    .filter(|e| *e != encoding_rs::UTF_8)
+                    .map(|e| e.name());
             }
         }
         let shown = path.display().to_string();
@@ -1220,6 +1517,11 @@ impl OctaApp {
         let Some(tab) = self.tabs.get(tab_idx) else {
             return false;
         };
+        // A save into the workbook keeps the file's own formatting and writes
+        // none of Octa's, so there is nothing to ask.
+        if super::workbook_save::saves_into_workbook(tab, path) {
+            return false;
+        }
         let is_xlsx = path
             .extension()
             .and_then(|e| e.to_str())
@@ -1256,7 +1558,7 @@ impl OctaApp {
     /// compressed original nor the zip). A protected tab saved elsewhere is
     /// detached from its zip. `wrote_text` says this save wrote the tab's raw
     /// text rather than its table.
-    fn after_tab_saved(
+    pub(super) fn after_tab_saved(
         &mut self,
         tab_idx: usize,
         written: &std::path::Path,
@@ -1267,7 +1569,10 @@ impl OctaApp {
         // switching to Raw after a save shows the file as it was before.
         let tab = &mut self.tabs[tab_idx];
         if tab.raw_content.is_some() && !tab.raw_content_modified {
-            tab.raw_content = std::fs::read_to_string(written).ok();
+            // In the character set it was written in: a Windows-1252 or
+            // UTF-16 file is no UTF-8, and the view went empty.
+            tab.raw_content =
+                octa::data::encoding::read_to_string_as(written, tab.table.source_charset).ok();
             tab.raw_content_original = tab.raw_content.clone();
         }
         if let Some(origin) = self.tabs[tab_idx].protected_origin.clone() {

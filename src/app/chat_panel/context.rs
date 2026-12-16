@@ -115,6 +115,7 @@ impl OctaApp {
             libraries: self.settings.libraries.clone(),
             read_only: !allow_writes,
             consent: None,
+            run_gate: None,
         }
     }
 

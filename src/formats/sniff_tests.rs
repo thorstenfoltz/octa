@@ -50,3 +50,21 @@ fn prose_is_not_a_format() {
     // No magic, no structural delimiter -> None.
     assert_eq!(sniff_magic(b"Hello, world"), None);
 }
+
+/// Octa writes UTF-16 with a byte order mark; piped back in, its NUL bytes
+/// must not read as binary.
+#[test]
+fn utf16_text_with_a_byte_order_mark_is_sniffed() {
+    let dir = tempfile::tempdir().unwrap();
+    let utf16 = |text: &str| {
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        bytes
+    };
+    let csv = dir.path().join("data");
+    std::fs::write(&csv, utf16("id,name\n1,Öl\n2,Brot\n")).unwrap();
+    assert_eq!(sniff_format(&csv), Some("CSV"));
+    let tsv = dir.path().join("t");
+    std::fs::write(&tsv, utf16("id\tname\n1\tÖl\n2\tBrot\n")).unwrap();
+    assert_eq!(sniff_format(&tsv), Some("TSV"));
+}

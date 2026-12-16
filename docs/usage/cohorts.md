@@ -63,6 +63,11 @@ A person counts once per period however many rows they have in it. Rows with
 no Who, or a When that does not read as a date, are left out, and the status
 line says how many.
 
+## Which rows are these?
+
+Right-click a figure and choose **Show rows behind this number** to see the rows
+it was counted from. See [Rows behind a number](rows-behind-a-number.md).
+
 ## On a database tab
 
 On a database tab that does not hold every row, the cohort table is computed

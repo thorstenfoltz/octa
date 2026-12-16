@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::data::DataTable;
-use crate::data::retype::{Strictness, TargetType, apply_retype_with};
+use crate::data::retype::{
+    Strictness, TargetType, ZoneOptions, ZonelessAs, apply_with_zones, zoneless_unanswered,
+};
 use crate::i18n::t;
 
 /// Change a column's type. `to` is `text`, `integer`, `float`, `boolean`,
@@ -13,6 +15,14 @@ pub struct ChangeType {
     /// Convert only when every value converts, like the dialog's checkbox.
     #[serde(default)]
     pub strict: bool,
+    /// How a value without a zone is read in a column that mixes zones:
+    /// `utc` or an IANA zone name. `text` keeps its text on purpose. Absent on a column
+    /// with zoned and zone-less values stops the recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoneless: Option<String>,
+    /// Keep each value's zone in a new column after it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_zone: bool,
 }
 
 impl ChangeType {
@@ -31,7 +41,32 @@ impl ChangeType {
             column,
             to: to.to_string(),
             strict,
+            zoneless: None,
+            keep_zone: false,
         }
+    }
+
+    /// This step with the zone choices the dialog made for a column that mixes
+    /// zones. `text` is written too: without a key a replay refuses.
+    pub fn with_zones(mut self, opts: ZoneOptions) -> Self {
+        self.zoneless = Some(opts.zoneless.word());
+        self.keep_zone = opts.keep_zone;
+        self
+    }
+
+    fn zones(&self) -> anyhow::Result<ZoneOptions> {
+        let zoneless = match &self.zoneless {
+            None => ZonelessAs::Text,
+            Some(word) => ZonelessAs::parse(word).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown time zone `{word}`: use utc or a name such as Europe/Berlin"
+                )
+            })?,
+        };
+        Ok(ZoneOptions {
+            zoneless,
+            keep_zone: self.keep_zone,
+        })
     }
 
     fn target(&self) -> anyhow::Result<TargetType> {
@@ -57,7 +92,19 @@ impl ChangeType {
         } else {
             Strictness::Mixed
         };
-        let out = apply_retype_with(table, c, self.target()?, strictness);
+        let target = self.target()?;
+        let opts = self.zones()?;
+        if target == TargetType::DateTime
+            && self.zoneless.is_none()
+            && let Some(mix) = zoneless_unanswered(table, c, opts.keep_zone)
+        {
+            anyhow::bail!(
+                "`{}` holds zoned and zone-less values ({}): the zone-less ones would be left as text and a typed file writes them empty. Add zoneless = \"utc\", or a zone name such as \"Europe/Berlin\", or \"text\" to keep them as text, to this step",
+                self.column,
+                mix.summary("no zone")
+            );
+        }
+        let out = apply_with_zones(table, c, target, strictness, opts);
         if let Some(failed) = out.refused {
             anyhow::bail!("{failed} value(s) in `{}` would not convert", self.column);
         }
@@ -78,3 +125,7 @@ impl ChangeType {
         vec![self.column.clone()]
     }
 }
+
+#[cfg(test)]
+#[path = "change_type_tests.rs"]
+mod tests;

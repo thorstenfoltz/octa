@@ -6,6 +6,7 @@ use std::process::Command;
 use anyhow::{Context, Result};
 
 use super::CloudKind;
+use crate::platform::tool_command;
 
 /// The official CLI binary for a cloud.
 pub fn cli_binary(kind: CloudKind) -> &'static str {
@@ -13,7 +14,7 @@ pub fn cli_binary(kind: CloudKind) -> &'static str {
         CloudKind::S3 => "aws",
         CloudKind::AzureBlob => "az",
         CloudKind::Gcs => "gcloud",
-        CloudKind::Sftp | CloudKind::WebDav => "",
+        CloudKind::Sftp | CloudKind::WebDav | CloudKind::HuggingFace => "",
     }
 }
 
@@ -26,7 +27,7 @@ pub fn cli_available(kind: CloudKind) -> bool {
 pub fn login_command(kind: CloudKind, profile: Option<&str>) -> Command {
     match kind {
         CloudKind::S3 => {
-            let mut c = Command::new("aws");
+            let mut c = tool_command("aws");
             c.arg("sso").arg("login");
             if let Some(p) = profile {
                 c.arg("--profile").arg(p);
@@ -34,29 +35,40 @@ pub fn login_command(kind: CloudKind, profile: Option<&str>) -> Command {
             c
         }
         CloudKind::AzureBlob => {
-            let mut c = Command::new("az");
+            let mut c = tool_command("az");
             c.arg("login");
             c
         }
         CloudKind::Gcs => {
-            let mut c = Command::new("gcloud");
+            let mut c = tool_command("gcloud");
             c.arg("auth").arg("application-default").arg("login");
             c
         }
         // Never run: the sidebar offers no CLI sign-in for file servers (is_file_server).
-        CloudKind::Sftp | CloudKind::WebDav => Command::new(cli_binary(kind)),
+        CloudKind::Sftp | CloudKind::WebDav | CloudKind::HuggingFace => {
+            tool_command(cli_binary(kind))
+        }
     }
 }
 
 /// Run the browser sign-in for a cloud, waiting for the CLI to finish. The CLI
 /// opens the system browser and performs the SSO/MFA flow.
 pub fn interactive_login(kind: CloudKind, profile: Option<&str>) -> Result<()> {
-    let status = login_command(kind, profile)
-        .status()
+    // Captured, not inherited: after the browser part `az login` asks which
+    // subscription to use when it sees a terminal, and Octa has none to
+    // answer it in.
+    let out = login_command(kind, profile)
+        .output()
         .with_context(|| format!("running {} sign-in", cli_binary(kind)))?;
-    if !status.success() {
-        anyhow::bail!("{} sign-in exited with {}", cli_binary(kind), status);
+    if !out.status.success() {
+        anyhow::bail!(
+            "{} sign-in exited with {}: {}",
+            cli_binary(kind),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
+    super::credentials::forget_cli_logins();
     Ok(())
 }
 
@@ -64,7 +76,7 @@ pub fn interactive_login(kind: CloudKind, profile: Option<&str>) -> Result<()> {
 /// add no dependency.
 fn which_on_path(bin: &str) -> bool {
     let probe = if cfg!(windows) { "where" } else { "which" };
-    Command::new(probe)
+    tool_command(probe)
         .arg(bin)
         .output()
         .map(|o| o.status.success())

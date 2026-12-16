@@ -60,7 +60,12 @@ fn a_decimal_column_has_its_real_type_and_every_digit() {
         table.columns[col(&table, "price")].data_type,
         "Decimal128(18, 2)"
     );
-    assert_eq!(cell(&table, 0, "price"), "9.00");
+    // A number like any other (`9.00` is 9.0); digits a float would round
+    // stay as they are.
+    assert_eq!(
+        table.get(0, col(&table, "price")),
+        Some(&CellValue::Float(9.0))
+    );
     assert_eq!(cell(&table, 0, "big"), BIG);
     assert!(is_numeric_data_type("Decimal128(18, 2)"));
     assert!(is_numeric_data_type("Decimal256(50, 2)"));
@@ -188,11 +193,11 @@ fn a_decimal_column_sorts_by_value() {
 
     table.sort_rows_by_columns(&[(price, true)], TextOrder::Letters);
     let sorted: Vec<String> = (0..4).map(|r| cell(&table, r, "price")).collect();
-    assert_eq!(sorted, ["-1.50", "9.00", "10.00", "1234567890123456.78"]);
+    assert_eq!(sorted, ["-1.5", "9.0", "10.0", "1234567890123456.78"]);
 
     table.sort_rows_by_columns(&[(price, false)], TextOrder::Letters);
     assert_eq!(cell(&table, 0, "price"), "1234567890123456.78");
-    assert_eq!(cell(&table, 3, "price"), "-1.50");
+    assert_eq!(cell(&table, 3, "price"), "-1.5");
 }
 
 #[test]
@@ -322,6 +327,15 @@ fn saving_a_duckdb_file_keeps_its_decimal_columns() {
         (kind.as_str(), value.as_str(), big.as_str()),
         ("DECIMAL(18,2)", "10.50", BIG)
     );
+    // The rows read as numbers (9.0, -1.5) are written back unchanged.
+    let prices: String = conn
+        .query_row(
+            "SELECT string_agg(price::VARCHAR, ',' ORDER BY id) FROM t",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(prices, "9.00,10.50,-1.50,1234567890123456.78");
 }
 
 #[test]

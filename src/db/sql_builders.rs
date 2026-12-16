@@ -28,8 +28,28 @@ pub fn paged_sql(engine: DbEngine, base_sql: &str, limit: usize, offset: usize) 
             "SELECT * FROM ({base_sql}) octa_page \
              OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"
         ),
+        // Exasol refuses the underscore too, and an OFFSET without an ORDER BY.
+        DbEngine::Exasol => format!(
+            "SELECT * FROM ({base_sql}) AS octa_page \
+             ORDER BY NULL LIMIT {limit} OFFSET {offset}"
+        ),
         _ => format!("SELECT * FROM ({base_sql}) AS _octa_page LIMIT {limit} OFFSET {offset}"),
     }
+}
+
+/// A statement [`paged_sql`] wrapped, taken apart again: the base statement,
+/// the limit and the offset. For the engines that cannot run the wrapper
+/// (MongoDB has no SQL, CQL has no subquery or OFFSET), whose connectors read
+/// the page themselves. `None` for anything else.
+pub(crate) fn unwrap_page(sql: &str) -> Option<(&str, usize, usize)> {
+    let rest = sql.trim().strip_prefix("SELECT * FROM (")?;
+    let (base, tail) = rest.rsplit_once(") AS _octa_page LIMIT ")?;
+    let (limit, offset) = tail.split_once(" OFFSET ")?;
+    Some((
+        base,
+        limit.trim().parse().ok()?,
+        offset.trim().parse().ok()?,
+    ))
 }
 
 /// The statement that stops the work running in `session_id`, or `None` for
@@ -48,6 +68,8 @@ pub(crate) fn kill_sql(engine: DbEngine, session_id: &str) -> Option<String> {
         // needs ALTER ANY CONNECTION. The caller drops the connector after.
         DbEngine::Mssql => Some(format!("KILL {session_id}")),
         DbEngine::Exasol => Some(format!("KILL STATEMENT IN SESSION {session_id}")),
+        // Needs the SESSION ADMIN privilege; best effort like the others.
+        DbEngine::Hana => Some(format!("ALTER SYSTEM CANCEL SESSION '{session_id}'")),
         _ => None,
     }
 }
@@ -74,9 +96,22 @@ pub(crate) fn live_dialect_for(
         // TIMESTAMPTZ, TEXT), checked against DuckDB 1.5.6.
         DbEngine::DuckDb => LiveSqlDialect::Postgres,
         DbEngine::Sqlite => LiveSqlDialect::Sqlite,
-        DbEngine::Postgres => LiveSqlDialect::Postgres,
+        // CockroachDB and YugabyteDB take PostgreSQL's DDL as it is.
+        DbEngine::Postgres | DbEngine::CockroachDb | DbEngine::YugabyteDb => {
+            LiveSqlDialect::Postgres
+        }
         // Postgres' dialect, except that INTERVAL is not a column type.
         DbEngine::Redshift => LiveSqlDialect::Redshift,
+        DbEngine::Hana => LiveSqlDialect::Hana,
+        // Never reached: both write through their own driver, and Cassandra
+        // creates no table (CQL needs a primary key Octa cannot choose).
+        DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore
+        | DbEngine::Cassandra => LiveSqlDialect::Postgres,
     }
 }
 
@@ -84,12 +119,13 @@ pub(crate) fn live_dialect_for(
 /// type mappings (one source of truth per dialect).
 pub fn create_table_sql(
     engine: DbEngine,
+    catalog: Option<&str>,
     schema: &str,
     table: &str,
     columns: &[crate::data::ColumnInfo],
 ) -> String {
     use crate::data::schema_export::sql::create_table_qualified;
-    create_table_qualified(columns, live_dialect_for(engine), schema, table)
+    create_table_qualified(columns, live_dialect_for(engine), catalog, schema, table)
 }
 
 /// `[<catalog>.]<schema>.<table>` in the engine's own quoting. `catalog` is
@@ -211,6 +247,12 @@ pub fn stamp_sql(
             "SELECT TO_CHAR(LAST_COMMIT) FROM EXA_ALL_OBJECTS WHERE OBJECT_TYPE = 'TABLE' \
              AND UPPER(ROOT_NAME) = UPPER({s}) AND UPPER(OBJECT_NAME) = UPPER({t})"
         ),
+        // A monitoring view the user may not read; a refusal reads as
+        // "cannot tell".
+        DbEngine::Hana => format!(
+            "SELECT TO_VARCHAR(LAST_MODIFY_TIME) || '|' || TO_VARCHAR(RECORD_COUNT) \
+             FROM SYS.M_TABLE_STATISTICS WHERE SCHEMA_NAME = {s} AND TABLE_NAME = {t}"
+        ),
         DbEngine::Oracle
         | DbEngine::Trino
         | DbEngine::Athena
@@ -218,7 +260,13 @@ pub fn stamp_sql(
         | DbEngine::Redshift
         | DbEngine::MySql
         | DbEngine::DuckDb
-        | DbEngine::Sqlite => return None,
+        | DbEngine::Sqlite
+        | DbEngine::YugabyteDb
+        // CockroachDB keeps change times in `crdb_internal`, closed to
+        // ordinary sessions; Cassandra and MongoDB keep none to ask for.
+        | DbEngine::CockroachDb
+        | DbEngine::Cassandra
+        | DbEngine::MongoDb | DbEngine::Elasticsearch | DbEngine::OpenSearch | DbEngine::DynamoDb | DbEngine::CosmosDb | DbEngine::Firestore => return None,
     })
 }
 
@@ -303,6 +351,42 @@ pub fn row_key_sql(engine: DbEngine, catalog: Option<&str>, schema: &str, table:
             lit(table)
         );
     }
+    // HANA has no information_schema either; SYS.CONSTRAINTS answers in one
+    // row per key column, aliased to the same four columns.
+    if engine == DbEngine::Hana {
+        return format!(
+            "SELECT CASE WHEN c.IS_PRIMARY_KEY = 'TRUE' THEN 'PRIMARY KEY' ELSE 'UNIQUE' END \
+               AS CONSTRAINT_TYPE, c.CONSTRAINT_NAME, c.COLUMN_NAME, \
+               CASE WHEN col.IS_NULLABLE = 'TRUE' THEN 'YES' ELSE 'NO' END AS IS_NULLABLE \
+             FROM SYS.CONSTRAINTS c \
+             JOIN SYS.TABLE_COLUMNS col \
+               ON col.SCHEMA_NAME = c.SCHEMA_NAME AND col.TABLE_NAME = c.TABLE_NAME \
+              AND col.COLUMN_NAME = c.COLUMN_NAME \
+             WHERE (c.IS_PRIMARY_KEY = 'TRUE' OR c.IS_UNIQUE_KEY = 'TRUE') \
+               AND c.SCHEMA_NAME = {} AND c.TABLE_NAME = {} \
+             ORDER BY 1, 2, c.POSITION",
+            lit(schema),
+            lit(table)
+        );
+    }
+    // Exasol's SYS views: the primary key is its only row key (there is no
+    // UNIQUE), its columns are NOT NULL, and a disabled one is not checked, so
+    // it identifies nothing.
+    if engine == DbEngine::Exasol {
+        return format!(
+            "SELECT cc.CONSTRAINT_TYPE, cc.CONSTRAINT_NAME, cc.COLUMN_NAME, 'NO' AS IS_NULLABLE \
+             FROM SYS.EXA_ALL_CONSTRAINT_COLUMNS cc \
+             JOIN SYS.EXA_ALL_CONSTRAINTS c \
+               ON c.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA \
+              AND c.CONSTRAINT_TABLE = cc.CONSTRAINT_TABLE \
+              AND c.CONSTRAINT_NAME = cc.CONSTRAINT_NAME \
+             WHERE cc.CONSTRAINT_TYPE = 'PRIMARY KEY' AND c.CONSTRAINT_ENABLED \
+               AND cc.CONSTRAINT_SCHEMA = {} AND cc.CONSTRAINT_TABLE = {} \
+             ORDER BY cc.ORDINAL_POSITION",
+            lit(schema),
+            lit(table)
+        );
+    }
     // SQLite has no information_schema. Its pragmas give the primary key in
     // key order and every unique index; an expression index or a partial one
     // cannot address a row, so both are left out. The schema is `main`: a
@@ -337,10 +421,17 @@ pub fn row_key_sql(engine: DbEngine, catalog: Option<&str>, schema: &str, table:
           AND c.table_name = tc.table_name \
           AND c.column_name = kcu.column_name \
          WHERE tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE') \
-           AND tc.table_schema = {} AND tc.table_name = {} \
+           AND tc.table_schema = {} AND tc.table_name = {}{} \
          ORDER BY tc.constraint_type, tc.constraint_name, kcu.ordinal_position",
         lit(schema),
-        lit(table)
+        lit(table),
+        // CockroachDB gives a table without a key a hidden `rowid` primary
+        // key that no query returns, so a tab could not address rows by it.
+        if engine == DbEngine::CockroachDb {
+            " AND c.is_hidden = 'NO'"
+        } else {
+            ""
+        }
     )
 }
 
@@ -437,14 +528,32 @@ pub fn table_metadata_sql(
         // information_schema.columns query (all expose these views).
         DbEngine::Postgres
         | DbEngine::Redshift
+        | DbEngine::CockroachDb
+        | DbEngine::YugabyteDb
         | DbEngine::MySql
         | DbEngine::Mssql
-        | DbEngine::DuckDb => format!(
+        | DbEngine::DuckDb
+        // MongoDB answers through its own `describe_table`; this is never sent.
+        | DbEngine::MongoDb | DbEngine::Elasticsearch | DbEngine::OpenSearch | DbEngine::DynamoDb | DbEngine::CosmosDb | DbEngine::Firestore => format!(
             "SELECT ordinal_position, column_name, data_type, is_nullable, \
              character_maximum_length, numeric_precision, numeric_scale, column_default \
              FROM information_schema.columns \
              WHERE table_schema = {} AND table_name = {} \
              ORDER BY ordinal_position",
+            lit(schema),
+            lit(table)
+        ),
+        DbEngine::Hana => format!(
+            "SELECT POSITION, COLUMN_NAME, DATA_TYPE_NAME, IS_NULLABLE, LENGTH, SCALE, \
+             DEFAULT_VALUE FROM SYS.TABLE_COLUMNS \
+             WHERE SCHEMA_NAME = {} AND TABLE_NAME = {} ORDER BY POSITION",
+            lit(schema),
+            lit(table)
+        ),
+        // CQL: no ORDER BY outside a partition, so the server's own order.
+        DbEngine::Cassandra => format!(
+            "SELECT column_name, type, kind, position, clustering_order \
+             FROM system_schema.columns WHERE keyspace_name = {} AND table_name = {}",
             lit(schema),
             lit(table)
         ),
@@ -497,9 +606,19 @@ pub fn table_search_sql(engine: DbEngine, catalog: Option<&str>, needle: &str) -
     let q = |s: &str| engine.quote_ident(s);
     let (sch, tbl) = (q("octa_schema"), q("octa_table"));
     let base = match engine {
-        DbEngine::Postgres | DbEngine::DuckDb => format!(
+        DbEngine::Postgres | DbEngine::YugabyteDb | DbEngine::DuckDb => format!(
             "SELECT table_schema AS {sch}, table_name AS {tbl} FROM information_schema.tables \
              WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"
+        ),
+        DbEngine::CockroachDb => format!(
+            "SELECT table_schema AS {sch}, table_name AS {tbl} FROM information_schema.tables \
+             WHERE table_schema NOT IN \
+             ('pg_catalog', 'information_schema', 'crdb_internal', 'pg_extension')"
+        ),
+        DbEngine::Hana => format!(
+            "SELECT SCHEMA_NAME AS {sch}, TABLE_NAME AS {tbl} FROM SYS.TABLES \
+             WHERE IS_SYSTEM_TABLE = 'FALSE' \
+             UNION ALL SELECT SCHEMA_NAME, VIEW_NAME FROM SYS.VIEWS"
         ),
         DbEngine::Sqlite => format!(
             "SELECT 'main' AS {sch}, name AS {tbl} FROM sqlite_master \
@@ -539,7 +658,18 @@ pub fn table_search_sql(engine: DbEngine, catalog: Option<&str>, needle: &str) -
                  WHERE LOWER(table_schema) <> 'information_schema'"
             )
         }
-        DbEngine::Athena | DbEngine::BigQuery => return None,
+        // CQL has no subquery or LIKE, and MongoDB no SQL: schema by schema.
+        DbEngine::Athena
+        | DbEngine::BigQuery
+        | DbEngine::Cassandra
+        | DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore => {
+            return None;
+        }
     };
     let pred = engine.contains_predicate(&["octa_table".to_string()], needle, false)?;
     // No `AS` before the derived table's alias: Oracle refuses it.
@@ -573,6 +703,15 @@ pub(crate) fn sql_literal_in(
         && let Some(exact) = crate::data::decimal::Exact::parse(s.trim())
     {
         return exact.text();
+    }
+    // A zoned column's cells are clocks in its zone, a bare literal is read
+    // as UTC: `+02:00` 09:35 goes out as 07:35.
+    // ponytail: a server whose session zone is not UTC (Snowflake, Oracle,
+    // Trino) reads a bare literal into a zoned column in that zone, as it
+    // already did for a zoned column read from a server; spell the offset per
+    // engine if that ever matters.
+    if let Some(utc) = crate::data::date_infer::utc_cell(cell, data_type) {
+        return sql_literal(engine, &utc);
     }
     sql_literal(engine, cell)
 }
@@ -623,6 +762,9 @@ pub(crate) fn sql_literal(engine: DbEngine, cell: &crate::data::CellValue) -> St
             if matches!(
                 engine,
                 DbEngine::Postgres
+                    | DbEngine::CockroachDb
+                    | DbEngine::YugabyteDb
+                    | DbEngine::Hana
                     | DbEngine::Mssql
                     | DbEngine::MySql
                     | DbEngine::DuckDb
@@ -632,10 +774,12 @@ pub(crate) fn sql_literal(engine: DbEngine, cell: &crate::data::CellValue) -> St
             let hex: String = b.iter().map(|byte| format!("{byte:02x}")).collect();
             match engine {
                 // Whatever `standard_conforming_strings` says.
-                DbEngine::Postgres => format!("decode('{hex}', 'hex')"),
+                DbEngine::Postgres | DbEngine::CockroachDb | DbEngine::YugabyteDb => {
+                    format!("decode('{hex}', 'hex')")
+                }
                 DbEngine::Mssql => format!("0x{hex}"),
                 DbEngine::DuckDb => format!("from_hex('{hex}')"),
-                // MySQL and SQLite
+                // MySQL, SQLite and HANA
                 _ => format!("X'{hex}'"),
             }
         }
@@ -649,6 +793,8 @@ pub(crate) fn sql_literal(engine: DbEngine, cell: &crate::data::CellValue) -> St
                 // TIME columns that accept the ANSI prefix.
                 DbEngine::Postgres
                 | DbEngine::Redshift
+                | DbEngine::CockroachDb
+                | DbEngine::YugabyteDb
                 | DbEngine::DuckDb
                 | DbEngine::Trino
                 | DbEngine::Athena
@@ -676,7 +822,10 @@ pub(crate) fn sql_literal(engine: DbEngine, cell: &crate::data::CellValue) -> St
                 // as `2 days 03:00:00` after a save of its row (equal to
                 // DuckDB, not across a clock change); a strict check like
                 // Postgres's if a DuckDB connection user ever meets it.
-                DbEngine::Postgres | DbEngine::DuckDb => {
+                DbEngine::Postgres
+                | DbEngine::CockroachDb
+                | DbEngine::YugabyteDb
+                | DbEngine::DuckDb => {
                     format!("INTERVAL '{}'", format_duration(*ns, DurationStyle::Days))
                 }
                 DbEngine::Oracle => format!("INTERVAL '{}' DAY(9) TO SECOND(9)", day_second()),
@@ -707,6 +856,15 @@ pub(crate) fn drop_if_exists_sql(engine: DbEngine, target: &str) -> String {
                  EXCEPTION WHEN OTHERS THEN IF SQLCODE != -942 THEN RAISE; END IF; END;"
             )
         }
+        // HANA has no `IF EXISTS` here: an SQLScript block that ignores
+        // only error 259 ("could not find table"), as Oracle's does -942.
+        DbEngine::Hana => {
+            let inner = target.replace('\'', "''");
+            format!(
+                "DO BEGIN DECLARE EXIT HANDLER FOR SQL_ERROR_CODE 259 BEGIN END; \
+                 EXEC 'DROP TABLE {inner}'; END"
+            )
+        }
         _ => format!("DROP TABLE IF EXISTS {target}"),
     }
 }
@@ -716,7 +874,8 @@ pub(crate) fn drop_if_exists_sql(engine: DbEngine, target: &str) -> String {
 ///
 /// Oracle has no multi-row `VALUES` list; `INSERT ALL ... SELECT * FROM dual`
 /// is how it spells the same thing, and it matters because the alternative is
-/// one round trip per row.
+/// one round trip per row. HANA has none either; a `SELECT .. FROM DUMMY` per
+/// row joined by `UNION ALL` is its spelling.
 /// Rows per multi-row INSERT statement in [`for_each_insert`].
 const INSERT_BATCH_ROWS: usize = 500;
 
@@ -779,6 +938,20 @@ pub(crate) fn insert_rows_sql(
                 .map(|v| format!("INTO {target} ({col_list}) VALUES {v}"))
                 .collect();
             format!("INSERT ALL {} SELECT * FROM dual", all.join(" "))
+        }
+        DbEngine::Hana => {
+            let selects: Vec<String> = values
+                .iter()
+                .map(|v| {
+                    // Each row arrives as `(a, b)`.
+                    let inner = v.strip_prefix('(').and_then(|v| v.strip_suffix(')'));
+                    format!("SELECT {} FROM DUMMY", inner.unwrap_or(v))
+                })
+                .collect();
+            format!(
+                "INSERT INTO {target} ({col_list}) {}",
+                selects.join(" UNION ALL ")
+            )
         }
         _ => format!(
             "INSERT INTO {target} ({col_list}) VALUES {}",

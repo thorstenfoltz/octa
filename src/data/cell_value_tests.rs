@@ -151,3 +151,23 @@ fn a_zero_padded_code_makes_its_column_text() {
     let long = [CellValue::String("12345678901234567890".into())];
     assert_ne!(column_type_from_cells(&long), "Utf8");
 }
+
+/// A timestamp is shown with its zone only, whichever spelling it came in.
+#[test]
+fn a_timestamp_type_is_shown_with_its_zone_only() {
+    assert_eq!(
+        type_label(r#"Timestamp(Microsecond, Some("UTC"))"#),
+        "Timestamp(UTC)"
+    );
+    assert_eq!(
+        type_label(r#"Timestamp(µs, "Europe/Berlin")"#),
+        "Timestamp(Europe/Berlin)"
+    );
+    assert_eq!(type_label("Timestamp(Microsecond, None)"), "Timestamp");
+    assert_eq!(type_label("Timestamp(µs)"), "Timestamp");
+    assert_eq!(type_label("Utf8"), "Utf8");
+    assert_eq!(
+        type_label("TIMESTAMP WITH TIME ZONE"),
+        "TIMESTAMP WITH TIME ZONE"
+    );
+}

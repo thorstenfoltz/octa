@@ -583,7 +583,9 @@ program is missing although you installed it, see
 | macOS    | `~/Library/Application Support/Octa/settings.toml`                                 |
 | Windows  | `%APPDATA%\Octa\settings.toml`                                                     |
 
-The settings file is generated on first launch with defaults.
+The settings file is generated on first launch with defaults. What else lies in
+that folder is listed in the
+[Settings Reference](../reference/settings.md#what-else-is-in-the-folder).
 
 ## See also
 

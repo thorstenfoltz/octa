@@ -20,6 +20,7 @@ use octa::cloud::{self, ObjectEntry};
 use octa::ui::settings::cloud_secrets::resolve_creds;
 use octa::ui::tree_filter::{self, SearchSlot, TreeSearch};
 
+use super::file_io::open_order::Open;
 use super::state::{CloudOrigin, OctaApp};
 
 /// From a flat cloud object listing, keep only real files (not sub-prefixes)
@@ -90,10 +91,24 @@ pub(crate) fn fetch_object_to_temp(
     name: &str,
     settings: &octa::ui::settings::AppSettings,
 ) -> anyhow::Result<PathBuf> {
+    let (provider, real_key) = provider_for_key(conn, key, settings)?;
+    bytes_to_temp(&provider.get(&real_key)?, name)
+}
+
+/// The provider for `key` as the tree spells it, and the key inside its
+/// bucket (an account-level connection binds the bucket from the key).
+pub(crate) fn provider_for_key(
+    conn: &octa::cloud::CloudConnection,
+    key: &str,
+    settings: &octa::ui::settings::AppSettings,
+) -> anyhow::Result<(Box<dyn cloud::CloudProvider>, String)> {
     let (bconn, real_key) = bind_bucket(conn, key);
     let creds = resolve_creds(&bconn, settings);
-    let provider = cloud::build_provider(&bconn, &creds)?;
-    let bytes = provider.get(&real_key)?;
+    Ok((cloud::build_provider(&bconn, &creds)?, real_key))
+}
+
+/// `bytes` in a kept temp file named like `name`, for a reader to open.
+pub(crate) fn bytes_to_temp(bytes: &[u8], name: &str) -> anyhow::Result<PathBuf> {
     let ext = std::path::Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
@@ -102,7 +117,7 @@ pub(crate) fn fetch_object_to_temp(
         .prefix("octa-cloud-")
         .suffix(&format!(".{ext}"))
         .tempfile()?;
-    tmp.as_file().write_all(&bytes)?;
+    tmp.as_file().write_all(bytes)?;
     let path = tmp.path().to_path_buf();
     let _ = tmp.keep();
     Ok(path)
@@ -212,6 +227,7 @@ pub(crate) enum CloudOpenResult {
         label: String,
         conn_id: String,
         key: String,
+        open: Open,
     },
     /// Several objects were downloaded for a Union (the sidebar's "Union
     /// selected files..."). `skipped` counts the ones that could not be read.
@@ -225,6 +241,7 @@ pub(crate) enum CloudOpenResult {
         table: Box<octa::data::DataTable>,
         label: String,
         truncated: bool,
+        open: Open,
     },
     /// Both copies of a file from a folder comparison, ready to open in the
     /// Compare view ("Compare these files..."). Local copies pass through.
@@ -232,6 +249,19 @@ pub(crate) enum CloudOpenResult {
         left: PathBuf,
         right: PathBuf,
         label: String,
+    },
+    /// A copy that belongs to no object (an earlier version): a tab of its
+    /// own, which a save never writes back to the storage.
+    CopyReady {
+        path: PathBuf,
+        label: String,
+        open: Open,
+    },
+    /// An earlier version was put back as the file: tabs on it read it again.
+    Restored {
+        conn_id: String,
+        key: String,
+        message: String,
     },
     Failed(String),
 }
@@ -545,6 +575,7 @@ impl OctaApp {
     /// re-list its root (Refresh button). Used after a sign-in or when the
     /// bucket has changed under us.
     pub(crate) fn refresh_cloud_conn(&mut self, ctx: &egui::Context, conn_id: String) {
+        cloud::forget_cli_logins();
         if let Ok(mut m) = self.cloud_browser.listings.lock() {
             m.retain(|(c, _), _| c != &conn_id);
         }
@@ -574,10 +605,19 @@ impl OctaApp {
         let mut roots: Vec<(cloud::CloudConnection, String)> = Vec::new();
         for conn in &self.settings.cloud_connections {
             let root = root_prefix(conn);
-            if !self
-                .cloud_browser
-                .expanded
-                .contains(&(conn.id.clone(), root.clone()))
+            // Not drawn, so not searched either.
+            let hidden = self
+                .settings
+                .hidden_in_sidebar
+                .contains(&super::sidebar_hidden::key(
+                    super::sidebar_hidden::Kind::Cloud,
+                    &conn.id,
+                ));
+            if hidden
+                || !self
+                    .cloud_browser
+                    .expanded
+                    .contains(&(conn.id.clone(), root.clone()))
             {
                 continue;
             }
@@ -777,6 +817,7 @@ impl OctaApp {
         let task = self
             .long_tasks
             .start(octa::i18n::t("notify.task_cloud_download"));
+        let open = self.begin_open(&super::refresh::cloud_source(&conn_id, &key));
         std::thread::spawn(move || {
             let _task = task;
             let result = fetch_object_to_temp(&conn, &key, &name, &settings);
@@ -786,6 +827,7 @@ impl OctaApp {
                     label,
                     conn_id,
                     key,
+                    open,
                 },
                 Err(e) => CloudOpenResult::Failed(format!(
                     "{} {name}: {e:#}",
@@ -838,6 +880,7 @@ impl OctaApp {
         let task = self
             .long_tasks
             .start(octa::i18n::t("notify.task_cloud_inventory"));
+        let open = self.begin_open("");
         std::thread::spawn(move || {
             let _task = task;
             let result = (|| -> anyhow::Result<(Vec<ObjectEntry>, bool)> {
@@ -869,6 +912,7 @@ impl OctaApp {
                     table: Box::new(octa::data::inventory::build_inventory_table(&entries)),
                     label,
                     truncated,
+                    open,
                 },
                 Err(e) => CloudOpenResult::Failed(format!(
                     "{} {label}: {e:#}",
@@ -1264,22 +1308,26 @@ impl OctaApp {
                     label,
                     conn_id,
                     key,
-                } => {
+                    open,
+                } => self.place_open(open, |app| {
+                    app.retarget_cloud_hit(&conn_id, &key, &path);
+                    let file = path.clone();
                     // A refresh lands in the tab it came from; anything
                     // else gets a tab of its own.
-                    match self.take_reload_slot(&super::refresh::cloud_source(&conn_id, &key)) {
+                    match app.take_reload_slot(&super::refresh::cloud_source(&conn_id, &key)) {
                         super::refresh::ReloadSlot::Dropped => {
                             let _ = std::fs::remove_file(&path);
-                            continue;
+                            return;
                         }
-                        super::refresh::ReloadSlot::Replaced => self.load_file(path),
-                        super::refresh::ReloadSlot::NotClaimed => self.load_file_in_new_tab(path),
+                        super::refresh::ReloadSlot::Replaced => app.load_file(path),
+                        super::refresh::ReloadSlot::NotClaimed => app.load_file_in_new_tab(path),
                     }
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    if let Some(tab) = app.tabs.get_mut(app.active_tab) {
                         tab.cloud_origin = Some(CloudOrigin { conn_id, key });
+                        tab.cloud_file = Some(file);
                         tab.custom_tab_label = Some(label);
                     }
-                }
+                }),
                 CloudOpenResult::UnionReady { files, skipped } => {
                     // Download phase over; `open_union_for_files` installs its
                     // own read-phase progress right after, so the spinner runs
@@ -1299,6 +1347,7 @@ impl OctaApp {
                     table,
                     label,
                     truncated,
+                    open,
                 } => {
                     let rows = table.row_count();
                     let mut new_tab =
@@ -1315,7 +1364,7 @@ impl OctaApp {
                                 &octa::ui::status_bar::format_number(INVENTORY_CAP),
                             ));
                     }
-                    self.push_result_tab(new_tab);
+                    self.place_open(open, |app| app.push_result_tab(new_tab));
                     self.status_message = Some((
                         format!("{} {rows} ({label})", octa::i18n::t("inventory.done")),
                         std::time::Instant::now(),
@@ -1323,6 +1372,20 @@ impl OctaApp {
                 }
                 CloudOpenResult::PairReady { left, right, label } => {
                     self.start_pair_compare(left, right, label);
+                }
+                CloudOpenResult::CopyReady { path, label, open } => self.place_open(open, |app| {
+                    app.load_file_in_new_tab(path);
+                    if let Some(tab) = app.tabs.get_mut(app.active_tab) {
+                        tab.custom_tab_label = Some(label);
+                    }
+                }),
+                CloudOpenResult::Restored {
+                    conn_id,
+                    key,
+                    message,
+                } => {
+                    self.after_cloud_restore(&conn_id, &key, ctx);
+                    self.status_message = Some((message, std::time::Instant::now()));
                 }
                 CloudOpenResult::Failed(msg) => {
                     // Covers a failed union listing/download too, so the

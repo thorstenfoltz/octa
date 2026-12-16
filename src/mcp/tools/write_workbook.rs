@@ -5,6 +5,8 @@
 //! `--mcp-read-only`, and bails on a read-only context. The writing is
 //! `excel_reader::write_workbook`, shared with the GUI dialog and the CLI's
 //! `--to-workbook`, so sheet naming cannot diverge between the three.
+//! An optional `pivot` adds a native Excel pivot table over the first sheet
+//! (`xlsx_pivot`, also behind the Pivot dialog and `--pivot-on`).
 
 use rmcp::ErrorData as McpError;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -12,8 +14,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use octa::data::DataTable;
-use octa::formats::excel_reader::write_workbook;
-use octa::formats::write_options::TableStyle;
+use octa::formats::excel_reader::{write_workbook, write_workbook_with_pivot};
+use octa::formats::write_options::{TableStyle, XlsxOptions};
+use octa::formats::xlsx_pivot::ExcelPivot;
 
 use crate::mcp::OctaMcpServer;
 
@@ -24,7 +27,26 @@ per entry. Each sheet names a source: `path` (any readable file) or `open_tab` (
 assistant only), plus an optional sheet `name` (default: the file stem or tab name). Sheet \
 names are corrected to Excel's rules automatically - at most 31 characters, no forbidden \
 punctuation, duplicates numbered - so a write cannot produce a workbook Excel refuses to \
-open. Use this instead of calling `convert` once per table when the user wants one file.";
+open. Use this instead of calling `convert` once per table when the user wants one file. \
+Optional `pivot` adds a real Excel pivot table over the FIRST sheet, on a sheet of its own \
+after the data: `on` (column whose values become the pivot's columns), `value` (column to \
+aggregate), `agg` (sum, count, avg, min, max; default sum), `group` (row fields; default \
+every other column). Excel builds the pivot's numbers when it opens the file; other programs \
+may show it empty until refreshed. Use the `pivot` tool to compute the numbers instead.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PivotSpec {
+    /// Column whose distinct values become the pivot's columns.
+    pub on: String,
+    /// Column the pivot aggregates.
+    pub value: String,
+    /// sum (default), count, avg, min or max.
+    #[serde(default)]
+    pub agg: Option<String>,
+    /// Row fields. Default: every column except `on` and `value`.
+    #[serde(default)]
+    pub group: Vec<String>,
+}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SheetSpec {
@@ -48,6 +70,9 @@ pub struct Params {
     pub out_path: String,
     /// One entry per worksheet, in workbook order. At least one.
     pub sheets: Vec<SheetSpec>,
+    /// A native Excel pivot table over the first sheet.
+    #[serde(default)]
+    pub pivot: Option<PivotSpec>,
 }
 
 pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
@@ -57,6 +82,20 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     if p.sheets.is_empty() {
         anyhow::bail!("`sheets` needs at least one entry");
     }
+    let pivot = match &p.pivot {
+        None => None,
+        Some(spec) => Some(ExcelPivot {
+            on: spec.on.clone(),
+            value: spec.value.clone(),
+            agg: match spec.agg.as_deref() {
+                None => octa::data::pivot::PivotAgg::Sum,
+                Some(a) => octa::data::pivot::PivotAgg::parse(a).ok_or_else(|| {
+                    anyhow::anyhow!("`pivot.agg` must be sum, count, avg, min or max")
+                })?,
+            },
+            group: spec.group.clone(),
+        }),
+    };
 
     // Read every source before writing: a workbook half-written because the
     // fifth source was unreadable is worse than no workbook at all.
@@ -86,14 +125,23 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         .zip(tables.iter())
         .map(|(n, t)| (n.clone(), t, None))
         .collect();
-    write_workbook(dest.path(), &sheets)?;
+    match &pivot {
+        Some(pv) => write_workbook_with_pivot(dest.path(), &sheets, &XlsxOptions::default(), pv)?,
+        None => write_workbook(dest.path(), &sheets)?,
+    }
     let written = dest.finish()?;
 
     let mut taken: Vec<String> = Vec::new();
-    let sheet_names: Vec<String> = names
+    let mut sheet_names: Vec<String> = names
         .iter()
         .map(|n| octa::formats::xlsx_style::sanitize_sheet_name(n, &mut taken))
         .collect();
+    if pivot.is_some() {
+        sheet_names.push(octa::formats::xlsx_style::sanitize_sheet_name(
+            octa::formats::xlsx_pivot::PIVOT_SHEET,
+            &mut taken,
+        ));
+    }
     Ok(json!({
         "path": written,
         "sheets": sheet_names,
@@ -111,3 +159,7 @@ pub async fn handle(server: &OctaMcpServer, p: Params) -> Result<CallToolResult,
         payload.to_string(),
     )]))
 }
+
+#[cfg(test)]
+#[path = "write_workbook_tests.rs"]
+mod tests;

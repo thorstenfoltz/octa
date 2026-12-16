@@ -1,11 +1,8 @@
-//! Cross-tab and directory grep - pure functions that walk a `DataTable`
-//! (or any in-memory cell store) with a [`RowMatcher`] and emit per-cell
-//! hits.
+//! The search inside one table: pure functions that walk a `DataTable`
+//! with a [`RowMatcher`] and emit per-cell hits.
 //!
-//! The orchestration around this (background thread, directory walk,
-//! results panel, cancellation) lives on the binary side under
-//! `src/app/multi_search.rs`. This module is intentionally pure so the
-//! search itself stays integration-testable.
+//! The panel is `src/app/multi_search.rs`; the run over databases, cloud
+//! folders and folders on this computer is [`crate::data::source_search`].
 
 use std::path::PathBuf;
 
@@ -20,23 +17,23 @@ pub enum MultiSearchScope {
     /// Walk every currently-open tab. Cheap; runs synchronously.
     #[default]
     AllOpenTabs,
-    /// Walk every supported file in a chosen directory. Background
-    /// thread; results stream into the panel.
-    Directory,
+    /// Databases, cloud folders and folders on this computer, picked in the
+    /// Where window; the search runs through the run flow.
+    Places,
 }
 
 impl MultiSearchScope {
     pub fn label(self) -> &'static str {
         match self {
             Self::AllOpenTabs => "All Open Tabs",
-            Self::Directory => "Directory",
+            Self::Places => "Chosen places...",
         }
     }
 
     pub fn label_t(self) -> String {
         crate::i18n::t(match self {
             Self::AllOpenTabs => "enum2.scope_all_tabs",
-            Self::Directory => "enum2.scope_directory",
+            Self::Places => "enum2.scope_places",
         })
     }
 }
@@ -48,9 +45,8 @@ pub struct MultiSearchHit {
     /// name. The panel renders this first so users can spot which file
     /// each hit came from.
     pub source_label: String,
-    /// Absolute path the hit came from. `Some` for directory-scope hits
-    /// (used to open the file when the user clicks a result); `None` for
-    /// open-tab hits backed by an in-memory scratch tab.
+    /// The file on this computer the hit came from, opened when the user
+    /// clicks it; `None` for a scratch tab, a database or a cloud object.
     pub source_path: Option<PathBuf>,
     /// Tab index when the hit comes from an already-open tab. The panel
     /// uses this to jump straight to the existing tab instead of
@@ -68,6 +64,30 @@ pub struct MultiSearchHit {
     /// match position is preserved at the start of the snippet when we
     /// can find it; otherwise we fall back to `text[..max_chars]`.
     pub snippet: String,
+    /// Where the hit came from when not from an open tab or a plain local
+    /// file; `None` otherwise.
+    pub origin: Option<HitOrigin>,
+}
+
+/// Where a hit outside the open tabs came from, so a click can open it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HitOrigin {
+    /// One table of a file holding several (`source_path` is the file).
+    FileTable(String),
+    /// A table on a saved database connection.
+    Db {
+        conn_id: String,
+        catalog: Option<String>,
+        schema: String,
+        table: String,
+    },
+    /// An object of a saved cloud connection, keyed as the sidebar names it;
+    /// `table` for an object holding several tables.
+    Cloud {
+        conn_id: String,
+        key: String,
+        table: Option<String>,
+    },
 }
 
 /// Visit every cell in `table` and push a [`MultiSearchHit`] for each one
@@ -109,6 +129,7 @@ pub fn search_table(
                 col,
                 column_name,
                 snippet: snippet(&text, matcher, max_snippet_chars),
+                origin: None,
             });
         }
     }

@@ -395,7 +395,11 @@ fn every_dialect_gets_a_read_through_the_gate_and_refuses_a_write() {
             let sql = statement(query);
             let refused = run_sql::server_gate(&src, query, &sql).is_err();
             // On these the server refuses it too, and the live tests run that.
-            let server_refuses = engine.enforces_read_only() || engine.is_file();
+            // MongoDB's connector reads only its own language and refuses SQL
+            // unsent (`mongo_shell`), and a MongoDB tab never pushes down.
+            let server_refuses = engine.enforces_read_only()
+                || engine.is_file()
+                || *engine == octa::db::DbEngine::MongoDb;
             assert!(refused || server_refuses, "{engine:?} would run: {sql}");
         }
     }

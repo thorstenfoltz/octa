@@ -160,6 +160,7 @@ impl OctaApp {
                     }
                     mutated.source_path = tab.table.source_path.clone();
                     mutated.format_name = tab.table.format_name.clone();
+                    mutated.source_charset = tab.table.source_charset;
                     mutated.structural_changes = true;
                     if tab.db_origin.is_some() {
                         // A local DuckDB rewrite destroys server row identity.

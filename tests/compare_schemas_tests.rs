@@ -137,3 +137,38 @@ fn schema_diff_is_partial_eq() {
     };
     assert_eq!(diff1, diff2);
 }
+
+fn table(format: &str, pairs: &[(&str, &str)]) -> octa::data::DataTable {
+    octa::data::DataTable {
+        columns: cols(pairs),
+        format_name: Some(format.to_string()),
+        ..octa::data::DataTable::empty()
+    }
+}
+
+/// A text file's decimal width is read off its values (`123.45` and `12.3`),
+/// so it is no difference between two files. Typed sources declare theirs,
+/// and other types still differ.
+#[test]
+fn a_decimal_width_read_from_a_text_file_is_no_mismatch() {
+    use octa::data::compare_schemas::compare_tables;
+    let price = |ty| [("price", ty)];
+    let csv_a = table("CSV", &price("Decimal128(5, 2)"));
+    let csv_b = table("CSV", &price("Decimal128(4, 1)"));
+    assert!(compare_tables(&csv_a, &csv_b).identical);
+    let parquet = table("Parquet", &price("Decimal128(18, 2)"));
+    assert!(compare_tables(&csv_a, &parquet).identical);
+    assert!(compare_tables(&parquet, &csv_b).identical);
+
+    let other_parquet = table("Parquet", &price("Decimal128(10, 2)"));
+    assert_eq!(
+        compare_tables(&parquet, &other_parquet)
+            .type_mismatches
+            .len(),
+        1
+    );
+    let float = table("CSV", &price("Float64"));
+    assert_eq!(compare_tables(&csv_a, &float).type_mismatches.len(), 1);
+    // The pure column comparison stays exact.
+    assert!(!compare_schemas(&csv_a.columns, &csv_b.columns).identical);
+}

@@ -1,0 +1,77 @@
+{
+  "explainVersion": "1",
+  "stages": [
+    {
+      "$cursor": {
+        "queryPlanner": {
+          "namespace": "shop.orders",
+          "parsedQuery": {
+            "n": {
+              "$lt": 10
+            }
+          },
+          "indexFilterSet": false,
+          "queryHash": "02F101E8",
+          "planCacheShapeHash": "02F101E8",
+          "planCacheKey": "16A385A8",
+          "optimizationTimeMillis": 0,
+          "cursorType": "regular",
+          "maxIndexedOrSolutionsReached": false,
+          "maxIndexedAndSolutionsReached": false,
+          "maxScansToExplodeReached": false,
+          "prunedSimilarIndexes": false,
+          "winningPlan": {
+            "isCached": false,
+            "stage": "PROJECTION_SIMPLE",
+            "transformBy": {
+              "customer": 1,
+              "_id": 0
+            },
+            "inputStage": {
+              "stage": "COLLSCAN",
+              "filter": {
+                "n": {
+                  "$lt": 10
+                }
+              },
+              "nss": "shop.orders",
+              "direction": "forward"
+            }
+          },
+          "rejectedPlans": []
+        }
+      }
+    },
+    {
+      "$lookup": {
+        "from": "orders",
+        "as": "same",
+        "localField": "customer",
+        "foreignField": "customer",
+        "unwinding": {
+          "preserveNullAndEmptyArrays": false
+        }
+      }
+    },
+    {
+      "$group": {
+        "_id": {
+          "$const": null
+        },
+        "pairs": {
+          "$sum": {
+            "$const": 1
+          }
+        },
+        "$willBeMerged": false
+      }
+    },
+    {
+      "$project": {
+        "pairs": true,
+        "_id": false
+      }
+    }
+  ],
+  "ok": 1
+}

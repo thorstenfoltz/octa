@@ -172,3 +172,52 @@ fn string_cell_reads_time_types() {
         CellValue::String("nope".into())
     );
 }
+
+/// Elasticsearch and OpenSearch put the reason under `error`; DynamoDB spells
+/// its message with a capital M on some errors.
+#[test]
+fn search_and_dynamodb_errors_give_their_reason() {
+    let es = serde_json::json!({
+        "error": {"root_cause": [], "type": "index_not_found_exception", "reason": "no such index [x]"},
+        "status": 404
+    });
+    assert_eq!(rest_error_message(&es), "no such index [x]");
+    let ddb = serde_json::json!({
+        "__type": "com.amazon.coral.validate#ValidationException",
+        "Message": "The table does not exist"
+    });
+    assert_eq!(rest_error_message(&ddb), "The table does not exist");
+}
+
+fn conn(host: &str, port: u16) -> super::super::DbConnection {
+    use super::super::{DbConnection, DbEngine};
+    let mut c = DbConnection::file("t".into(), "t", DbEngine::Elasticsearch, "", false);
+    c.host = host.into();
+    c.port = port;
+    c
+}
+
+#[test]
+fn the_address_follows_the_port_unless_a_scheme_is_given() {
+    assert_eq!(base_url(&conn("localhost", 9200)), "http://localhost:9200");
+    assert_eq!(
+        base_url(&conn("deploy.es.cloud.example", 443)),
+        "https://deploy.es.cloud.example"
+    );
+    assert_eq!(
+        base_url(&conn("deploy.es.cloud.example", 9243)),
+        "https://deploy.es.cloud.example:9243"
+    );
+    assert_eq!(
+        base_url(&conn("https://search-x.eu-west-1.es.amazonaws.com/", 9200)),
+        "https://search-x.eu-west-1.es.amazonaws.com"
+    );
+    assert_eq!(
+        base_url(&conn("http://10.0.0.5:9201/ignored/path", 9200)),
+        "http://10.0.0.5:9201"
+    );
+    // Through a jump host the loopback forward is dialled.
+    let mut c = conn("es.internal", 9200);
+    c.tunnel_port = Some(40000);
+    assert_eq!(base_url(&c), "http://127.0.0.1:40000");
+}

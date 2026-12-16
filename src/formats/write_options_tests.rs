@@ -80,3 +80,11 @@ fn style_is_not_serialised() {
         "style must be skipped on serialise, got:\n{text}"
     );
 }
+
+#[test]
+fn old_settings_without_an_encoding_read_as_utf8() {
+    let o: CsvOptions = toml::from_str("delimiter = 44\nbom = true\n").unwrap();
+    assert_eq!(o.encoding, "utf-8");
+    assert!(o.bom);
+    assert!(!o.replace_unstorable);
+}

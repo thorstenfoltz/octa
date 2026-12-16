@@ -161,6 +161,7 @@ fn the_ask_box_of_the_sql_panel_gets_a_select_from_the_real_program() {
         },
         &ask_sql::build_prompt(&facts),
         "total amount per country",
+        octa::db::QueryLanguage::Sql,
         &|_| Ok(()),
         &mut (0, 0),
     )

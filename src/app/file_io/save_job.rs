@@ -6,7 +6,8 @@
 //! so the worker puts the slices back together first ([`JobWriter::Whole`]):
 //! one copy, held by the worker, while the window goes on. The copies a save
 //! makes before it writes (the earlier version, a backup) are the worker's
-//! too ([`PreStep`]).
+//! too ([`PreStep`]). A save into the workbook a sheet was read from writes
+//! only its changed cells ([`JobWriter::Patch`]) and is handed no rows.
 //!
 //! ponytail: `Whole` holds a full copy of the table while it writes. A
 //! writer per format that takes rows in batches (xlsx has a constant-memory
@@ -15,15 +16,16 @@
 use std::collections::HashMap;
 
 use eframe::egui;
-use octa::data::num_format::NumberFormat;
+use octa::data::sheet_origin::SheetPatch;
 use octa::data::{ColumnInfo, DataTable, MarkColor, MarkKey};
 use octa::formats::SliceFormat;
 use octa::formats::write_options::WriteOptions;
+use octa::formats::xlsx_patch;
 use octa::i18n::t;
 
 use super::save::{SaveBack, WrittenSave};
 use crate::app::pushdown::{ServerTask, spawn_local_fallible};
-use crate::app::slice_feed::{RowsStamp, SliceFeed};
+use crate::app::slice_feed::{Reshape, RowsStamp, SliceFeed};
 use crate::app::state::OctaApp;
 
 /// How a background save writes the slices it is handed.
@@ -37,6 +39,10 @@ pub(crate) enum JobWriter {
         opts: Box<WriteOptions>,
         carry: Carry,
     },
+    /// The changed cells, written into the workbook the tab was read from
+    /// (`formats::xlsx_patch`). Its rewrite of the sheet is the slow part: an
+    /// 8 MB sheet took 2.3 s, which used to freeze the window.
+    Patch(SheetPatch),
 }
 
 impl From<SliceFormat> for JobWriter {
@@ -108,8 +114,15 @@ impl JobWriter {
                 })?;
                 writer.write_file_with_options(path, &table, &opts)
             }
+            Self::Patch(patch) => xlsx_patch::apply(path, &patch),
         }
     }
+}
+
+/// Why a write stopped before it replaced anything.
+enum Refused {
+    Charset(octa::formats::charset::Refusal),
+    Workbook(xlsx_patch::Refusal),
 }
 
 /// A copy a save makes of the file it is about to replace, before writing.
@@ -175,6 +188,11 @@ pub(crate) enum Outcome {
     /// The table changed before every row was handed over: stopped, and the
     /// file was not replaced.
     Changed,
+    /// The write stopped because the data does not fit; nothing was replaced.
+    Refused(octa::formats::charset::Refusal),
+    /// The workbook cannot take the cells (a shared formula, a filled cell
+    /// where a row goes, ...); nothing was replaced.
+    WorkbookRefused(xlsx_patch::Refusal),
 }
 
 /// A save whose rows are still being written.
@@ -188,27 +206,38 @@ pub(crate) struct SaveJob {
     /// The save backs up a file the assistant changed; the tab's flag is
     /// cleared once it worked.
     pub(crate) assistant_backup: bool,
+    /// A save into the workbook: the cells written, the tab's baseline once
+    /// they landed.
+    pub(crate) patch: Option<SheetPatch>,
+    /// Started by auto-save, which never asks: a refusal only says so.
+    pub(crate) automatic: bool,
     feed: SliceFeed,
-    task: ServerTask<Option<Result<(), String>>>,
+    task: ServerTask<Result<Option<Result<(), String>>, Refused>>,
     stamp: RowsStamp,
 }
 
 impl SaveJob {
-    /// Start writing `rows` of `table` (all of them when `None`), rounded by
-    /// `round`, with `steps` around the write.
+    /// Start writing `rows` of `table` (all of them when `None`), changed by
+    /// `reshape`, with `steps` around the write.
     pub(crate) fn start(
         table: &DataTable,
         rows: Option<Vec<usize>>,
         writer: impl Into<JobWriter>,
-        round: Option<HashMap<usize, NumberFormat>>,
+        reshape: Reshape,
         steps: Steps,
         save: WrittenSave,
         slice_rows: usize,
     ) -> Self {
-        let (feed, rx) = SliceFeed::new(table, rows, round, slice_rows);
+        let columns = reshape.columns(&table.columns);
+        let (mut feed, rx) = SliceFeed::new(table, rows, reshape, slice_rows);
         let path = save.path.clone();
-        let columns = table.columns.clone();
         let writer = writer.into();
+        if matches!(writer, JobWriter::Patch(_)) {
+            // No rows to hand over, so the end goes now: the worker does not
+            // wait for rows, and a change to the table must not report a
+            // write as stopped that goes on.
+            feed.feed(table);
+        }
         let task = spawn_local_fallible(move || {
             for step in &steps.before {
                 step.run().map_err(anyhow::Error::msg)?;
@@ -219,14 +248,26 @@ impl SaveJob {
                 // The job was dropped: its tab closed or its table changed.
                 Err(_) => Some(Err(anyhow::anyhow!(octa::i18n::t("errs.save_stopped")))),
             });
-            writer.write(&path, columns, slices)?;
-            Ok(steps.back.map(|b| b.run(&path)))
+            match writer.write(&path, columns, slices) {
+                Ok(()) => Ok(Ok(steps.back.map(|b| b.run(&path)))),
+                Err(e) => {
+                    if let Some(r) = octa::formats::charset::Refusal::of(&e) {
+                        return Ok(Err(Refused::Charset(r)));
+                    }
+                    match e.downcast_ref::<xlsx_patch::Refusal>() {
+                        Some(r) => Ok(Err(Refused::Workbook(r.clone()))),
+                        None => Err(e),
+                    }
+                }
+            }
         });
         Self {
             save,
             upload: false,
             then: None,
             assistant_backup: false,
+            patch: None,
+            automatic: false,
             feed,
             task,
             stamp: RowsStamp::of(table),
@@ -243,10 +284,12 @@ impl SaveJob {
             self.feed.feed(table);
         }
         Some(match self.task.poll_result()? {
-            Ok(back) => Outcome::Done {
+            Ok(Ok(back)) => Outcome::Done {
                 back,
                 table_changed,
             },
+            Ok(Err(Refused::Charset(r))) => Outcome::Refused(r),
+            Ok(Err(Refused::Workbook(r))) => Outcome::WorkbookRefused(r),
             Err(e) => Outcome::Failed(e),
         })
     }
@@ -322,6 +365,22 @@ impl OctaApp {
                         Some((t("saving.stopped").replace("{name}", &name), now()));
                     self.forget_upload(&job.save.path);
                 }
+                Outcome::Refused(refusal) => {
+                    // The upload waits for the retry; Cancel drops it.
+                    self.write_refusal = Some(crate::app::state::WriteRefusal {
+                        tab: self.tabs[idx].id,
+                        path: job.save.path.clone(),
+                        mode: job.save.mode,
+                        choice: job.save.choice,
+                        fwf: job.save.fwf.clone(),
+                        decisions: job.save.decisions,
+                        fix: job.save.fix,
+                        refusal,
+                    });
+                }
+                Outcome::WorkbookRefused(r) => {
+                    self.workbook_refused(idx, &job.save.path, &r, job.automatic);
+                }
                 Outcome::Failed(e) => {
                     self.status_message = Some((
                         octa::i18n::t("msg.save_failed").replace("{error}", &e.to_string()),
@@ -345,7 +404,10 @@ impl OctaApp {
                     if job.assistant_backup {
                         self.tabs[idx].assistant_modified = false;
                     }
-                    self.finish_table_save(idx, job.save, None, back);
+                    match &job.patch {
+                        Some(patch) => self.finish_workbook_save(idx, &path, patch, back),
+                        None => self.finish_table_save(idx, job.save, None, back),
+                    }
                     if job.upload {
                         self.maybe_upload_cloud(idx, &path);
                     }

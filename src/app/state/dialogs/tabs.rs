@@ -71,6 +71,7 @@ pub(crate) struct InspectorCacheEntry {
 pub(crate) struct PendingLoad {
     pub(crate) path: std::path::PathBuf,
     pub(crate) format_name: String,
+    pub(crate) open: crate::app::file_io::open_order::Open,
     /// The table, with the load passes the reader thread ran on it.
     pub(crate) rx: std::sync::mpsc::Receiver<
         anyhow::Result<(DataTable, Option<crate::app::file_io::passes::LoadPasses>)>,
@@ -151,6 +152,9 @@ pub(crate) struct SqlAnswer {
     pub(crate) complaint: Option<String>,
     /// It was written with no table to describe.
     pub(crate) no_schema: bool,
+    /// It is in MongoDB's shell language, so Octa's own reader checked it,
+    /// not DuckDB.
+    pub(crate) shell: bool,
 }
 
 /// What an Ask box says under its question until the next one.

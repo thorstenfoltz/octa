@@ -478,7 +478,7 @@ pub fn build_write_back_plan(
 /// (Oracle types an unconstrained NUMBER per result, so the load can read
 /// `Float(5.0)` where a re-read of a few rows reads `Int(5)`). NULL stays
 /// distinct from an empty string.
-fn same_cell(a: &CellValue, b: &CellValue) -> bool {
+pub(crate) fn same_cell(a: &CellValue, b: &CellValue) -> bool {
     a == b
         || match (a, b) {
             (CellValue::Float(x), CellValue::Float(y)) => x.is_nan() && y.is_nan(),
@@ -805,7 +805,12 @@ fn reread_sql(
         DbEngine::Mssql => {
             format!("SELECT {cols} FROM {target} WITH (UPDLOCK, ROWLOCK) WHERE {filter}")
         }
-        DbEngine::Postgres | DbEngine::MySql | DbEngine::Oracle => {
+        DbEngine::Postgres
+        | DbEngine::CockroachDb
+        | DbEngine::YugabyteDb
+        | DbEngine::Hana
+        | DbEngine::MySql
+        | DbEngine::Oracle => {
             format!("SELECT {cols} FROM {target} WHERE {filter} FOR UPDATE")
         }
         _ => format!("SELECT {cols} FROM {target} WHERE {filter}"),
@@ -948,6 +953,15 @@ fn alter_add_sql(engine: DbEngine, schema: &str, table: &str, col: &ColumnInfo) 
     // both also accept the bare ADD, but COLUMN reads clearer).
     let add = match engine {
         DbEngine::Mssql | DbEngine::Oracle => "ADD",
+        // HANA takes the column list in brackets, without COLUMN.
+        DbEngine::Hana => {
+            return format!(
+                "ALTER TABLE {} ADD ({} {})",
+                target_sql(engine, schema, table),
+                engine.quote_ident(&col.name),
+                column_type_sql(dialect, &col.data_type)
+            );
+        }
         _ => "ADD COLUMN",
     };
     format!(
@@ -1110,10 +1124,7 @@ pub fn render_plan_sql(
         );
     }
 
-    let begin = match engine {
-        DbEngine::Mssql => "BEGIN TRANSACTION",
-        _ => "BEGIN",
-    };
+    let begin = super::begin_sql(engine);
     let mut out = String::new();
     out.push_str(&format!("{begin};\n"));
 
@@ -1261,10 +1272,23 @@ fn verify_one(check: bool, affected: u64, what: &str) -> anyhow::Result<()> {
 /// ALTERs are slow. Postgres, SQL Server and Redshift run the ALTER inside
 /// the transaction, under the locks already held.
 fn rechecks_after_alter(engine: DbEngine) -> bool {
+    // CockroachDB commits the open transaction before DDL
+    // (`autocommit_before_ddl`, on by default), and HANA's DDL commits too.
     matches!(
         engine,
-        DbEngine::MySql | DbEngine::Oracle | DbEngine::Exasol
-    )
+        DbEngine::MySql
+            | DbEngine::Oracle
+            | DbEngine::Exasol
+            | DbEngine::CockroachDb
+            | DbEngine::Hana
+    ) || ddl_aborts_transaction(engine)
+}
+
+/// The engines whose DDL aborts the transaction it runs in rather than
+/// committing it: YugabyteDB (checked against 2026.1, an `ALTER TABLE` after
+/// a `SELECT ... FOR UPDATE` left the next UPDATE "expired or aborted").
+fn ddl_aborts_transaction(engine: DbEngine) -> bool {
+    engine == DbEngine::YugabyteDb
 }
 
 /// The conflict check: re-read the rows a keyed plan touches (under lock
@@ -1321,15 +1345,19 @@ pub fn apply_write_back(
         .chain(plan.inserts.iter().map(Vec::as_slice))
         .collect();
     connector.check_rows_writable(columns, &written)?;
-    let begin = match engine {
-        DbEngine::Mssql => "BEGIN TRANSACTION",
-        _ => "BEGIN",
-    };
+    let begin = super::begin_sql(engine);
     connector.execute(begin).context("starting transaction")?;
     let result = (|| -> anyhow::Result<DbWriteBackReport> {
         // Checked before the ALTERs too, so a conflict leaves nothing written.
         let mut checked =
             check_against_server(connector, engine, schema, table, identity, plan, false)?;
+        // YugabyteDB runs DDL in a transaction of its own and aborts the one
+        // still open, so that one ends first; it has only read so far.
+        if !plan.added_columns.is_empty() && ddl_aborts_transaction(engine) {
+            connector
+                .execute("ROLLBACK")
+                .context("ending the check's transaction")?;
+        }
         for col in &plan.added_columns {
             connector
                 .execute(&alter_add_sql(engine, schema, table, col))

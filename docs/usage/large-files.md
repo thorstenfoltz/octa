@@ -61,7 +61,7 @@ and it is off by default. Ticking it opens a warning saying what follows.
 **Settings > Opening files > Detect dates on load.** Every text column is
 checked for dates before the file shows. A column is ruled out on its
 first thousand values, but every value of a column that looks like dates
-is read and converted: about three seconds per date column at five
+is read and converted: three to four seconds per date column at five
 million rows, added to the opening time. The window keeps responding.
 
 - Leave it off for large files, and run **Columns > Detect dates** on the

@@ -158,6 +158,8 @@ fn save_as(tab: usize) -> crate::app::state::SaveAsPrompt {
         visible: 0,
         total: 0,
         csv: None,
+        text_kind: None,
+        fwf: None,
         duration_note: false,
         upload: None,
     }

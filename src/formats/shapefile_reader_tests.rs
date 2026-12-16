@@ -50,3 +50,25 @@ fn reads_points_with_attributes_and_geometry() {
     assert_eq!(features.len(), 2);
     assert!(matches!(features[0].geometry, Some(GeoGeometry::Point(_))));
 }
+
+/// The attributes of a shapefile follow its `.cpg` (and the `.dbf` code
+/// page), as a plain `.dbf` does: a Windows-1252 `.dbf` read as `M�ller`.
+#[test]
+fn attributes_read_in_the_cpg_character_set() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shp = write_two_point_shapefile(dir.path());
+    let dbf = shp.with_extension("dbf");
+    let mut bytes = std::fs::read(&dbf).unwrap();
+    // Swap the ASCII "alpha" for Windows-1252 "Müller" in place (same width).
+    let at = bytes.windows(5).position(|w| w == b"alpha").unwrap();
+    bytes[at..at + 6].copy_from_slice(b"M\xFCller");
+    bytes[29] = 0;
+    std::fs::write(&dbf, &bytes).unwrap();
+    std::fs::write(shp.with_extension("cpg"), "1252").unwrap();
+
+    let (table, _) = read_with_features(&shp).expect("read shapefile");
+    assert_eq!(
+        table.get(0, 1),
+        Some(&CellValue::String("Müller".to_string()))
+    );
+}

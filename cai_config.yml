@@ -4,6 +4,7 @@ style: professional
 emoji: true
 conventional: true
 branch_context: false
+branch_trailer: true
 load_tokens_from: /home/thorsten/.config/cai/tokens.yml
 prompt_file: ""
 squash_prompt_file: ""

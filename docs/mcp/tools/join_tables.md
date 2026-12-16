@@ -22,6 +22,9 @@ The key types may differ between sources. Numbers match by value, dates by
 date, and a number against text is compared as text, so text that is no number
 finds no partner instead of failing the call.
 
+The key columns appear once. Any other column name several sources carry
+appears once per source, numbered after the first (`city`, `city_2`).
+
 ## Response shape
 
 Returns the joined table:

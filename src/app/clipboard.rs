@@ -105,47 +105,14 @@ impl OctaApp {
     pub(crate) fn copy_selection_as_markdown(&self) -> Option<String> {
         let (cols, rows, mask) = self.selection_block()?;
         let tab = &self.tabs[self.active_tab];
-        let state = &tab.table_state;
-        let table = &tab.table;
-
-        // Only with a disjoint multi-cell selection do out-of-set cells render
-        // blank; otherwise every cell in the rectangle is included.
-        let cell = |r: usize, c: usize| -> String {
-            if mask && !state.selected_cells.contains(&(r, c)) {
-                return String::new();
-            }
-            md_escape(&table.get(r, c).map(|v| v.to_string()).unwrap_or_default())
-        };
-
-        let mut out = String::new();
-        // Header.
-        let headers: Vec<String> = cols
-            .iter()
-            .map(|&c| {
-                md_escape(
-                    table
-                        .columns
-                        .get(c)
-                        .map(|ci| ci.name.as_str())
-                        .unwrap_or(""),
-                )
-            })
-            .collect();
-        out.push_str("| ");
-        out.push_str(&headers.join(" | "));
-        out.push_str(" |\n|");
-        for _ in &cols {
-            out.push_str(" --- |");
-        }
-        out.push('\n');
-        // Body.
-        for &r in &rows {
-            out.push_str("| ");
-            let row_cells: Vec<String> = cols.iter().map(|&c| cell(r, c)).collect();
-            out.push_str(&row_cells.join(" | "));
-            out.push_str(" |\n");
-        }
-        Some(out)
+        Some(data::copy_formats::to_markdown(
+            &data::copy_formats::Block {
+                table: &tab.table,
+                cols,
+                rows,
+                only: mask.then_some(&tab.table_state.selected_cells),
+            },
+        ))
     }
 
     /// Copy the current selection to the OS clipboard as a Markdown table.
@@ -366,15 +333,6 @@ impl OctaApp {
             },
         );
     }
-}
-
-/// Escape a cell value for a Markdown table cell: pipes break the column
-/// structure and newlines break the row, so neutralise both.
-fn md_escape(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('|', "\\|")
-        .replace('\r', "")
-        .replace('\n', "<br>")
 }
 
 #[cfg(test)]

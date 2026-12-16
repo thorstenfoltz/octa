@@ -4,7 +4,8 @@
 //! IBAN, credit card, SSN), produced by the pure engine
 //! [`octa::data::pii::scan_pii`]. A "Send to Anonymise" button seeds the
 //! existing Anonymise dialog with one Hash rule per finding
-//! (`octa::data::pii::suggested_anon_rules` describes the same defaults).
+//! (`octa::data::pii::suggested_anon_rules` describes the same defaults);
+//! "Send to Pseudonymise" opens that dialog with the same columns ticked.
 
 use eframe::egui;
 use egui::RichText;
@@ -73,6 +74,7 @@ pub(crate) fn render_pii_dialog(app: &mut OctaApp, ctx: &egui::Context) {
 
     let mut close = false;
     let mut send_to_anonymise = false;
+    let mut send_to_pseudonymise = false;
     let mut st = app.pii_dialog.take().unwrap();
     let mut size = st.size;
     let minimized = size == DialogSize::Minimized;
@@ -111,6 +113,14 @@ pub(crate) fn render_pii_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                         && ui.button(octa::i18n::t("pii.send_to_anon")).clicked()
                     {
                         send_to_anonymise = true;
+                    }
+                    if !st.findings.is_empty()
+                        && ui
+                            .button(octa::i18n::t("pseudo.send"))
+                            .on_hover_text(octa::i18n::t("pseudo.send_hint"))
+                            .clicked()
+                    {
+                        send_to_pseudonymise = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(octa::i18n::t("pii.close")).clicked() {
@@ -189,6 +199,10 @@ pub(crate) fn render_pii_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     if send_to_anonymise {
         seed_anonymise_from_pii(app, &st.findings);
         return; // PII dialog dropped; Anonymise dialog now open.
+    }
+    if send_to_pseudonymise {
+        app.open_pseudonymise_on(st.findings.iter().map(|f| f.column).collect());
+        return;
     }
     if !close {
         app.pii_dialog = Some(st);

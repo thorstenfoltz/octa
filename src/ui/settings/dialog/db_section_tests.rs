@@ -233,7 +233,7 @@ fn a_file_connection_is_saved_with_its_path_and_no_server_fields() {
     };
     nameless.save_db_form();
     assert!(nameless.draft.db_connections.is_empty());
-    assert_eq!(nameless.db_secret_status_msg, Some(t("db.need_name_file")));
+    assert_eq!(nameless.db_test_msg, Some((false, t("db.need_name_file"))));
 }
 
 /// The Assistant box: a new connection asks, unticking it lets the Assistant
@@ -331,8 +331,46 @@ fn a_connection_name_already_saved_is_refused_ignoring_case() {
         1,
         "a second Prod was saved"
     );
+    assert_eq!(dialog.db_test_msg, Some((false, t("cloud.name_taken"))));
+}
+
+/// Save asks only for what Test connection cannot do without. A ClickHouse
+/// connection with no Database connected under Test and was then refused by
+/// Save, the refusal drawn green below the secret row, so the button seemed
+/// dead. The tunnel switch stays on: a save with it off deletes the SSH
+/// secret in the real OS keyring.
+#[test]
+fn save_keeps_what_test_connection_accepts_and_says_why_it_refuses() {
+    let server = |engine: DbEngine, host: &str| SettingsDialog {
+        db_form_engine: engine,
+        db_form_name: "x".into(),
+        db_form_host: host.into(),
+        db_form_ssh_on: true,
+        ..Default::default()
+    };
+    // The engine falls back to its own default database.
+    let mut clickhouse = server(DbEngine::ClickHouse, "ch.internal");
+    clickhouse.save_db_form();
     assert_eq!(
-        dialog.db_secret_status_msg.as_deref(),
-        Some(t("cloud.name_taken").as_str())
+        clickhouse.draft.db_connections.len(),
+        1,
+        "{:?}",
+        clickhouse.db_test_msg
     );
+    // The form's hint says to leave Host empty for the AWS service.
+    let mut dynamo = server(DbEngine::DynamoDb, "");
+    dynamo.save_db_form();
+    assert_eq!(
+        dynamo.draft.db_connections.len(),
+        1,
+        "{:?}",
+        dynamo.db_test_msg
+    );
+
+    // A server still needs its host, and the refusal is the red line
+    // under the Save row.
+    let mut pg = server(DbEngine::Postgres, "");
+    pg.save_db_form();
+    assert!(pg.draft.db_connections.is_empty());
+    assert_eq!(pg.db_test_msg, Some((false, t("db.need_fields"))));
 }

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 
 use octa::data::{CellValue, ColumnInfo, DataTable};
+use octa::db::upsert::UpsertCounts;
 use octa::db::{self, DbConnection, DbWriteMode};
 use octa::ui::settings::AppSettings;
 
@@ -25,6 +26,11 @@ pub fn find_connection_pub(name: &str) -> Result<(DbConnection, AppSettings)> {
 
 fn find_connection(name: &str) -> Result<(DbConnection, AppSettings)> {
     let settings = AppSettings::load();
+    Ok((connection_named(&settings, name)?, settings))
+}
+
+/// The saved connection `name` (or id) of `settings`.
+pub(crate) fn connection_named(settings: &AppSettings, name: &str) -> Result<DbConnection> {
     use octa::ui::settings::named::{Named, describe_ambiguous, find_named};
     let found = match find_named(&settings.db_connections, name) {
         Named::Found(c) => Some(c.clone()),
@@ -37,7 +43,7 @@ fn find_connection(name: &str) -> Result<(DbConnection, AppSettings)> {
         Named::Missing => None,
     };
     match found {
-        Some(c) => Ok((c, settings)),
+        Some(c) => Ok(c),
         None => {
             let names: Vec<&str> = settings
                 .db_connections
@@ -58,7 +64,10 @@ fn find_connection(name: &str) -> Result<(DbConnection, AppSettings)> {
     }
 }
 
-fn connect(conn: &DbConnection, settings: &AppSettings) -> Result<Box<dyn db::DbConnector>> {
+pub(crate) fn connect(
+    conn: &DbConnection,
+    settings: &AppSettings,
+) -> Result<Box<dyn db::DbConnector>> {
     let secret = octa::ui::settings::db_secrets::get_db_secret(&conn.id, settings);
     let ssh_secret = octa::ui::settings::db_secrets::get_ssh_secret(&conn.id, settings);
     db::connect(conn, secret.as_deref(), ssh_secret.as_deref())
@@ -132,7 +141,16 @@ pub fn run_tables(conn_name: String, catalog: Option<String>, format: OutputForm
 
     let cat = catalog.as_deref();
     for schema in c.list_schemas(cat)? {
-        for table in c.list_tables(cat, &schema)? {
+        // One schema the server will not list (BigQuery refuses an unlinked
+        // dataset of bigquery-public-data) leaves the rest listable.
+        let tables = match c.list_tables(cat, &schema) {
+            Ok(tables) => tables,
+            Err(e) => {
+                eprintln!("warning: the tables of {schema} could not be listed: {e:#}");
+                continue;
+            }
+        };
+        for table in tables {
             let mut row = Vec::new();
             if let Some(cat) = cat {
                 row.push(CellValue::String(cat.to_string()));
@@ -163,11 +181,21 @@ pub fn run_write(
     db::ensure_write_allowed(&conn, None)?;
     let data = super::read_table(&file)?;
     let mut c = connect(&conn, &settings)?;
+    let update = matches!(mode, DbWriteMode::Update(_));
     let report = c.write_table(catalog.as_deref(), schema, table, mode, &data)?;
+    let target = format!(
+        "{}{schema}.{table}",
+        catalog.map(|c| format!("{c}.")).unwrap_or_default()
+    );
+    if update {
+        let (updated, added) = (report.updated, report.inserted);
+        let counts = UpsertCounts::done(conn.engine, updated, added, report.unchanged);
+        eprintln!("{counts} in {target}");
+        return Ok(());
+    }
     eprintln!(
-        "wrote {} row(s) to {}{schema}.{table}{}",
+        "wrote {} row(s) to {target}{}",
         report.rows_written,
-        catalog.map(|c| format!("{c}.")).unwrap_or_default(),
         if report.created { " (created)" } else { "" }
     );
     Ok(())
@@ -211,6 +239,8 @@ pub fn run_copy(
     let src_ssh_secret = octa::ui::settings::db_secrets::get_ssh_secret(&src_conn.id, &settings);
     let tgt_ssh_secret = octa::ui::settings::db_secrets::get_ssh_secret(&tgt_conn.id, &settings);
 
+    let update = matches!(mode, DbWriteMode::Update(_));
+    let tgt_engine = tgt_conn.engine;
     // A server-to-server copy can run for minutes with nothing on screen. The
     // universal lane reports rows as it writes them; the fast lane is one SQL
     // statement and reports nothing, which is why the count is not a total.
@@ -237,6 +267,12 @@ pub fn run_copy(
     );
     bar.borrow_mut().finish();
     let report = report?;
+    if update {
+        let (updated, added) = (report.updated, report.inserted);
+        let counts = UpsertCounts::done(tgt_engine, updated, added, report.unchanged);
+        eprintln!("{counts} in {tgt_schema}.{tgt_table}, from {src_schema}.{src_table}");
+        return Ok(());
+    }
     eprintln!(
         "copied {} row(s) from {src_schema}.{src_table} to {tgt_schema}.{tgt_table}{}",
         report.rows_copied,

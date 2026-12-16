@@ -44,26 +44,10 @@ pub fn run(
     })?;
 
     let table = super::read_table(&path)?;
-    let column = match &col_name {
-        Some(name) => Some(
-            table
-                .columns
-                .iter()
-                .position(|c| &c.name == name)
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "column \"{name}\" not found; available columns: {}",
-                        table
-                            .columns
-                            .iter()
-                            .map(|c| c.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                })?,
-        ),
-        None => None,
-    };
+    let column = col_name
+        .as_deref()
+        .map(|n| column_index(&table, n))
+        .transpose()?;
     let registry = FormatRegistry::new();
     let out_reader = registry
         .reader_for_path(&PathBuf::from(format!("_check_.{ext}")))
@@ -108,6 +92,49 @@ pub fn run(
         "{} file(s) written to {}",
         outcome.parts.len(),
         out_dir.display()
+    );
+    Ok(())
+}
+
+/// The index of column `name`, or an error listing the columns there are.
+fn column_index(table: &octa::data::DataTable, name: &str) -> anyhow::Result<usize> {
+    table
+        .columns
+        .iter()
+        .position(|c| c.name == name)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "column \"{name}\" not found; available columns: {}",
+                table
+                    .columns
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+}
+
+/// `--partition-by COL --partition-workbook OUT.xlsx`: one workbook, a sheet
+/// per value, through the dialog's own `write_sheets`. Prints `sheet<TAB>rows`
+/// per sheet, headerless like the file listing of a split.
+pub fn run_workbook(
+    path: PathBuf,
+    col_name: String,
+    out: PathBuf,
+    max_rows: Option<usize>,
+) -> anyhow::Result<()> {
+    let table = super::read_table(&path)?;
+    let col = column_index(&table, &col_name)?;
+    let outcome =
+        octa::data::partition::write_sheets(&table, col, max_rows, &out, &AtomicBool::new(false))?;
+    for sheet in &outcome.sheets {
+        println!("{}\t{}", sheet.name, sheet.rows);
+    }
+    eprintln!(
+        "{} sheet(s) written to {}",
+        outcome.sheets.len(),
+        out.display()
     );
     Ok(())
 }

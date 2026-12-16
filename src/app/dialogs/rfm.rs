@@ -18,6 +18,7 @@ use octa::ui::settings::{
 };
 
 use super::super::pushdown::{ServerTask, TaskPoll};
+use super::super::rows_behind::{DrillSource, DrillSpec};
 use super::super::state::{OctaApp, TabState};
 use super::widgets::col_combo;
 
@@ -29,8 +30,8 @@ pub(crate) struct RfmState {
     pub(crate) order: Option<usize>,
     pub(crate) as_of_buf: String,
     pub(crate) names: Names,
-    /// The server run, while it is going.
-    pub(crate) task: Option<ServerTask<Totals>>,
+    /// The server run, while it is going, and the tab it counts.
+    pub(crate) task: Option<(ServerTask<Totals>, DrillSource)>,
     pub(crate) error: Option<String>,
     size: DialogSize,
 }
@@ -73,9 +74,9 @@ impl OctaApp {
         as_of: Option<chrono::NaiveDate>,
         names: Names,
         note: Option<String>,
+        drill: DrillSource,
     ) -> Result<(), String> {
         let (table, as_of) = rfm::table(totals, as_of, names).map_err(|e| e.message())?;
-        let source_label = self.tabs[self.active_tab].result_source_label();
         let mut tab = TabState::new(self.settings.default_search_mode);
         tab.table_state.header_tooltips = rfm::COLUMNS
             .iter()
@@ -92,7 +93,8 @@ impl OctaApp {
                 .collect();
         }
         tab.table_state.cell_tooltips = cell_tooltips;
-        tab.custom_tab_label = Some(format!("{} - {source_label}", t("rfm.title")));
+        tab.custom_tab_label = Some(format!("{} - {}", t("rfm.title"), drill.label));
+        tab.drill = Some(drill);
         tab.table = table;
         tab.filter_dirty = true;
         self.tabs.push(tab);
@@ -139,15 +141,15 @@ pub(crate) fn render_rfm_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     let as_of = parse_as_of(&st.as_of_buf);
 
     // A server run that finished since the last frame.
-    let mut finished: Option<Totals> = None;
-    if let Some(task) = &st.task {
+    let mut finished: Option<(Totals, DrillSource)> = None;
+    if let Some((task, drill)) = &st.task {
         let done = match task.poll() {
             TaskPoll::Pending => {
                 ctx.request_repaint();
                 false
             }
             TaskPoll::Ready(totals) => {
-                finished = Some(totals);
+                finished = Some((totals, drill.clone()));
                 true
             }
             TaskPoll::Failed(e) => {
@@ -163,8 +165,13 @@ pub(crate) fn render_rfm_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             st.task = None;
         }
     }
-    if let Some(totals) = finished {
-        match app.open_rfm_result(&totals, as_of.ok().flatten(), st.names, None) {
+    if let Some((totals, drill)) = finished {
+        // The As of day the server counted to, not what the field says now.
+        let as_of = match &drill.spec {
+            DrillSpec::Rfm { as_of, .. } => *as_of,
+            _ => None,
+        };
+        match app.open_rfm_result(&totals, as_of, st.names, None, drill) {
             Ok(()) => return,
             Err(e) => st.error = Some(e),
         }
@@ -332,6 +339,14 @@ pub(crate) fn render_rfm_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     {
         st.error = None;
         let tab = &app.tabs[app.active_tab];
+        let drill = |server| {
+            let spec = DrillSpec::Rfm {
+                customer: col_names[c].clone(),
+                date: col_names[d].clone(),
+                as_of,
+            };
+            app.drill_source(spec, server)
+        };
         match server {
             Some(src) if date_is_typed => {
                 let names = &col_names;
@@ -340,10 +355,9 @@ pub(crate) fn render_rfm_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                 let amount_type = tab.table.columns[a].data_type.clone();
                 let order = st.order.map(|o| names[o].clone());
                 let s2 = src.clone();
-                st.task = Some(app.spawn_server_task(
-                    src.conn.clone(),
-                    t("rfm.title"),
-                    move |conn, stop| {
+                let drill = drill(Some(src.clone()));
+                let task =
+                    app.spawn_server_task(src.conn.clone(), t("rfm.title"), move |conn, stop| {
                         let spec = octa::db::pushdown::rfm::ServerRfm {
                             customer: &customer,
                             date: &date,
@@ -353,8 +367,8 @@ pub(crate) fn render_rfm_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                             as_of,
                         };
                         octa::db::pushdown::rfm::run(conn, &s2, &spec, stop)
-                    },
-                ));
+                    });
+                st.task = Some((task, drill));
             }
             _ => {
                 let mut snap = tab.table.clone();
@@ -368,7 +382,8 @@ pub(crate) fn render_rfm_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                 };
                 let totals = rfm::collect(&snap, &spec);
                 let note = partial.then(|| t("cohort.loaded_note"));
-                match app.open_rfm_result(&totals, as_of, st.names, note) {
+                let drill = drill(None);
+                match app.open_rfm_result(&totals, as_of, st.names, note, drill) {
                     Ok(()) => return,
                     Err(e) => st.error = Some(e),
                 }

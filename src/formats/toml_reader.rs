@@ -16,7 +16,7 @@ impl FormatReader for TomlReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = std::fs::read_to_string(path)?;
+        let content = crate::data::encoding::read_to_string_detected(path)?;
         // toml 1.x split parsing into "single value" (`FromStr`) vs whole
         // document (`from_str`). Files like `[[items]]` are documents, so
         // route through the document parser.

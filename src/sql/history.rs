@@ -2,7 +2,7 @@
 //!
 //! Snippets are for a query you decided to keep. History is for the one you ran
 //! twenty minutes ago and did not, which until now was thrown away when the tab
-//! closed. Persisted to `<config_dir>/sql_history.json` as **one list** shared
+//! closed. Persisted to `<config_dir>/sql/sql_history.json` as **one list** shared
 //! by every editor, newest first. Each entry remembers where it ran (`source`:
 //! a connection id, a cloud object or a file path), so the menu can say so.
 //! Earlier builds kept one list per source; those files are flattened on load.
@@ -18,7 +18,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::ui::settings::AppSettings;
 use serde::{Deserialize, Serialize};
 
 /// One executed query and what it cost.
@@ -59,7 +58,10 @@ pub fn cloud_scope(conn_id: &str, key: &str) -> String {
 /// `scope -> entries` map, which is flattened (the scope becomes each entry's
 /// `source`) and re-sorted newest first so nobody loses their history.
 pub fn parse(text: &str) -> Vec<SqlHistoryEntry> {
-    if let Ok(v) = serde_json::from_str::<Vec<SqlHistoryEntry>>(text) {
+    if let Ok(mut v) = serde_json::from_str::<Vec<SqlHistoryEntry>>(text) {
+        // Newest first whatever wrote the file. Stable, so entries of one
+        // second keep the order they were folded in.
+        v.sort_by_key(|e| std::cmp::Reverse(e.at_unix));
         return v;
     }
     let Ok(old) = serde_json::from_str::<BTreeMap<String, Vec<SqlHistoryEntry>>>(text) else {
@@ -79,7 +81,7 @@ pub fn parse(text: &str) -> Vec<SqlHistoryEntry> {
 }
 
 fn history_path() -> Option<PathBuf> {
-    AppSettings::config_dir().map(|d| d.join("sql_history.json"))
+    crate::config_paths::SQL_HISTORY.path()
 }
 
 /// Every recorded query, most recent first.

@@ -415,6 +415,9 @@ pub(crate) struct NumFmtCtx<'a> {
     pub formats: &'a std::collections::HashMap<usize, crate::data::num_format::NumberFormat>,
 }
 
+/// See [`TableCtx::rows_behind_unavailable`].
+pub type RowsBehindWhy<'a> = &'a dyn Fn(&DataTable, usize, usize) -> Option<String>;
+
 /// Everything `draw_table` needs beyond the table and its view state.
 ///
 /// The old signature took these as 25 positional parameters, ten of them bare
@@ -456,6 +459,10 @@ pub struct TableCtx<'a> {
     pub header_row_unavailable: Option<&'a str>,
     /// `None` when the row menus' **Hide row** is enabled, else why not.
     pub hide_rows_unavailable: Option<&'a str>,
+    /// Why the cell menu's **Show rows behind this number** is greyed for a
+    /// cell (row of the table, column), `None` when it can run. A question, not
+    /// a value: the answer differs per cell and only one menu is ever open.
+    pub rows_behind_unavailable: RowsBehindWhy<'a>,
     /// Column indices that currently have an active per-column filter. Used
     /// only to paint the header dot marker; the actual row filtering is
     /// already applied in `filtered_rows`.
@@ -536,6 +543,10 @@ pub(super) struct PaintCtx<'a> {
     pub header_row_unavailable: Option<&'a str>,
     /// `None` when the row menus' **Hide row** is enabled, else why not.
     pub hide_rows_unavailable: Option<&'a str>,
+    /// Why the cell menu's **Show rows behind this number** is greyed for a
+    /// cell (row of the table, column), `None` when it can run. A question, not
+    /// a value: the answer differs per cell and only one menu is ever open.
+    pub rows_behind_unavailable: RowsBehindWhy<'a>,
     pub is_rainbow_theme: bool,
     pub search_matches: &'a HashSet<(usize, usize)>,
     pub current_match: Option<(usize, usize)>,
@@ -580,7 +591,10 @@ fn compute_optimal_col_width(
         let small = egui::FontId::new((font_size * 0.7).round(), egui::FontFamily::Monospace);
         let title = egui::FontId::new(font_size, egui::FontFamily::Proportional);
         let name_w = width_of(col.name.clone(), title) + HEADER_FILTER_DOT_WIDTH;
-        let type_w = width_of(col.data_type.clone(), small.clone());
+        let type_w = width_of(
+            crate::data::type_label(&col.data_type).into_owned(),
+            small.clone(),
+        );
         max_w = max_w.max(HEADER_TEXT_LEFT + name_w.max(type_w) + HEADER_CONTROLS_WIDTH);
         let index = format!("{} ({})", col_index_letter(col_idx), col_idx + 1);
         max_w = max_w.max(HEADER_TEXT_LEFT + width_of(index, small) + 4.0);
@@ -812,8 +826,9 @@ pub struct TableInteraction {
     pub paste_text: Option<String>,
     /// Column rename: (col_idx, new_name).
     pub rename_column: Option<(usize, String)>,
-    /// Change column data type: (col_idx, new_type).
-    pub change_col_type: Option<(usize, crate::data::retype::TargetType)>,
+    /// Change column data type: (columns, new_type). The right-clicked
+    /// column, or the whole column selection when it is part of one.
+    pub change_col_type: Option<(Vec<usize>, crate::data::retype::TargetType)>,
     /// Copy just the selected cell's value (not row/column selection).
     pub ctx_copy_cell: bool,
     /// Add a session bookmark for the right-clicked cell (its row + column).
@@ -840,6 +855,8 @@ pub struct TableInteraction {
     /// Open Cell history for this (row, col); the row indexes the table, not
     /// the filtered view. Fired by the cell menu's **Cell history...**.
     pub ctx_cell_history: Option<(usize, usize)>,
+    /// Show the source rows behind the figure in this (row, col).
+    pub ctx_rows_behind: Option<(usize, usize)>,
     /// **Compare these files...** on a Compare folders result tab: (table
     /// row, folder a, folder b), folders as indices into the tab's labels.
     pub ctx_compare_files: Option<(usize, usize, usize)>,
@@ -900,6 +917,7 @@ impl TableInteraction {
             ctx_insert_row: false,
             ctx_delete_row: false,
             ctx_hide_row: None,
+            ctx_rows_behind: None,
             ctx_insert_column: false,
             ctx_delete_columns: Vec::new(),
             ctx_move_row_up: false,
@@ -981,6 +999,7 @@ pub fn draw_table(
         folder_compare_labels,
         header_row_unavailable,
         hide_rows_unavailable,
+        rows_behind_unavailable,
         takes_wheel,
         column_filters,
         hidden_columns,
@@ -1310,6 +1329,7 @@ pub fn draw_table(
         folder_compare_labels,
         header_row_unavailable,
         hide_rows_unavailable,
+        rows_behind_unavailable,
         is_rainbow_theme: theme_mode.is_rainbow(),
         search_matches,
         current_match,

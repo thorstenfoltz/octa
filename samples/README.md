@@ -21,6 +21,7 @@ types and nulls.
 |---|---|---|
 | `products.csv` | CSV | The source of every other file here |
 | `products.tsv` | TSV | Same, tab separated |
+| `western_1252.csv` | CSV, Windows-1252 | A different table on purpose: a German Excel "CSV" save in Windows-1252 with semicolons and decimal commas. Opens as a table and saves back in Windows-1252 |
 | `products.json` | JSON | Opens in the JSON tree view, not the grid |
 | `products.jsonl` | JSON Lines | One object per line |
 | `products.parquet` | Parquet | zstd compressed by default; typed columns |
@@ -60,8 +61,24 @@ types and nulls.
 | `analysis.ipynb` | Jupyter notebook | Markdown and code cells, with outputs that survive an edit |
 | `coffee.epub` | EPUB | Two chapters, converted to Markdown on load |
 | `invoice.pdf` | PDF | Two tables on one page (items, payments), so the table picker opens; the title and headings above them are not part of either |
-| `scanned.pdf` | PDF, image only | Stands in for a scanned page: opening it says the tables are pictures and need OCR first. Both PDFs come from `cargo test --lib write_pdf_samples -- --ignored` |
+| `tables.docx` | Word | Three tables: a captioned price list with a repeated header row, a table with merged header cells (two header rows), and one captioned below. All three open in their own tabs. Written by python-docx |
+| `tables.odt` | Writer | The same for Writer: a captioned price list with a header row and a table with spanned cells. Written by odfpy |
+| `scanned.pdf` | PDF, image only | Stands in for a scanned page: opening it offers text recognition, which then finds no table, because the picture is empty. Both PDFs come from `cargo test --lib write_pdf_samples -- --ignored` |
+| `xrechnung-ubl.xml` | E-invoice, XRechnung UBL | A made-up invoice with three lines, written by hand: opens as the Invoice and Invoice lines tables instead of as XML |
+| `xrechnung-cii.xml` | E-invoice, XRechnung CII | The same invoice in the CII syntax; both give identical tables, which `einvoice_tests` checks |
+| `zugferd.pdf` | E-invoice, ZUGFeRD 2 / Factur-X | A one-page invoice with `xrechnung-cii.xml` attached as `factur-x.xml`: the picker lists Invoice and Invoice lines before the table printed on the page. From `cargo test --lib write_zugferd_sample -- --ignored` |
 | `menu-dump.sql` | SQL dump | Opens as **text** by default. **File -> Open as -> SQL dump** reads it as its tables instead |
+
+## `pictures/` - scans and photos, read by text recognition
+
+Drawn, not scanned (Roboto, black on white, about 300 dpi), so they show what
+Octa reads at best. From `cargo test --lib write_picture_samples -- --ignored`.
+
+| File | Format | Worth looking at |
+|---|---|---|
+| `table.png` | Picture | One table: City, Visitors, Share |
+| `table-two-pages.tiff` | Picture, several pages | Two pages with one table each, so the table picker opens |
+| `scanned-table.pdf` | PDF, image only | The PNG's table as a scanned page: no text layer, only a JPEG |
 
 ## `mail/` - mail, calendar and contact files
 
@@ -128,7 +145,12 @@ spreadsheet.
 | `room_bookings.csv` | Timeline view | Room A: bookings 1 and 2 overlap, 2 and 3 only touch (not an overlap). Room B: 5 sits inside 4 and 6 overlaps both. Room C: 7 runs over two days, 8 ends before it starts, 9 has no end (a single point) |
 | `title_block.csv` | Header row | Two title lines and a blank line above a `;` header, European numbers. Opens with the title as the first column name; the banner offers the `Region` row, after which `Revenue` and `Share` are numbers |
 | `two_row_header.xlsx` | Header row | A title in A1 and a merged `2025` / `2026` row above `Q1 Q2`. The banner offers both rows; the names become `2025 Q1` ... `2026 Q2` |
+| `several_tables.xlsx` | Several tables on one sheet | Sheet `Report`: a title, two tables side by side and a third below them whose `double` is a formula. Opens whole, with a banner offering **Open as 3 tables**; sheet `Plain` is one ordinary table and gets none. From `cargo test --lib write_sheet_tables_sample -- --ignored` |
+| `hidden_and_merged.xlsx` | Hidden rows and merged cells | Sheet `Data`: rows 4 and 6 and column C (`region`) hidden, `North` merged over C2:C4, `name` merged over the header B1:C1. Opens with the two rows and the column hidden, `North` in each of the three rows, a banner saying what Excel hides; sheets `Secret` (hidden) and `Deep` (very hidden) open too, their tabs say so on hover. From `cargo test --lib write_hidden_and_merged_sample -- --ignored` |
+| `payments.csv` | SEPA transfer file | Four payees with spaced and unspaced IBANs from four countries, umlauts, accents and `&` in names (written in the SEPA character set), a comma inside a quoted reference and one row without a reference. Pay with `payee`, `iban`, `amount`, `reference` and `invoice` as end-to-end ID. Hand-written |
+| `units.csv` | Convert units | `weight` names its unit in each cell (`12 kg`, `500g`, `5.5 lbs`, `1,5 kg`, `3 stone`): converted to lb, P06 has no number, P07 is a length and P08 is empty. `temp_f` is bare Fahrenheit for **One unit**. `distance` takes its unit from `distance_unit`, where `parsec` is not a unit Octa knows. Hand-written |
 | `times.csv` | Time and Duration columns | Clock times (with AM/PM and a fraction) and durations in all three spellings, including a negative one and one longer than a day; hand-written. `clock_in` and `clock_out` open as Time, `break`, `worked` and `overtime` as Duration |
+| `mixed_time_zones.csv` | Detect dates, Change type | `pickup` mixes UTC, `+02:00` and a value without a zone, `dropoff` mixes UTC and `+02:00`. Detect dates leaves both as text and names their zones, Change type shows them and asks how to read them |
 
 The valid IDs are the standard published test numbers (the ISO example
 IBANs, the Visa/Mastercard/Amex test cards, the EAN and ISBN examples), none
@@ -141,7 +163,9 @@ above against its own implementation of each check digit.
   there is no honest way to generate a sample. Point Octa at a real `.sas7bdat`
   if you need to check that reader.
 - **Live databases** (Postgres, MySQL, Oracle, Snowflake, ...) - those are
-  connections, not files.
+  connections, not files. `servers/` starts every engine that runs in Docker,
+  with this folder's `products` table loaded into each: see
+  [`servers/README.md`](servers/README.md).
 
 ## How these were made
 
@@ -154,8 +178,11 @@ octa --sql samples/tables/products.csv -q "SELECT * FROM data" \
 ```
 
 The read-only formats (`.npy`, `.npz`, `.msgpack`, `.bson`, `.h5`, `.nc`,
-`.rds`, `.xpt`, `.qvd`, `.mat`, `.shp`, `.gpkg`, `.epub`, `delta-table/`, `iceberg-table/`) were generated with one-off
+`.rds`, `.xpt`, `.qvd`, `.mat`, `.shp`, `.gpkg`, `.epub`, `.docx`, `.odt`, `delta-table/`, `iceberg-table/`) were generated with one-off
 Python via `uv run --with <pkg>`, and the plain-text ones were written by hand.
+`documents/tables.docx` and `tables.odt` are copies of the test fixtures
+`tests/fixtures/doc_tables.*`; the script that wrote them is in
+`tests/doc_tables_tests.rs`.
 `databases/products.accdb` came from Jackcess, a Java library.
 `features/two_row_header.xlsx` needs merged cells, which Octa does not write,
 so it came from `openpyxl` the same way.

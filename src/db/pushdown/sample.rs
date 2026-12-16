@@ -30,32 +30,45 @@ const FAST_MAX_PERCENT: f64 = 50.0;
 /// A random number per row, for `ORDER BY`.
 fn random_fn(e: DbEngine) -> &'static str {
     match e {
-        DbEngine::MySql | DbEngine::Databricks | DbEngine::BigQuery => "RAND()",
+        DbEngine::MySql | DbEngine::Databricks | DbEngine::BigQuery | DbEngine::Hana => "RAND()",
         DbEngine::Mssql => "NEWID()",
         DbEngine::Oracle => "DBMS_RANDOM.VALUE",
         DbEngine::ClickHouse => "rand()",
         DbEngine::Postgres
         | DbEngine::Redshift
+        | DbEngine::CockroachDb
+        | DbEngine::YugabyteDb
         | DbEngine::Snowflake
         | DbEngine::Trino
         | DbEngine::Athena
         | DbEngine::Exasol
         | DbEngine::DuckDb
-        | DbEngine::Sqlite => "RANDOM()",
+        | DbEngine::Sqlite
+        | DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore
+        | DbEngine::Cassandra => "RANDOM()",
     }
 }
 
 /// `table` (a quoted base table, never a derived one: every engine samples
 /// stored blocks) with about `percent` % of its blocks. `None` where the
 /// engine has no block sampling: MySQL, Redshift, Exasol, ClickHouse, whose
-/// `SAMPLE` works only on tables declared with a sampling key, and
-/// Databricks, whose `TABLESAMPLE` picks rows and still reads every one.
+/// `SAMPLE` works only on tables declared with a sampling key, Databricks,
+/// whose `TABLESAMPLE` picks rows and still reads every one, and CockroachDB
+/// and YugabyteDB, which refuse `TABLESAMPLE` (checked against v26.4 and
+/// 2.25).
 fn tablesample(e: DbEngine, table: &str, percent: f64) -> Option<String> {
     let p = format!("{percent:.6}");
     Some(match e {
-        DbEngine::Postgres | DbEngine::Snowflake | DbEngine::Trino | DbEngine::Athena => {
-            format!("{table} TABLESAMPLE SYSTEM ({p})")
-        }
+        DbEngine::Postgres
+        | DbEngine::Snowflake
+        | DbEngine::Trino
+        | DbEngine::Athena
+        | DbEngine::Hana => format!("{table} TABLESAMPLE SYSTEM ({p})"),
         DbEngine::Mssql => format!("{table} TABLESAMPLE ({p} PERCENT)"),
         DbEngine::BigQuery | DbEngine::DuckDb => {
             format!("{table} TABLESAMPLE SYSTEM ({p} PERCENT)")
@@ -66,7 +79,16 @@ fn tablesample(e: DbEngine, table: &str, percent: f64) -> Option<String> {
         | DbEngine::ClickHouse
         | DbEngine::Exasol
         | DbEngine::Databricks
-        | DbEngine::Sqlite => {
+        | DbEngine::Sqlite
+        | DbEngine::CockroachDb
+        | DbEngine::YugabyteDb
+        | DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore
+        | DbEngine::Cassandra => {
             return None;
         }
     })

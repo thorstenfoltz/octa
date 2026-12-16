@@ -43,6 +43,10 @@ pub struct SqlAction {
     /// **Sign in** on a library whose connection needs a browser sign-in
     /// (the connection's id). A query never opens the browser by itself.
     pub library_sign_in: Option<String>,
+    /// **Hide** on a library row: its `sidebar_hidden` key.
+    pub hide_library: Option<String>,
+    /// **Show** in the tree's Hidden section: the key to show again.
+    pub show_library: Option<String>,
     /// **Refresh** on a fetched library table: `(library, table as a query
     /// writes it)`. Its copy is dropped, so the next query fetches it again.
     pub refresh_library_table: Option<(String, String)>,
@@ -160,6 +164,8 @@ pub fn line_comment_ranges(sql: &str) -> Vec<std::ops::Range<usize>> {
 /// `text`). Returns the new text and where the selection ends up, so the
 /// same lines stay marked and a second press undoes the first.
 ///
+/// `marker` is the language's line comment: `--` for SQL, `//` for MongoDB's.
+///
 /// - A line counts as commented when it starts with `--` after its leading
 ///   blanks. If every non-blank marked line is, the first `--` of each is
 ///   removed (only those two characters, so `-- -- x` keeps one). Otherwise
@@ -173,12 +179,13 @@ pub fn line_comment_ranges(sql: &str) -> Vec<std::ops::Range<usize>> {
 pub fn toggle_line_comments(
     text: &str,
     sel: std::ops::Range<usize>,
+    marker: &str,
 ) -> (String, std::ops::Range<usize>) {
     let line_start = |p: usize| text[..p].rfind('\n').map_or(0, |i| i + 1);
     let line_end = |p: usize| text[p..].find('\n').map_or(text.len(), |i| p + i);
 
     // A selection inside a trailing comment removes that one `--`.
-    if sel.start < sel.end && sel.end <= line_end(sel.start) {
+    if marker == "--" && sel.start < sel.end && sel.end <= line_end(sel.start) {
         let (ls, le) = (line_start(sel.start), line_end(sel.start));
         if let Some(c) = line_comment_ranges(text)
             .into_iter()
@@ -215,7 +222,7 @@ pub fn toggle_line_comments(
         let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
         let rest = &line[indent..];
         if !rest.trim().is_empty() {
-            lines.push((at + indent, rest.starts_with("--")));
+            lines.push((at + indent, rest.starts_with(marker)));
         }
         at += line.len() + 1;
     }
@@ -228,27 +235,28 @@ pub fn toggle_line_comments(
     // Back to front, so earlier offsets stay valid while editing.
     for &(p, _) in lines.iter().rev() {
         if uncomment {
-            out.replace_range(p..p + 2, "");
+            out.replace_range(p..p + marker.len(), "");
         } else {
-            out.insert_str(p, "--");
+            out.insert_str(p, marker);
         }
     }
     // `grow`: whether a position sitting exactly where `--` is inserted moves
     // past it. The selection's start does not, so a selection that began at
     // the start of a line still covers its new `--`; its end (and a bare
     // caret) does.
+    let n = marker.len();
     let map = |pos: usize, grow: bool| {
         lines.iter().fold(pos, |acc, &(p, _)| {
             if uncomment {
-                if pos >= p + 2 {
-                    acc - 2
+                if pos >= p + n {
+                    acc - n
                 } else if pos > p {
                     acc - (pos - p)
                 } else {
                     acc
                 }
             } else if pos > p || (grow && pos == p) {
-                acc + 2
+                acc + n
             } else {
                 acc
             }
@@ -261,7 +269,11 @@ pub fn toggle_line_comments(
 /// Apply [`toggle_line_comments`] to the SQL editor: reads its stored
 /// selection (the caret alone counts as its line), rewrites the buffer and
 /// puts the selection back over the same text.
-pub fn toggle_comment_in_editor(ctx: &egui::Context, pane: &mut crate::app::state::SqlPane) {
+pub fn toggle_comment_in_editor(
+    ctx: &egui::Context,
+    pane: &mut crate::app::state::SqlPane,
+    marker: &str,
+) {
     use super::text_ops::char_range_to_byte_range;
     let id = editor_id(pane.id);
     let query = &mut pane.query;
@@ -274,7 +286,7 @@ pub fn toggle_comment_in_editor(ctx: &egui::Context, pane: &mut crate::app::stat
     let (a, b) = (range.primary.index.0, range.secondary.index.0);
     let (start, end) = (a.min(b), a.max(b));
     let bytes = char_range_to_byte_range(query, start, end);
-    let (new_text, new_sel) = toggle_line_comments(query, bytes);
+    let (new_text, new_sel) = toggle_line_comments(query, bytes, marker);
     if new_text == *query {
         return;
     }
@@ -311,7 +323,10 @@ pub fn format_in_editor(
         })
         .filter(|r| r.start < r.end && !query[r.clone()].trim().is_empty())
         .unwrap_or(0..query.len());
-    let formatted = octa::sql::format::format_sql(&query[marked.clone()], opts, dialect);
+    // A search request for Elasticsearch or OpenSearch is never SQL: its body
+    // is indented instead.
+    let formatted = octa::db::elastic::format_request(&query[marked.clone()])
+        .unwrap_or_else(|| octa::sql::format::format_sql(&query[marked.clone()], opts, dialect));
     if formatted == query[marked.clone()] {
         return;
     }
@@ -394,6 +409,83 @@ pub const SQL_KEYWORDS: &[&str] = &[
     "data",
 ];
 
+/// What the autocomplete offers beside the names on a MongoDB target: the
+/// methods Octa runs, the pipeline stages and operators, the shell's values.
+pub const MONGO_WORDS: &[&str] = &[
+    "find",
+    "findOne",
+    "aggregate",
+    "countDocuments",
+    "estimatedDocumentCount",
+    "distinct",
+    "sort",
+    "skip",
+    "limit",
+    "projection",
+    "count",
+    "getSiblingDB",
+    "getCollection",
+    "allowDiskUse",
+    "$match",
+    "$group",
+    "$sort",
+    "$limit",
+    "$skip",
+    "$project",
+    "$addFields",
+    "$set",
+    "$unset",
+    "$unwind",
+    "$lookup",
+    "$count",
+    "$facet",
+    "$bucket",
+    "$sortByCount",
+    "$replaceRoot",
+    "$unionWith",
+    "$setWindowFields",
+    "$sum",
+    "$avg",
+    "$min",
+    "$max",
+    "$first",
+    "$last",
+    "$push",
+    "$addToSet",
+    "$eq",
+    "$ne",
+    "$gt",
+    "$gte",
+    "$lt",
+    "$lte",
+    "$in",
+    "$nin",
+    "$and",
+    "$or",
+    "$not",
+    "$nor",
+    "$exists",
+    "$type",
+    "$regex",
+    "$elemMatch",
+    "$size",
+    "$expr",
+    "$cond",
+    "$ifNull",
+    "$concat",
+    "$toString",
+    "$dateToString",
+    "$year",
+    "$month",
+    "$dayOfMonth",
+    "ObjectId",
+    "ISODate",
+    "NumberDecimal",
+    "NumberLong",
+    "NumberInt",
+    "UUID",
+];
+
 /// Extract the partial token to the left of the cursor so it can be used as an
 /// autocomplete prefix. Tokens are sequences of word characters; anything else
 /// terminates the prefix.
@@ -407,7 +499,7 @@ pub fn current_prefix_at(text: &str, cursor_byte: usize) -> (usize, &str) {
     let start = text[..cursor]
         .char_indices()
         .rev()
-        .take_while(|&(_, ch)| ch.is_alphanumeric() || ch == '_')
+        .take_while(|&(_, ch)| ch.is_alphanumeric() || ch == '_' || ch == '$')
         .last()
         .map_or(cursor, |(i, _)| i);
     (start, &text[start..cursor])
@@ -453,13 +545,18 @@ pub fn history_source_label(
 /// Keywords + column names that contain `typed`, ignoring case: first those
 /// that start with it, then those that hold it further in. Column names come
 /// before keywords in each. Returns at most `max` entries.
-pub fn collect_suggestions(typed: &str, columns: &[String], max: usize) -> Vec<String> {
+pub fn collect_suggestions(
+    typed: &str,
+    columns: &[String],
+    keywords: &[&str],
+    max: usize,
+) -> Vec<String> {
     if typed.is_empty() {
         return Vec::new();
     }
     let needle = typed.to_lowercase();
     let (mut starts, mut inside): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-    let keywords = SQL_KEYWORDS
+    let keywords = keywords
         .iter()
         .filter(|kw| !columns.iter().any(|c| c == *kw));
     for name in columns.iter().map(String::as_str).chain(keywords.copied()) {
@@ -494,7 +591,12 @@ pub struct WorkspaceRow {
 /// connects.
 #[derive(Debug, Clone)]
 pub struct LibraryRow {
+    /// The saved library's frozen id, what hiding it records.
+    pub id: String,
     pub name: String,
+    /// Hidden from the workspace tree. Still listed here: its name and
+    /// tables still complete in the editor, since a query can use it.
+    pub hidden: bool,
     /// `database`, `folder`, `file` or `cloud`.
     pub kind: &'static str,
     /// What it maps, for the hover.
@@ -624,6 +726,27 @@ pub struct SqlViewContext<'a> {
     /// result grid follows like every table.
     pub thousands_separators: bool,
     pub number_style: octa::data::num_format::SeparatorStyle,
+    /// Settings > Performance > syntax highlight limit: the editor colours
+    /// and checks text up to this size.
+    pub highlight_max_bytes: usize,
+    /// Settings > SQL > Editor > Mark problems.
+    pub mark_problems: bool,
+}
+
+/// Who looks for problems in this tab's SQL: DuckDB's parser for a local
+/// run, the dialect-free checks for a server (by its engine). A target whose
+/// connection is gone gets the plain checks.
+fn problem_finder(tab: &TabState, connections: &[DbAttachEntry]) -> octa::sql::problems::Finder {
+    use octa::sql::problems::Finder;
+    match &tab.sql_target {
+        None => Finder::for_target(None),
+        Some(id) => connections.iter().find(|c| &c.id == id).map_or(
+            Finder::Simple {
+                backslash_escapes: false,
+            },
+            |c| Finder::for_target(Some(c.engine)),
+        ),
+    }
 }
 
 /// One saved live-database connection, for history labels and Explain.
@@ -631,8 +754,12 @@ pub struct SqlViewContext<'a> {
 pub struct DbAttachEntry {
     pub id: String,
     pub name: String,
-    /// The connection's engine, so Explain can say whether it can answer.
+    /// The connection's engine, so Explain can say whether it can answer
+    /// and the problem marks know which checks fit.
     pub engine: octa::db::DbEngine,
+    /// Its Database field: a MongoDB template names the database only when
+    /// the connection does not.
+    pub database: String,
 }
 
 /// Row-counter text for a result grid.
@@ -737,6 +864,8 @@ pub fn render_sql_view(
         extra_identifiers,
         thousands_separators,
         number_style,
+        highlight_max_bytes,
+        mark_problems,
     } = ctx_args;
     let mut action = SqlAction::default();
     // The focused editor (or its find box) is the active one: Run, Format,
@@ -747,6 +876,16 @@ pub fn render_sql_view(
         tab.activate_sql_pane(i);
     }
     let editor_id = editor_id(tab.sql.id);
+    // Where the query runs decides what it is written in: SQL locally and on
+    // most servers, MongoDB's own language there.
+    let target = tab
+        .sql_target
+        .as_deref()
+        .and_then(|id| db_connections.iter().find(|c| c.id == id));
+    let language = target
+        .and_then(|c| c.engine.query_language())
+        .unwrap_or(octa::db::QueryLanguage::Sql);
+    let target_database = target.map(|c| c.database.clone()).unwrap_or_default();
 
     // Calm hover feedback for the whole panel: several themes paint hovered
     // widgets 1-3px larger (`widgets.hovered.expansion`), which in this dense
@@ -812,6 +951,12 @@ pub fn render_sql_view(
                                 .unwrap_or_else(|| octa::i18n::t("sql.history_deleted_conn"))
                         })
                         .unwrap_or_else(|| local.clone());
+                    // A server's hover says that one without SQL takes its own.
+                    let server_hint = format!(
+                        "{}\n\n{}",
+                        octa::i18n::t("sql.run_on_server_hint"),
+                        octa::i18n::t("sql.other_languages_note")
+                    );
                     let hint = match tab.sql_target {
                         Some(_) => octa::i18n::t("sql.run_on_server_hint"),
                         None => octa::i18n::t("sql.run_local_hint"),
@@ -824,14 +969,27 @@ pub fn render_sql_view(
                                 ui.selectable_value(&mut target, None, local)
                                     .on_hover_text(octa::i18n::t("sql.run_local_hint"));
                                 for c in &db_connections {
-                                    ui.selectable_value(&mut target, Some(c.id.clone()), &c.name)
-                                        .on_hover_text(octa::i18n::t("sql.run_on_server_hint"));
+                                    // Greyed, never hidden: Firestore has no query language,
+                                    // so the entry says where its queries go.
+                                    ui.add_enabled_ui(c.engine.query_language().is_some(), |ui| {
+                                        ui.selectable_value(
+                                            &mut target,
+                                            Some(c.id.clone()),
+                                            &c.name,
+                                        )
+                                        .on_hover_text(&server_hint)
+                                        .on_disabled_hover_text(
+                                            octa::i18n::t("greyed.no_sql_engine")
+                                                .replace("{engine}", c.engine.label()),
+                                        );
+                                    });
                                 }
                             })
                             .response
                             .on_hover_text(format!(
-                                "{}\n\n{hint}",
-                                octa::i18n::t("sql.run_on_hint")
+                                "{}\n{}\n\n{hint}",
+                                octa::i18n::t("sql.run_on_hint"),
+                                octa::i18n::t("sql.other_languages_note")
                             ))
                             .on_disabled_hover_text(octa::i18n::t("sql.run_on_busy"));
                         // A server switches the Libraries button off.
@@ -962,14 +1120,6 @@ pub fn render_sql_view(
                                             &db_connections,
                                             &cloud_connections,
                                         );
-                                        let cost = format!(
-                                            "{short} - {} {} - {} ms",
-                                            octa::ui::status_bar::format_number(h.rows),
-                                            octa::i18n::t("sql.history_rows"),
-                                            octa::ui::status_bar::format_number(
-                                                h.duration_ms as usize
-                                            )
-                                        );
                                         let when =
                                             chrono::DateTime::from_timestamp(h.at_unix as i64, 0)
                                                 .map(|t| {
@@ -978,12 +1128,19 @@ pub fn render_sql_view(
                                                         .to_string()
                                                 })
                                                 .unwrap_or_default();
+                                        // When it ran leads: the list is newest first,
+                                        // and the time is what tells two runs apart.
+                                        let cost = format!(
+                                            "{when} - {short} - {} {} - {} ms",
+                                            octa::ui::status_bar::format_number(h.rows),
+                                            octa::i18n::t("sql.history_rows"),
+                                            octa::ui::status_bar::format_number(
+                                                h.duration_ms as usize
+                                            )
+                                        );
                                         octa::ui::control_row::control_line(ui, |ui| {
                                             let resp = ui.button(preview).on_hover_ui(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new(format!("{full}  {when}"))
-                                                        .weak(),
-                                                );
+                                                ui.label(egui::RichText::new(&full).weak());
                                                 ui.separator();
                                                 ui.label(egui::RichText::new(&h.query).monospace());
                                             });
@@ -1304,7 +1461,12 @@ pub fn render_sql_view(
         // Never while text is marked: the caret sits after a name only
         // because the selection ends there.
         if !pstr.is_empty() && caret.is_none_or(|r| r.is_empty()) {
-            suggestions = collect_suggestions(pstr, &columns, 50);
+            let words = if language == octa::db::QueryLanguage::MongoShell {
+                MONGO_WORDS
+            } else {
+                SQL_KEYWORDS
+            };
+            suggestions = collect_suggestions(pstr, &columns, words, 50);
         }
     }
 
@@ -1566,13 +1728,20 @@ pub fn render_sql_view(
                         });
                     }
                     let corner = egui::pos2(ui.max_rect().right(), ui.cursor().top());
+                    let look = editor::EditorLook {
+                        font: editor_font,
+                        highlight_max_bytes,
+                        finder: mark_problems.then(|| problem_finder(tab, &db_connections)),
+                        language,
+                        target_database: &target_database,
+                    };
                     let drawn = draw_sql_editor(
                         ui,
                         tab,
                         self::editor_id(tab.sql.id),
                         default_row_limit,
                         &mut action,
-                        editor_font,
+                        look,
                         popup_active,
                     );
                     find::draw_find_box(ui, tab, corner);

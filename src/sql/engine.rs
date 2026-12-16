@@ -387,11 +387,29 @@ pub(super) fn arrow_to_duckdb_type(arrow_ty: &str) -> String {
         "Float64" | "Float32" => "DOUBLE",
         "Boolean" => "BOOLEAN",
         "Date32" => "DATE",
-        "Timestamp(Microsecond, None)" | "Timestamp(Millisecond, None)" => "TIMESTAMP",
+        // With or without a zone: a zoned column's cells are the clock in its
+        // zone, and SQL sees that clock. TIMESTAMPTZ would show them in this
+        // computer's zone instead.
+        t if timestamp_to_micros(t) => "TIMESTAMP",
         "Binary" | "LargeBinary" => "BLOB",
         _ => "VARCHAR",
     }
     .to_string()
+}
+
+/// Whether `arrow_ty` is a date and time a microsecond `TIMESTAMP` holds
+/// whole: seconds, milliseconds or microseconds, any zone. Nanoseconds stay
+/// text, where their last digits survive.
+fn timestamp_to_micros(arrow_ty: &str) -> bool {
+    arrow_ty
+        .strip_prefix("Timestamp(")
+        .and_then(|rest| rest.split([',', ')']).next())
+        .is_some_and(|unit| {
+            matches!(
+                unit.trim(),
+                "Second" | "Millisecond" | "Microsecond" | "s" | "ms" | "\u{b5}s"
+            )
+        })
 }
 
 pub(crate) fn cell_to_value(v: &CellValue) -> duckdb::types::Value {

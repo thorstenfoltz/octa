@@ -112,10 +112,11 @@ impl FormatReader for HtmlReader {
     }
 }
 
-/// Read as text, replacing anything that is not UTF-8 rather than refusing the
-/// file: a page served as Latin-1 is still a page full of tables.
+/// Read as text in the page's own character set (its byte order mark, UTF-8,
+/// its `<meta charset>`, else a guess), never refusing the file: a page
+/// served as Latin-1 is still a page full of tables.
 fn read_lossy(path: &Path) -> Result<String> {
-    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+    Ok(crate::data::encoding::read_to_string_detected(path)?)
 }
 
 /// Display names for the parsed tables: the caption when there is one, else
@@ -149,7 +150,7 @@ fn table_names(tables: &[HtmlTable]) -> Vec<String> {
 
 /// A caption cut to tab-title length, on a word boundary: a Wikipedia
 /// caption is a sentence, and cutting it mid-word reads like a bug.
-fn shorten(caption: &str) -> String {
+pub(crate) fn shorten(caption: &str) -> String {
     const MAX: usize = 60;
     if caption.chars().count() <= MAX {
         return caption.to_string();
@@ -360,9 +361,7 @@ fn to_data_table(t: &HtmlTable) -> DataTable {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("Column {}", i + 1)),
-            // Text, like the other document readers: the app's load passes
-            // promote dates and numbers afterwards, the same way they do for
-            // XML or Markdown.
+            // Text here, typed like a CSV column below.
             data_type: "Utf8".to_string(),
         })
         .collect();
@@ -378,6 +377,7 @@ fn to_data_table(t: &HtmlTable) -> DataTable {
                 .collect()
         })
         .collect();
+    crate::formats::csv_reader::type_text_columns(&mut table);
     table
 }
 

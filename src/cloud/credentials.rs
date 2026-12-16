@@ -3,10 +3,13 @@
 //! identity) arrives in a later plan; this plan covers static keys and the
 //! `AWS_*` environment.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use crate::auth::oauth_browser::{CachedToken, OAuthBrowserConfig, token_still_valid, unix_now};
+use crate::platform::tool_command;
 
 use super::{CloudConnection, CloudKind};
 
@@ -79,7 +82,8 @@ pub fn cloud_browser_oauth_config(
         }),
         // AWS is out of scope for browser OAuth; file servers sign in with
         // their own password, key or agent.
-        CloudKind::S3 | CloudKind::Sftp | CloudKind::WebDav => None,
+        // Hugging Face takes a token, no sign-in.
+        CloudKind::S3 | CloudKind::Sftp | CloudKind::WebDav | CloudKind::HuggingFace => None,
     }
 }
 
@@ -138,6 +142,9 @@ pub fn auth_hint(kind: CloudKind) -> &'static str {
         }
         CloudKind::WebDav => {
             "check the server address, user name and app password in Settings > Cloud storage"
+        }
+        CloudKind::HuggingFace => {
+            "a private or gated dataset needs a token in Settings > Cloud storage, or set HF_TOKEN"
         }
     }
 }
@@ -220,11 +227,118 @@ pub fn parse_export_credentials_json(json: &str) -> anyhow::Result<StaticKeys> {
     })
 }
 
+/// What a cloud's own CLI handed out, kept while it is good for. Every listing
+/// and download builds its provider afresh, and the CLI takes a second or more
+/// to answer, so without this each click waited for it.
+struct CliLogins<T>(Mutex<BTreeMap<String, (T, u64)>>);
+
+static AZ_LOGIN: CliLogins<String> = CliLogins(Mutex::new(BTreeMap::new()));
+static AWS_PROFILES: CliLogins<StaticKeys> = CliLogins(Mutex::new(BTreeMap::new()));
+
+impl<T: Clone> CliLogins<T> {
+    /// The login kept as `name`, else what `ask` returns: it and the unix time
+    /// to stop using it.
+    ///
+    /// ponytail: the lock is held while the CLI runs, so parallel downloads
+    /// ask once between them; two AWS profiles wait for each other too.
+    fn get_or_ask(
+        &self,
+        name: &str,
+        now: u64,
+        ask: impl FnOnce() -> anyhow::Result<(T, u64)>,
+    ) -> anyhow::Result<T> {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((login, until)) = kept.get(name)
+            && now < *until
+        {
+            return Ok(login.clone());
+        }
+        let (login, until) = ask()?;
+        kept.insert(name.to_string(), (login.clone(), until));
+        Ok(login)
+    }
+
+    fn forget(&self) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.clear();
+    }
+}
+
+/// Ask the cloud CLIs again next time: the user signed in, or may have
+/// changed account in a terminal.
+pub fn forget_cli_logins() {
+    AZ_LOGIN.forget();
+    AWS_PROFILES.forget();
+}
+
+/// The `az login` token for Azure storage.
+pub(crate) fn az_storage_token() -> anyhow::Result<String> {
+    AZ_LOGIN.get_or_ask("", unix_now(), || {
+        let args = ["account", "get-access-token", "--output", "json", "--scope"];
+        let out = tool_command("az")
+            .args(args)
+            .arg("https://storage.azure.com/.default")
+            .output()
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => anyhow::anyhow!(
+                    "The Azure CLI (az) is not installed or not on your PATH.\n\nInstall it \
+with:\n    {}\n\nThen {}",
+                    crate::db::auth::cli_install_command("az"),
+                    auth_hint(CloudKind::AzureBlob)
+                ),
+                _ => anyhow::anyhow!("running `az account get-access-token`: {e}"),
+            })?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            anyhow::bail!("az account get-access-token failed: {}", stderr.trim());
+        }
+        parse_az_token(&String::from_utf8_lossy(&out.stdout))
+    })
+}
+
+/// The token `az account get-access-token` prints and when to stop using it:
+/// five minutes before it ends, which is when `az` mints a new one.
+fn parse_az_token(json: &str) -> anyhow::Result<(String, u64)> {
+    let v: serde_json::Value = serde_json::from_str(json)?;
+    let token = v["accessToken"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("az account get-access-token printed no accessToken"))?;
+    // `expires_on` came with az 2.54; older ones print local time alone.
+    let local = || {
+        let text = v["expiresOn"].as_str()?;
+        let at = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").ok()?;
+        let at = at.and_local_timezone(chrono::Local).earliest()?;
+        u64::try_from(at.timestamp()).ok()
+    };
+    let expires = v["expires_on"].as_u64().or_else(local).unwrap_or(0);
+    Ok((token.to_string(), expires.saturating_sub(5 * 60)))
+}
+
+/// When to stop using the keys in `aws configure export-credentials` output.
+/// The CLI renews a session's keys in their last 15 minutes. Keys that never
+/// end are asked for again after 10, in case the profile was edited.
+fn aws_keys_until(json: &str, now: u64) -> u64 {
+    let expires = serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v["Expiration"].as_str()?).ok())
+        .and_then(|t| u64::try_from(t.timestamp()).ok());
+    expires.map_or(now + 10 * 60, |e| e.saturating_sub(15 * 60))
+}
+
 /// Resolve AWS credentials for a profile by shelling out to the AWS CLI. This
 /// reads the SSO/profile cache populated by `aws sso login`; it is
 /// non-interactive (errors if not logged in, never opens a browser).
 pub fn aws_export_credentials(profile: &str) -> anyhow::Result<StaticKeys> {
-    let out = std::process::Command::new("aws")
+    let now = unix_now();
+    AWS_PROFILES.get_or_ask(profile, now, || {
+        let json = run_aws_export_credentials(profile)?;
+        let until = aws_keys_until(&json, now);
+        Ok((parse_export_credentials_json(&json)?, until))
+    })
+}
+
+fn run_aws_export_credentials(profile: &str) -> anyhow::Result<String> {
+    let out = tool_command("aws")
         .args([
             "configure",
             "export-credentials",
@@ -239,7 +353,7 @@ pub fn aws_export_credentials(profile: &str) -> anyhow::Result<StaticKeys> {
         let stderr = String::from_utf8_lossy(&out.stderr);
         anyhow::bail!("aws export-credentials failed: {}", stderr.trim());
     }
-    parse_export_credentials_json(&String::from_utf8_lossy(&out.stdout))
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Resolve static S3 keys for a connection: a named profile goes through the

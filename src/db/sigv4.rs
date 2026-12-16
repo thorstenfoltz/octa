@@ -5,11 +5,11 @@
 //! three processes per query. Signing is a couple of HMACs, so it happens
 //! here instead, on `hmac` + `sha2`, both already in the tree.
 //!
-//! Deliberately narrow: it signs the shape Athena sends, which is a POST to
-//! `/` with a JSON body and no query string. Everything the general algorithm
-//! allows but Athena never uses (URI normalisation, multi-value headers,
-//! query-string signing, chunked payloads) is left out rather than written
-//! untested.
+//! Deliberately narrow: it signs the shape Athena sends (a POST to `/` with a
+//! JSON body) and the S3 version listing (a GET with a query string the
+//! caller has already put in canonical form). Everything else the general
+//! algorithm allows (URI normalisation, multi-value headers, chunked
+//! payloads) is left out rather than written untested.
 
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
@@ -30,6 +30,9 @@ pub struct Credentials {
 pub struct Request<'a> {
     pub method: &'a str,
     pub path: &'a str,
+    /// The canonical query string: names and values URI-encoded, sorted by
+    /// name, joined with `&`, a bare name as `name=`. Empty for none.
+    pub query: &'a str,
     pub host: &'a str,
     pub headers: &'a [(&'a str, String)],
     pub payload: &'a [u8],
@@ -39,7 +42,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
 
@@ -96,8 +99,8 @@ pub fn sign(
 
     let payload_hash = sha256_hex(req.payload);
     let canonical_request = format!(
-        "{}\n{}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}",
-        req.method, req.path
+        "{}\n{}\n{}\n{canonical_headers}\n{signed_headers}\n{payload_hash}",
+        req.method, req.path, req.query
     );
     let string_to_sign = format!(
         "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",

@@ -150,19 +150,75 @@ fn a_real_pdf_text_table_reads_back_as_a_table() {
     let names: Vec<&str> = t.columns.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["Item", "Qty", "Amount"]);
     assert_eq!(t.row_count(), 2);
-    assert_eq!(t.get(1, 2).unwrap().to_string(), "19.90");
+    // Typed like a CSV: Qty whole numbers, Amount exact decimals (shown
+    // without trailing zeros, as every number in Octa).
+    assert_eq!(t.columns[1].data_type, "Int64");
+    assert_eq!(t.get(1, 1), Some(&CellValue::Int(1)));
+    assert_ne!(t.columns[2].data_type, "Utf8");
+    assert_eq!(t.get(1, 2).unwrap().to_string(), "19.9");
     let list = PdfReader.list_tables(f.path()).unwrap().unwrap();
     assert_eq!(list[0].name, "Page 1, table 1");
-    assert!(scan_note(f.path()).is_none());
+    assert!(crate::formats::ocr::note(f.path()).is_none());
+}
+
+/// No test may find the developer's own models.
+fn without_models<T>(f: impl FnOnce() -> T) -> T {
+    let empty = tempfile::tempdir().unwrap();
+    crate::formats::ocr::models::with_dir(empty.path(), f)
 }
 
 #[test]
-fn a_scanned_page_is_named_as_a_picture_not_reported_as_empty() {
+fn a_scanned_page_says_how_to_get_text_recognition() {
     let f = write_tmp(&image_pdf());
-    let err = PdfReader.read_file(f.path()).unwrap_err();
-    let msg = format!("{err:#}");
-    assert!(msg.contains("scanned images"), "{msg}");
-    assert!(msg.contains("OCR"), "{msg}");
+    let msg = without_models(|| format!("{:#}", PdfReader.read_file(f.path()).unwrap_err()));
+    assert!(msg.contains("scanned"), "{msg}");
+    assert!(msg.contains("--download-ocr-models"), "{msg}");
+}
+
+#[test]
+fn a_scanned_page_waits_for_recognition() {
+    let f = write_tmp(&image_pdf());
+    let scan = without_models(|| scan_cached(f.path()).unwrap());
+    assert_eq!(crate::formats::ocr::pending(&scan), Some(1));
+    assert!(!scan.recognised);
+}
+
+#[test]
+fn recognising_without_models_says_how_to_get_them() {
+    let f = write_tmp(&image_pdf());
+    let none = crate::formats::ocr::Progress::none();
+    let err = without_models(|| recognise(f.path(), &none).unwrap_err());
+    assert!(
+        format!("{err:#}").contains("--download-ocr-models"),
+        "{err:#}"
+    );
+}
+
+#[test]
+fn a_stopped_recognition_says_stopped_and_reads_nothing() {
+    let f = write_tmp(&image_pdf());
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let progress = crate::formats::ocr::Progress {
+        cancel: &stop,
+        page: &|_, _| {},
+    };
+    let err = without_models(|| recognise(f.path(), &progress).unwrap_err());
+    assert!(err.is::<crate::formats::ocr::Stopped>(), "{err:#}");
+}
+
+#[test]
+fn a_recognised_pdf_without_a_table_says_recognition_found_none() {
+    let scan = PdfScan {
+        image_pages: vec![1],
+        page_count: 1,
+        recognised: true,
+        recognised_pages: vec![1],
+        ..PdfScan::default()
+    };
+    assert_eq!(
+        format!("{}", no_table_error(&scan)),
+        t("pdfread.no_table_recognised")
+    );
 }
 
 #[test]

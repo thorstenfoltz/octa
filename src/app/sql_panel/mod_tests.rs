@@ -263,3 +263,64 @@ fn a_cut_table_raises_the_banner_and_a_failure_is_a_note() {
         notes[0]
     );
 }
+
+/// What a MongoDB query hands back: its documents as rows, a nested value as
+/// its JSON text. The result buttons take those rows as they are, so a
+/// MongoDB result opens as a tab and exports like any other.
+#[test]
+fn a_mongodb_result_opens_as_a_tab_and_exports() {
+    let mut app = OctaApp::new(
+        vec![],
+        octa::ui::settings::AppSettings::default(),
+        octa::ui::settings::IconVariant::Rose,
+    );
+    app.status_message = None;
+    let col = |name: &str, data_type: &str| ColumnInfo {
+        name: name.into(),
+        data_type: data_type.into(),
+    };
+    let documents = DataTable {
+        columns: vec![
+            col("_id", "Utf8"),
+            col("items", "Utf8"),
+            col("total", "Float64"),
+        ],
+        rows: vec![vec![
+            CellValue::String("6650a1b2c3d4e5f601234567".into()),
+            CellValue::String(r#"[{"sku":"a","qty":2}]"#.into()),
+            CellValue::Float(19.5),
+        ]],
+        ..DataTable::empty()
+    };
+    let tab = &mut app.tabs[0];
+    tab.sql_panel_open = true;
+    tab.sql.query = "db.orders.find()".into();
+    tab.sql.start_run();
+    let pane_id = tab.sql.id;
+    app.sql_server_job = Some(SqlServerJob {
+        pane_id,
+        query: "db.orders.find()".into(),
+        started: std::time::Instant::now(),
+        result: std::sync::Arc::new(std::sync::Mutex::new(Some((
+            ServerQueryDone::Rows(Box::new(documents.clone())),
+            "db.orders.find()".to_string(),
+        )))),
+        cancel: std::sync::Arc::new(std::sync::Mutex::new(None)),
+    });
+    app.drain_sql_server_job();
+    assert!(app.tabs[0].sql.last_query_on_server);
+
+    app.open_sql_result_as_tab(&egui::Context::default());
+    let opened = app.tabs.last().unwrap();
+    assert_eq!(opened.table.rows, documents.rows);
+
+    // Export writes the pane's result through the format's own writer.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders.csv");
+    let result = app.tabs[0].sql.result.clone().unwrap();
+    let writer = app.registry.reader_for_path(&path).unwrap();
+    writer.write_file(&path, &result).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("6650a1b2c3d4e5f601234567"), "{written}");
+    assert!(written.contains("19.5"), "{written}");
+}

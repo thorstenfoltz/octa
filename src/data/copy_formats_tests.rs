@@ -199,3 +199,16 @@ fn copied_text_quotes_only_the_cells_a_paste_would_misread() {
     assert_eq!(to_tsv(&lone(0, 2)), "\"quoted\" start");
     assert_eq!(to_tsv(&lone(0, 0)), "\"two\nlines\"");
 }
+
+#[test]
+fn markdown_keeps_pipes_and_line_breaks_inside_their_cell() {
+    let mut t = table();
+    t.rows[0][0] = CellValue::String("a|b\\c".into());
+    t.rows[0][2] = CellValue::String("two\r\nlines".into());
+    assert_eq!(
+        to_markdown(&all(&t)),
+        "| name | qty | name | day |\n| --- | --- | --- | --- |\n\
+         | a\\|b\\\\c | 3 | two<br>lines | 2026-10-31 |\n\
+         |  | 2.5 |  |  |\n"
+    );
+}

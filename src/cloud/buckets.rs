@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use std::process::Command;
 
 use super::{CloudConnection, CloudKind};
+use crate::platform::tool_command;
 
 /// List buckets/containers for an account-level connection.
 pub fn list_account_buckets(conn: &CloudConnection) -> Result<Vec<String>> {
@@ -14,7 +15,7 @@ pub fn list_account_buckets(conn: &CloudConnection) -> Result<Vec<String>> {
         CloudKind::S3 => list_s3(conn),
         CloudKind::AzureBlob => list_azure(conn),
         CloudKind::Gcs => list_gcs(conn),
-        CloudKind::Sftp | CloudKind::WebDav => bail!(
+        CloudKind::Sftp | CloudKind::WebDav | CloudKind::HuggingFace => bail!(
             "{} connections have no account-level listing",
             conn.kind.scheme()
         ),
@@ -35,7 +36,7 @@ fn run(cmd: &mut Command, what: &str) -> Result<String> {
 }
 
 fn list_s3(conn: &CloudConnection) -> Result<Vec<String>> {
-    let mut cmd = Command::new("aws");
+    let mut cmd = tool_command("aws");
     cmd.args([
         "s3api",
         "list-buckets",
@@ -61,7 +62,7 @@ fn list_azure(conn: &CloudConnection) -> Result<Vec<String>> {
         .account
         .as_deref()
         .context("Azure account-level listing needs the storage account name")?;
-    let mut cmd = Command::new("az");
+    let mut cmd = tool_command("az");
     cmd.args([
         "storage",
         "container",
@@ -84,7 +85,7 @@ fn list_azure(conn: &CloudConnection) -> Result<Vec<String>> {
 }
 
 fn list_gcs(conn: &CloudConnection) -> Result<Vec<String>> {
-    let mut cmd = Command::new("gcloud");
+    let mut cmd = tool_command("gcloud");
     cmd.args(["storage", "buckets", "list", "--format=value(name)"]);
     // Buckets live under a project; without `--project` gcloud only lists the
     // active project. `account` (reused as the gcloud identity for GCS) picks

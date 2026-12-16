@@ -19,7 +19,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -508,38 +508,21 @@ pub(crate) fn spawn(
     args: &[String],
     dir: &Path,
 ) -> Result<std::process::Child, String> {
-    let build = |name: &str| {
-        let mut cmd = Command::new(name);
-        cmd.args(args)
-            .current_dir(dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            // Its own process group, so cancelling stops the helpers it
-            // starts as well (see `ollama::stop_child_group`).
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        #[cfg(windows)]
-        {
-            // No console window flashing up behind Octa.
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        cmd
-    };
-    let not_found = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
-    let result = match build(program).spawn() {
-        // ponytail: npm installs these programs on Windows as `<name>.cmd`,
-        // which `Command` does not find by the bare name. One retry covers
-        // it; a full PATHEXT search only if another wrapper kind turns up.
-        Err(e) if cfg!(windows) && not_found(&e) => build(&format!("{program}.cmd")).spawn(),
-        other => other,
-    };
-    result.map_err(|e| {
-        if not_found(&e) {
+    let mut cmd = octa::platform::tool_command(program);
+    cmd.args(args)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        // Its own process group, so cancelling stops the helpers it
+        // starts as well (see `ollama::stop_child_group`).
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
             format!(
                 "'{program}' was not found. Install it and sign in with it, or name its full \
 path in the model profile."

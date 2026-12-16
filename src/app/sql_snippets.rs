@@ -1,5 +1,5 @@
 //! Saved SQL snippets: a small named query library persisted to
-//! `<config_dir>/sql_snippets.json`. Each snippet carries a name, a free-text
+//! `<config_dir>/sql/sql_snippets.json`. Each snippet carries a name, a free-text
 //! description, and the SQL itself. The SQL panel offers them in a **Snippets**
 //! dropdown (insert into the editor) and a "Save current query..." flow.
 
@@ -13,7 +13,7 @@ pub(crate) struct SqlSnippet {
     pub(crate) query: String,
 }
 
-const FILE: &str = "sql_snippets.json";
+const FILE: octa::config_paths::Item = octa::config_paths::SQL_SNIPPETS;
 
 /// Load saved snippets. Missing / unreadable file -> empty list.
 pub(crate) fn load() -> Vec<SqlSnippet> {

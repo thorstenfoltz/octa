@@ -249,6 +249,7 @@ impl SettingsDialog {
         {
             self.library_form = LibraryForm::of(lib);
             self.library_test_msg = None;
+            self.scroll_to_form = true;
         }
         if let Some(i) = remove {
             let lib = self.draft.libraries.remove(i);
@@ -260,12 +261,14 @@ impl SettingsDialog {
 
     fn library_form_ui(&mut self, ui: &mut egui::Ui) {
         let editing = !self.library_form.id.is_empty();
-        ui.label(egui::RichText::new(if editing {
-            t("library.form_edit")
-        } else {
-            t("library.form_new")
-        }))
-        .on_hover_text(t("library.form_hint"));
+        let heading = ui
+            .label(egui::RichText::new(if editing {
+                t("library.form_edit")
+            } else {
+                t("library.form_new")
+            }))
+            .on_hover_text(t("library.form_hint"));
+        self.bring_form_into_view(&heading);
 
         let db: Vec<(String, String)> = self
             .draft
@@ -347,13 +350,13 @@ impl SettingsDialog {
                                 .cloned()
                                 .collect::<Vec<_>>()
                                 .join(".");
+                            // A picked name is code, "Whole connection" is words.
                             let shown = if shown.is_empty() {
-                                t("library.part_whole")
+                                egui::RichText::new(t("library.part_whole"))
                             } else {
-                                shown
+                                egui::RichText::new(shown).monospace()
                             };
-                            ui.label(egui::RichText::new(shown).monospace())
-                                .on_hover_text(t("library.part_hint"));
+                            ui.label(shown).on_hover_text(t("library.part_hint"));
                             let why = form
                                 .db_connection
                                 .is_empty()

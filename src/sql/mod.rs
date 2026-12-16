@@ -25,6 +25,7 @@ pub mod explain;
 pub mod format;
 pub mod history;
 pub mod library;
+pub mod problems;
 mod workspace;
 
 use anyhow::Result;
@@ -78,6 +79,7 @@ pub fn run_query(table: &DataTable, query: &str) -> Result<QueryOutcome> {
         }
         outcome.table.source_path = table.source_path.clone();
         outcome.table.format_name = table.format_name.clone();
+        outcome.table.source_charset = table.source_charset;
         outcome.table.structural_changes = true;
         if let Some(meta) = table.db_meta.as_ref() {
             let row_count = outcome.table.row_count();

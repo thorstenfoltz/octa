@@ -142,3 +142,45 @@ fn limits_parse_commas_and_decimal_megabytes() {
         assert!(st.spec(PartitionLayout::Flat).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn one_workbook_needs_a_column_and_the_excel_format() {
+    let mut t = table(&["Berlin"]);
+    t.source_path = Some("/data/cities.csv".into());
+    let mut st = PartitionState {
+        col: None,
+        one_workbook: true,
+        ..PartitionState::new()
+    };
+    assert_eq!(one_workbook_block(&t, &st), Some("partwb.need_column"));
+    st.col = Some(0);
+    assert_eq!(one_workbook_block(&t, &st), Some("partwb.need_xlsx"));
+    assert!(!writes_one_workbook(&t, &st));
+    st.format = "xlsx".into();
+    assert_eq!(one_workbook_block(&t, &st), None);
+    assert!(writes_one_workbook(&t, &st));
+    // "Same as the source" on an Excel file is Excel too.
+    st.format.clear();
+    t.source_path = Some("/data/cities.xlsx".into());
+    assert!(writes_one_workbook(&t, &st));
+    // Unticked, nothing changes however the form is set.
+    st.one_workbook = false;
+    assert!(!writes_one_workbook(&t, &st));
+}
+
+#[test]
+fn the_workbook_preview_names_the_file_and_counts_the_other_sheets() {
+    let mut t = table(&["Berlin", "Hamburg", "Munich", "Koeln", "Bonn", "Berlin"]);
+    t.source_path = Some("/data/cities.xlsx".into());
+    let mut st = PartitionState {
+        col: Some(0),
+        one_workbook: true,
+        ..PartitionState::new()
+    };
+    let (file, sheets) = workbook_preview(&t, &mut st);
+    assert_eq!(file, "cities_by_city.xlsx");
+    assert!(sheets.contains("Berlin, Hamburg, Munich"), "{sheets}");
+    assert!(sheets.contains('2'), "two more values: {sheets}");
+    // Counted once, then reused while column and row count stay.
+    assert_eq!(st.distinct, Some((0, 6, 5)));
+}

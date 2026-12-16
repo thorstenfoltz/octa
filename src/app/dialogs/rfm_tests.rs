@@ -56,7 +56,15 @@ fn a_run_opens_the_segments_with_their_hover_texts() {
             as_of: None,
         },
     );
-    app.open_rfm_result(&totals, None, Names::Eleven, None)
+    let drill = app.drill_source(
+        DrillSpec::Rfm {
+            customer: "customer".into(),
+            date: "date".into(),
+            as_of: None,
+        },
+        None,
+    );
+    app.open_rfm_result(&totals, None, Names::Eleven, None, drill)
         .unwrap();
     let tab = &app.tabs[app.active_tab];
     assert_eq!(tab.table.row_count(), 2);

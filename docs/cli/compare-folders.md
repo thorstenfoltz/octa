@@ -18,8 +18,8 @@ octa --compare-folders FOLDER FOLDER [FOLDER ...] [--no-recursive] [-f FORMAT]
 | `-f`, `--format FORMAT` | no       | Output format: `tsv` (default), `json`, or `csv`.       |
 
 A FOLDER is a local path or a cloud URL: `s3://bucket/exports/`,
-`az://container/prefix/`, `gs://bucket/prefix/`, `sftp://host/path/` or
-`davs://host/path/`. Local and cloud folders mix freely.
+`az://container/prefix/`, `gs://bucket/prefix/`, `sftp://host/path/`,
+`davs://host/path/` or `hf://datasets/owner/name/folder/`. Local and cloud folders mix freely.
 
 ## How files are matched
 

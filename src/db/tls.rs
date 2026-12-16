@@ -58,7 +58,9 @@ impl TlsMode {
     /// been wanted.
     pub fn offered(engine: DbEngine) -> &'static [TlsMode] {
         match engine {
-            DbEngine::MySql => &[
+            // The MongoDB and HANA drivers check a certificate's name
+            // whenever they check the certificate, so no verify-ca either.
+            DbEngine::MySql | DbEngine::MongoDb | DbEngine::Hana => &[
                 TlsMode::Disable,
                 TlsMode::Prefer,
                 TlsMode::Require,
@@ -143,11 +145,19 @@ impl DbTls {
     }
 }
 
-/// Whether `engine` reads [`DbTls`]: the PostgreSQL-wire engines and MySQL.
+/// Whether `engine` reads [`DbTls`]: the PostgreSQL-wire engines, MySQL,
+/// HANA, MongoDB and Cassandra.
 pub fn applies_to(engine: DbEngine) -> bool {
     matches!(
         engine,
-        DbEngine::Postgres | DbEngine::Redshift | DbEngine::MySql
+        DbEngine::Postgres
+            | DbEngine::Redshift
+            | DbEngine::CockroachDb
+            | DbEngine::YugabyteDb
+            | DbEngine::MySql
+            | DbEngine::Hana
+            | DbEngine::MongoDb
+            | DbEngine::Cassandra
     )
 }
 
@@ -177,21 +187,23 @@ pub(crate) fn postgres_tls(
     Ok((ssl_mode, client_config(tls, mode)?))
 }
 
-/// Named explicitly because rustls 0.23 refuses to pick a provider when
-/// several are compiled in, and object_store pulls aws-lc-rs alongside our
-/// ring.
+/// aws-lc-rs, named explicitly because rustls 0.23 refuses to pick a provider
+/// when several are compiled in (ureq and russh keep ring in the tree). Not
+/// ring: rustls 0.23.48 deprecated it, as it has no post-quantum key exchange;
+/// aws-lc-rs offers X25519MLKEM768 first and falls back to the classical groups
+/// for a server without it.
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
-/// Install ring as the process-wide rustls provider, for the drivers that
+/// Install aws-lc-rs as the process-wide rustls provider, for the drivers that
 /// build their own config with `ClientConfig::builder()` (mysql_async,
-/// sqlx-exasol). That call panics while two providers are compiled in and
-/// none is installed. Idempotent.
+/// sqlx-exasol, hdbconnect). That call panics while two providers are compiled
+/// in and none is installed. Idempotent.
 pub(crate) fn install_default_provider() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 
@@ -214,7 +226,7 @@ pub(crate) fn client_config(tls: &DbTls, mode: TlsMode) -> Result<rustls::Client
     let provider = provider();
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
-        .expect("ring provider supports the default TLS versions");
+        .expect("aws-lc-rs provider supports the default TLS versions");
     if !mode.checks_certificate() {
         return Ok(builder
             .dangerous()

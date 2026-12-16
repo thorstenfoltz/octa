@@ -208,6 +208,11 @@ pub static CATALOG: &[ToolEntry] = &[
         "Spotting personal data before sharing a file.",
     ),
     e(
+        "personal_data_map",
+        Quality,
+        "Mapping which columns hold personal data across many places.",
+    ),
+    e(
         "check_rules",
         Quality,
         "Testing data against rules you state.",
@@ -277,6 +282,11 @@ pub static CATALOG: &[ToolEntry] = &[
         "number_bands",
         Reshape,
         "Numbers into bands such as 18-34, or bands back into numbers.",
+    ),
+    e(
+        "convert_units",
+        Reshape,
+        "Measurements into another unit, such as kilograms into pounds, as a new column.",
     ),
     e(
         "reference_data",
@@ -403,6 +413,16 @@ pub static CATALOG: &[ToolEntry] = &[
         "Hashing or masking columns before sharing.",
     ),
     w(
+        "pseudonymize",
+        Reshape,
+        "Codes in place of values, with a key that turns them back.",
+    ),
+    w(
+        "restore_values",
+        Reshape,
+        "Real values back in place of those codes.",
+    ),
+    w(
         "hash_columns",
         Reshape,
         "A hash key column (MD5 / SHA) over chosen columns.",
@@ -437,6 +457,16 @@ pub static CATALOG: &[ToolEntry] = &[
         "list_db_tables",
         Databases,
         "Browsing the tables on a database server.",
+    ),
+    e(
+        "database_overview",
+        Databases,
+        "Listing every table and column of whole databases, with rows and sizes.",
+    ),
+    e(
+        "search_sources",
+        Databases,
+        "Finding text across databases, cloud folders and local folders at once.",
     ),
     e(
         "db_relationships",
@@ -541,6 +571,11 @@ pub static CATALOG: &[ToolEntry] = &[
         "Producing an HTML report from a source.",
     ),
     w("create_chart", Write, "Drawing a chart into a new tab."),
+    w(
+        "sepa_transfer",
+        Write,
+        "Writing rows as a SEPA credit transfer file for online banking.",
+    ),
 ];
 
 /// Every tool name in a group, in catalogue order.

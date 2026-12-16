@@ -1,6 +1,6 @@
 //! Chat tool-call audit log. When enabled (`chat_audit_log_enabled`), every
 //! tool the assistant runs is appended as one JSON line to
-//! `<config_dir>/chat_audit/<session_id>.jsonl` (tool name, argument + result
+//! `<config_dir>/assistant/chat_audit/<session_id>.jsonl` (tool name, argument + result
 //! byte counts, duration, error flag, timestamp). Off by default.
 //!
 //! On startup Octa sums the size of all audit files and, if it exceeds
@@ -10,12 +10,11 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use octa::ui::settings::AppSettings;
 use serde::Serialize;
 
-/// `<config_dir>/chat_audit`.
+/// `<config_dir>/assistant/chat_audit`.
 pub(crate) fn audit_dir() -> Option<PathBuf> {
-    AppSettings::config_dir().map(|d| d.join("chat_audit"))
+    octa::config_paths::CHAT_AUDIT.path()
 }
 
 /// One recorded tool call.

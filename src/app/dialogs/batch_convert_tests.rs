@@ -21,6 +21,7 @@ fn finished_run(partial: &[bool]) -> OctaApp {
             output: PathBuf::from(format!("/out/{i}.tsv")),
             status: BatchStatus::Done { rows: 3 },
             partial: *partial,
+            zones_lost: Vec::new(),
         })
         .collect();
     let state = BatchConvertState::new(vec![PathBuf::from("/in/0.csv")]);
@@ -48,4 +49,11 @@ fn a_run_with_short_copies_leaves_a_banner_on_its_report() {
 fn a_run_of_whole_copies_leaves_none() {
     let app = finished_run(&[false, false]);
     assert_eq!(app.tabs[app.active_tab].parse_error_banner, None);
+}
+
+#[test]
+fn the_targets_are_the_named_save_choices() {
+    let targets = super::writable_targets();
+    assert_eq!(targets.first().map(|c| c.reader), Some("Excel"));
+    assert!(targets.iter().all(|c| c.ext() != "xls"));
 }

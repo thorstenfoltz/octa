@@ -33,7 +33,8 @@ MCP server, so AI agents like Claude can use it too.
   folder sidebar, plus [views](https://thorstenfoltz.github.io/octa/guide/view/)
   for raw text, JSON trees, maps and timelines.
 - **[Connect](https://thorstenfoltz.github.io/octa/guide/connect/)** to S3,
-  Azure, GCS, SFTP, WebDAV, twelve database engines and REST APIs.
+  Azure, GCS, SFTP, WebDAV, Hugging Face, twenty-two database engines and REST
+  APIs.
 - **[Edit](https://thorstenfoltz.github.io/octa/guide/edit/)** cells, rows and
   columns with undo, formulas and calculated columns, then
   **[clean](https://thorstenfoltz.github.io/octa/guide/clean/)** duplicates,
@@ -152,12 +153,20 @@ Install from the
 [Microsoft Store](https://apps.microsoft.com/detail/9PF9BVRT9PX4): one click, no
 SmartScreen prompt, and the Store keeps it updated.
 
+Or install the latest release with one line in PowerShell, per user, no admin
+rights. It verifies the download, adds a Start Menu entry and unblocks the
+binary, so SmartScreen usually stays quiet:
+
+```powershell
+irm https://raw.githubusercontent.com/thorstenfoltz/octa/master/install.ps1 | iex
+```
+
 Or download the zip from the
 [releases page](https://github.com/thorstenfoltz/octa/releases) and run the
-`octa.exe` inside it, no installation needed. `install.ps1` (per-user, no admin) or `install.bat`
-(system-wide) set it up properly with a Start Menu entry.
+`octa.exe` inside it, no installation needed. `install.bat` inside the zip sets
+it up system-wide with a Start Menu entry.
 
-Those downloads are not code-signed, so Windows shows *"Windows protected your
+The zip is not code-signed, so Windows shows *"Windows protected your
 PC"* on first launch. It is safe to continue:
 [how to get past the SmartScreen prompt](https://thorstenfoltz.github.io/octa/troubleshooting/#windows-smartscreen-prompt).
 

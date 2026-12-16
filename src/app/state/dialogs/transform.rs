@@ -336,38 +336,48 @@ impl RenameColumnsState {
     }
 }
 
-/// **Columns -> Change type...**: re-type one column, showing what will not
-/// convert before anything changes.
+/// **Columns -> Change type...**: re-type one or more columns, showing what
+/// will not convert before anything changes.
 #[derive(Clone)]
 pub(crate) struct RetypeState {
-    /// Which column to re-type (index into the active table).
-    pub(crate) col: usize,
+    /// Which columns to re-type (indices into the active table), in the
+    /// order they were picked.
+    pub(crate) cols: Vec<usize>,
     /// Which target is selected (index into [`data::retype::TargetType::ALL`]).
     pub(crate) target_idx: usize,
-    /// Cached preview. Recomputed only when `preview_key` changes: previewing
-    /// a date target parses every value under seven layouts, which is far too
-    /// much to redo every frame. Same caching shape as `dialogs/pivot.rs`.
-    pub(crate) preview: Option<data::retype::RetypePreview>,
-    /// What the cached preview describes: column, target, row count and
-    /// pending-edit count. The last two are a cheap way to notice the table
-    /// changed under an open dialog.
-    pub(crate) preview_key: Option<(usize, usize, usize, usize)>,
-    /// Refuse the whole conversion unless every value converts.
+    /// Cached preview, one per column in `cols`. Recomputed only when
+    /// `preview_key` changes: previewing a date target parses every value
+    /// under seven layouts, which is far too much to redo every frame. Same
+    /// caching shape as `dialogs/pivot.rs`.
+    pub(crate) preview: Option<Vec<data::retype::RetypePreview>>,
+    /// What the cached preview describes: columns, target, row count, undo
+    /// length and the zone choices. The row count and undo length are a
+    /// cheap way to notice the table changed under an open dialog.
+    pub(crate) preview_key: Option<(Vec<usize>, usize, usize, usize, data::retype::ZoneOptions)>,
+    /// Refuse a column's conversion unless every value in it converts.
     pub(crate) strict: bool,
-    /// Why the last Apply did nothing, shown inline. `None` until a strict
-    /// conversion is refused.
+    /// Which columns the last Apply left alone and why, shown inline.
+    /// `None` until an Apply leaves one.
     pub(crate) error: Option<String>,
     /// Dialog window sizing (Normal / Maximized / Minimized).
     pub(crate) size: ui::settings::DialogSize,
+    /// The two choices for columns that mix time zones. Back to the
+    /// defaults on every open, so nothing is guessed unless chosen.
+    pub(crate) zones: data::retype::ZoneOptions,
+    /// The zone "Read in a zone you pick" uses, kept while another choice
+    /// is shown.
+    pub(crate) zone: chrono_tz::Tz,
+    /// Text narrowing the zone list.
+    pub(crate) zone_filter: String,
 }
 
 impl RetypeState {
-    /// Open on `col` with `target` already chosen. The header's Change type
+    /// Open on `cols` with `target` already chosen. The header's Change type
     /// submenu routes here with the type the user picked when something in
-    /// the column will not convert; the menu entry passes the default.
-    pub(crate) fn new(col: usize, target: data::retype::TargetType) -> Self {
+    /// a column will not convert; the menu entry passes the default.
+    pub(crate) fn new(cols: Vec<usize>, target: data::retype::TargetType) -> Self {
         Self {
-            col,
+            cols,
             target_idx: data::retype::TargetType::ALL
                 .iter()
                 .position(|&t| t == target)
@@ -381,6 +391,9 @@ impl RetypeState {
             strict: true,
             error: None,
             size: ui::settings::DialogSize::default(),
+            zones: Default::default(),
+            zone: chrono_tz::UTC,
+            zone_filter: String::new(),
         }
     }
 

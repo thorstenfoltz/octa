@@ -243,9 +243,20 @@ the rows it saw, while a rule breaks further down. `truncated` is a different th
 the response limit: the rows were read, only some are shown. Tools about the columns
 alone (`schema`, `export_schema`, `compare_schemas`) do not carry the note.
 
+**A folder read as one table names the files it left out.** A folder of
+Parquet, CSV or JSON Lines files is read as its most common format, and files
+of any other are left out, so the answer says which:
+
+```json
+{
+  "files_left_out": ["/data/parts/stray.jsonl"],
+  "files_left_out_note": "Read as one table, the folder left out 1 file(s) of another format than most of its files; this answer does not cover them."
+}
+```
+
 **A tool never writes part of a file over that file.** `edit_table`,
 `transform_columns`, `anonymize`, `convert`, `write_table` in `append` mode,
-`hash_columns`, `calculate_column` and `batch_convert` refuse and leave it as it was. Pass `unlimited: true` where the tool takes it.
+`hash_columns`, `pseudonymize`, `restore_values`, `calculate_column` and `batch_convert` refuse and leave it as it was. Pass `unlimited: true` where the tool takes it.
 
 ### Lifting the cap per call
 

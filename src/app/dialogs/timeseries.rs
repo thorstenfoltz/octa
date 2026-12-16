@@ -528,7 +528,7 @@ fn execute_timeseries(
         TimeseriesKind::Rolling => octa::i18n::t("timeseries.rolling"),
     };
     let Some(src) = app.active_server_source() else {
-        app.open_reshape_tab_local(&sql, &verb, "timeseries.failed", None);
+        app.open_reshape_tab_local(&sql, &verb, "timeseries.failed", None, None);
         return true;
     };
     let tab = &app.tabs[app.active_tab];
@@ -560,7 +560,7 @@ fn execute_timeseries(
         let reason = octa::i18n::t("pushdown.time_sum_loaded")
             .replace("{loaded}", &loaded)
             .replace("{column}", &column);
-        app.open_reshape_tab_local(&sql, &verb, "timeseries.failed", Some(reason));
+        app.open_reshape_tab_local(&sql, &verb, "timeseries.failed", Some(reason), None);
         return true;
     }
     match st.kind {
@@ -574,7 +574,7 @@ fn execute_timeseries(
                 let reason = octa::i18n::t("pushdown.time_text_loaded")
                     .replace("{loaded}", &loaded)
                     .replace("{column}", &name(st.time_col));
-                app.open_reshape_tab_local(&sql, &verb, "timeseries.failed", Some(reason));
+                app.open_reshape_tab_local(&sql, &verb, "timeseries.failed", Some(reason), None);
                 return true;
             }
             let spec = ResampleSpec {
@@ -790,6 +790,7 @@ fn render_rolling_ask(app: &mut OctaApp, ctx: &egui::Context, st: &mut Timeserie
                 &ask.job.label,
                 ask.job.failed_key,
                 Some(reason),
+                None,
             );
             true
         }

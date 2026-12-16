@@ -85,7 +85,7 @@ searches, a **Recent** dropdown appears beside the search box; pick an
 entry to re-run that query. The number of queries kept is the
 [**Search history size**](../reference/settings.md#search-text-views)
 setting (default 5; `0` disables the history). The list lives in
-`search_history.json` in the
+`state/search_history.json` in the
 [config directory](../reference/settings.md).
 
 ## Filter or highlight
@@ -345,78 +345,85 @@ from accidental data loss while you have filters on.
 
 ## Multi-search
 
-The toolbar **Search** field is per-tab. Sometimes you want the
-opposite, to find the same string everywhere at once. **Search →
-Multi-search** (default <kbd>F6</kbd>, remappable) opens a docked
-panel at the bottom of the window with its own query box, mode
-picker, and a scope selector:
+The toolbar **Search** field searches one tab. **Search -> Multi-search**
+(default <kbd>F6</kbd>, remappable) opens a docked panel at the bottom of the
+window that searches many at once. It has its own query box, mode picker and
+scope:
 
-| Scope             | What gets searched                                                                     |
-|-------------------|----------------------------------------------------------------------------------------|
-| **All Open Tabs** | Every loaded tab, searched synchronously with no background thread. Cheap and instant. |
-| **Directory**     | Every readable file in a picked directory (top level only, not recursive).             |
+| Scope                | What gets searched                                                                      |
+|----------------------|-----------------------------------------------------------------------------------------|
+| **All open tabs**    | Every loaded tab, at once, with nothing to confirm.                                     |
+| **Chosen places...** | Databases, cloud folders and folders on this computer that you tick, after you confirm. |
 
 ![Multi-search panel](../assets/screenshots/multi-search-panel.png){ .screenshot-placeholder }
 
-### Running a search
+### Searching open tabs
 
-1. Open the panel (**Search → Multi-search** or <kbd>F6</kbd>).
-2. Pick a scope. Directory scope also asks for a folder via the
-   **Pick directory…** button. The path you pick is remembered for
-   subsequent searches in the same session.
-3. Type a query. Plain / Wildcard / Regex modes are the same as the
-   main search bar.
-4. Press <kbd>Enter</kbd> or click **Search**.
-
-The result list shows one entry per matching cell, formatted as:
+Type a query, pick Plain, Wildcard or Regex (the same modes as the main search
+bar) and press <kbd>Enter</kbd> or **Search**. Every cell that matches is
+listed as
 
 ```
 <source> | row N | <column name> - <snippet>
 ```
 
-`<source>` is the tab title for open-tab hits, the file name for
-directory hits. Clicking any result jumps straight to that cell. If
-a directory result points at a file that isn't open yet, Octa opens
-it as a fresh tab first.
+Clicking a hit switches to that tab and puts the cursor on the cell. For lazy
+formats (Parquet, CSV) only the rows loaded so far are searched.
 
-### Limits and skips
+### Searching chosen places
 
-- **Per-file size cap.** Files larger than
-  [`grep_max_file_size_mb`](../reference/settings.md#performance)
-  (default 50 MB) are skipped during the directory scan and
-  appear in the **N file(s) skipped** chip with the actual size.
-  Tick **Unlimited** next to the setting to scan every file
-  whatever its size.
-- **Unparseable files.** When a reader fails on a specific file
-  (binary blob, malformed text, encoding mismatch, …) Octa moves on
-  to the next file and adds the failing one to the same skipped
-  chip with the reader's error message. Other files still produce
-  results.
-- **Result cap.** A single scan returns at most **10,000** hits; the
-  panel surfaces a `(capped at …)` chip when that happens. Per file
-  is capped at **1,000** so one runaway file can't crowd out
-  everything else.
-- **Non-recursive.** Directory scope walks one level. Hidden files
-  (leading `.`) and subdirectories are skipped. Open the
-  subdirectory in the sidebar (or pick it here) to scope into it.
-- **In-memory rows only.** For lazy formats (Parquet, CSV/TSV) the
-  scan covers whatever's currently loaded; rows still streaming in
-  the background aren't searched until they land. For directory
-  scope, each file is loaded via the same readers Octa would use
-  to open it normally, so binary formats (SQLite, DuckDB, Parquet,
-  …) work, they just take longer.
+Pick **Chosen places...** as the scope and a window opens where you tick what
+to search:
 
-### Reviewing skipped files
+- **Databases**: your saved connections, whole or schema by schema, as in the
+  [Database overview](database-overview.md#where-to-look).
+- **Cloud folders**: each saved cloud connection and the folders at its top
+  level. Tick **Include subfolders** to search everything below the ticked
+  folders too.
+- **Folders on this computer**: **Add folder...** picks one; each has its own
+  **Include subfolders** box. Hidden files and folders are passed over.
 
-The **N file(s) skipped - click to expand** chip appears above the
-result list whenever any file in the directory scope was skipped.
-Expanding it lists every skipped file with its reason, either
-*"X MB exceeds Y MB cap"* or the parser's error message, and the
-full absolute path on hover. The list resets on the next search.
+**Next** lists what the search will touch: tables per connection, files and
+bytes to download per folder, databases that cannot search on their server,
+and how each billed service there charges. Nothing runs until you press
+**Start**, every time. Hits arrive in the panel while the search runs;
+**Cancel** stops it, and the hits found so far stay. Pressing **Search** again
+opens the window with the same places ticked.
 
-The **Cancel** button stops a running directory scan at the next
-file boundary. The panel keeps whatever hits were collected before
-the cancel.
+How each place is searched:
+
+- **Databases that search on their server** (PostgreSQL, MySQL, DuckDB, SQL
+  Server, Snowflake and the other SQL engines) run the same search a database
+  tab runs and send back the first 1,000 matching rows of each table. A hit's
+  row number counts within those matching rows.
+- **SQLite, MongoDB, Cassandra, Elasticsearch, OpenSearch, DynamoDB, Cosmos DB
+  and Firestore** cannot, so Octa reads each table up to the row limit in
+  Settings (all of it with **Unlimited**) and searches the rows itself.
+  DynamoDB, Cosmos DB and Firestore charge for every read.
+- **Files** Octa can open are read the same way, every table of a file that
+  holds several. Cloud files are downloaded first, several at once. Files
+  larger than the multi-search file size limit are skipped before they are
+  downloaded.
+
+A regular expression cannot run on a database server, so in **Regex** mode
+the databases are greyed with that reason.
+
+Clicking a hit opens where it came from: a database hit opens the table as a
+database tab with the search applied there; a file or cloud hit opens the file
+and puts the cursor on the cell, also when the file loads in the background.
+
+### Limits and notes
+
+- At most **1,000** hits per table or file and **10,000** in all; the panel
+  says when the cap was reached, and the places not reached are listed.
+- Everything not searched in full is listed under the hit count, folded into
+  one line that opens to the reasons: a table read only in part ("Only the
+  first 2,000,000 of 5,400,000 rows of ... were searched"), a file too large,
+  a place that could not be read, with the full error.
+
+The command line has the same search as
+[`--search`](../cli/search.md), and agents have
+[`search_sources`](../mcp/tools/search_sources.md).
 
 ## Clearing the search
 

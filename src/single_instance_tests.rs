@@ -7,7 +7,7 @@ fn nothing_recorded_or_a_dead_port_is_no_hand_over() {
     let dead = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = dead.local_addr().unwrap().port();
     drop(dead);
-    std::fs::write(dir.path().join(FILE_NAME), format!("{port} abc\n")).unwrap();
+    write_private(&FILE.path_in(dir.path()), &format!("{port} abc\n")).unwrap();
     assert!(!try_hand_over(dir.path(), &[PathBuf::from("x.csv")]));
 }
 
@@ -15,12 +15,8 @@ fn nothing_recorded_or_a_dead_port_is_no_hand_over() {
 fn a_wrong_token_is_refused_and_delivers_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let l = listen(dir.path(), || {}).unwrap();
-    let (port, _) = read_file(&dir.path().join(FILE_NAME)).unwrap();
-    std::fs::write(
-        dir.path().join(FILE_NAME),
-        format!("{port} not-the-token\n"),
-    )
-    .unwrap();
+    let (port, _) = read_file(&FILE.path_in(dir.path())).unwrap();
+    std::fs::write(FILE.path_in(dir.path()), format!("{port} not-the-token\n")).unwrap();
     assert!(!try_hand_over(dir.path(), &[PathBuf::from("/tmp/x.csv")]));
     assert!(
         l.rx.recv_timeout(std::time::Duration::from_millis(300))
@@ -43,7 +39,7 @@ fn the_instance_file_is_readable_by_its_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let _l = listen(dir.path(), || {}).unwrap();
-    let mode = std::fs::metadata(dir.path().join(FILE_NAME))
+    let mode = std::fs::metadata(FILE.path_in(dir.path()))
         .unwrap()
         .permissions()
         .mode();

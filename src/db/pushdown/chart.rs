@@ -286,7 +286,13 @@ pub fn histogram(
         (max - min) / bins as f64
     };
     let last = bins - 1;
-    let f = format!("FLOOR(({v} - {}) / {})", float_lit(min), float_lit(width));
+    // The width as a double: CockroachDB types a bare float literal as a
+    // DECIMAL in a division and refuses a double divided by one.
+    let f = format!(
+        "FLOOR(({v} - {}) / {})",
+        float_lit(min),
+        as_float(e, &float_lit(width))
+    );
     check_cancel(cancel)?;
     let t = c.query(&format!(
         "SELECT octa_b, COUNT(*) FROM (SELECT CASE WHEN {f} >= {last} THEN {last} ELSE {f} END AS octa_b \

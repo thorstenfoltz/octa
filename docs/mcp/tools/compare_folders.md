@@ -23,7 +23,7 @@ CLI mirror: [`octa --compare-folders`](../../cli/compare-folders.md).
 | `limit`     | integer          | no        | the server's row limit | Response row cap; `0` = unlimited.                                   |
 | `unlimited` | boolean          | no        | `false`                | List every file instead of stopping at the file limit from Settings. |
 
-A cloud URL is `s3://`, `az://`, `gs://`, `sftp://` or `davs://`, and the
+A cloud URL is `s3://`, `az://`, `gs://`, `sftp://`, `davs://` or `hf://datasets/`, and the
 folders may mix local and cloud.
 
 ## How files are compared

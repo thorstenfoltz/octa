@@ -30,7 +30,7 @@ pub(crate) struct DateDetectJob {
 /// One column the worker turned into dates.
 struct Converted {
     col_idx: usize,
-    data_type: &'static str,
+    data_type: String,
     /// The values before, for undo; also what the copy held.
     old_values: Vec<CellValue>,
     /// The values after, for redo.
@@ -52,7 +52,10 @@ fn detect(columns: Vec<(usize, String)>, copies: Vec<Vec<CellValue>>) -> Detecte
         let strings: Option<Vec<Option<&str>>> = old_values
             .iter()
             .map(|c| match c {
-                CellValue::String(s) => Some(Some(s.as_str())),
+                // Typed alone by the CSV reader, still text in a text column.
+                CellValue::String(s) | CellValue::Date(s) | CellValue::DateTime(s) => {
+                    Some(Some(s.as_str()))
+                }
                 CellValue::Null => Some(None),
                 _ => None,
             })
@@ -182,7 +185,7 @@ impl OctaApp {
                     table.edits.insert(key, v.clone());
                 }
             }
-            let new_type = conv.data_type.to_string();
+            let new_type = conv.data_type;
             let old_type = std::mem::replace(&mut table.columns[c].data_type, new_type.clone());
             names.push(table.columns[c].name.clone());
             table.undo_stack.push(UndoAction::ConvertColumn {
@@ -198,7 +201,9 @@ impl OctaApp {
             table.redo_stack.clear();
             table.coalesce_undo_since(undo_from);
         }
-        let asked = !findings.ambiguous.is_empty() || !findings.failures.is_empty();
+        let asked = !findings.ambiguous.is_empty()
+            || !findings.failures.is_empty()
+            || !findings.mixed_zones.is_empty();
         self.report_date_findings(idx, findings, true);
         if !names.is_empty() {
             t("detect_dates.done")

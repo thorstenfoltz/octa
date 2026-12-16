@@ -62,6 +62,10 @@ impl OctaApp {
             settings.initial_load_rows
         };
         octa::formats::set_initial_load_rows(initial_cap);
+        // The app loads the rest of a file later and saves all of it back,
+        // so its CSV/TSV reads check the whole file's character set first.
+        // The CLI and `--mcp` never set this.
+        octa::data::encoding::set_check_whole_file(true);
         octa::formats::compression::set_max_decompressed(settings.max_decompressed());
         settings.apply_time_settings();
         // Same shape for the date-layout vote in Change type: the numeric
@@ -189,9 +193,10 @@ impl OctaApp {
             partial_save_acknowledged: false,
             pending_table_picker: None,
             pending_sheet_picker: None,
-            pending_compressed_origin: None,
+            pending_compressed_origins: Vec::new(),
             pending_protected_origins: Vec::new(),
-            pending_load: None,
+            pending_loads: Vec::new(),
+            open_order: Default::default(),
             union_prep: None,
             union_progress: None,
             pending_layout: None,
@@ -213,7 +218,10 @@ impl OctaApp {
             pending_number_pickers: std::collections::VecDeque::new(),
             pending_file_repair: None,
             pending_round_save: None,
+            write_refusal: None,
             pending_xlsx_style_save: None,
+            pending_zone_save: None,
+            pending_workbook_prompt: None,
             pending_save_as: None,
             password_save: None,
             saving_automatically: false,
@@ -234,6 +242,8 @@ impl OctaApp {
             db_compare_dialog: None,
             folder_compare: None,
             pending_pair_compare: None,
+            pending_hit: None,
+            pending_db_search: None,
             drift_dialog: None,
             merge_versions_dialog: None,
             test_data_dialog: None,
@@ -242,6 +252,7 @@ impl OctaApp {
             large_open_job: None,
             large_check_bypass: None,
             rel_map_dialog: None,
+            run_flow: None,
             db_copy_dialog: None,
             db_export_dialog: None,
             cloud_transfer_dialog: None,
@@ -282,9 +293,16 @@ impl OctaApp {
             funnel_dialog: None,
             rfm_dialog: None,
             bands_dialog: None,
+            pseudonymise_dialog: None,
+            restore_values_dialog: None,
+            convert_units_dialog: None,
+            sepa_dialog: None,
             reference_jobs: Default::default(),
             reference_started: false,
             reference_errors: Vec::new(),
+            ocr_work: Default::default(),
+            pending_ocr_prompt: None,
+            ocr_declined: Default::default(),
             reference_dialog: None,
             new_table_dialog: None,
             tidy_up_dialog: None,
@@ -330,6 +348,7 @@ impl OctaApp {
             db_conn_cache: super::db_conn_cache::DbConnCache::default(),
             sql_server_job: None,
             pushdown_job: None,
+            rows_behind_job: None,
             pushdown_error: None,
             sql_history: octa::sql::history::load(),
             server_columns: Default::default(),
@@ -338,7 +357,7 @@ impl OctaApp {
     }
 
     pub(crate) fn recent_files_path() -> Option<std::path::PathBuf> {
-        AppSettings::config_dir().map(|d| d.join("recent.toml"))
+        octa::config_paths::RECENT.path()
     }
 
     pub(crate) fn load_recent_files() -> Vec<String> {

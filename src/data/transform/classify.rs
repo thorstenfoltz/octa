@@ -248,8 +248,8 @@ impl SavedClassifier {
 
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
         use anyhow::Context;
-        let text =
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let text = crate::data::encoding::read_to_string_detected(path)
+            .with_context(|| format!("reading {}", path.display()))?;
         serde_json::from_str(&text)
             .with_context(|| format!("{} is not a saved classifier", path.display()))
     }

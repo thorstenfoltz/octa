@@ -53,6 +53,23 @@ impl TabState {
         self.db_origin.is_some() || self.table.source_path.is_some()
     }
 
+    /// Show `docs` (a database's documents, MongoDB's) in the JSON view, as
+    /// a `.json` file opens, with the documents listed and each one folded.
+    /// There is no text behind them, so switching to the table and back
+    /// keeps this tree (`view_sync` rebuilds a tree only from text).
+    pub(crate) fn show_documents(&mut self, docs: serde_json::Value) {
+        let depth = octa::data::json_util::max_json_depth(&docs);
+        self.json_value = Some(docs);
+        self.json_nested_docs.clear();
+        self.json_tree_expanded = std::iter::once(String::new()).collect();
+        self.json_tree_rows = None;
+        self.json_file_max_depth = depth;
+        self.json_expand_depth = 1.min(depth);
+        self.json_expand_depth_str = self.json_expand_depth.to_string();
+        self.view_mode = octa::data::ViewMode::JsonTree;
+        self.synced_view = (self.view_mode, self.compare_mode);
+    }
+
     /// Does the source hold rows this tab does not?
     ///
     /// Files say so through `is_partial`. A live-database tab says so by
@@ -110,6 +127,18 @@ impl TabState {
     /// The name a result tab built from this one carries: the tab's own name.
     pub(crate) fn result_source_label(&self) -> String {
         self.name()
+    }
+
+    /// The Compare view's right side by name: the tab it came from, else
+    /// its file's name.
+    pub(crate) fn compare_right_name(&self) -> String {
+        self.compare_right_label.clone().unwrap_or_else(|| {
+            self.compare_right_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| octa::i18n::t("views.no_file"))
+        })
     }
 
     /// The Find & Replace box, when it is open over a view it can search and
@@ -262,10 +291,15 @@ impl TabState {
             raw_view_formatted: false,
             raw_view_wrap: false,
             sheet_name: None,
+            sheet_tables: Vec::new(),
+            excel_note: None,
             csv_delimiter: b',',
             csv_decimal_comma: false,
             csv_bom: false,
             csv_save_choice: None,
+            zone_answer: None,
+            save_fix: Default::default(),
+            fwf_save_choice: None,
             raw_csv_quote: RawCsvQuote::default(),
             raw_csv_escape: RawCsvEscape::default(),
             bg_row_buffer: None,
@@ -279,6 +313,7 @@ impl TabState {
             markdown_layout: data::MarkdownLayout::default(),
             markdown_render_cache: None,
             json_tree_expanded: std::collections::HashSet::new(),
+            json_tree_rows: None,
             json_nested_docs: std::collections::HashMap::new(),
             json_value: None,
             yaml_value: None,
@@ -317,6 +352,7 @@ impl TabState {
             sql_data_stamp: None,
             sql_job: None,
             file_stamp: None,
+            replace_whole_file: false,
             sql_diff_marks: Vec::new(),
             sql_diff_highlight_until: None,
             sql_auto_registered: Vec::new(),
@@ -362,6 +398,7 @@ impl TabState {
             show_find_duplicates: false,
             find_duplicates_key_cols: std::collections::HashSet::new(),
             find_duplicates_mode: super::state::FindDuplicatesMode::default(),
+            find_duplicates_merge: Default::default(),
             duplicate_filter: None,
             duplicate_filter_cache: None,
             hidden_columns: std::collections::HashSet::new(),
@@ -379,6 +416,7 @@ impl TabState {
             partial_source_note: None,
             loaded_rows_note: None,
             pushdown_note: None,
+            drill: None,
             server_sort: Vec::new(),
             server_columns: Vec::new(),
             server_column_seen: Vec::new(),
@@ -412,6 +450,7 @@ impl TabState {
             empty_file_placeholder: false,
             parse_error_banner: None,
             compare_right_path: None,
+            compare_right_label: None,
             compare_right_raw: None,
             compare_right_table: None,
             compare_mode: data::CompareMode::default(),
@@ -443,6 +482,7 @@ impl TabState {
             chart_overlay_cache: None,
             chart_server: None,
             cloud_origin: None,
+            cloud_file: None,
             api_origin: None,
             db_origin: None,
             compressed_origin: None,

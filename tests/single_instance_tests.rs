@@ -36,7 +36,7 @@ fn a_second_start_hands_its_file_to_the_running_octa() {
     );
     listener.release();
     assert!(
-        !config.join("instance").exists(),
+        !config.join("state/instance").exists(),
         "release removes its own file"
     );
 }

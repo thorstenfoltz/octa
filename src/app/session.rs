@@ -103,7 +103,7 @@ struct SessionFile {
 }
 
 fn session_path() -> Option<std::path::PathBuf> {
-    AppSettings::config_dir().map(|d| d.join("session.toml"))
+    octa::config_paths::SESSION.path()
 }
 
 /// Written whole or not at all, and for the owner alone: the file holds SQL

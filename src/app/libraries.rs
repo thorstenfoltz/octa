@@ -4,8 +4,8 @@
 
 use eframe::egui;
 
-use super::state::OctaApp;
-use octa::sql::library::Library;
+use super::state::{OctaApp, TabState};
+use octa::sql::library::{Library, LibrarySource};
 use octa::ui::db_drill::DrillMenu;
 use octa::ui::settings::LibraryForm;
 
@@ -150,6 +150,71 @@ impl OctaApp {
             }
         }
     }
+}
+
+/// What **Add as library...** on a tab's right-click makes a library of: a
+/// name for the form and the tab's source, or the `greyed.*` key saying why
+/// there is none. `temp` is the system temp folder, where a file opened out
+/// of an archive or downloaded from a link lives only while Octa runs.
+pub(crate) fn library_source_of(
+    tab: &TabState,
+    temp: &std::path::Path,
+) -> Result<(String, LibrarySource), &'static str> {
+    if let Some(o) = &tab.db_origin {
+        return Ok((
+            o.table.clone(),
+            LibrarySource::Db {
+                connection: o.conn_id.clone(),
+                catalog: o.catalog.clone(),
+                schema: (!o.schema.is_empty()).then(|| o.schema.clone()),
+                table: Some(o.table.clone()),
+            },
+        ));
+    }
+    if let Some(o) = &tab.cloud_origin {
+        let file = o.key.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        return Ok((
+            stem(std::path::Path::new(file)),
+            LibrarySource::Cloud {
+                connection: o.conn_id.clone(),
+                key: o.key.clone(),
+            },
+        ));
+    }
+    // The plain copy of an encrypted zip goes when the tab closes, and the
+    // zip itself needs its password, which nothing stores.
+    if tab.protected_origin.is_some() {
+        return Err("greyed.library_protected");
+    }
+    let path = match &tab.compressed_origin {
+        Some(o) => o.original.clone(),
+        None => std::path::PathBuf::from(
+            tab.table
+                .source_path
+                .as_ref()
+                .ok_or("greyed.library_no_source")?,
+        ),
+    };
+    if path.starts_with(temp) {
+        return Err("greyed.library_temp_copy");
+    }
+    let name = tab.sheet_name.clone().unwrap_or_else(|| stem(&path));
+    Ok((
+        name,
+        LibrarySource::Local {
+            path,
+            table: tab.sheet_name.clone(),
+        },
+    ))
+}
+
+/// A file name without its extensions: `orders.csv.gz` is `orders`.
+fn stem(path: &std::path::Path) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    name.split('.').next().unwrap_or_default().to_string()
 }
 
 #[cfg(test)]

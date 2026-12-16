@@ -18,6 +18,7 @@ use crate::app::chat::{ask, ask_sql, providers};
 use crate::app::state::{
     AskNote, AskRun, AskSlot, AskSqlJob, LastSqlAsk, OctaApp, SqlAnswer, TabState,
 };
+use octa::db::{DbConnection, DbConnector, QueryLanguage};
 
 /// Schemas described when nothing of the connection is open in the sidebar.
 /// A Postgres server rarely has more; a warehouse would, which is what the
@@ -30,6 +31,10 @@ const MAX_FALLBACK_SCHEMAS: usize = 20;
 /// Ask waited for that without a word and without an end, and dropped every
 /// question asked meanwhile (user, 2026-11-24).
 const KEYS_LIMIT: Duration = Duration::from_secs(5);
+
+/// Documents read from a MongoDB collection the question names, for the names
+/// of its fields: MongoDB keeps no list of them. Their values are not sent.
+const FIELD_SAMPLE: usize = 200;
 
 impl OctaApp {
     /// Fire one request for the SQL panel's question box.
@@ -50,6 +55,14 @@ impl OctaApp {
         let Some(tab) = self.tabs.get(tab_idx) else {
             return;
         };
+        // A server queried in its own language gets its query in that one.
+        let language = tab
+            .sql_target
+            .as_deref()
+            .and_then(|id| self.find_db_conn(id))
+            .and_then(|c| c.engine.query_language())
+            .unwrap_or_default();
+        let shell = language == QueryLanguage::MongoShell;
         // Ask never picks a table itself. Beside the tab's own table the
         // workspace's are extra ones it may join; with no table of its own,
         // only one the question names is described. Told about the others, the
@@ -128,14 +141,19 @@ impl OctaApp {
         };
         let (table_name, dialect) = match origin {
             Some(origin) => {
-                let engine = self
+                let conn = self
                     .settings
                     .db_connections
                     .iter()
-                    .find(|c| c.id == origin.conn_id)
-                    .map(|c| c.engine.label())
-                    .unwrap_or("SQL");
-                let name = if origin.schema.is_empty() {
+                    .find(|c| c.id == origin.conn_id);
+                let engine = conn.map(|c| c.engine.label()).unwrap_or("SQL");
+                let name = if shell {
+                    octa::db::mongo_shell::collection_ref(
+                        &origin.schema,
+                        &origin.table,
+                        conn.map(|c| c.database.as_str()).unwrap_or_default(),
+                    )
+                } else if origin.schema.is_empty() {
                     origin.table.clone()
                 } else {
                     format!("{}.{}", origin.schema, origin.table)
@@ -310,6 +328,11 @@ impl OctaApp {
                                 s.truncate(MAX_FALLBACK_SCHEMAS);
                                 by_catalog.insert(None, s);
                             }
+                            if shell {
+                                let schemas: Vec<String> =
+                                    by_catalog.values().flatten().cloned().collect();
+                                return mongo_collections(c, &conn, &schemas, &asked);
+                            }
                             let mut blocks = String::new();
                             for (cat, schemas) in &by_catalog {
                                 let (cols, fks) = if conn.engine.has_foreign_keys() {
@@ -351,15 +374,23 @@ impl OctaApp {
                         related,
                         workspace: match block {
                             Some(Ok(block)) => block,
+                            // The local workspace is not where the query runs.
+                            _ if shell => String::new(),
                             _ => ask_sql::workspace_block(&workspace_tables),
                         },
                         samples,
                         editor,
                         previous,
                         today: ask::today(),
+                        language,
                     };
                     let no_schema = facts.no_schema();
                     let check = |sql: &str| {
+                        // Octa reads a shell query itself, so it can say
+                        // whether it would run without asking the server.
+                        if shell {
+                            return octa::db::mongo_shell::check(sql);
+                        }
                         if !checkable {
                             return Ok(());
                         }
@@ -382,6 +413,7 @@ impl OctaApp {
                         },
                         &ask_sql::build_prompt(&facts),
                         &question,
+                        language,
                         &check,
                         &mut usage,
                     );
@@ -390,6 +422,7 @@ impl OctaApp {
                         sql: a.sql,
                         complaint: a.complaint,
                         no_schema,
+                        shell,
                     })
                 }
             };
@@ -438,6 +471,32 @@ impl OctaApp {
     }
 }
 
+/// The MongoDB collections of `schemas` the question names, each as a query
+/// spells it, with the fields of its first [`FIELD_SAMPLE`] documents.
+fn mongo_collections(
+    c: &mut dyn DbConnector,
+    conn: &DbConnection,
+    schemas: &[String],
+    question: &str,
+) -> anyhow::Result<String> {
+    let mut found = Vec::new();
+    'all: for schema in schemas {
+        for coll in c.list_tables(None, schema)? {
+            if found.len() == ask_sql::MAX_WORKSPACE_TABLES {
+                break 'all;
+            }
+            if !ask_sql::names_table(question, &coll) {
+                continue;
+            }
+            let name = octa::db::mongo_shell::collection_ref(schema, &coll, &conn.database);
+            let first = c.query(&format!("{name}.find({{}}).limit({FIELD_SAMPLE})"))?;
+            let fields = first.columns.into_iter().map(|f| (f.name, f.data_type));
+            found.push((name, fields.collect()));
+        }
+    }
+    Ok(ask_sql::collections_block(&found))
+}
+
 /// Put the query into the editor: in place of the one Ask wrote before, while
 /// that one is still there unchanged, else at the cursor.
 fn put_answer(tab: &mut TabState, job: &AskSqlJob, answer: SqlAnswer) {
@@ -460,7 +519,12 @@ fn put_answer(tab: &mut TabState, job: &AskSqlJob, answer: SqlAnswer) {
     }
     if let Some(complaint) = &answer.complaint {
         text.push('\n');
-        text.push_str(&t("sql.ask_check_failed").replace("{error}", complaint));
+        let key = if answer.shell {
+            "sql.ask_check_failed_shell"
+        } else {
+            "sql.ask_check_failed"
+        };
+        text.push_str(&t(key).replace("{error}", complaint));
     }
     tab.sql_ask_note = Some(AskNote {
         text,

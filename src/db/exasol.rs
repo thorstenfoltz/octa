@@ -7,6 +7,7 @@
 //! crate drags in `sqlx-sqlite` and collides with octa's bundled libsqlite3.
 
 use anyhow::{Context, Result};
+use futures_util::{StreamExt, TryStreamExt};
 use sqlx_exasol::{
     AssertSqlSafe, Column, ConnectOptions, ExaConnectOptions, ExaConnection, ExaRow, Row, TypeInfo,
     query,
@@ -121,6 +122,34 @@ impl DbConnector for ExasolConnector {
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {
         self.run_select(sql)
+    }
+
+    /// One result read in order, not a page per batch: Exasol answers from
+    /// several nodes at once, so two pages need not come in the same order and
+    /// a copy would hold some rows twice and miss others.
+    fn fetch_batches(
+        &mut self,
+        sql: &str,
+        batch_rows: usize,
+        sink: &mut dyn FnMut(DataTable) -> Result<()>,
+    ) -> Result<()> {
+        let label = &self.conn_label;
+        let sql = sql.trim().trim_end_matches(';').to_string();
+        let mut stream = query::<sqlx_exasol::Exasol>(AssertSqlSafe(sql)).fetch(&mut self.conn);
+        loop {
+            // `sink` may talk to a server of its own, so it runs outside the
+            // runtime.
+            let rows: Vec<ExaRow> = runtime()
+                .block_on((&mut stream).take(batch_rows).try_collect())
+                .with_context(|| format!("querying '{label}'"))?;
+            let done = rows.len() < batch_rows;
+            if !rows.is_empty() {
+                sink(rows_to_table(&rows))?;
+            }
+            if done {
+                return Ok(());
+            }
+        }
     }
 
     fn execute(&mut self, sql: &str) -> Result<u64> {

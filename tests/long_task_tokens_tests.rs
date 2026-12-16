@@ -153,7 +153,11 @@ fn every_gui_worker_thread_is_seen_by_the_finish_notification() {
             .iter()
             .find(|(p, _, _)| *p == rel)
             .map_or(0, |(_, n, _)| *n);
-        if spawns != tokens + exempt {
+        // A token may also cover a worker a helper starts (`run_flow.rs`
+        // through `pushdown::spawn_local_fallible`), so only an exempt count
+        // has to match exactly.
+        let covered = tokens + exempt;
+        if spawns > covered || (exempt > 0 && spawns < covered) {
             problems.push(format!(
                 "{rel}: {spawns} worker threads, {tokens} tokens + {exempt} exempt"
             ));

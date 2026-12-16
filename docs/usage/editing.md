@@ -238,6 +238,9 @@ opens a modal that:
       [`octa --dedupe`](../cli/dedupe.md) and the
       [`drop_duplicates`](../mcp/tools/drop_duplicates.md) MCP / assistant
       tool.
+    - **Merge duplicate rows into one** keeps one row per group and fills
+      each of its columns by a rule you pick per column, so nothing a
+      repeat knew is lost. See [Merging duplicates](#merging-duplicates).
 
 The two filter modes remember the **key columns**, not the row numbers
 they resolved to, so the filter stays correct after you edit, insert or
@@ -263,6 +266,45 @@ The dialog seeds its key from the currently selected column (or the
 column of the selected cell), so the common one-column dedupe is two
 keys away: <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> →
 <kbd>Apply</kbd>.
+
+### Merging duplicates
+
+**Merge duplicate rows into one** turns each group of duplicates into
+one row. Every column gets a rule, picked from a list beside its name;
+empty cells are skipped, so a gap in one row is filled from another.
+
+| Rule                         | What the merged row gets                                    | Columns                                   |
+|------------------------------|-------------------------------------------------------------|-------------------------------------------|
+| First filled value (default) | the first value that is not empty, from the top down        | any                                       |
+| Last filled value            | the last value that is not empty                            | any                                       |
+| From the newest row          | the value of the newest row that has one                    | any, needs **Newest by**                  |
+| Most common value            | the value seen most often; on a tie, the one seen first     | any                                       |
+| Largest                      | the largest number, the latest date or the longest time     | numbers, dates, times, durations          |
+| Smallest                     | the smallest number, the earliest date or the shortest time | numbers, dates, times, durations          |
+| Sum                          | all the numbers added up, exactly                           | numbers                                   |
+| Longest text                 | the value with the most characters                          | any                                       |
+| All different values         | every different value, joined with a comma                  | any; a number or date column becomes text |
+
+**Newest by** names the date or number column that says which row is
+the newest. **From the newest row** stays greyed until one is picked,
+and a rule that does not fit a column is greyed in that column's list
+with the reason on hover.
+
+- Rows whose key cells are all empty are never merged: they say
+  nothing about which record they are.
+- The merge is one undo step. The status bar says how many rows
+  became how many.
+- The mode is greyed in read-only mode and on a very large file, where
+  the tab holds one page of the file at a time.
+- The merge is recorded in the tab's [recipe](recipes.md) by column
+  names, so it replays on next month's file.
+- The same merge runs as
+  [`octa --dedupe FILE --dedupe-merge`](../cli/dedupe.md) and as
+  `merge: true` on the [`drop_duplicates`](../mcp/tools/drop_duplicates.md)
+  MCP / assistant tool.
+
+For rows that are only *almost* the same, see
+[Find near-duplicates](find-near-duplicates.md#merging-near-duplicates).
 
 ## Parse in new tab
 

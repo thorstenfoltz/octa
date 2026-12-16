@@ -60,9 +60,30 @@ fn a_predicate_needs_something_to_match_against() {
     );
 }
 
+/// The document stores of 0.23.0, beside MongoDB.
+const DOCUMENT_STORES: [DbEngine; 5] = [
+    DbEngine::Elasticsearch,
+    DbEngine::OpenSearch,
+    DbEngine::DynamoDb,
+    DbEngine::CosmosDb,
+    DbEngine::Firestore,
+];
+
 #[test]
-fn all_lists_fourteen_engines() {
-    assert_eq!(DbEngine::ALL.len(), 14);
+fn all_lists_twenty_four_engines() {
+    assert_eq!(DbEngine::ALL.len(), 24);
+    for e in [
+        DbEngine::CockroachDb,
+        DbEngine::YugabyteDb,
+        DbEngine::Hana,
+        DbEngine::MongoDb,
+        DbEngine::Cassandra,
+    ]
+    .into_iter()
+    .chain(DOCUMENT_STORES)
+    {
+        assert!(DbEngine::ALL.contains(&e), "{e:?}");
+    }
     assert!(DbEngine::ALL.contains(&DbEngine::Snowflake));
     assert!(DbEngine::ALL.contains(&DbEngine::Oracle));
     assert!(DbEngine::ALL.contains(&DbEngine::DuckDb));
@@ -98,9 +119,71 @@ fn the_file_engines_are_files_without_a_sign_in() {
 }
 
 #[test]
-fn only_sqlite_keeps_analyses_off_the_server() {
+fn sqlite_cassandra_and_the_document_stores_keep_analyses_off_the_server() {
     for e in DbEngine::ALL {
-        assert_eq!(e.pushes_down(), *e != DbEngine::Sqlite, "{e:?}");
+        assert_eq!(
+            e.pushes_down(),
+            !(matches!(
+                e,
+                DbEngine::Sqlite | DbEngine::MongoDb | DbEngine::Cassandra
+            ) || DOCUMENT_STORES.contains(e)),
+            "{e:?}"
+        );
+    }
+}
+
+/// MongoDB is queried in its own language, Firestore not at all (it has
+/// none); Cassandra's and the document stores' tabs are the ones that open
+/// read-only whatever the connection allows.
+#[test]
+fn the_engines_without_sql_transactions_are_read_and_save_only() {
+    for e in DbEngine::ALL {
+        let documents = *e == DbEngine::MongoDb || DOCUMENT_STORES.contains(e);
+        assert_eq!(
+            e.query_language(),
+            match e {
+                DbEngine::MongoDb => Some(QueryLanguage::MongoShell),
+                DbEngine::Firestore => None,
+                _ => Some(QueryLanguage::Sql),
+            },
+            "{e:?}"
+        );
+        assert_eq!(
+            e.edits_rows(),
+            !(documents || *e == DbEngine::Cassandra),
+            "{e:?}"
+        );
+        assert_eq!(e.stores_documents(), documents, "{e:?}");
+    }
+    for e in [DbEngine::MongoDb, DbEngine::Cassandra]
+        .into_iter()
+        .chain(DOCUMENT_STORES)
+    {
+        assert!(!e.supports_row_update(), "{e:?}");
+        assert!(!e.has_foreign_keys(), "{e:?}");
+        assert!(!e.enforces_foreign_keys(), "{e:?}");
+        assert!(!e.duckdb_attachable(), "{e:?}");
+        assert!(!e.enforces_read_only(), "{e:?}");
+        assert!(!e.has_catalogs(), "{e:?}");
+        assert!(!e.polls_for_results(), "{e:?}");
+        assert_eq!(e.creates_tables(), e != DbEngine::Cassandra, "{e:?}");
+    }
+}
+
+/// The Postgres-wire newcomers: YugabyteDB attaches through DuckDB's
+/// extension, CockroachDB cannot (no binary COPY), and both hold a
+/// read-only session as PostgreSQL does.
+#[test]
+fn cockroachdb_and_yugabytedb_ride_the_postgres_connector() {
+    assert_eq!(DbEngine::CockroachDb.default_port(), 26257);
+    assert_eq!(DbEngine::YugabyteDb.default_port(), 5433);
+    assert!(DbEngine::YugabyteDb.duckdb_attachable());
+    assert!(!DbEngine::CockroachDb.duckdb_attachable());
+    for e in [DbEngine::CockroachDb, DbEngine::YugabyteDb] {
+        assert!(e.enforces_read_only(), "{e:?}");
+        assert!(e.supports_row_update(), "{e:?}");
+        assert!(e.enforces_foreign_keys(), "{e:?}");
+        assert_eq!(e.quote_ident("a\"b"), "\"a\"\"b\"");
     }
 }
 
@@ -216,4 +299,33 @@ fn ident_quoting_per_engine() {
     assert_eq!(DbEngine::Postgres.quote_ident("a\"b"), "\"a\"\"b\"");
     assert_eq!(DbEngine::MySql.quote_ident("a`b"), "`a``b`");
     assert_eq!(DbEngine::Mssql.quote_ident("a]b"), "[a]]b]");
+}
+
+/// The Before-running window names how a service bills. Every engine the
+/// app's auto-refresh treats as billed says how, and Databricks too, whose
+/// warehouse bills by the minute.
+#[test]
+fn every_billed_engine_says_how_it_charges() {
+    use super::Charge;
+    for &e in DbEngine::ALL {
+        let billed = matches!(
+            e,
+            DbEngine::BigQuery
+                | DbEngine::Athena
+                | DbEngine::Snowflake
+                | DbEngine::DynamoDb
+                | DbEngine::CosmosDb
+                | DbEngine::Firestore
+        );
+        if billed {
+            assert!(e.charge().is_some(), "{e:?} is billed but names no charge");
+        }
+    }
+    assert_eq!(DbEngine::BigQuery.charge(), Some(Charge::BytesScanned));
+    assert_eq!(DbEngine::Athena.charge(), Some(Charge::BytesScanned));
+    assert_eq!(DbEngine::Snowflake.charge(), Some(Charge::ComputeTime));
+    assert_eq!(DbEngine::Databricks.charge(), Some(Charge::ComputeTime));
+    assert_eq!(DbEngine::DynamoDb.charge(), Some(Charge::PerRequest));
+    assert_eq!(DbEngine::Postgres.charge(), None);
+    assert_eq!(DbEngine::Sqlite.charge(), None);
 }

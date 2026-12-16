@@ -95,6 +95,8 @@ impl OllamaUi {
 pub(crate) struct ChatPanelState {
     /// This chat's answers to "may the Assistant use this connection".
     pub(crate) consent: crate::mcp::tools::consent::ConsentBook,
+    /// The Assistant's open "Start this run?" question.
+    pub(crate) run_book: crate::mcp::tools::run_gate::RunBook,
     pub visible: bool,
     pub input: String,
     pub focus_input: bool,
@@ -180,6 +182,7 @@ impl ChatPanelState {
         let profile = chat_profiles::active_profile(settings);
         ChatPanelState {
             consent: Default::default(),
+            run_book: Default::default(),
             visible: false,
             input: String::new(),
             focus_input: false,
@@ -561,7 +564,8 @@ impl OctaApp {
         }
         let markdown = self.settings.chat_render_markdown;
         // Read before the session lock, so the two locks never nest.
-        let waiting = self.chat.consent.pending().is_some();
+        let waiting =
+            self.chat.consent.pending().is_some() || self.chat.run_book.pending().is_some();
         let session = self.chat.session.clone();
         let guard = session.lock().unwrap();
 

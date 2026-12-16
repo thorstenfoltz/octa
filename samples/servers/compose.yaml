@@ -1,0 +1,211 @@
+# Test servers for every database engine Octa can run locally.
+# Start them with ./up.sh, which also loads a sample table into each;
+# see README.md. Host ports are in the 5xxxx range so nothing clashes with a
+# server installed on this computer. Every password here is a throwaway for
+# a container on your own machine.
+name: octa-servers
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: octa_test_pw
+    ports: ["55432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 30
+
+  mysql:
+    image: mysql:8
+    environment:
+      MYSQL_ROOT_PASSWORD: octa_test_pw
+      MYSQL_DATABASE: octa
+    ports: ["53306:3306"]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -pocta_test_pw --silent"]
+      interval: 5s
+      retries: 30
+
+  mariadb:
+    image: mariadb:11
+    environment:
+      MARIADB_ROOT_PASSWORD: octa_test_pw
+      MARIADB_DATABASE: octa
+    ports: ["53307:3306"]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      retries: 30
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: Octa_test_pw1
+    ports: ["51433:1433"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Octa_test_pw1 -Q 'SELECT 1' -b -o /dev/null"]
+      interval: 10s
+      retries: 30
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:latest
+    environment:
+      CLICKHOUSE_USER: octa
+      CLICKHOUSE_PASSWORD: octa_test_pw
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports: ["58123:8123"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping"]
+      interval: 5s
+      retries: 30
+
+  # No sign-in. The memory catalog takes writes, tpch has read-only data, and
+  # iceberg can also change rows (Update matching rows).
+  trino:
+    image: trinodb/trino:latest
+    ports: ["58088:8080"]
+    volumes: ["./trino-iceberg.properties:/etc/trino/catalog/iceberg.properties:ro"]
+    healthcheck:
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
+      interval: 5s
+      retries: 40
+
+  cockroachdb:
+    image: cockroachdb/cockroach:latest
+    command: start-single-node --insecure
+    ports: ["56257:26257"]
+    healthcheck:
+      test: ["CMD-SHELL", "./cockroach sql --insecure -e 'SELECT 1'"]
+      interval: 5s
+      retries: 30
+
+  # Only the SQL side (YSQL); its Cassandra side is not mapped.
+  yugabytedb:
+    image: yugabytedb/yugabyte:latest
+    command: bin/yugabyted start --background=false
+    ports: ["55433:5433"]
+    healthcheck:
+      test: ["CMD-SHELL", "bin/ysqlsh -h $$(hostname) -c 'SELECT 1'"]
+      interval: 5s
+      retries: 60
+
+  mongodb:
+    image: mongo:8
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: octa
+      MONGO_INITDB_ROOT_PASSWORD: octa_test_pw
+    ports: ["57017:27017"]
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand({ping: 1})'"]
+      interval: 5s
+      retries: 30
+
+  # Without sign-in, the image's default.
+  cassandra:
+    image: cassandra:5
+    environment:
+      MAX_HEAP_SIZE: 1G
+      HEAP_NEWSIZE: 256M
+    ports: ["59042:9042"]
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'describe keyspaces'"]
+      interval: 10s
+      retries: 40
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.2.2
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports: ["59200:9200"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:9200/_cluster/health"]
+      interval: 5s
+      retries: 40
+
+  opensearch:
+    image: opensearchproject/opensearch:3
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    ports: ["59201:9200"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:9200/_cluster/health"]
+      interval: 5s
+      retries: 40
+
+  # One database for every key and region, so any connection sees the tables.
+  dynamodb:
+    image: amazon/dynamodb-local:latest
+    command: -jar DynamoDBLocal.jar -inMemory -sharedDb
+    ports: ["58000:8000"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null http://127.0.0.1:8000/"]
+      interval: 5s
+      retries: 30
+
+  # Plain HTTP, and it accepts any account key.
+  cosmosdb:
+    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview
+    environment:
+      ENABLE_TELEMETRY: "false"
+    ports: ["58081:8081"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:8080/ready"]
+      interval: 5s
+      retries: 40
+
+  firestore:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command: gcloud emulators firestore start --host-port=0.0.0.0:8080
+    ports: ["58080:8080"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:8080/"]
+      interval: 5s
+      retries: 40
+
+  # The heavy ones start only with --profile heavy (see README.md).
+  oracle:
+    image: gvenzl/oracle-free:23-slim
+    profiles: [heavy]
+    environment:
+      ORACLE_PASSWORD: octa_test_pw
+      APP_USER: octa
+      APP_USER_PASSWORD: octa_test_pw
+    ports: ["51521:1521"]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      retries: 60
+
+  # HANA keeps its own port: it hands clients the port it listens on.
+  hana:
+    image: saplabs/hanaexpress:latest
+    profiles: [heavy]
+    command: --master-password Octa_test_pw1 --agree-to-sap-license
+    ulimits:
+      nofile: 1048576
+    sysctls:
+      kernel.shmmax: 1073741824
+      kernel.shmall: 8388608
+      net.ipv4.ip_local_port_range: "40000 60999"
+    ports: ["39041:39041"]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/39041'"]
+      interval: 15s
+      retries: 80
+
+  exasol:
+    image: exasol/docker-db:latest
+    profiles: [heavy]
+    privileged: true
+    ports: ["58563:8563"]
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8563'"]
+      interval: 15s
+      retries: 60

@@ -138,6 +138,14 @@ pub(crate) struct SqlPane {
     pub(crate) file: Option<SqlFile>,
     /// The find box, when open.
     pub(crate) find: Option<SqlFind>,
+    /// Problems found in `problems_for`, the text as it was last checked.
+    /// Shown only while the editor still holds exactly that text.
+    pub(crate) problems: Vec<octa::sql::problems::Problem>,
+    pub(crate) problems_for: String,
+    pub(crate) problems_finder: Option<octa::sql::problems::Finder>,
+    /// When the text was last typed into: problems are looked for once it
+    /// has rested, so half-written SQL is not flagged at every key.
+    pub(crate) typed_at: Option<std::time::Instant>,
 }
 
 impl SqlPane {

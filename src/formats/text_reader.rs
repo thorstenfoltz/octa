@@ -104,27 +104,60 @@ impl FormatReader for TextReader {
     }
 
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
-        let mut lines = Vec::with_capacity(table.row_count());
-        for row in 0..table.row_count() {
-            match table.get(row, 0) {
-                Some(CellValue::String(s)) => lines.push(s.clone()),
-                Some(v) => lines.push(v.to_string()),
-                None => lines.push(String::new()),
-            }
+        self.write_file_with_options(path, table, &Default::default())
+    }
+
+    /// The lines in `opts.csv`'s character set, through a temp file, so a
+    /// write refused for a character the set cannot store leaves the old file.
+    fn write_file_with_options(
+        &self,
+        path: &Path,
+        table: &DataTable,
+        opts: &crate::formats::write_options::WriteOptions,
+    ) -> Result<()> {
+        // One line per row. A single column (a text file reads in as one) is
+        // the lines alone; several are joined by tabs under a line of their
+        // names, so no column is dropped.
+        // ponytail: a tab or line break inside a value is written as it is; a
+        // text file has no quoting, `.tsv` does.
+        let cols = table.col_count();
+        let cell = |row: usize, col: usize| match table.get(row, col) {
+            Some(CellValue::String(s)) => s.clone(),
+            Some(v) => v.to_string(),
+            None => String::new(),
+        };
+        let mut lines = Vec::with_capacity(table.row_count() + 1);
+        if cols > 1 {
+            let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+            lines.push(names.join("\t"));
         }
-        std::fs::write(path, lines.join("\n"))?;
-        Ok(())
+        for row in 0..table.row_count() {
+            let values: Vec<String> = (0..cols.max(1)).map(|col| cell(row, col)).collect();
+            lines.push(values.join("\t"));
+        }
+        let bytes = crate::formats::charset::encode_text(
+            &lines.join("\n"),
+            opts.csv.target()?,
+            opts.csv.replace_unstorable,
+        )?;
+        crate::formats::write_atomically(path, |tmp| Ok(std::fs::write(tmp, &bytes)?))
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        read_text_file(path)
+        read_file_as(path, None)
     }
 }
 
-pub(crate) fn read_text_file(path: &Path) -> Result<DataTable> {
-    // Auto-detect the encoding so non-UTF-8 files (Windows-1252 / Latin-1 /
-    // UTF-16) open as readable text instead of failing on invalid UTF-8.
-    let content = crate::data::encoding::read_to_string_detected(path)?;
+/// Read `path` in `forced`, or in the character set it is in, so non-UTF-8
+/// files (Windows-1252 / Latin-1 / UTF-16) open as readable text instead of
+/// failing on invalid UTF-8.
+pub fn read_file_as(
+    path: &Path,
+    forced: Option<&'static encoding_rs::Encoding>,
+) -> Result<DataTable> {
+    let bytes = std::fs::read(path)?;
+    crate::data::encoding::refuse_utf32(&bytes)?;
+    let (content, used) = crate::data::encoding::decode_with(&bytes, forced);
     let lines: Vec<&str> = content.lines().collect();
 
     let columns = vec![ColumnInfo {
@@ -142,5 +175,10 @@ pub(crate) fn read_text_file(path: &Path) -> Result<DataTable> {
     table.rows = rows;
     table.source_path = Some(path.to_string_lossy().to_string());
     table.format_name = Some("Text".to_string());
+    table.source_charset = (used != encoding_rs::UTF_8).then(|| used.name());
     Ok(table)
 }
+
+#[cfg(test)]
+#[path = "text_reader_tests.rs"]
+mod tests;

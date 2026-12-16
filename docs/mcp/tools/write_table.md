@@ -17,14 +17,20 @@ use [`run_sql`](run_sql.md) with `write_to`.
 
 ## Input schema
 
-| Parameter   | Type   | Required? | Default      | Description                                                                           |
-|-------------|--------|-----------|--------------|---------------------------------------------------------------------------------------|
-| `path`      | string | yes       | (no default) | Destination file path. Format inferred from extension                                 |
-| `open_tab`  | string | no        | (no default) | Reserved: an open GUI tab is refused with an error here. Use `path`.                  |
-| `columns`   | array  | yes       | (no default) | Column definitions, in order. Each is `{ "name": string, "type"?: string }`           |
-| `rows`      | array  | no        | `[]`         | Array-of-arrays. Each inner array is one row, lined up positionally with `columns`    |
-| `mode`      | string | no        | `create`     | `create` (error if file exists), `overwrite` (replace), or `append` (add to existing) |
-| `unlimited` | bool   | no        | `false`      | Lift the 2,000,000-row file-loader cap when reading the existing file for `append`    |
+| Parameter            | Type   | Required? | Default      | Description                                                                           |
+|----------------------|--------|-----------|--------------|---------------------------------------------------------------------------------------|
+| `path`               | string | yes       | (no default) | Destination file path. Format inferred from extension                                 |
+| `open_tab`           | string | no        | (no default) | Reserved: an open GUI tab is refused with an error here. Use `path`.                  |
+| `columns`            | array  | yes       | (no default) | Column definitions, in order. Each is `{ "name": string, "type"?: string }`           |
+| `rows`               | array  | no        | `[]`         | Array-of-arrays. Each inner array is one row, lined up positionally with `columns`    |
+| `mode`               | string | no        | `create`     | `create` (error if file exists), `overwrite` (replace), or `append` (add to existing) |
+| `unlimited`          | bool   | no        | `false`      | Lift the 2,000,000-row file-loader cap when reading the existing file for `append`    |
+| `encoding`           | string | no        | `utf-8`      | Character set of a CSV, TSV, text or fixed-width file, as in [`convert`](convert.md)  |
+| `replace_unstorable` | bool   | no        | `false`      | Write the closest plain letter for characters `encoding` cannot store                 |
+| `fwf_widths`         | array  | no        | automatic    | Width of every column of a fixed-width file, as in [`convert`](convert.md)            |
+| `fwf_header`         | bool   | no        | `true`       | Write the column names as the first line of a fixed-width file                        |
+| `fwf_gap`            | bool   | no        | `true`       | One space between the columns of a fixed-width file                                   |
+| `fwf_cut`            | bool   | no        | `false`      | Cut values longer than their fixed-width column instead of failing                    |
 
 `type` is an Arrow type name (e.g. `Int64`, `Float64`, `Boolean`,
 `Date32`, `Timestamp(Microsecond, None)`, `Utf8`, or `time` / `duration`
@@ -35,6 +41,19 @@ valid hex; JSON arrays/objects are stored verbatim as nested text.
 
 The `rows` shape is identical to what `read_table` returns, so a read
 result round-trips straight back in.
+
+`encoding` takes the same names as [`convert`](convert.md#input-schema)
+(`windows-1252`, or `utf-8-bom` for Excel, for example), and is refused for
+an output that is not CSV, TSV, text or fixed width. A row holding a character
+the set cannot store fails the call before the file is touched, listing
+those characters with their row and column; `replace_unstorable: true`
+writes the closest plain letter instead. An `append` re-reads the existing
+file and writes it back whole, so pass the file's own character set.
+
+A `.fwf` or `.prn` path is written as fixed-width text, laid out by
+`fwf_widths`, `fwf_header`, `fwf_gap` and `fwf_cut` exactly as in
+[`convert`](convert.md#input-schema). A value longer than its column fails
+the call unless `fwf_cut` is on.
 
 ## Response shape
 

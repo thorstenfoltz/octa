@@ -4,7 +4,8 @@
 //! missing or the file is untracked. No panics.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+use crate::platform::tool_command;
 
 pub mod history;
 pub mod marks;
@@ -36,7 +37,7 @@ pub fn repo_root_or_why(path: &Path) -> Result<PathBuf, String> {
         path.parent()
             .ok_or_else(|| format!("{} has no folder", path.display()))?
     };
-    let out = Command::new("git")
+    let out = tool_command("git")
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "--show-toplevel"])
@@ -77,7 +78,7 @@ pub fn relative_path(path: &Path, root: &Path) -> Option<String> {
 /// Up to `n` commits that touched `relpath`, newest first.
 pub fn recent_commits(root: &Path, relpath: &str, n: usize) -> Vec<Commit> {
     // %h short-sha, %s subject, %cr committer relative date, unit-separated.
-    let out = Command::new("git")
+    let out = tool_command("git")
         .arg("-C")
         .arg(root)
         .args([
@@ -117,7 +118,7 @@ pub fn recent_commits(root: &Path, relpath: &str, n: usize) -> Vec<Commit> {
 /// Raw bytes of `relpath` at revision `rev` (e.g. "HEAD", a short SHA).
 /// Bytes, not String, so binary formats (Parquet, etc.) round-trip.
 pub fn show_at(root: &Path, rev: &str, relpath: &str) -> anyhow::Result<Vec<u8>> {
-    let out = Command::new("git")
+    let out = tool_command("git")
         .arg("-C")
         .arg(root)
         .args(["show", &format!("{rev}:{relpath}")])
@@ -131,7 +132,7 @@ pub fn show_at(root: &Path, rev: &str, relpath: &str) -> anyhow::Result<Vec<u8>>
 
 /// The commit HEAD points at, or `None` outside a repository.
 pub fn head_sha(root: &Path) -> Option<String> {
-    let out = Command::new("git")
+    let out = tool_command("git")
         .arg("-C")
         .arg(root)
         .args(["rev-parse", "HEAD"])

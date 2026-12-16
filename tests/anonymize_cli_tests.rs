@@ -3,8 +3,11 @@
 use std::io::Write;
 use std::process::Command;
 
-fn octa_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_octa")
+/// The binary on a config folder of its own, so no run touches the real one.
+fn octa(dir: &std::path::Path) -> Command {
+    let mut octa = Command::new(env!("CARGO_BIN_EXE_octa"));
+    octa.env("OCTA_CONFIG_DIR", dir.join("config"));
+    octa
 }
 
 #[test]
@@ -32,7 +35,7 @@ fn anonymize_hashes_named_column() {
     )
     .unwrap();
 
-    let out = Command::new(octa_bin())
+    let out = octa(dir.path())
         .arg("--anonymize")
         .arg(&spec_path)
         .arg(&csv_path)
@@ -70,7 +73,7 @@ fn anonymize_unknown_column_errors() {
         r#"{ "rules": [ { "columns": "nope", "strategy": { "type": "redact" } } ] }"#,
     )
     .unwrap();
-    let out = Command::new(octa_bin())
+    let out = octa(dir.path())
         .arg("--anonymize")
         .arg(&spec_path)
         .arg(&csv_path)
@@ -93,7 +96,7 @@ fn anonymize_combined_hash_into_new_column() {
                          "strategy":{ "type":"hash", "algo":"sha256", "length":16 } } ] }"#,
     )
     .unwrap();
-    let out = Command::new(octa_bin())
+    let out = octa(dir.path())
         .arg("--anonymize")
         .arg(&spec_path)
         .arg(&csv_path)

@@ -7,11 +7,11 @@
 //! of lines with two or more cells into tables whose columns are the x
 //! ranges those cells share ([`detect_tables`], pure and unit-tested).
 //!
-//! **Pictures are not text.** A scanned page is one image with no text layer,
-//! and Octa does no OCR. Such pages are found (images present, next to no
-//! text) and named, so the user is told why a table they can see was not
-//! read, instead of getting an empty result. [`scan_note`] carries the same
-//! message for a PDF where some pages had tables and others were scanned.
+//! **Scanned pages are pictures.** A page with an image and (next to) no
+//! text is scanned. Its text is recognised by [`crate::formats::ocr`] once
+//! the models are on this computer, as glyphs for the same
+//! [`detect_tables`]. Until then the page is named, in the error when
+//! nothing else gave a table and in the tab's note otherwise.
 //!
 //! ponytail: the detector is a layout heuristic. A header spanning two
 //! columns merges them, a wrapped cell or a one-cell line ends the table, and
@@ -19,13 +19,12 @@
 //! ruling-aware pass is the upgrade if real files need it.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::Path;
 
 use anyhow::Result;
 use pdf_extract::{MediaBox, OutputDev, OutputError, Transform};
 
-use super::{FormatReader, TableInfo};
+use super::{FormatReader, TableInfo, einvoice};
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::i18n::t;
 
@@ -53,6 +52,14 @@ pub struct PdfScan {
     /// Pages that hold images and (next to) no text: scanned pages.
     pub image_pages: Vec<u32>,
     pub page_count: usize,
+    /// The invoice XML a ZUGFeRD or Factur-X PDF carries as an attachment.
+    pub invoice: Option<String>,
+    /// Text recognition ran over `image_pages`; their tables are in `tables`.
+    pub recognised: bool,
+    /// Scanned pages whose text came from recognition.
+    pub recognised_pages: Vec<u32>,
+    /// Scanned pages whose picture could not be decoded, with its kind.
+    pub unreadable: Vec<(u32, String)>,
 }
 
 /// A page with fewer text characters than this, but an image, reads as
@@ -72,40 +79,39 @@ impl FormatReader for PdfReader {
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
         let scan = scan_cached(path)?;
+        if let Some(xml) = &scan.invoice {
+            return Ok(einvoice::tables(xml)?.0);
+        }
         let first = scan.tables.first().ok_or_else(|| no_table_error(&scan))?;
         Ok(to_table(first))
     }
 
+    /// An attached e-invoice's two tables first, then the page tables. An
+    /// attachment that does not read leaves the page tables listed; opening
+    /// its table says why.
     fn list_tables(&self, path: &Path) -> Result<Option<Vec<TableInfo>>> {
         let scan = scan_cached(path)?;
-        if scan.tables.is_empty() {
+        let mut infos = match &scan.invoice {
+            Some(xml) => einvoice::tables(xml)
+                .map(|t| einvoice::table_infos(&t))
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        if scan.tables.is_empty() && infos.is_empty() {
             return Err(no_table_error(&scan));
         }
-        let mut seen: HashMap<u32, usize> = HashMap::new();
-        Ok(Some(
-            scan.tables
-                .iter()
-                .map(|t| {
-                    let table = to_table(t);
-                    TableInfo {
-                        name: table_name(t.page, &mut seen),
-                        schema: None,
-                        row_count: Some(table.row_count()),
-                        columns: table.columns,
-                    }
-                })
-                .collect(),
-        ))
+        infos.extend(self::infos(&scan.tables));
+        Ok(Some(infos))
     }
 
     fn read_table(&self, path: &Path, name: &str) -> Result<DataTable> {
         let scan = scan_cached(path)?;
-        let mut seen: HashMap<u32, usize> = HashMap::new();
-        scan.tables
-            .iter()
-            .find(|t| table_name(t.page, &mut seen) == name)
-            .map(to_table)
-            .ok_or_else(|| anyhow::anyhow!("no table named `{name}` in this PDF"))
+        if let Some(xml) = &scan.invoice
+            && (name == einvoice::INVOICE || name == einvoice::LINES)
+        {
+            return einvoice::pick(einvoice::tables(xml)?, name);
+        }
+        named(&scan.tables, name)
     }
 }
 
@@ -117,19 +123,52 @@ fn table_name(page: u32, seen: &mut HashMap<u32, usize>) -> String {
     format!("Page {page}, table {n}")
 }
 
+/// The picker's entries for found tables, `Page N, table M`.
+pub(crate) fn infos(tables: &[FoundTable]) -> Vec<TableInfo> {
+    let mut seen: HashMap<u32, usize> = HashMap::new();
+    tables
+        .iter()
+        .map(|t| {
+            let table = to_table(t);
+            TableInfo {
+                name: table_name(t.page, &mut seen),
+                schema: None,
+                row_count: Some(table.row_count()),
+                columns: table.columns,
+            }
+        })
+        .collect()
+}
+
+/// The found table the picker named.
+pub(crate) fn named(tables: &[FoundTable], name: &str) -> Result<DataTable> {
+    let mut seen: HashMap<u32, usize> = HashMap::new();
+    tables
+        .iter()
+        .find(|t| table_name(t.page, &mut seen) == name)
+        .map(to_table)
+        .ok_or_else(|| anyhow::anyhow!("no table named `{name}` in this file"))
+}
+
 /// The honest answer when nothing could be read, naming the reason.
 fn no_table_error(scan: &PdfScan) -> anyhow::Error {
-    let msg = if !scan.image_pages.is_empty() && scan.image_pages.len() == scan.page_count {
+    let mut msg = if scan.recognised {
+        t("pdfread.no_table_recognised")
+    } else if !scan.image_pages.is_empty() && scan.image_pages.len() == scan.page_count {
         t("pdfread.scanned_all")
     } else if !scan.image_pages.is_empty() {
         t("pdfread.scanned_some").replace("{pages}", &page_list(&scan.image_pages))
     } else {
         t("pdfread.no_table")
     };
+    if !scan.unreadable.is_empty() {
+        msg.push(' ');
+        msg.push_str(&crate::formats::ocr::unreadable_note(&scan.unreadable));
+    }
     anyhow::anyhow!(msg)
 }
 
-fn page_list(pages: &[u32]) -> String {
+pub(crate) fn page_list(pages: &[u32]) -> String {
     pages
         .iter()
         .map(|p| p.to_string())
@@ -137,24 +176,9 @@ fn page_list(pages: &[u32]) -> String {
         .join(", ")
 }
 
-/// A note for a PDF that DID give tables but also has scanned pages, so the
-/// user knows those pages were not read. `None` when there is nothing to say
-/// or `path` is not a PDF.
-pub fn scan_note(path: &Path) -> Option<String> {
-    if !path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
-    {
-        return None;
-    }
-    let scan = scan_cached(path).ok()?;
-    (!scan.tables.is_empty() && !scan.image_pages.is_empty())
-        .then(|| t("pdfread.note_scanned").replace("{pages}", &page_list(&scan.image_pages)))
-}
-
-/// Header from the first row (blank or repeated names made unique), text
-/// cells below it, padded to the widest row.
-fn to_table(found: &FoundTable) -> DataTable {
+/// Header from the first row (blank or repeated names made unique), cells
+/// below it typed like a CSV, padded to the widest row.
+pub(crate) fn to_table(found: &FoundTable) -> DataTable {
     let width = found.rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut names: Vec<String> = Vec::with_capacity(width);
     for i in 0..width {
@@ -189,32 +213,82 @@ fn to_table(found: &FoundTable) -> DataTable {
                 .collect()
         })
         .collect();
+    crate::formats::csv_reader::type_text_columns(&mut t);
     t
 }
 
-/// Scans keyed by path, dropped when the file changes. The table picker asks
-/// for the list and then for one table, and the GUI asks for the note: one
-/// parse serves all three.
+/// The text scan, then recognition of the scanned pages when the models are
+/// here. The command line and MCP read through this; the app recognises in
+/// the background first (`ocr::work`), so the read finds the cache warm.
 fn scan_cached(path: &Path) -> Result<PdfScan> {
-    static CACHE: Mutex<Option<(PathBuf, std::time::SystemTime, PdfScan)>> = Mutex::new(None);
-    let mtime = std::fs::metadata(path)?.modified()?;
-    if let Ok(g) = CACHE.lock()
-        && let Some((p, m, scan)) = g.as_ref()
-        && p == path
-        && *m == mtime
-    {
-        return Ok(scan.clone());
-    }
-    let scan = scan(path)?;
-    if let Ok(mut g) = CACHE.lock() {
-        *g = Some((path.to_path_buf(), mtime, scan.clone()));
+    let scan = text_scan_cached(path)?;
+    if crate::formats::ocr::pending(&scan).is_some() && crate::formats::ocr::models::ready() {
+        return recognise(path, &crate::formats::ocr::Progress::none());
     }
     Ok(scan)
 }
 
-/// Read every page: its glyphs through `pdf-extract`, its images through
-/// lopdf.
-pub fn scan(path: &Path) -> Result<PdfScan> {
+/// What the PDF's text gave (or the recognised scan, once it exists).
+pub(crate) fn text_scan_cached(path: &Path) -> Result<PdfScan> {
+    if let Some(scan) = crate::formats::ocr::cached(path) {
+        return Ok(scan);
+    }
+    let scan = scan(path)?;
+    crate::formats::ocr::remember(path, &scan);
+    Ok(scan)
+}
+
+/// Recognise the scanned pages and add their tables, in page order.
+/// Pages come one by one through `progress`, which can stop it.
+pub fn recognise(path: &Path, progress: &crate::formats::ocr::Progress) -> Result<PdfScan> {
+    use crate::formats::ocr::pictures::{PageImage, pdf_page_image};
+    let mut out = text_scan_cached(path)?;
+    if crate::formats::ocr::pending(&out).is_none() {
+        return Ok(out);
+    }
+    // Missing or damaged models are the file's error, not a page's. A stop
+    // before the first page still reads as a stop.
+    if progress.stopped() {
+        return Err(crate::formats::ocr::Stopped.into());
+    }
+    crate::formats::ocr::models::engine()?;
+    let doc = open(path)?;
+    let ids = doc.get_pages();
+    let todo = out.image_pages.clone();
+    for (i, &num) in todo.iter().enumerate() {
+        if progress.stopped() {
+            return Err(crate::formats::ocr::Stopped.into());
+        }
+        (progress.page)(i + 1, todo.len());
+        let Some(&id) = ids.get(&num) else { continue };
+        match pdf_page_image(&doc, id) {
+            Some(PageImage::Ready(img)) => {
+                // One page that fails must not lose the others.
+                match crate::formats::ocr::recognise(&img) {
+                    Ok(glyphs) => {
+                        out.tables.extend(
+                            detect_tables(&glyphs)
+                                .into_iter()
+                                .map(|rows| FoundTable { page: num, rows }),
+                        );
+                        out.recognised_pages.push(num);
+                    }
+                    Err(e) => out.unreadable.push((num, format!("{e:#}"))),
+                }
+            }
+            Some(PageImage::Unreadable(kind)) => out.unreadable.push((num, kind)),
+            None => {}
+        }
+    }
+    // Stable: tables of one page keep their top-to-bottom order.
+    out.tables.sort_by_key(|t| t.page);
+    out.recognised = true;
+    crate::formats::ocr::remember(path, &out);
+    Ok(out)
+}
+
+/// Load a PDF, decrypting the empty-password kind without asking.
+fn open(path: &Path) -> Result<pdf_extract::Document> {
     let mut doc = pdf_extract::Document::load(path)
         .map_err(|e| anyhow::anyhow!("not a readable PDF: {e}"))?;
     if doc.is_encrypted() {
@@ -223,21 +297,32 @@ pub fn scan(path: &Path) -> Result<PdfScan> {
         doc.decrypt("")
             .map_err(|_| anyhow::anyhow!(t("pdfread.protected")))?;
     }
+    Ok(doc)
+}
+
+/// Read every page: its glyphs through `pdf-extract`, its images through
+/// lopdf.
+pub fn scan(path: &Path) -> Result<PdfScan> {
+    let doc = open(path)?;
     let pages = doc.get_pages();
+    let invoice = einvoice::embedded_invoice(&doc);
     let mut collector = Collector::default();
     // The font decoding lives in a third-party crate that has panicked on
     // unusual fonts before; one bad PDF must not take the app down.
     let run = crate::diagnostics::crash::caught(|| pdf_extract::output_doc(&doc, &mut collector));
+    let mut out = PdfScan {
+        page_count: pages.len(),
+        invoice,
+        ..PdfScan::default()
+    };
     match run {
         Ok(Ok(())) => {}
+        // The attached invoice is the data; the page text is only a picture of it.
+        _ if out.invoice.is_some() => return Ok(out),
         Ok(Err(e)) => anyhow::bail!("could not read the text of this PDF: {e:?}"),
         Err(_) => anyhow::bail!("could not read the text of this PDF (unsupported font data)"),
     }
 
-    let mut out = PdfScan {
-        page_count: pages.len(),
-        ..PdfScan::default()
-    };
     for (&num, &id) in &pages {
         let glyphs = collector.pages.remove(&num).unwrap_or_default();
         let chars: usize = glyphs.iter().map(|g| g.text.trim().chars().count()).sum();

@@ -18,7 +18,7 @@ impl TableViewState {
             self.col_widths = vec![DEFAULT_COL_WIDTH; table.col_count()];
             for (i, col) in table.columns.iter().enumerate() {
                 let name_width = col.name.len() as f32 * 8.0 + 32.0 + SORT_ARROW_SIZE * 2.0 + 8.0;
-                let type_width = col.data_type.len() as f32 * 6.5 + 32.0;
+                let type_width = crate::data::type_label(&col.data_type).len() as f32 * 6.5 + 32.0;
                 let mut max_width = name_width.max(type_width);
 
                 let sample_count = table.row_count().min(50);

@@ -165,3 +165,49 @@ fn the_chain_stops_at_its_budget() {
     unfold_nested_json(&raw, "blob", &mut docs, &mut expanded, 0);
     assert_eq!(docs.len(), NESTED_MAX_DEPTH + 1, "{:?}", docs.len());
 }
+
+/// A big open tree is flattened once, not every frame: the rows a frame
+/// drew are kept on the tab and reused until something they show changes.
+#[test]
+fn the_rows_are_kept_between_frames_until_the_tree_changes() {
+    let mut tab = TabState::new(octa::data::SearchMode::Plain);
+    let docs = serde_json::Value::Array(
+        (0..100_000)
+            .map(|i| serde_json::json!({ "i": i }))
+            .collect(),
+    );
+    tab.show_documents(docs);
+    let ctx = egui::Context::default();
+    let draw = |tab: &mut TabState| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            render_json_tree_view(ui, tab, ThemeMode::Light);
+        });
+        out.textures_delta.clear();
+    };
+    draw(&mut tab);
+    let kept = tab
+        .json_tree_rows
+        .as_ref()
+        .expect("kept for the next frame");
+    // The root opens listing the documents, each one folded.
+    assert_eq!(kept.rows.len(), 100_002);
+    let first = kept.rows.as_ptr();
+    draw(&mut tab);
+    assert_eq!(
+        tab.json_tree_rows.as_ref().map(|c| c.rows.as_ptr()),
+        Some(first),
+        "a frame that changed nothing reuses the rows"
+    );
+    // New documents drop them.
+    tab.show_documents(serde_json::json!([1, 2]));
+    assert!(tab.json_tree_rows.is_none());
+    draw(&mut tab);
+    assert_eq!(tab.json_tree_rows.as_ref().map(|c| c.rows.len()), Some(4));
+}

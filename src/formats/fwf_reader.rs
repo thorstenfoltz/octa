@@ -7,8 +7,8 @@
 //! are the gaps between fields. The first line is treated as the header.
 //!
 //! This is a heuristic and works best on cleanly aligned reports (typical
-//! mainframe / spreadsheet `.prn` exports). It is deliberately read-only: there
-//! is no faithful way to reconstruct the original field widths on write.
+//! mainframe / spreadsheet `.prn` exports). Writing goes through `fwf_writer`,
+//! with widths from the longest value unless the save names them.
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::{FormatReader, initial_load_rows};
@@ -30,9 +30,38 @@ impl FormatReader for FwfReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = std::fs::read_to_string(path)?;
-        read_fwf(&content, path)
+        read_file_as(path, None)
     }
+
+    fn supports_write(&self) -> bool {
+        true
+    }
+
+    fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
+        self.write_file_with_options(path, table, &Default::default())
+    }
+
+    fn write_file_with_options(
+        &self,
+        path: &Path,
+        table: &DataTable,
+        opts: &crate::formats::write_options::WriteOptions,
+    ) -> Result<()> {
+        crate::formats::fwf_writer::write_fwf(path, table, &opts.fwf, &opts.csv)
+    }
+}
+
+/// Read `path` in `forced`, or in the character set it is in.
+pub fn read_file_as(
+    path: &Path,
+    forced: Option<&'static encoding_rs::Encoding>,
+) -> Result<DataTable> {
+    let bytes = std::fs::read(path)?;
+    crate::data::encoding::refuse_utf32(&bytes)?;
+    let (content, used) = crate::data::encoding::decode_with(&bytes, forced);
+    let mut table = read_fwf(&content, path)?;
+    table.source_charset = (used != encoding_rs::UTF_8).then(|| used.name());
+    Ok(table)
 }
 
 /// Parse fixed-width `content`. Pure (no IO) so it is unit-testable.
@@ -50,10 +79,9 @@ fn read_fwf(content: &str, path: &Path) -> Result<DataTable> {
 
     // Work in char positions (FWF is usually ASCII, but stay UTF-8 safe).
     let rows_chars: Vec<Vec<char>> = lines.iter().map(|l| l.chars().collect()).collect();
-    let ranges = infer_field_ranges(&rows_chars);
-
     // First line is the header; fall back to col_N for blank field names.
     let header = &rows_chars[0];
+    let ranges = join_split(infer_field_ranges(&rows_chars), &rows_chars);
     let columns: Vec<ColumnInfo> = ranges
         .iter()
         .enumerate()
@@ -94,6 +122,7 @@ fn read_fwf(content: &str, path: &Path) -> Result<DataTable> {
     if take < total_data {
         table.total_rows = Some(total_data);
     }
+    crate::formats::csv_reader::type_text_columns(&mut table);
     Ok(table)
 }
 
@@ -134,6 +163,39 @@ fn infer_field_ranges(rows: &[Vec<char>]) -> Vec<(usize, usize)> {
         ranges.push((0, width));
     }
     ranges
+}
+
+/// Two stretches one space apart that are one column, split because a short
+/// file lines a space up on every line: a value holding one (`Zürich Łódź`,
+/// `2024-01-05 10:00`) leaves a stretch with no name over it, a name holding
+/// one (`Unit price`) a stretch with no value under it, its words touching
+/// the gap on both sides (two names are further apart in the header).
+///
+/// ponytail: an entirely empty column one space from its neighbour joins it
+/// too; the file alone cannot tell it from a name with a space.
+fn join_split(ranges: Vec<(usize, usize)>, rows: &[Vec<char>]) -> Vec<(usize, usize)> {
+    let header = &rows[0];
+    let data = &rows[1..rows.len().min(SAMPLE_LINES)];
+    let unnamed = |s, e| slice_trimmed(header, s, e).is_empty();
+    let no_values =
+        |s, e| !data.is_empty() && data.iter().all(|l| slice_trimmed(l, s, e).is_empty());
+    let named_at = |p: usize| header.get(p).is_some_and(|c| *c != ' ');
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        match out.last_mut() {
+            Some(last)
+                if last.1 + 1 == start
+                    && (unnamed(start, end)
+                        || (named_at(last.1 - 1)
+                            && named_at(start)
+                            && (no_values(last.0, last.1) || no_values(start, end)))) =>
+            {
+                last.1 = end;
+            }
+            _ => out.push((start, end)),
+        }
+    }
+    out
 }
 
 /// Slice `line[start..end]` (clamped to the line length) and trim surrounding

@@ -235,6 +235,7 @@ impl OctaApp {
         // The compare view asks for a file while this is `None`; the label is
         // what it shows as the right side's name.
         tab.compare_right_path = Some(std::path::PathBuf::from(t("chat.writing_proposal_label")));
+        tab.compare_right_label = None;
         tab.compare_right_raw = Some(offer.proposal);
         tab.compare_right_table = None;
         tab.compare_cache = None;
@@ -266,6 +267,7 @@ impl OctaApp {
                 && tab.compare_right_raw.as_deref() == Some(proposal.as_str())
             {
                 tab.compare_right_path = None;
+                tab.compare_right_label = None;
                 tab.compare_right_raw = None;
                 tab.compare_cache = None;
                 tab.view_mode = from;

@@ -54,7 +54,9 @@ pub(super) enum AttachStrategy {
 pub(super) fn attach_kind_for(engine: crate::db::DbEngine) -> AttachStrategy {
     use crate::db::DbEngine;
     match engine {
-        DbEngine::Postgres | DbEngine::Redshift => AttachStrategy::Native { ext: "postgres" },
+        DbEngine::Postgres | DbEngine::Redshift | DbEngine::YugabyteDb => {
+            AttachStrategy::Native { ext: "postgres" }
+        }
         DbEngine::MySql => AttachStrategy::Native { ext: "mysql" },
         DbEngine::DuckDb | DbEngine::Sqlite => AttachStrategy::File,
         _ => AttachStrategy::Import,
@@ -386,6 +388,13 @@ pub fn duckdb_attach(
     read_only: bool,
 ) -> Result<()> {
     let sql = duckdb_attach_sql(db_conn, password, alias, read_only)?;
+    // YugabyteDB has no `ctid`, which the extension's parallel scans of a big
+    // table read. The setting is the connection's: other Postgres attachments
+    // on it then scan in one stream (slower on a huge table, same rows).
+    if db_conn.engine == crate::db::DbEngine::YugabyteDb {
+        conn.execute_batch("SET pg_use_ctid_scan = false")
+            .map_err(|e| anyhow!("{e}"))?;
+    }
     conn.execute(&sql, [])
         .map(drop)
         .map_err(|e| anyhow!(mask_password(&e.to_string(), db_conn.engine, password)))

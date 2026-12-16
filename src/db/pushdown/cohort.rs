@@ -6,10 +6,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicBool;
 
+use chrono::NaiveDate;
+
 use crate::data::cohort::{Cells, Period, Show, date_of};
 use crate::db::{DbConnector, DbEngine};
 
-use super::dialect::{date_bucket, sum_operand};
+use super::dialect::{date_bucket, epoch_seconds, sum_operand};
 use super::{ServerSource, cell_f64, cell_i64, check_cancel};
 
 /// What to compute, by column name (quoted inside).
@@ -52,6 +54,42 @@ pub fn sql(e: DbEngine, from: &str, spec: &ServerCohort) -> [String; 3] {
         format!("{with} SELECT octa_c, COUNT(*) AS octa_n FROM f GROUP BY octa_c"),
         format!("SELECT COUNT(*) FROM {from} WHERE {w} IS NULL OR {t} IS NULL"),
     ]
+}
+
+/// The people behind one cell of the table, as [`crate::data::cohort::people`]
+/// picks them from loaded rows: first seen in the period from `cohort`, and
+/// with a row in the period from `at`. Compared as epoch seconds, so no
+/// engine needs a date spelled its own way.
+pub fn people_sql(
+    e: DbEngine,
+    from: &str,
+    spec: &ServerCohort,
+    cohort: NaiveDate,
+    at: NaiveDate,
+) -> String {
+    let (w, t) = (e.quote_ident(spec.who), e.quote_ident(spec.when));
+    let within = |col: &str, start: NaiveDate| {
+        format!(
+            "{col} >= {} AND {col} < {}",
+            midnight(start),
+            midnight(spec.period.offset(start, 1))
+        )
+    };
+    format!(
+        "WITH x AS (SELECT {w} AS octa_w, {secs} AS octa_t FROM {from} \
+         WHERE {w} IS NOT NULL AND {t} IS NOT NULL), \
+         f AS (SELECT octa_w, MIN(octa_t) AS octa_f FROM x GROUP BY octa_w) \
+         SELECT DISTINCT x.octa_w FROM x JOIN f ON x.octa_w = f.octa_w \
+         WHERE {first} AND {active}",
+        secs = epoch_seconds(e, &t),
+        first = within("f.octa_f", cohort),
+        active = within("x.octa_t", at),
+    )
+}
+
+/// Seconds since 1970 at the start of `d`.
+fn midnight(d: NaiveDate) -> i64 {
+    d.and_time(chrono::NaiveTime::MIN).and_utc().timestamp()
 }
 
 /// Run the three statements and gather what `wide` needs.

@@ -5,12 +5,14 @@ file argument. The file-writing exceptions are `convert` (writes a new
 output file), `write_table` (writes model-supplied rows to a new file),
 `edit_table` (edits an existing file in place), `transform_columns`
 (rename / cast / drop columns, writes back), `anonymize` (mask /
-scramble columns, writes the result), `hash_columns` (adds a hash
+scramble columns, writes the result), `pseudonymize` (values into codes,
+writes the result and a key file), `restore_values` (those codes back into
+values, writes the result), `hash_columns` (adds a hash
 column, writes the result), `calculate_column` (adds a rank, running
 total or change column, writes the result), `classify_rows` (labels rows
 through TypeSafe AI, writes the result), `partition_table` (writes one
-file per group), and `write_workbook` (writes one `.xlsx` holding several
-tables). The live-database write tools (`write_db_table`,
+file per group), `write_workbook` (writes one `.xlsx` holding several
+tables) and `sepa_transfer` (writes a SEPA transfer file). The live-database write tools (`write_db_table`,
 `copy_db_table`) and `run_sql`'s `write_to` are gated the same way. All
 of these are dropped when the server is started with `--mcp-read-only`.
 
@@ -18,7 +20,7 @@ of these are dropped when the server is started with `--mcp-read-only`.
 
 All of the tools below exist in every build. What differs is how many of them
 are described to a model at any one time, because those descriptions are not
-free: together they are about **48,000 tokens** of text and JSON schema, and a
+free: together they are about **56,000 tokens** of text and JSON schema, and a
 model has to be told about a tool before it can call one.
 
 There are three separate switches, for three different jobs:
@@ -44,16 +46,16 @@ behaves.
 
 The groups, with roughly what each costs a request:
 
-| Group       | Tools | Approx. tokens | For                                                                                                        |
-|-------------|-------|----------------|------------------------------------------------------------------------------------------------------------|
-| `core`      | 12    | ~7,400         | reading, schemas, counting, search, profiling, SQL                                                         |
-| `quality`   | 14    | ~7,100         | duplicates, outliers, PII, rules, correlations, the report                                                 |
-| `compare`   | 8     | ~4,800         | schema and row differences, drift, merging versions                                                        |
-| `combine`   | 7     | ~5,000         | unions, joins, join keys, reconciling column names                                                         |
-| `reshape`   | 20    | ~14,500        | pivot, resample, dedupe, impute, mask, forecast, seasonality, cohorts, funnels, RFM, bands, reference data |
-| `databases` | 11    | ~4,300         | live database connections, APIs, their tables and queries                                                  |
-| `cloud`     | 4     | ~1,200         | objects in S3, Azure, GCS, SFTP and WebDAV                                                                 |
-| `write`     | 6     | ~4,100         | writing files, converting, reports and workbooks                                                           |
+| Group       | Tools | Approx. tokens | For                                                                                                                             |
+|-------------|-------|----------------|---------------------------------------------------------------------------------------------------------------------------------|
+| `core`      | 12    | ~7,600         | reading, schemas, counting, search, profiling, SQL                                                                              |
+| `quality`   | 15    | ~8,200         | duplicates, outliers, PII, rules, correlations, the report                                                                      |
+| `compare`   | 8     | ~4,900         | schema and row differences, drift, merging versions                                                                             |
+| `combine`   | 7     | ~5,000         | unions, joins, join keys, reconciling column names                                                                              |
+| `reshape`   | 23    | ~16,800        | pivot, resample, dedupe, impute, mask, pseudonymise, forecast, seasonality, cohorts, funnels, RFM, bands, units, reference data |
+| `databases` | 13    | ~6,000         | live database connections, APIs, their tables and queries                                                                       |
+| `cloud`     | 4     | ~1,300         | objects in S3, Azure, GCS, SFTP and WebDAV                                                                                      |
+| `write`     | 7     | ~6,100         | writing files, converting, reports, workbooks and SEPA transfer files                                                           |
 
 Those totals are measured from the descriptions and schemas the server sends
 (bytes divided by three), so they move a little as tools are documented. The
@@ -107,6 +109,7 @@ Duplicates, outliers, pii, rules, correlations.
 | **[`correlation`](correlation.md)**                         | `quality` | Pairwise numeric correlation matrix             | No             |
 | **[`compare_distributions`](compare_distributions.md)**     | `quality` | Whether two columns are shaped alike            | No             |
 | **[`detect_pii`](detect_pii.md)**                           | `quality` | Find likely personal-data columns               | No             |
+| **[`personal_data_map`](personal_data_map.md)** [^db]       | `quality` | Personal-data columns across many places        | No             |
 | **[`detect_outliers`](detect_outliers.md)**                 | `quality` | Flag numeric outlier cells                      | No             |
 | **[`check_rules`](check_rules.md)**                         | `quality` | Check values against a saved rules file         | No             |
 | **[`check_references`](check_references.md)**               | `quality` | Whether keys in one table exist in another      | No             |
@@ -146,7 +149,7 @@ Unions, joins, join keys, reconciling column names.
 
 ### `reshape`
 
-Pivot, resample, dedupe, impute, mask, forecast, seasonality, cohorts, funnels, RFM, bands, reference data.
+Pivot, resample, dedupe, impute, mask, forecast, seasonality, cohorts, funnels, RFM, bands, units, reference data.
 
 | Tool                                                | Group     | Purpose                                                             | Mutates files?            |
 |-----------------------------------------------------|-----------|---------------------------------------------------------------------|---------------------------|
@@ -155,9 +158,12 @@ Pivot, resample, dedupe, impute, mask, forecast, seasonality, cohorts, funnels, 
 | **[`rolling_window`](rolling_window.md)**           | `reshape` | Rolling aggregate over the previous N rows                          | No                        |
 | **[`transform_columns`](transform_columns.md)**     | `reshape` | Rename / cast / drop columns, write back                            | Writes the output path    |
 | **[`anonymize`](anonymize.md)**                     | `reshape` | Mask / scramble columns, write the result                           | Writes the output path    |
+| **[`pseudonymize`](pseudonymize.md)**               | `reshape` | Values into codes, with a key file that turns them back             | Writes the output path    |
+| **[`restore_values`](restore_values.md)**           | `reshape` | Real values back in place of those codes                            | Writes the output path    |
 | **[`hash_columns`](hash_columns.md)**               | `reshape` | Add a hash column (MD5 / SHA) over chosen columns                   | Writes the output path    |
 | **[`calculate_column`](calculate_column.md)**       | `reshape` | Add a rank, running total or change column                          | Writes the output path    |
 | **[`number_bands`](number_bands.md)**               | `reshape` | Numbers into bands, or bands back into numbers                      | No                        |
+| **[`convert_units`](convert_units.md)**             | `reshape` | Measurements into another unit, as a new column                     | No                        |
 | **[`reference_data`](reference_data.md)**           | `reshape` | Currency at the row's date, inflation, places and region keys       | No                        |
 | **[`classify_rows`](classify_rows.md)**             | `reshape` | Label rows through TypeSafe AI's Jev (sends data)                   | Writes the output path    |
 | **[`fill_missing`](fill_missing.md)**               | `reshape` | Impute empty cells in a column                                      | No                        |
@@ -182,6 +188,8 @@ Live database connections, apis, their tables and queries.
 | **[`list_libraries`](list_libraries.md)**                 | `databases` | List saved libraries and how a query names them | No                          |
 | **[`list_db_tables`](list_db_tables.md)** [^db]           | `databases` | List schemas / tables on a live connection      | No                          |
 | **[`db_relationships`](db_relationships.md)** [^db]       | `databases` | Foreign keys a live database declares           | No                          |
+| **[`database_overview`](database_overview.md)** [^db]     | `databases` | Every table and column, from the catalogue      | No                          |
+| **[`search_sources`](search_sources.md)** [^db]           | `databases` | Find text across databases, buckets and folders | No                          |
 | **[`query_db`](query_db.md)** [^db]                       | `databases` | Run SQL on a live database server               | Mutations need Allow writes |
 | **[`list_api_connections`](list_api_connections.md)**     | `databases` | List saved REST/JSON API endpoints              | No                          |
 | **[`query_api`](query_api.md)**                           | `databases` | Read a saved API endpoint as a table            | No                          |
@@ -212,6 +220,7 @@ Writing files, converting, reports and workbooks.
 | **[`edit_table`](edit_table.md)**         | `write` | Add columns / set cells / insert / delete rows in place | Yes (edits the file)            |
 | **[`create_report`](create_report.md)**   | `write` | Write a self-contained HTML profiling report            | Writes the output path          |
 | **[`write_workbook`](write_workbook.md)** | `write` | Write several tables into one .xlsx workbook            | Writes the output path          |
+| **[`sepa_transfer`](sepa_transfer.md)**   | `write` | Write rows as a SEPA credit transfer file               | Writes the output path          |
 
 [^db]: The live-database tools work on the connections saved under
     **Settings -> Databases** (loaded once at server startup) and are
@@ -235,14 +244,18 @@ All tools share two parameter conventions:
 
 - `path` is required. Absolute or working-directory-relative
   path to the file. Octa parses based on the file extension.
+  A local **folder** is one table: a Delta, Iceberg or Lance table, or a
+  folder of Parquet, CSV or JSON Lines files read in file name order.
+  Files of another format are left out, and the answer lists them in
+  `files_left_out` (see [Limits and truncation](../limits-and-truncation.md)).
   A **cloud URL** (`s3://bucket/key`, `az://container/key`, `gs://bucket/key`,
-  `sftp://user@host/path`, `davs://host/path`) is also accepted: the object is downloaded to a temporary file and read as
+  `sftp://user@host/path`, `davs://host/path`, `hf://datasets/owner/name/path`) is also accepted: the object is downloaded to a temporary file and read as
   usual. The MCP/CLI server authenticates with **ambient credentials** (AWS_*
   env vars, a cached SSO session, Azure CLI login, or Google
   application-default credentials); Azure also needs `AZURE_STORAGE_ACCOUNT`.
   Use [`list_objects`](list_objects.md) to browse a bucket first.
   **Writing** to a cloud URL works too: the write tools (`write_table`,
-  `convert`, `transform_columns`, `anonymize`, `hash_columns`, `calculate_column`, `classify_rows`, `run_sql` with `write_to`)
+  `convert`, `transform_columns`, `anonymize`, `pseudonymize`, `restore_values`, `hash_columns`, `calculate_column`, `classify_rows`, `run_sql` with `write_to`)
   accept a cloud URL as their output, building the file locally and uploading
   it. They use the same ambient credentials; run the server with
   `--mcp-read-only` to drop all write tools.

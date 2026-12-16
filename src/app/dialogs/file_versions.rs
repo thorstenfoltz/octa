@@ -26,6 +26,9 @@ pub(crate) struct FileVersionsState {
     /// Set on a Delta / Iceberg tab: the table's own history replaces the
     /// kept copies, and the footer and list come from `file_versions_lake`.
     pub(crate) lake: Option<super::file_versions_lake::LakeVersions>,
+    /// Set on a cloud file: the versions its bucket keeps, listed on a
+    /// worker; footer and list come from `file_versions_cloud`.
+    pub(crate) cloud: Option<super::file_versions_cloud::CloudVersions>,
 }
 
 /// What the footer asked for this frame.
@@ -51,6 +54,10 @@ impl OctaApp {
             return;
         }
         let tab = &self.tabs[self.active_tab];
+        if let Some(origin) = tab.cloud_origin.clone() {
+            self.open_cloud_versions(&origin.conn_id, origin.key);
+            return;
+        }
         let file = match (&tab.cloud_origin, &tab.compressed_origin) {
             (Some(_), _) => None,
             (None, Some(origin)) => Some(origin.original.clone()),
@@ -68,6 +75,7 @@ impl OctaApp {
             file,
             versions,
             lake: None,
+            cloud: None,
         });
     }
 
@@ -106,8 +114,9 @@ pub(crate) fn render_file_versions_dialog(app: &mut OctaApp, ctx: &egui::Context
     let Some(mut st) = app.file_versions_dialog.take() else {
         return;
     };
-    // The tab was closed underneath the dialog.
-    if st.tab_idx >= app.tabs.len() {
+    // The tab was closed underneath the dialog. A cloud file's versions
+    // belong to the file, not to a tab.
+    if st.tab_idx >= app.tabs.len() && st.cloud.is_none() {
         if let Some(lake) = st.lake.as_mut() {
             lake.cancel();
         }
@@ -124,10 +133,15 @@ pub(crate) fn render_file_versions_dialog(app: &mut OctaApp, ctx: &egui::Context
     let mut close = false;
     let mut act: Option<Act> = None;
     let mut lake_act = None;
+    let mut cloud_act = None;
+    let restore_blocked = st
+        .cloud
+        .as_ref()
+        .and_then(|cv| app.cloud_restore_blocked(cv));
     let mut size = st.size;
     let minimized = size == DialogSize::Minimized;
     let keeping = app.settings.keep_versions;
-    let modified = app.tabs[st.tab_idx].is_modified();
+    let modified = app.tabs.get(st.tab_idx).is_some_and(|t| t.is_modified());
     let name = st
         .file
         .file_name()
@@ -160,6 +174,16 @@ pub(crate) fn render_file_versions_dialog(app: &mut OctaApp, ctx: &egui::Context
         egui::Panel::bottom("file_versions_footer")
             .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(0, 8)))
             .show(ui, |ui| {
+                if let Some(cv) = st.cloud.as_ref() {
+                    cloud_act = super::file_versions_cloud::render_cloud_footer(
+                        ui,
+                        cv,
+                        st.selected,
+                        restore_blocked.clone(),
+                        &mut close,
+                    );
+                    return;
+                }
                 if let Some(lake) = st.lake.as_ref() {
                     lake_act = super::file_versions_lake::render_lake_footer(
                         ui,
@@ -216,6 +240,14 @@ pub(crate) fn render_file_versions_dialog(app: &mut OctaApp, ctx: &egui::Context
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
+            if let Some(cv) = st.cloud.as_ref() {
+                if let Some(a) =
+                    super::file_versions_cloud::render_cloud_list(ui, cv, &mut st.selected)
+                {
+                    cloud_act = Some(a);
+                }
+                return;
+            }
             if let Some(lake) = st.lake.as_ref() {
                 super::file_versions_lake::render_lake_list(ui, lake, &mut st.selected);
                 return;
@@ -292,6 +324,17 @@ pub(crate) fn render_file_versions_dialog(app: &mut OctaApp, ctx: &egui::Context
                 (newer, newer_label),
             ),
             super::file_versions_lake::LakeAct::Cancel => lake.cancel(),
+        }
+    }
+
+    if let Some(a) = cloud_act
+        && let Some(cv) = st.cloud.as_ref()
+    {
+        // A restore changes the file under the dialog: the list is stale.
+        let restore = matches!(a, super::file_versions_cloud::CloudAct::Restore(_));
+        app.run_cloud_version_act(cv, a);
+        if restore {
+            return;
         }
     }
 

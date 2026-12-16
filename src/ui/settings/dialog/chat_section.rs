@@ -159,6 +159,7 @@ impl SettingsDialog {
         }
         if let Some(i) = edit {
             self.load_chat_profile_form(i);
+            self.scroll_to_form = true;
         }
     }
 
@@ -168,7 +169,7 @@ impl SettingsDialog {
         use crate::i18n::t;
 
         let editing = !self.chat_profile_form_id.is_empty();
-        ui.label(
+        let heading = ui.label(
             egui::RichText::new(if editing {
                 t("chat.edit_profile")
             } else {
@@ -176,6 +177,7 @@ impl SettingsDialog {
             })
             .strong(),
         );
+        self.bring_form_into_view(&heading);
 
         crate::ui::control_row::wrapping_grid(ui, "settings_chat_profile_form")
             .num_columns(2)
@@ -812,9 +814,15 @@ impl SettingsDialog {
                 // The preset model lists come from a hand-editable
                 // models.toml beside settings.toml; let the user reload it
                 // after editing without restarting.
-                ui.label(crate::i18n::t("chat.models_file"));
+                let models_hint = crate::i18n::t("settings_hint.chat_models_file");
+                ui.label(crate::i18n::t("chat.models_file"))
+                    .on_hover_text(&models_hint);
                 ui.vertical(|ui| {
-                    if ui.button(crate::i18n::t("chat.reload_models")).clicked() {
+                    if ui
+                        .button(crate::i18n::t("chat.reload_models"))
+                        .on_hover_text(&models_hint)
+                        .clicked()
+                    {
                         crate::ui::settings::chat_models::reload();
                     }
                     ui.label(
@@ -825,7 +833,8 @@ impl SettingsDialog {
                         )
                         .weak()
                         .size(11.0),
-                    );
+                    )
+                    .on_hover_text(&models_hint);
                 });
                 ui.end_row();
 

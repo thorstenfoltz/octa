@@ -149,3 +149,35 @@ fn no_usable_rows_is_an_error() {
     };
     assert_eq!(collect(&sample(), &s).err(), Some(CohortError::NoSumColumn));
 }
+
+/// Every count in the table is the number of people `people` names for it.
+#[test]
+fn the_people_behind_a_cell_are_as_many_as_it_counts() {
+    let table = sample();
+    for period in Period::ALL {
+        let spec = CohortSpec {
+            period,
+            ..spec(Show::Count)
+        };
+        let cells = collect(&table, &spec).unwrap();
+        for (&cohort, &size) in &cells.sizes {
+            assert_eq!(
+                people(&table, &spec, cohort, cohort).len() as i64,
+                size,
+                "{period:?} {cohort} size"
+            );
+            for k in 0..=period.between(cohort, cells.last) {
+                let at = period.offset(cohort, k);
+                let count = cells.values.get(&(cohort, at)).copied().unwrap_or(0.0);
+                let who = people(&table, &spec, cohort, at);
+                assert_eq!(who.len() as f64, count, "{period:?} {cohort} {at}");
+            }
+        }
+    }
+    let jan = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+    let mar = NaiveDate::from_ymd_opt(2024, 3, 1).unwrap();
+    assert_eq!(
+        people(&table, &spec(Show::Count), jan, mar),
+        HashSet::from(["b".to_string()])
+    );
+}

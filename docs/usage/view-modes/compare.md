@@ -153,11 +153,15 @@ Use Ordered when the two files are already in the same order (for
 example two exports of the same query taken at different times) and you
 want a precise cell-level diff rather than set membership.
 
-The result is one table with a **status** column (`changed_a` /
-`changed_b` for the two halves of a changed pair, `only_in_a` /
-`only_in_b` for unmatched trailing rows), a **changed_columns** column
-listing the differing column names, and the data columns. A changed row
+The result is one table with a **status** column, a **changed_columns**
+column listing the differing column names, and the data columns. The
+status names the two sides by their **tab names**: comparing `sales.csv`
+with `sales_old.csv`, the two halves of a changed pair read `sales.csv` and
+`sales_old.csv`, and an unmatched trailing row reads `only in sales.csv`.
+When both tabs share a name, the right one gets `(2)`. A changed row
 appears as two adjacent rows so the before/after sit together.
+(`octa --diff` and the assistant's `diff_tables` keep their fixed values,
+`changed_a` / `changed_b` / `only_in_a` / `only_in_b`, which scripts read.)
 
 ## Join (by key)
 
@@ -166,10 +170,10 @@ Tick the key column(s) in the **Key columns** panel (for example an
 `id` column); Octa pairs each left row with the right row that has the
 same key, then reports:
 
-- rows present only on the left (`only_in_a`),
-- rows present only on the right (`only_in_b`),
-- rows that matched but whose other columns differ (`changed_a` /
-  `changed_b`), with the differing column names in **changed_columns**.
+- rows present only on the left (`only in <left tab>`),
+- rows present only on the right (`only in <right tab>`),
+- rows that matched but whose other columns differ (one row named after
+  each tab), with the differing column names in **changed_columns**.
 
 The same key column name must exist on both sides; a missing key column
 raises an inline warning. Non-key columns are compared by name, so column
@@ -248,6 +252,12 @@ selection**. The right-click menu also offers **Copy left side**, **Copy right
 side**, and **Copy as unified diff** for the whole comparison. Long lines
 scroll sideways within each pane instead of wrapping, so line numbers stay
 aligned.
+
+Ordered and Join also offer **Open as table...**, a button beside the
+summary and an entry in the result's right-click menu: the whole result,
+every row (the view shows the first 2,000), opens in a tab of its own named
+`Compare - <left> / <right>`, where it sorts, filters and saves like any
+table.
 
 Row Hash Diff, Ordered, and Join offer **Copy table** (Ctrl+C or right-click)
 for the visible result.

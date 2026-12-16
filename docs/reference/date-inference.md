@@ -27,7 +27,7 @@ reads a large file, so the window keeps responding. A column is decided
 on its first thousand values: a column of product names is ruled out at
 once and never read in full. Only columns that look like dates are read
 to the end, and every value of those is checked, which on five million
-rows costs about three seconds per date column.
+rows costs three to four seconds per date column.
 
 [Big files opened the ordinary way](../usage/large-files.md#big-files-opened-the-ordinary-way)
 puts this beside the other settings that cost time on large files.
@@ -78,15 +78,15 @@ to convert.
 When the column has a time component, seven datetime layouts are
 tried, five naive and two timezone-aware:
 
-| Layout                      | Example                     | Notes                                        |
-|-----------------------------|-----------------------------|----------------------------------------------|
-| `YYYY-MM-DD HH:MM[:SS]`     | `2024-01-15 14:30:00`       | Canonical naive form.                        |
-| `YYYY-MM-DDTHH:MM[:SS]`     | `2024-01-15T14:30:00`       | ISO 8601 with `T`, naive.                    |
-| `DD.MM.YYYY HH:MM[:SS]`     | `15.01.2024 14:30:00`       | European, dot.                               |
-| `DD/MM/YYYY HH:MM[:SS]`     | `15/01/2024 14:30:00`       | European, slash.                             |
-| `MM/DD/YYYY HH:MM[:SS]`     | `01/15/2024 14:30:00`       | US, slash.                                   |
-| `YYYY-MM-DD HH:MM[:SS]<tz>` | `2024-01-15 14:30:00+02:00` | ISO with space + offset → normalized to UTC. |
-| `YYYY-MM-DDTHH:MM[:SS]<tz>` | `2024-01-15T14:30:00Z`      | ISO with `T` + offset → normalized to UTC.   |
+| Layout                      | Example                     | Notes                               |
+|-----------------------------|-----------------------------|-------------------------------------|
+| `YYYY-MM-DD HH:MM[:SS]`     | `2024-01-15 14:30:00`       | Canonical naive form.               |
+| `YYYY-MM-DDTHH:MM[:SS]`     | `2024-01-15T14:30:00`       | ISO 8601 with `T`, naive.           |
+| `DD.MM.YYYY HH:MM[:SS]`     | `15.01.2024 14:30:00`       | European, dot.                      |
+| `DD/MM/YYYY HH:MM[:SS]`     | `15/01/2024 14:30:00`       | European, slash.                    |
+| `MM/DD/YYYY HH:MM[:SS]`     | `01/15/2024 14:30:00`       | US, slash.                          |
+| `YYYY-MM-DD HH:MM[:SS]<tz>` | `2024-01-15 14:30:00+02:00` | ISO with space + offset, zone kept. |
+| `YYYY-MM-DDTHH:MM[:SS]<tz>` | `2024-01-15T14:30:00Z`      | ISO with `T` + offset, zone kept.   |
 
 Seconds are optional, so `2024-01-15 14:30` parses too.
 
@@ -98,28 +98,44 @@ A column of `2024-01-15 14:30:00.123456` round-trips as
 `2024-01-15 14:30:00.123456`. Mixed precision within the same column
 is fine, each cell keeps the precision it was parsed with;
 whole-second rows still render as `2024-01-15 14:30:00` (no trailing
-dot). The underlying type is `Timestamp(Microsecond, None)`, so the
+dot). The underlying type is a microsecond `Timestamp`, so the
 fraction also survives a re-export to Parquet / SQLite / DuckDB.
 
 ### Timezone offsets
 
-Both `Z` (UTC) and explicit offsets (`+02:00`, `-05:00`, the compact
-`+0200`, etc.) are recognised on the two ISO datetime layouts. Every
-value is **shifted to UTC** before being stored, so the cell shows the
-UTC wall-clock time without an explicit suffix, since the underlying
-`Timestamp(Microsecond, None)` cell type has no slot to preserve the
-original offset. Examples (mixed-offset column, all normalized):
+A zone written as `Z`, `UTC` or `GMT` (any case, with or without a
+space before it, so BigQuery's `2020-07-01 07:35:48 UTC` reads) and
+explicit offsets (`+02:00`, `-05:00`, the compact `+0200`, the hour-only
+`+02` Postgres prints, with or without a space before them) are
+recognised on the two ISO datetime layouts. Zone abbreviations such as
+`CET` or `CST` are not, because the same letters name different zones
+in different places. When every
+value in the column shares one zone, the column **keeps that zone**: its
+type names it (`UTC` for `Z`, `UTC`, `GMT` and `+00:00`, otherwise the
+offset such as `+02:00`), and each cell shows the time as written,
+without the suffix. Examples, one column each:
 
-| Source                      | Stored / displayed        |
-|-----------------------------|---------------------------|
-| `2024-01-15T14:30:00Z`      | `2024-01-15 14:30:00`     |
-| `2024-01-15T14:30:00+02:00` | `2024-01-15 12:30:00`     |
-| `2024-01-15T09:00:00-05:00` | `2024-01-15 14:00:00`     |
-| `2024-01-15T14:30:00.123Z`  | `2024-01-15 14:30:00.123` |
+| Source                      | Column type         | Displayed                 |
+|-----------------------------|---------------------|---------------------------|
+| `2024-01-15T14:30:00Z`      | `Timestamp(UTC)`    | `2024-01-15 14:30:00`     |
+| `2024-01-15T14:30:00+02:00` | `Timestamp(+02:00)` | `2024-01-15 14:30:00`     |
+| `2024-01-15T09:00:00-05:00` | `Timestamp(-05:00)` | `2024-01-15 09:00:00`     |
+| `2024-01-15T14:30:00.123Z`  | `Timestamp(UTC)`    | `2024-01-15 14:30:00.123` |
+| `2024-01-15 14:30:00 UTC`   | `Timestamp(UTC)`    | `2024-01-15 14:30:00`     |
+| `2024-01-15 14:30:00+02`    | `Timestamp(+02:00)` | `2024-01-15 14:30:00`     |
 
-Because the column is normalized to UTC, the **format-changed banner**
-fires (offset stripped, wall-clock time shifted) so you can see the
-transformation at a glance.
+The zone leaves the cell text, so the **format-changed banner** fires and
+**Dismiss** puts the text back. Rows read in the background after the
+first ones are converted into the column's zone too; a later value
+without a zone stays text. A column whose values carry different zones,
+or zoned and zone-less values, is not converted on load: it stays text,
+see [the mixed-zone rules below](#mixed-zones). **Change type** converts
+such a column to UTC, and its type then says UTC.
+
+In the SQL panel a zoned column is a plain `TIMESTAMP` holding the time
+its cells show, so `hour(col)` gives the hour you see. Excel, CSV, JSON and
+most other formats have no place for the zone, so a save to one of them
+[asks what should happen to it](../usage/saving.md#time-zones).
 
 ### Binary formats that carry a zone
 
@@ -130,6 +146,12 @@ it. A column typed `Timestamp(µs, "Europe/Brussels")` shows its values on
 the Brussels clock, which is the zone the column header names. A daylight
 change is followed properly, so the same column reads UTC+2 in June and
 UTC+1 in January.
+
+A date and time written with a zone (`Z`, `UTC`, `+01:00`) is stored as its
+moment in UTC when you save it to Parquet or Arrow IPC. A column converted
+from such text keeps its zone there: the file holds the right moment and
+names the zone, also a fixed offset such as `+02:00`. DuckDB and Lance
+files store the moment, and so does Save to database, in UTC.
 
 Saving converts back out of that zone and writes the timezone into the
 file again, so a read-and-save round trip moves neither the clock nor the
@@ -148,7 +170,7 @@ DuckDB is the same idea with the zone in a different place. A
 from the connection's `TimeZone` setting, which defaults to the machine's
 own zone. Octa asks DuckDB for that setting and shows the column on the
 same clock the DuckDB CLI would, with the zone in the column header
-(`Timestamp(Microsecond, Some("Europe/Berlin"))`). A plain `TIMESTAMP`
+(`Timestamp(Europe/Berlin)`). A plain `TIMESTAMP`
 has no zone and is never shifted.
 
 Editing works on that clock too: type `18:15` into a `TIMESTAMPTZ` cell
@@ -160,11 +182,22 @@ connection happens to have applied at that moment.
 This covers DuckDB files, Delta, Iceberg and Lance tables, the large-file mode
 and the SQL panel's own results, since all of them read through DuckDB.
 
-A column that mixes naive (`2024-01-15T14:30:00`) and tz-aware
-(`2024-01-15T14:30:00Z`) values stays as `Utf8`, because those are two
-semantically different things and inference refuses to silently
-collapse them. Pick one in source data, or pre-process with
-[SQL](../usage/sql.md).
+<a id="mixed-zones"></a>The two ISO layouts read values with and without a zone together. A
+column whose values all carry one zone converts and keeps that zone. A
+column that mixes zones, or has values with a
+zone beside values without, stays `Utf8` and is listed in the banner
+"Kept as text because the time zones differ in ...", with the count per
+zone and a **Change type...** button that opens the dialog on those
+columns with Date and time chosen. There you decide how to read the
+values without a zone: keep them as text, read them as UTC, or read
+them in a zone you pick, and optionally keep each value's zone in a
+new column. See [Change type](../usage/change-column-type.md#time-zones).
+With **Detect dates on load** on, **Use as header row** and **First row
+is header** check dates again with the same rules and show the same banner.
+
+- `2020-07-01 07:35:48 UTC` beside `2020-07-01 09:35:48`: stays text, listed.
+- `2020-07-01 07:35:48 UTC` beside `2020-07-01 09:35:48 +02:00`: stays text, listed.
+- `2020-07-01 07:35:48 UTC` alone: converts, typed `Timestamp(UTC)`.
 
 Three-letter zone abbreviations (`PST`, `CEST`, …) are **not**
 recognised: they're ambiguous (e.g. `IST` means India *or* Israel
@@ -264,7 +297,8 @@ regardless of what the source format was. That's deliberate, since
 ISO sorts correctly and is unambiguous.
 
 For binary outputs (Parquet, SQLite, etc.), the column writes as
-its typed form (`Date32`, `Timestamp(Microsecond, None)`).
+its typed form (`Date32`, or a `Timestamp` naming the column's zone
+when it has one).
 
 If you want to preserve the original textual format on save
 (e.g. round-tripping a German CSV that uses `DD.MM.YYYY`), click
@@ -282,10 +316,9 @@ Common failure modes:
 | Two-digit year column not detected             | `YY` patterns aren't in the recognised set                          | Stays `Utf8`. Convert in another tool first or use [SQL](../usage/sql.md) `strptime('%d.%m.%y', col)`.                                                                                                  |
 | Mixed-format column (some ISO, some European)  | No layout matches *every* value                                     | Stays `Utf8`. The column needs cleaning first.                                                                                                                                                          |
 
-To manually change a column's type after load: right-click the
-column header → **Change Type** → pick `String`, `Int64`, `Float64`,
-`Boolean`, `Date32`, or `Timestamp(Microsecond, None)`. The entry is
-disabled if any cell can't convert under the new type.
+To change a column's type after load, right-click the column header
+and pick a type under **Change type**, see
+[Change type](../usage/change-column-type.md).
 
 ## See also
 

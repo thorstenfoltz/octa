@@ -1,10 +1,12 @@
 pub mod ask_history;
+pub mod charset_combo;
 pub mod command_match;
 pub mod control_row;
 pub mod copy_as;
 pub mod db_drill;
 pub mod dialog_chrome;
 pub mod directory_tree;
+pub mod format_combo;
 pub mod invisibles;
 pub mod menu_entry;
 pub mod message;
@@ -22,3 +24,5 @@ pub mod theme;
 pub mod tiles;
 pub mod toolbar;
 pub mod tree_filter;
+pub use charset_combo::charset_combo;
+pub use format_combo::{format_combo, format_combo_hinted};

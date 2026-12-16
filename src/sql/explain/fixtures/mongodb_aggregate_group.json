@@ -1,0 +1,77 @@
+{
+  "explainVersion": "2",
+  "stages": [
+    {
+      "$cursor": {
+        "queryPlanner": {
+          "namespace": "shop.orders",
+          "parsedQuery": {
+            "status": {
+              "$eq": "A"
+            }
+          },
+          "indexFilterSet": false,
+          "queryHash": "E7C646DC",
+          "planCacheShapeHash": "E7C646DC",
+          "planCacheKey": "D07E6319",
+          "optimizationTimeMillis": 2,
+          "cursorType": "regular",
+          "maxIndexedOrSolutionsReached": false,
+          "maxIndexedAndSolutionsReached": false,
+          "maxScansToExplodeReached": false,
+          "prunedSimilarIndexes": false,
+          "winningPlan": {
+            "isCached": false,
+            "queryPlan": {
+              "stage": "GROUP",
+              "planNodeId": 4,
+              "inputStage": {
+                "stage": "FETCH",
+                "planNodeId": 2,
+                "nss": "shop.orders",
+                "inputStage": {
+                  "stage": "IXSCAN",
+                  "planNodeId": 1,
+                  "nss": "shop.orders",
+                  "keyPattern": {
+                    "status": 1,
+                    "total": -1
+                  },
+                  "indexName": "status_1_total_-1",
+                  "isMultiKey": false,
+                  "multiKeyPaths": {
+                    "status": [],
+                    "total": []
+                  },
+                  "isUnique": false,
+                  "isSparse": false,
+                  "isPartial": false,
+                  "indexVersion": 2,
+                  "direction": "forward",
+                  "indexBounds": {
+                    "status": ["[\"A\", \"A\"]"],
+                    "total": ["[MaxKey, MinKey]"]
+                  }
+                }
+              }
+            },
+            "slotBasedPlan": {
+              "slots": "$$RESULT=s14 env: { s5 = {\"status\" : 1, \"total\" : -1} }",
+              "stages": "[4] project [s14 = newObj(\"_id\", s12, \"spent\", s13)] \n[4] project [s13 = doubleDoubleSumFinalize(s11)] \n[4] group [s12] [s11 = aggDoubleDoubleSum(s9)] spillSlots[s10] mergingExprs[aggMergeDoubleDoubleSums(s10)] \n[4] project [s12 = (s8 ?: null)] \n[2] fetch s1 = seek, s6 = result, s7 = recordId, s4 = inSnapshotId, s2 = inIndexIdent, s3 = inIndexKey, s5 = inIndexKeyPattern [s8 = customer, s9 = total] @\"224e0077-d533-4664-9a46-af2a2cf867ab\" \n[1] ixseek seekKeyLow = KS(3C41000F01) seekKeyHigh = KS(3C4100F5FE) [s3 = indexKey, s1 = recordId, s4 = snapshotId, s2 = indexIdent] [] @\"224e0077-d533-4664-9a46-af2a2cf867ab\" @\"status_1_total_-1\" forward "
+            }
+          },
+          "rejectedPlans": []
+        }
+      }
+    },
+    {
+      "$sort": {
+        "sortKey": {
+          "spent": -1
+        },
+        "limit": 3
+      }
+    }
+  ],
+  "ok": 1
+}

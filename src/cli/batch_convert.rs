@@ -75,6 +75,7 @@ pub fn run(
         if let BatchStatus::Failed(e) = &item.status {
             eprintln!("{}: {e}", item.input.display());
         }
+        super::convert::say_zones_lost(&item.output, &item.zones_lost, &opts);
     }
     eprintln!(
         "{} converted, {} failed, {} skipped",

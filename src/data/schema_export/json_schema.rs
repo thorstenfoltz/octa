@@ -43,7 +43,7 @@ pub fn export(columns: &[ColumnInfo], table_name: &str) -> String {
     serde_json::to_string_pretty(&schema).unwrap_or_else(|_| "{}".to_string()) + "\n"
 }
 
-fn property_for(data_type: &str) -> Value {
+pub(crate) fn property_for(data_type: &str) -> Value {
     match crate::data::times::TimeKind::of_type(data_type) {
         Some(crate::data::times::TimeKind::Time) => {
             return json!({ "type": "string", "format": "time" });

@@ -2,12 +2,12 @@
 .\"     Title: octa
 .\"    Author: [see the "AUTHOR(S)" section]
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-11-29
+.\"      Date: 2026-12-16
 .\"    Manual: OCTA
 .\"    Source: OCTA
 .\"  Language: English
 .\"
-.TH "OCTA" "1" "2026-11-29" "OCTA" "OCTA"
+.TH "OCTA" "1" "2026-12-16" "OCTA" "OCTA"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -54,7 +54,10 @@ warning.
 A \fIFILE\fP may be a local path, \fB\-\fP for standard input, a plain \fBhttp://\fP or
 \fBhttps://\fP URL, or a cloud object URL (\f(CRs3://bucket/key\fP,
 \f(CRaz://container/blob\fP, \f(CRgs://bucket/key\fP, \f(CRsftp://user@host/path\fP,
-\f(CRdavs://host/path\fP). A URL or cloud object is downloaded to a temporary
+\f(CRdavs://host/path\fP, \f(CRhf://datasets/owner/name/path\fP). A local folder
+is one table: a Delta, Iceberg or Lance table, or a folder of Parquet,
+CSV or JSON Lines files read in file name order, files of another
+format left out and named on standard error. A URL or cloud object is downloaded to a temporary
 file and read as usual. Cloud credentials come from a saved cloud
 connection covering the URL, otherwise from the ambient chain (\f(CRAWS_*\fP
 environment variables, a cached SSO session, \f(CRaz login\fP, Google
@@ -349,6 +352,33 @@ Where bands start, comma\-separated; semicolons for decimal commas.
 \fB\-\-bands\-back\fP \fImiddle|lower|upper\fP
 .RS 4
 Read bands back: which number of each band to give.
+.RE
+.RE
+.sp
+\fB\-\-convert\-units\fP \fIFILE\fP \fB\-\-convert\-column\fP \fICOL\fP \fB\-\-to\-unit\fP \fIUNIT\fP [\fB\-\-from\-unit\fP \fIUNIT\fP | \fB\-\-from\-unit\-column\fP \fICOL\fP]
+.RS 4
+Add the column converted into another unit (kg into lb, F into C) right
+after it, and print the table. Without a source unit, each cell names its
+own (12 kg). Never modifies FILE.
+.sp
+\fB\-\-convert\-column\fP \fICOL\fP
+.RS 4
+The column holding the values. Required.
+.RE
+.sp
+\fB\-\-to\-unit\fP \fIUNIT\fP
+.RS 4
+The unit to convert into, by symbol or name. Required.
+.RE
+.sp
+\fB\-\-from\-unit\fP \fIUNIT\fP
+.RS 4
+The unit every value is in, for a column of bare numbers.
+.RE
+.sp
+\fB\-\-from\-unit\-column\fP \fICOL\fP
+.RS 4
+A column naming the unit of each row.
 .RE
 .RE
 .sp
@@ -892,7 +922,7 @@ The child\(cqs foreign\-key column. Required.
 .RE
 .SS "Clean and transform"
 .sp
-\fB\-\-dedupe\fP \fIFILE\fP [\fB\-\-dedupe\-on\fP \fICOLS\fP] [\fB\-\-dedupe\-keep\fP \fIWHICH\fP]
+\fB\-\-dedupe\fP \fIFILE\fP [\fB\-\-dedupe\-on\fP \fICOLS\fP] [\fB\-\-dedupe\-keep\fP \fIWHICH\fP | \fB\-\-dedupe\-merge\fP [\fB\-\-dedupe\-rule\fP \fICOL\fP=\fIRULE\fP].\|.\|. [\fB\-\-dedupe\-newest\-by\fP \fICOL\fP]]
 .RS 4
 Remove duplicate rows from \fIFILE\fP and print the result to stdout.
 .sp
@@ -904,6 +934,27 @@ Comma\-separated key columns. Without it the whole row is the key.
 \fB\-\-dedupe\-keep\fP \fIWHICH\fP
 .RS 4
 Which occurrence survives: \fBfirst\fP (default) or \fBlast\fP.
+.RE
+.sp
+\fB\-\-dedupe\-merge\fP
+.RS 4
+Merge each group of duplicates into one row instead of keeping one.
+Every column takes its first filled value unless \fB\-\-dedupe\-rule\fP
+names it. Rows whose key cells are all empty are never merged. Not
+with \fB\-\-dedupe\-keep\fP.
+.RE
+.sp
+\fB\-\-dedupe\-rule\fP \fICOL\fP=\fIRULE\fP
+.RS 4
+How one column of a merged row is filled. Repeatable. Rules:
+\fBfirst\fP, \fBlast\fP, \fBnewest\fP, \fBcommon\fP, \fBlargest\fP, \fBsmallest\fP, \fBsum\fP,
+\fBlongest\fP, \fBall\fP. Needs \fB\-\-dedupe\-merge\fP.
+.RE
+.sp
+\fB\-\-dedupe\-newest\-by\fP \fICOL\fP
+.RS 4
+The date or number column that says which row is the newest, for
+the \fBnewest\fP rule. Needs \fB\-\-dedupe\-merge\fP.
 .RE
 .RE
 .sp
@@ -922,6 +973,39 @@ modified. The spec lists per\-column rules (\fBhash\fP / \fBpartial_mask\fP /
 \fBredact\fP / \fBfake\fP) plus an optional shared \fBsalt\fP; columns are named.
 The same value plus the same salt always maps the same way, so
 duplicates stay linked and a re\-run re\-joins to an earlier export.
+.RE
+.sp
+\fB\-\-pseudonymize\fP \fICOL,COL,.\|.\|.\fP \fIFILE\fP \fB\-\-key\-file\fP \fIKEY\fP \fB\-\-password\-env\fP \fIVAR\fP [\fB\-\-prefix\fP \fITEXT\fP] [\fB\-\-extend\-key\fP]
+.RS 4
+Swap the values of the named columns for codes such as
+\f(CRTDZAFJ\-04817\fP and print the table to stdout. The input file is never
+modified. All named columns share one key, so a value gets the same
+code wherever it stands. Empty cells stay empty.
+.sp
+\fB\-\-key\-file\fP \fIKEY\fP
+.RS 4
+Where the key is written, a zip protected with AES\-256. A file that
+is already there is refused.
+.RE
+.sp
+\fB\-\-prefix\fP \fITEXT\fP
+.RS 4
+What the codes start with (default \f(CRTDZAFJ\fP).
+.RE
+.sp
+\fB\-\-extend\-key\fP
+.RS 4
+Read the key at \fIKEY\fP, keep its codes and its prefix, and add new
+codes for values it does not know yet.
+.RE
+.RE
+.sp
+\fB\-\-restore\-values\fP \fICOL,COL,.\|.\|.\fP \fIFILE\fP \fB\-\-key\-file\fP \fIKEY\fP \fB\-\-password\-env\fP \fIVAR\fP
+.RS 4
+Turn the codes \fB\-\-pseudonymize\fP wrote in the named columns back into
+the real values and print the table to stdout. A cell that holds no
+code from this key stays as it is, and how many there were goes to
+stderr.
 .RE
 .sp
 \fB\-\-hash\-columns\fP \fICOL,COL,.\|.\|.\fP \fIFILE\fP [\fB\-\-hash\-algo\fP \fIALGO\fP] [\fB\-\-hash\-delimiter\fP \fITEXT\fP] [\fB\-\-hash\-null\fP \fITEXT\fP] [\fB\-\-hash\-trim\fP] [\fB\-\-hash\-upper\fP] [\fB\-\-hash\-name\fP \fINAME\fP]
@@ -1318,6 +1402,18 @@ The folder layouts keep the value as it is, replacing only
 characters that cannot appear in a path. \f(CRhive\fP is what Spark,
 Athena, DuckDB and pandas expect from a partitioned dataset.
 .RE
+.sp
+\fB\-\-partition\-workbook\fP \fIOUT.xlsx\fP
+.RS 4
+Write ONE Excel workbook with a sheet per value instead of a file
+per value. Takes no \fB\-\-out\-dir\fP, \fB\-\-partition\-format\fP,
+\fB\-\-partition\-layout\fP or \fB\-\-split\-size\fP. \fB\-\-split\-rows\fP then counts
+per sheet, and a sheet past it, or past Excel\(cqs 1,048,575 rows,
+continues on a sheet named like the first plus \f(CR(2)\fP. Sheet names
+follow Excel\(cqs rules: \f(CR[\fP, \f(CR]\fP, \f(CR:\fP, \f(CR*\fP, \f(CR?\fP, \f(CR/\fP and backslash become \f(CR_\fP, names are cut to
+31 characters, names that differ only in case are numbered, and an
+empty value is \f(CR(empty)\fP. Prints \f(CRsheet<TAB>rows\fP per sheet.
+.RE
 .RE
 .sp
 \fB\-\-split\-rows\fP \fIN\fP | \fB\-\-split\-size\fP \fISIZE\fP \fB\-\-out\-dir\fP \fIDIR\fP \fIFILE\fP [\fB\-\-partition\-by\fP \fICOL\fP]
@@ -1340,20 +1436,44 @@ Files land a little under the limit.
 .RE
 .RE
 .sp
-\fB\-\-to\-workbook\fP \fIOUT.xlsx\fP \fIFILE\fP.\|.\|.
+\fB\-\-to\-workbook\fP \fIOUT.xlsx\fP \fIFILE\fP.\|.\|. [\fB\-\-pivot\-on\fP \fICOL\fP \fB\-\-pivot\-value\fP \fICOL\fP [\fB\-\-pivot\-agg\fP \fIAGG\fP] [\fB\-\-pivot\-group\fP \fICOLS\fP]]
 .RS 4
 Write every \fIFILE\fP into one Excel workbook, one worksheet per file.
 Sheet names come from the file stems and are corrected to Excel\(cqs
 rules automatically: at most 31 characters, no forbidden punctuation,
-and duplicates numbered \f(CR_2\fP, \f(CR_3\fP. Needs at least two inputs; for a
-single file use \fB\-\-convert\fP. Prints a headerless
-\f(CRinput<TAB>sheet<TAB>rows\fP listing. Every input is read before
-anything is written, so an unreadable file fails the run instead of
-leaving a half\-written workbook.
+and duplicates numbered \f(CR_2\fP, \f(CR_3\fP. Needs at least two inputs, or one
+with a pivot; for a single file use \fB\-\-convert\fP. Prints a headerless
+\f(CRinput<TAB>sheet<TAB>rows\fP listing (plus a \f(CRpivot<TAB>sheet\fP line).
+Every input is read before anything is written, so an unreadable file
+fails the run instead of leaving a half\-written workbook.
+.sp
+\fB\-\-pivot\-on\fP \fICOL\fP
+.RS 4
+Add a native Excel pivot table over the first file\(cqs sheet, on a
+sheet of its own after the data. The values of \fICOL\fP become the
+pivot\(cqs columns. Excel builds the pivot\(cqs numbers when it opens the
+file, and other programs may show it empty until it is refreshed.
+.RE
+.sp
+\fB\-\-pivot\-value\fP \fICOL\fP
+.RS 4
+The column the pivot aggregates. Needed with \fB\-\-pivot\-on\fP.
+.RE
+.sp
+\fB\-\-pivot\-agg\fP \fIAGG\fP
+.RS 4
+\f(CRsum\fP (default), \f(CRcount\fP, \f(CRavg\fP, \f(CRmin\fP or \f(CRmax\fP.
+.RE
+.sp
+\fB\-\-pivot\-group\fP \fICOLS\fP
+.RS 4
+The pivot\(cqs row fields, comma separated. Default: every column but
+\fB\-\-pivot\-on\fP and \fB\-\-pivot\-value\fP.
+.RE
 .RE
 .SS "Convert and SQL"
 .sp
-\fB\-\-convert\fP \fIIN\fP \fIOUT\fP [\fB\-\-sort\-by\fP \fICOLS\fP] [\fB\-\-password\-env\fP \fIVAR\fP] [\fB\-\-compression\fP \fICODEC\fP] [\fB\-\-row\-group\-size\fP \fIN\fP]
+\fB\-\-convert\fP \fIIN\fP \fIOUT\fP [\fB\-\-sort\-by\fP \fICOLS\fP] [\fB\-\-password\-env\fP \fIVAR\fP] [\fB\-\-compression\fP \fICODEC\fP] [\fB\-\-row\-group\-size\fP \fIN\fP] [\fB\-\-time\-zones\fP \fIWAY\fP] [\fB\-\-encoding\fP \fINAME\fP] [\fB\-\-replace\-unstorable\fP] [\fB\-\-fwf\-widths\fP \fILIST\fP] [\fB\-\-fwf\-no\-header\fP] [\fB\-\-fwf\-no\-gap\fP] [\fB\-\-fwf\-cut\fP]
 .RS 4
 Convert \fIIN\fP to \fIOUT\fP. Both formats are inferred from each path\(cqs
 extension and routed through the shared format registry. Read\-only
@@ -1364,7 +1484,7 @@ convert the full file. \fIOUT\fP may be \fB\-\fP for standard output, with
 \fB\-\-to\fP naming the format, since a pipe has no name.
 .RE
 .sp
-\fB\-\-batch\-convert\fP \fIFILE\fP.\|.\|. \fB\-\-out\-dir\fP \fIDIR\fP \fB\-\-to\fP \fIEXT\fP [\fB\-\-overwrite\fP] [\fB\-\-password\-env\fP \fIVAR\fP]
+\fB\-\-batch\-convert\fP \fIFILE\fP.\|.\|. \fB\-\-out\-dir\fP \fIDIR\fP \fB\-\-to\fP \fIEXT\fP [\fB\-\-overwrite\fP] [\fB\-\-time\-zones\fP \fIWAY\fP] [\fB\-\-password\-env\fP \fIVAR\fP]
 .RS 4
 Convert every \fIFILE\fP into \fB\-\-out\-dir\fP as \fB\-\-to\fP \fIEXT\fP. Output names
 are \f(CR<stem>.<ext>\fP; two inputs sharing a stem get \f(CR_2\fP, \f(CR_3\fP suffixes
@@ -1373,6 +1493,61 @@ Existing outputs are skipped unless \fB\-\-overwrite\fP is given. One failed
 file does not stop the run. Output is a headerless
 \f(CRinput<TAB>output<TAB>status\fP listing on stdout, with per\-file errors
 and a summary on stderr. The exit code is \fB1\fP when any file failed.
+.RE
+.sp
+\fB\-\-sepa\fP \fIFILE\fP \fB\-\-sepa\-out\fP \fIOUT\fP \fB\-\-sepa\-name\fP \fICOL\fP \fB\-\-sepa\-iban\fP \fICOL\fP \fB\-\-sepa\-amount\fP \fICOL\fP \fB\-\-debtor\-name\fP \fITEXT\fP \fB\-\-debtor\-iban\fP \fIIBAN\fP [\fIoptions\fP]
+.RS 4
+Write the rows of \fIFILE\fP as payments into a SEPA credit transfer file
+(pain.001) for online banking. The whole file is read. Every row is
+checked first (IBAN check digits, BIC shape, amounts above zero with at
+most two decimals, name and reference lengths, a date not in the past);
+with any problem nothing is written, every problem is listed on stderr
+with its row number and the exit code is \fB1\fP.
+.sp
+\fB\-\-sepa\-out\fP \fIOUT\fP
+.RS 4
+Where to write the XML file. Required.
+.RE
+.sp
+\fB\-\-sepa\-name\fP \fICOL\fP, \fB\-\-sepa\-iban\fP \fICOL\fP, \fB\-\-sepa\-amount\fP \fICOL\fP
+.RS 4
+The columns with each payee\(cqs name, IBAN and amount in euros. Required.
+.RE
+.sp
+\fB\-\-sepa\-bic\fP \fICOL\fP
+.RS 4
+The column with each payee\(cqs BIC, when the bank wants one.
+.RE
+.sp
+\fB\-\-sepa\-reference\fP \fICOL\fP | \fB\-\-sepa\-reference\-text\fP \fITEXT\fP
+.RS 4
+Each payment\(cqs reference from a column, or one text for all.
+.RE
+.sp
+\fB\-\-sepa\-end\-to\-end\fP \fICOL\fP
+.RS 4
+The column with each payment\(cqs end\-to\-end ID.
+.RE
+.sp
+\fB\-\-debtor\-name\fP \fITEXT\fP, \fB\-\-debtor\-iban\fP \fIIBAN\fP
+.RS 4
+The account the money leaves. Required.
+.RE
+.sp
+\fB\-\-debtor\-bic\fP \fIBIC\fP
+.RS 4
+The paying bank\(cqs BIC, when it wants one.
+.RE
+.sp
+\fB\-\-sepa\-date\fP \fIDATE\fP
+.RS 4
+The execution date, YYYY\-MM\-DD. Default today.
+.RE
+.sp
+\fB\-\-sepa\-version\fP \fI09|03\fP
+.RS 4
+pain.001.001.09 (default) or pain.001.001.03.
+.RE
 .RE
 .sp
 \fB\-\-sql\fP [\fIFILE\fP] \fB\-q\fP \fIQUERY\fP [\fB\-\-sql\-table\fP \fINAME\fP=\fIPATH\fP .\|.\|.] [\fB\-\-sql\-attach\fP \fIALIAS\fP=\fIPATH\fP .\|.\|.] [\fB\-\-sql\-write\-to\fP \fIPATH\fP \fB\-\-sql\-write\-table\fP \fITABLE\fP [\fB\-\-sql\-write\-schema\fP \fISCHEMA\fP] [\fB\-\-sql\-write\-mode\fP \fIMODE\fP]] [\fB\-\-stream\fP] [\fB\-\-explain\fP]
@@ -1498,35 +1673,102 @@ level above the schema, the catalogs themselves are listed unless
 \fB\-\-db\-catalog\fP names one.
 .RE
 .sp
+\fB\-\-db\-overview\fP \fB\-\-in\-db\fP \fICONNECTION\fP[/\fISCHEMA\fP] .\|.\|. [\fB\-\-yes\fP] [\fB\-\-overview\-columns\fP]
+.RS 4
+List every table of the places named, read from the database\(cqs
+catalogue only: kind, rows, size in bytes, column count and last
+change where the database keeps them, and never a row of table
+data. Prints what it will touch and how each service there bills on
+stderr, then asks Start? [y/N]. A place that cannot be read is named
+in a warning and the rest is still listed.
+.sp
+\fB\-\-overview\-columns\fP
+.RS 4
+Print every column (position, type, nullable) instead of every
+table.
+.RE
+.RE
+.sp
+\fB\-\-search\fP \fITEXT\fP [\fB\-\-search\-mode\fP \fIMODE\fP] \fB\-\-in\-db\fP|\fB\-\-in\-cloud\fP|\fB\-\-in\-folder\fP .\|.\|. [\fB\-\-recursive\fP] [\fB\-\-yes\fP]
+.RS 4
+Every cell holding \fITEXT\fP in the places named. Databases that can
+search on their server do so and send back the first 1,000 matching
+rows of each table; SQLite, MongoDB, Cassandra, Elasticsearch,
+OpenSearch, DynamoDB, Cosmos DB and Firestore are read up to the
+initial\-load row cap (\fB\-\-rows\fP) and searched here, as are files.
+Prints what it will touch on stderr, then asks Start? [y/N]. Hits go
+to stdout as \fBsource\fP, \fBrow\fP, \fBcolumn\fP and \fBvalue\fP: at most 1,000 per
+table or file and 10,000 in all. A place not searched in full is
+named in a warning.
+.sp
+\fB\-\-search\-mode\fP \fIMODE\fP
+.RS 4
+\fBplain\fP (default, ignores case), \fBwildcard\fP (\fB\(rs\fP* and \fB?\fP) or
+\fBregex\fP. A regular expression cannot search a database, so
+\fBregex\fP with \fB\-\-in\-db\fP is refused.
+.RE
+.RE
+.sp
+\fB\-\-pii\-map\fP \fB\-\-in\-db\fP|\fB\-\-in\-cloud\fP|\fB\-\-in\-folder\fP .\|.\|. [\fB\-\-pii\-sample\fP \fIN\fP] [\fB\-\-recursive\fP] [\fB\-\-yes\fP]
+.RS 4
+The columns that look like personal data in the places named, from
+the first rows of every table and file. Prints one row per column
+found: where, which kind, how many sampled values matched, and
+whether the name, the values or both gave it away. Names, countries
+and addresses are found by their column name only. Prints what it
+will touch on stderr, then asks Start? [y/N].
+.sp
+\fB\-\-pii\-sample\fP \fIN\fP
+.RS 4
+Rows read per table and file (default: the Settings row, 1,000).
+.RE
+.RE
+.sp
 \fB\-\-db\-query\fP \fISQL\fP \fB\-\-db\fP \fICONNECTION\fP [\fB\-\-explain\fP]
 .RS 4
 Run one SQL statement on the connection, server\-side and in the
 engine\(cqs native dialect. SELECT results print in \fB\-f\fP \fIFORMAT\fP;
 mutations report rows affected and are refused unless the
 connection\(cqs "Allow writes" switch is on. Results stop at the
-initial\-load row cap; use \fB\-\-rows\fP to raise or lift it.
+initial\-load row cap; use \fB\-\-rows\fP to raise or lift it. On MongoDB
+the statement is a query in MongoDB\(cqs own language, as mongosh
+writes it (db.orders.find({ status: "A" })), reads only.
+On Elasticsearch and OpenSearch it may also be a search or a
+count written as in Kibana\(cqs Dev Tools, the method and path on
+the first line and the JSON body after it.
 .sp
 \fB\-\-explain\fP
 .RS 4
 Show the query plan instead of running the statement, as for
-\fB\-\-sql\fP. Works on PostgreSQL, MySQL / MariaDB, Databricks and
-BigQuery (BigQuery: the bytes it would read). Nothing is executed.
+\fB\-\-sql\fP. Works on PostgreSQL, YugabyteDB, MySQL / MariaDB,
+Databricks, BigQuery (the bytes it would read) and MongoDB.
+Nothing is executed.
 .RE
 .RE
 .sp
-\fB\-\-db\-write\-table\fP \fISCHEMA\fP.\fITABLE\fP \fB\-\-db\fP \fICONNECTION\fP \fIFILE\fP [\fB\-\-db\-write\-mode\fP \fIMODE\fP] [\fB\-\-db\-catalog\fP \fINAME\fP]
+\fB\-\-db\-write\-table\fP \fISCHEMA\fP.\fITABLE\fP \fB\-\-db\fP \fICONNECTION\fP \fIFILE\fP [\fB\-\-db\-write\-mode\fP \fIMODE\fP] [\fB\-\-db\-key\fP \fICOL\fP[,\fICOL\fP.\|.\|.]] [\fB\-\-db\-catalog\fP \fINAME\fP]
 .RS 4
 Write \fIFILE\fP into the given server table. Refused unless the
 connection allows writes.
 .sp
 \fB\-\-db\-write\-mode\fP \fIMODE\fP
 .RS 4
-\fBcreate\fP (default; error if the table exists), \fBappend\fP, or
-\fBreplace\fP.
+\fBcreate\fP (default; error if the table exists), \fBappend\fP,
+\fBreplace\fP, or \fBupdate\fP: change the rows whose key is in the table
+where they differ, add the others, and print the counts to stderr.
+Columns only the table has keep their values.
+.RE
+.sp
+\fB\-\-db\-key\fP \fICOL\fP[,\fICOL\fP.\|.\|.]
+.RS 4
+The columns \fBupdate\fP matches rows on. Defaults to the table\(cqs
+primary key. Nothing is written when a key is empty, comes twice in
+\fIFILE\fP or matches more than one row. The document stores and
+Cassandra match on their own id.
 .RE
 .RE
 .sp
-\fB\-\-db\-copy\fP \fISCHEMA\fP.\fITABLE\fP \fB\-\-db\fP \fICONNECTION\fP \fB\-\-db\-copy\-to\fP \fICONNECTION\fP [\fB\-\-db\-copy\-target\fP \fISCHEMA\fP.\fITABLE\fP] [\fB\-\-db\-copy\-target\-catalog\fP \fINAME\fP] [\fB\-\-db\-write\-mode\fP \fIMODE\fP]
+\fB\-\-db\-copy\fP \fISCHEMA\fP.\fITABLE\fP \fB\-\-db\fP \fICONNECTION\fP \fB\-\-db\-copy\-to\fP \fICONNECTION\fP [\fB\-\-db\-copy\-target\fP \fISCHEMA\fP.\fITABLE\fP] [\fB\-\-db\-copy\-target\-catalog\fP \fINAME\fP] [\fB\-\-db\-write\-mode\fP \fIMODE\fP] [\fB\-\-db\-key\fP \fICOL\fP[,\fICOL\fP.\|.\|.]]
 .RS 4
 Copy a table from the \fB\-\-db\fP connection to another saved connection,
 server to server. Refused unless the target connection allows writes.
@@ -1548,7 +1790,8 @@ Target catalog on a three\-level engine.
 .sp
 \fB\-\-db\-write\-mode\fP \fIMODE\fP
 .RS 4
-\fBcreate\fP (default), \fBappend\fP or \fBreplace\fP.
+\fBcreate\fP (default), \fBappend\fP, \fBreplace\fP or \fBupdate\fP, the last with
+\fB\-\-db\-key\fP as for \fB\-\-db\-write\-table\fP.
 .RE
 .RE
 .sp
@@ -1599,19 +1842,21 @@ a delete plus an insert.
 .RE
 .SS "Cloud and web"
 .sp
-The cloud actions take \fBs3://\fP, \fBaz://\fP, \fBgs://\fP, \fBsftp://\fP and \fBdavs://\fP
-URLs. Credentials come from a saved connection covering the URL, else
+The cloud actions take \fBs3://\fP, \fBaz://\fP, \fBgs://\fP, \fBsftp://\fP, \fBdavs://\fP
+and \fBhf://datasets/\fP URLs (Hugging Face datasets are read\-only). Credentials come from a saved connection covering the URL, else
 the ambient chain.
 .sp
-\fB\-\-cloud\-ls\fP \fIURL\fP [\fB\-\-recursive\fP]
+\fB\-\-cloud\-ls\fP \fIURL\fP [\fB\-\-recursive\fP | \fB\-\-versions\fP]
 .RS 4
 List a cloud bucket or prefix, one folder level by default. Add
-\fB\-\-recursive\fP to flatten everything under the prefix.
+\fB\-\-recursive\fP to flatten everything under the prefix, or \fB\-\-versions\fP
+on one file to list the versions its bucket keeps (S3, Azure, Google
+Cloud with versioning on): version_id, modified, size, current.
 .RE
 .sp
-\fB\-\-cloud\-get\fP \fIURL\fP \fB\-\-out\fP \fIFILE\fP
+\fB\-\-cloud\-get\fP \fIURL\fP \fB\-\-out\fP \fIFILE\fP [\fB\-\-version\-id\fP \fIID\fP]
 .RS 4
-Download one cloud object to \fIFILE\fP.
+Download one cloud object to \fIFILE\fP, or the stored version \fIID\fP of it.
 .RE
 .sp
 \fB\-\-cloud\-put\fP \fIFILE\fP \fB\-\-to\fP \fIURL\fP
@@ -1619,13 +1864,15 @@ Download one cloud object to \fIFILE\fP.
 Upload a local file to the cloud URL.
 .RE
 .sp
-\fB\-\-cloud\-copy\fP \fIURL\fP \fB\-\-to\fP \fIURL\fP
+\fB\-\-cloud\-copy\fP \fIURL\fP \fB\-\-to\fP \fIURL\fP [\fB\-\-version\-id\fP \fIID\fP]
 .RS 4
 Copy a cloud object, or a whole prefix (source ending in \f(CR/\fP), to the
 \fB\-\-to\fP URL. Within one bucket the backend copies server\-side (an SFTP
 server streams, having no copy of its own); across buckets, accounts or
 providers the object is streamed in blocks, so object size does not
-drive memory. At most 10,000 objects per run.
+drive memory. At most 10,000 objects per run. With \fB\-\-version\-id\fP it
+copies that stored version of one file; onto the file\(cqs own URL that
+restores it, and the bucket keeps the replaced content as a version.
 .RE
 .sp
 \fB\-\-cloud\-move\fP \fIURL\fP \fB\-\-to\fP \fIURL\fP
@@ -1678,21 +1925,43 @@ Cloud (\fBkind=s3|azure|gcs\fP): bucket, region, endpoint, prefix,
 account, profile, account_level, anonymous, allow_writes,
 force_path_style, allow_http, parallel (how many objects at once in a
 folder copy, move, delete, union or comparison; default the Settings
-value).
-Database (\fBkind=postgres|mysql|mssql|oracle|redshift|clickhouse|exasol|
-trino|athena|snowflake|databricks|bigquery\fP): host, port, database,
+value). SFTP (\fBkind=sftp\fP): host, port, user, auth, key,
+accept_new_host_key, prefix. WebDAV (\fBkind=webdav\fP): url, user.
+Hugging Face (\fBkind=hf\fP): dataset (owner/name or its web address),
+revision, endpoint (a mirror); read\-only, so allow_writes is refused.
+Database (\fBkind=postgres|mysql|mssql|oracle|redshift|cockroachdb|
+yugabytedb|hana|mongodb|cassandra|elasticsearch|opensearch|dynamodb|
+cosmosdb|firestore|clickhouse|exasol|trino|athena|snowflake|databricks|
+bigquery\fP): host, port, database,
 user, allow_writes, query_timeout. \fBquery_timeout\fP is whole seconds
 (default 60) and is read only by the engines that poll over HTTP for
 their results (Trino, Athena, Snowflake, Databricks, BigQuery).
-PostgreSQL, Redshift and MySQL also
+For dynamodb, database is the AWS region, user the access key id and
+the secret the secret access key; host only for DynamoDB Local. For
+cosmosdb, host is the account address and the secret the account key.
+For firestore, database is the Google Cloud project; host only for the
+emulator. For elasticsearch and opensearch, leave user empty for a
+server without security.
+PostgreSQL, Redshift, CockroachDB, YugabyteDB, MySQL, SAP HANA,
+MongoDB and Cassandra also
 take sslmode (disable|prefer|require|verify\-ca|verify\-full, or MySQL\(cqs
-disabled|preferred|required|verify_identity; default prefer),
+disabled|preferred|required|verify_identity; default prefer; MySQL,
+SAP HANA and MongoDB have no verify\-ca),
 sslrootcert (a PEM CA file) and hostaddr (an IP address to dial
-instead of host, which then only names the certificate).
+instead of host, which then only names the certificate). MongoDB also
+takes srv (true for a mongodb+srv address, as MongoDB Atlas gives it;
+host is then the seed list name and port is not used) and authsource
+(the database the user was created in, default admin). BigQuery also
+takes billing_project (the project queries run in and are billed to;
+default the database project, which a public dataset such as
+bigquery\-public\-data cannot be). A spec value
+cannot hold a comma, so host names one server; list several in the
+Settings dialog.
 File database (\fBkind=duckdb|sqlite\fP): file (the path, which must
 exist) and allow_writes; other keys and \fB\-\-secret\-env\fP are refused.
-Only password authentication can be expressed here; other methods need
-the Settings dialog.
+Only password authentication can be expressed here, and BigQuery and
+Firestore, which take no password, sign in with Application Default
+Credentials; other methods need the Settings dialog.
 .sp
 \fB\-\-secret\-env\fP \fIVAR\fP
 .RS 4
@@ -1767,6 +2036,17 @@ looked up alone; a file or folder on this computer says how many tables it
 maps, or that its one table is there. Fetches no rows. The exit code is \fB1\fP when
 it cannot be reached.
 .RE
+.SS "Text recognition"
+.sp
+\fB\-\-download\-ocr\-models\fP
+.RS 4
+Download the two text recognition models (about 12 MB) into the
+settings folder, each checked against its pinned SHA\-256. Scanned PDF
+pages and pictures (PNG, JPEG, WebP, TIFF) are then read by every action
+and by the MCP server; until then such files are refused with this
+advice. Downloads nothing when the models are there and load. The exit
+code is \fB1\fP when no address had them.
+.RE
 .SS "MCP server"
 .sp
 \fB\-\-mcp\fP [\fB\-\-mcp\-read\-only\fP] [\fB\-\-mcp\-tools\fP \fILIST\fP] [\fB\-\-mcp\-without\fP \fILIST\fP]
@@ -1809,7 +2089,7 @@ Without it every tool is advertised. A tool left out is also not
 callable. An unrecognised name is an error and the server does not
 start. This is the lever for an agent\(cqs context size: the client
 reads the tool list once and carries it in every request to its
-model, and all of Octa\(cqs tools together are roughly 48,000 tokens of
+model, and all of Octa\(cqs tools together are roughly 56,000 tokens of
 description and schema.
 .RE
 .sp
@@ -1952,6 +2232,18 @@ Walk subdirectories for \fB\-\-schema\-drift\fP, \fB\-\-relationships\fP and
 is meant.
 .RE
 .sp
+\fB\-\-versions\fP
+.RS 4
+With \fB\-\-cloud\-ls\fP on one file: list the versions its bucket keeps
+instead of the folder. Not together with \fB\-\-recursive\fP.
+.RE
+.sp
+\fB\-\-version\-id\fP \fIID\fP
+.RS 4
+With \fB\-\-cloud\-get\fP or \fB\-\-cloud\-copy\fP: read the stored version \fIID\fP
+(from \fB\-\-cloud\-ls \-\-versions\fP) instead of the current file.
+.RE
+.sp
 \fB\-\-ignore\-case\fP
 .RS 4
 Treat column names differing only in case as the same column
@@ -1962,8 +2254,9 @@ Treat column names differing only in case as the same column
 .RS 4
 With \fB\-\-convert\fP, write only a password\-protected AES\-256 zip
 (\f(CRout.csv\fP becomes \f(CRout.csv.zip\fP); with \fB\-\-batch\-convert\fP, write every
-output as its own zip (\f(CRa.csv\fP becomes \f(CRa.csv.zip\fP). The passphrase is
-taken from environment variable \fIVAR\fP, never from argv.
+output as its own zip (\f(CRa.csv\fP becomes \f(CRa.csv.zip\fP); with
+\fB\-\-pseudonymize\fP and \fB\-\-restore\-values\fP, the passphrase of the key
+file. It is taken from environment variable \fIVAR\fP, never from argv.
 .RE
 .sp
 \fB\-\-compression\fP \fICODEC\fP
@@ -1981,6 +2274,67 @@ when nothing is saved.
 Rows per Parquet row group for \fB\-\-convert\fP and \fB\-\-batch\-convert\fP.
 Larger groups scan faster; smaller groups let readers skip more
 precisely. Omitted means the writer\(cqs own default.
+.RE
+.sp
+\fB\-\-time\-zones\fP \fIWAY\fP
+.RS 4
+What \fB\-\-convert\fP and \fB\-\-batch\-convert\fP do with the time zone of a date
+and time column when the target cannot hold one. Parquet, Arrow, DuckDB
+and Lance can, every other format cannot. \fBlose\fP writes the date and
+time alone, \fBtext\fP writes text with the zone in it
+(2020\-07\-01 07:35:48 UTC), \fBcolumn\fP writes the date and time and adds a
+text column with the zone. Omitted, the answer saved in
+\fBSettings \(-> Saving files\fP is used; while that is to ask, the date and
+time is written alone and a note on stderr names the columns.
+.RE
+.sp
+\fB\-\-encoding\fP \fINAME\fP
+.RS 4
+Character set of every CSV, TSV, text or fixed\-width file written by
+\fB\-\-convert\fP, \fB\-\-batch\-convert\fP, \fB\-\-harmonise\fP and \fB\-\-db\-export\fP:
+\fButf\-8\fP (the default), \fButf\-8\-bom\fP (UTF\-8 for Excel), \fButf\-16le\fP, \fButf\-16be\fP (big\-endian), \fBwindows\-1252\fP, \fBiso\-8859\-15\fP, \fBwindows\-1250\fP, \fBwindows\-1251\fP, \fBwindows\-1253\fP, \fBwindows\-1254\fP, \fBwindows\-1257\fP, \fBshift_jis\fP, \fBgb18030\fP, \fBbig5\fP, \fBeuc\-kr\fP, or any other WHATWG label. Omitted, the character set saved in
+\fBSettings \(-> Saving files \(-> Write options\fP is used, or UTF\-8 when
+nothing is saved. Tables printed to standard output stay UTF\-8. When
+a value holds a character the set cannot store, the write stops,
+lists the characters with their row and column, and writes nothing.
+Naming a character set for any other target is refused.
+.RE
+.sp
+\fB\-\-replace\-unstorable\fP
+.RS 4
+With \fB\-\-encoding\fP, write the closest plain letter for a character the
+set cannot store instead of stopping: o for ő, a straight quote for
+a curly one, EUR for the euro sign where it does not fit, and ? for
+the rest.
+.RE
+.sp
+\fB\-\-fwf\-widths\fP \fILIST\fP
+.RS 4
+For a fixed\-width target (\fB.fwf\fP, \fB.prn\fP): the width of every column in
+characters, comma separated, one per column (\fB\-\-fwf\-widths 3,10,6\fP).
+Numbers sit at the right edge of their column, everything else at the
+left. Omitted, each column is as wide as its longest value or name. A
+list of the wrong length stops the write and names both counts. A value
+longer than its column stops the write, lists up to 50 of them with
+their row and column, and writes nothing.
+.RE
+.sp
+\fB\-\-fwf\-no\-header\fP
+.RS 4
+For a fixed\-width target: leave out the line of column names.
+.RE
+.sp
+\fB\-\-fwf\-no\-gap\fP
+.RS 4
+For a fixed\-width target: no space between columns, for a layout sheet
+that gives every position. Without the gap Octa cannot find the
+columns again when it reads the file back.
+.RE
+.sp
+\fB\-\-fwf\-cut\fP
+.RS 4
+For a fixed\-width target: cut a value longer than its column to fit
+instead of stopping.
 .RE
 .sp
 \fB\-\-completions\fP \fISHELL\fP
@@ -2010,6 +2364,33 @@ page.
 \fB\-\-version\fP
 .RS 4
 Print the Octa version and exit.
+.RE
+.sp
+\fB\-\-in\-db\fP \fICONNECTION\fP[/\fISCHEMA\fP]
+.RS 4
+A database place \fB\-\-db\-overview\fP, \fB\-\-search\fP and \fB\-\-pii\-map\fP read,
+repeatable: a saved connection, one of its schemas, or on Trino,
+Snowflake, Databricks and BigQuery \fICONNECTION\fP/\fICATALOG\fP or
+\fICONNECTION\fP/\fICATALOG\fP/\fISCHEMA\fP.
+.RE
+.sp
+\fB\-\-in\-cloud\fP \fIURL\fP
+.RS 4
+A cloud folder \fB\-\-search\fP and \fB\-\-pii\-map\fP read (\fBs3://\fP, \fBaz://\fP,
+\fBgs://\fP), repeatable. Add \fB\-\-recursive\fP to read its subfolders too.
+.RE
+.sp
+\fB\-\-in\-folder\fP \fIPATH\fP
+.RS 4
+A folder on this computer \fB\-\-search\fP and \fB\-\-pii\-map\fP read,
+repeatable. Add \fB\-\-recursive\fP to read its subfolders too.
+.RE
+.sp
+\fB\-\-yes\fP
+.RS 4
+Start \fB\-\-db\-overview\fP, \fB\-\-search\fP or \fB\-\-pii\-map\fP without asking.
+Without it and without a terminal, nothing runs and the exit code
+is 1.
 .RE
 .SH "OUTPUT"
 .sp
@@ -2094,6 +2475,11 @@ An input failed.
 \fB\-\-db\-export\fP
 .RS 4
 A table failed.
+.RE
+.sp
+\fB\-\-sepa\fP
+.RS 4
+A row or the paying account has a problem; nothing was written.
 .RE
 .RE
 .SH "EXAMPLES"
@@ -2256,6 +2642,19 @@ octa \-\-hash\-columns first,last,birth \-\-hash\-algo sha256 \-\-hash\-trim \-\
 .fi
 .if n .RE
 .RE
+.sp
+Send a table away without the names, and put them back afterwards
+.RS 4
+.sp
+.if n .RS 4
+.nf
+.fam C
+octa \-\-pseudonymize name,email patients.csv \-\-key\-file key.csv.zip \-\-password\-env KEY_PW \-f csv > to\-send.csv
+octa \-\-restore\-values name,email results.csv \-\-key\-file key.csv.zip \-\-password\-env KEY_PW \-f csv > named.csv
+.fam
+.fi
+.if n .RE
+.RE
 .SS "Combine and split"
 .sp
 One workbook from several tables
@@ -2265,6 +2664,18 @@ One workbook from several tables
 .nf
 .fam C
 octa \-\-to\-workbook report.xlsx sales.csv returns.parquet stock.json
+.fam
+.fi
+.if n .RE
+.RE
+.sp
+An Excel workbook with a pivot of sales by region and month
+.RS 4
+.sp
+.if n .RS 4
+.nf
+.fam C
+octa \-\-to\-workbook sales.xlsx sales.csv \-\-pivot\-on month \-\-pivot\-value amount \-\-pivot\-group region
 .fam
 .fi
 .if n .RE
@@ -2400,6 +2811,10 @@ Browse a live database connection
 .fam C
 octa \-\-db\-tables \-\-db warehouse
 octa \-\-db\-tables \-\-db warehouse \-\-db\-catalog sales_prod
+octa \-\-db\-overview \-\-in\-db shop \-\-in\-db warehouse/SALES/RAW
+octa \-\-db\-overview \-\-in\-db shop/public \-\-yes \-\-overview\-columns \-f csv
+octa \-\-search "Lovelace" \-\-in\-db crm \-\-in\-folder ~/exports \-\-recursive
+octa \-\-pii\-map \-\-in\-db crm/public \-\-in\-cloud s3://data\-lake/raw/ \-\-yes \-f csv
 octa \-\-db\-query "SELECT * FROM public.users LIMIT 10" \-\-db prod
 .fam
 .fi
@@ -2552,6 +2967,13 @@ containers, which usually set none of those; without it Octa reports that
 it has no config directory rather than silently running without settings.
 .RE
 .sp
+\fBOCTA_OCR_BASE_URL\fP
+.RS 4
+Fetch the text recognition models from this address in place of Octa\(cqs
+release and the model author\(cqs bucket, for a mirror. The file names are
+appended.
+.RE
+.sp
 \fBOCTA_DEBUG\fP
 .RS 4
 Set to 1 to force debug mode on for one run without changing the saved
@@ -2598,6 +3020,16 @@ macOS. Same purpose.
 \f(CR\fI%APPDATA%\(rsOcta\(rssettings.toml\fP\fP
 .RS 4
 Windows. Same purpose.
+.RE
+.sp
+\f(CR\fI<settings folder>\fP/cache/ocr/\fP
+.RS 4
+The text recognition models, once downloaded.
+.RE
+.sp
+\f(CR\fI<settings folder>\fP/backups/\fP
+.RS 4
+Copies of a settings.toml that could not be read, the newest five.
 .RE
 .SH "SEE ALSO"
 .sp

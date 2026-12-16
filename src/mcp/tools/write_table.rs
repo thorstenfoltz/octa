@@ -58,6 +58,39 @@ pub struct Params {
     /// `append`, so every existing row is preserved. Default `false`.
     #[serde(default)]
     pub unlimited: bool,
+
+    /// Character set for a CSV, TSV, text or fixed-width output: utf-8
+    /// (default), utf-8-bom, utf-16le, utf-16be, windows-1252,
+    /// iso-8859-15, windows-1250, windows-1251, windows-1253, windows-1254,
+    /// windows-1257, shift_jis, gb18030, big5, euc-kr, or any WHATWG label. Refused for
+    /// any other output.
+    #[serde(default)]
+    pub encoding: Option<String>,
+
+    /// Write the closest plain letter for characters `encoding` cannot store.
+    /// Without it such a write fails and lists them. Default `false`.
+    #[serde(default)]
+    pub replace_unstorable: bool,
+
+    /// Column widths for a fixed-width output (.fwf, .prn), one per column.
+    /// Omit for widths from the longest value.
+    #[serde(default)]
+    pub fwf_widths: Option<Vec<usize>>,
+
+    /// Write the column names as the first line of a fixed-width output.
+    /// Default `true`.
+    #[serde(default)]
+    pub fwf_header: Option<bool>,
+
+    /// One space between fixed-width columns. Default `true`; `false` gives an
+    /// exact layout that Octa cannot split again when reading.
+    #[serde(default)]
+    pub fwf_gap: Option<bool>,
+
+    /// Cut fixed-width values longer than their column instead of failing.
+    /// Default `false`.
+    #[serde(default)]
+    pub fwf_cut: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -106,6 +139,14 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
             path.display()
         )
     })?;
+    // A character set belongs to a text file: JSON, Excel or Parquet have
+    // none, so naming one for them is refused rather than dropped.
+    if p.encoding.is_some() && !octa::formats::charset::reopens_in_charset(out_reader.name()) {
+        anyhow::bail!(
+            "`encoding` works with a CSV, TSV, text or fixed-width output, not {}",
+            out_reader.name()
+        );
+    }
     if !out_reader.supports_write() {
         anyhow::bail!(
             "format {} does not support writing - pick a different output extension",
@@ -181,7 +222,16 @@ To add rows, read the object first, then write the combined table."
         path,
         &table,
         ctx.allow_schema_changes,
-        &Default::default(),
+        &super::text_write_options(
+            p.encoding.as_deref(),
+            p.replace_unstorable,
+            octa::formats::fwf_writer::FwfOptions::from_flags(
+                p.fwf_widths.as_deref(),
+                p.fwf_header.unwrap_or(true),
+                p.fwf_gap.unwrap_or(true),
+                p.fwf_cut,
+            ),
+        ),
     )?;
     let row_count = table.row_count();
     let col_count = table.col_count();

@@ -31,6 +31,11 @@ Read-only, and kept when the server runs with `--mcp-read-only`.
 }
 ```
 
+A schema the server refuses to list (BigQuery refuses a few unlinked
+datasets of `bigquery-public-data`) leaves the others listed and is named in
+`skipped_schemas`, each with the server's `error`. The field is absent when
+nothing was skipped.
+
 ## Three levels, not two
 
 Trino, Snowflake, Databricks and BigQuery put a **catalog** above the schema.

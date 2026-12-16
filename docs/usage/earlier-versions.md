@@ -47,7 +47,8 @@ Versions kept before you turned the switch off stay listed and usable.
   that file after Octa starts. Its timer would otherwise fill the per-file
   limit within minutes and push out the versions you actually want.
 - A `.gz` or `.zst` file keeps the compressed file.
-- A cloud object keeps nothing here: its storage has versioning of its own.
+- A cloud object keeps nothing here: its storage has versioning of its own,
+  see [Files in cloud storage](#files-in-cloud-storage).
 - A database table has no file, so it keeps nothing either.
 
 If keeping the version fails, for example because the disk is full, the save
@@ -73,6 +74,48 @@ Next to the file, the space limit counts the versions in that folder on their
 own, since Octa does not search your disk for the others. Changing the choice
 moves nothing: versions kept in the old place stay where they are and are still
 listed in **File > Earlier versions...**.
+
+## Files in cloud storage
+
+Octa keeps no copies of a file in Amazon S3, Azure Blob Storage or Google
+Cloud Storage. The bucket keeps its own when **versioning** is turned on for
+it (on Azure, for the storage account): every change then keeps the version
+it replaces, and Octa lists those.
+
+Open them with **File > Earlier versions...** on a tab opened from the cloud
+sidebar, or right-click a file in the sidebar and pick **Earlier
+versions...**. The list shows each version's time and size, newest first,
+and marks the current one. Hovering a line shows the storage's own id for
+that version.
+
+- **Open** shows the version in a new tab. That tab belongs to no file:
+  saving it never writes to the bucket.
+- **Compare with current** downloads the version and the file as it is now
+  and opens the two in the Compare view. Double-clicking a version does the
+  same.
+- **Restore** makes the version the current file again: Octa downloads it and
+  uploads it as the file. The bucket keeps what the file held until then as a
+  version of its own, so a restore can be undone the same way, and tabs open
+  on the file read it again. Restore is greyed while the connection does not
+  allow writes, on the current version, and while a tab on the file has
+  unsaved changes.
+
+When the bucket holds only the current version, the dialog says that
+versioning is probably off. SFTP, WebDAV and Hugging Face datasets keep no
+versions, and the sidebar entry is greyed there with that reason. A deleted
+file is no longer in the sidebar, so its versions (S3 keeps them behind a
+delete marker) are out of reach from Octa.
+
+Listing versions needs a permission besides reading the file:
+`s3:ListBucketVersions` on S3 (and `s3:GetObjectVersion` to open one), the
+list permission for a SAS token on Azure, `storage.objects.list` on Google
+Cloud.
+
+From the [command line](../cli/cloud.md), `octa --cloud-ls URL --versions` lists them and
+`--version-id ID` on `--cloud-get` or `--cloud-copy` reads one; copied onto
+its own address it restores it. The MCP tools are
+[`list_objects`](../mcp/tools/list_objects.md) with `versions: true` and
+[`copy_object`](../mcp/tools/copy_object.md) with `version`.
 
 ## Delta Lake and Apache Iceberg tables
 
@@ -127,5 +170,6 @@ octa --sql data.csv -q "SELECT * FROM iceberg_scan('sales_iceberg', allow_moved_
 ## See also
 
 - [Saving](saving.md)
+- [Cloud storage](cloud-storage.md)
 - [Compare view](view-modes/compare.md)
 - [Settings](../reference/settings.md#saving-files)

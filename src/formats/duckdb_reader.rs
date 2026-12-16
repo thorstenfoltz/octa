@@ -30,6 +30,10 @@ impl FormatReader for DuckDbReader {
         self.read_table(path, &first.qualified_name())
     }
 
+    fn keeps_time_zones(&self) -> bool {
+        true
+    }
+
     fn supports_write(&self) -> bool {
         true
     }
@@ -221,8 +225,7 @@ impl FormatReader for DuckDbReader {
         // `main` wins, else the schema/table pair the text spells; a name the
         // catalog does not know splits on the first `.` and fails below with
         // DuckDB's own message.
-        let conn = Connection::open(path)
-            .with_context(|| format!("opening DuckDB at {}", path.display()))?;
+        let conn = open_existing(path)?;
         let found = table
             .contains('.')
             .then(|| {
@@ -268,11 +271,16 @@ impl FormatReader for DuckDbReader {
             .map(|c| select_item(&c.name, types.get(&c.name).map_or("", String::as_str)))
             .collect::<Vec<_>>()
             .join(", ");
-        let tag_col = if has_row_id { ROW_ID_COL } else { "rowid" };
-        let sql = format!(
-            "SELECT {tag_col}, {select_cols} FROM {} ORDER BY {tag_col}",
-            qualified_quote(schema_str, &table_name)
-        );
+        let table_q = qualified_quote(schema_str, &table_name);
+        let tag_col = if has_row_id {
+            format!(
+                "COALESCE({ROW_ID_COL}, {})",
+                missing_id_sql(&conn, &table_q)?
+            )
+        } else {
+            "rowid".to_string()
+        };
+        let sql = format!("SELECT {tag_col}, {select_cols} FROM {table_q} ORDER BY 1");
         let mut stmt = conn.prepare(&sql)?;
         let col_count = columns.len();
 
@@ -325,9 +333,17 @@ impl FormatReader for DuckDbReader {
     }
 }
 
+/// The database at `path`, which must exist: `Connection::open` creates a
+/// missing file, so a read of a mistyped name left an empty database behind.
+fn open_existing(path: &Path) -> Result<Connection> {
+    if !path.is_file() {
+        bail!("{} does not exist", path.display());
+    }
+    Connection::open(path).with_context(|| format!("opening DuckDB at {}", path.display()))
+}
+
 fn list_user_tables(path: &Path) -> Result<Vec<TableInfo>> {
-    let conn =
-        Connection::open(path).with_context(|| format!("opening DuckDB at {}", path.display()))?;
+    let conn = open_existing(path)?;
     // Enumerate every user schema, not just `main`. System schemas
     // (`information_schema`, `pg_catalog`) are excluded explicitly; the
     // bundled DuckDB build also ships a `temp` schema for the connection's
@@ -445,10 +461,18 @@ fn has_row_id_column(conn: &Connection, schema: &str, table: &str) -> Result<boo
 /// `rowid`, which is exactly what the read path used as row tags, so the
 /// in-memory diff still addresses the right rows. Subsequent INSERTs assign
 /// `MAX+1`. This sidesteps the fact that DuckDB's rowid is not stable across
-/// deletes.
+/// deletes. When the column exists, rows without an id get
+/// [`missing_id_sql`]'s.
 fn ensure_row_id_column(conn: &Connection, schema: &str, table: &str) -> Result<()> {
     let table_q = qualified_quote(schema, table);
     if has_row_id_column(conn, schema, table)? {
+        conn.execute(
+            &format!(
+                "UPDATE {table_q} SET {ROW_ID_COL} = {} WHERE {ROW_ID_COL} IS NULL",
+                missing_id_sql(conn, &table_q)?
+            ),
+            [],
+        )?;
         return Ok(());
     }
     conn.execute(
@@ -459,6 +483,20 @@ fn ensure_row_id_column(conn: &Connection, schema: &str, table: &str) -> Result<
     // collected for this load, not an arbitrary row-number sequence.
     conn.execute(&format!("UPDATE {table_q} SET {ROW_ID_COL} = rowid"), [])?;
     Ok(())
+}
+
+/// The id of a row that has none: rows another program appended after an
+/// Octa save (it does not know the hidden column). A number past every id in
+/// the table plus the row's `rowid`; the read tags such a row with it and the
+/// save backfills exactly it, so the tags still address the same rows. Rows
+/// appended between read and save do not move `MAX`, so it holds then too.
+fn missing_id_sql(conn: &Connection, table_q: &str) -> Result<String> {
+    let base: i64 = conn.query_row(
+        &format!("SELECT COALESCE(MAX({ROW_ID_COL}), 0) + 1 FROM {table_q}"),
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(format!("{base} + rowid"))
 }
 
 /// Inverse of [`duckdb_type_to_arrow`] for `ADD COLUMN`. Lossy but round-trips
@@ -482,6 +520,10 @@ fn arrow_to_duckdb_type(arrow: &str) -> String {
         "BLOB"
     } else if arrow == "Date32" || arrow == "Date64" {
         "DATE"
+    } else if crate::data::timestamp_timezone(arrow).is_some() {
+        // Written with its offset (`cell_to_duckdb_value_tz`), so the moment is
+        // exact; DuckDB shows it on the clock of whoever opens the file.
+        "TIMESTAMP WITH TIME ZONE"
     } else if arrow.starts_with("Timestamp") {
         "TIMESTAMP"
     } else {
@@ -620,7 +662,9 @@ pub(crate) fn duckdb_value_to_cell_tz(v: ValueRef<'_>, tz: Option<&str>) -> Cell
         V::UBigInt(i) => CellValue::String(i.to_string()),
         V::Float(f) => CellValue::Float(f as f64),
         V::Double(f) => CellValue::Float(f),
-        V::Decimal(d) => CellValue::String(d.to_string()),
+        // A number, read as a server's decimal is: `700` is the whole number,
+        // `120.50` the float 120.5, only digits a float would round stay text.
+        V::Decimal(d) => crate::data::decimal::server_decimal_cell(&d.to_string()),
         V::Timestamp(unit, ts) => duckdb_timestamp_to_cell_tz(unit, ts, tz),
         V::Text(t) => match std::str::from_utf8(t) {
             Ok(s) => CellValue::String(s.to_string()),
@@ -782,20 +826,7 @@ fn cell_to_duckdb_value_tz(v: &CellValue, tz: Option<&str>) -> duckdb::types::Va
 /// explicit offset. `None` when the text is not a datetime Octa wrote, which
 /// leaves the original string for DuckDB to interpret as it always did.
 fn local_datetime_to_utc_text(s: &str, tz: &str) -> Option<String> {
-    use chrono::TimeZone;
-    let zone: chrono_tz::Tz = tz.trim().parse().ok()?;
-    let naive = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S"))
-        .ok()?;
-    // Earliest reading for the hour that happens twice, same as every other
-    // timezone path in Octa.
-    let instant = zone.from_local_datetime(&naive).earliest()?;
-    Some(
-        instant
-            .naive_utc()
-            .format("%Y-%m-%d %H:%M:%S%.f+00:00")
-            .to_string(),
-    )
+    crate::data::date_infer::utc_text(s, tz).map(|utc| format!("{utc}+00:00"))
 }
 
 /// Make the DB table's user columns match `target` by dropping columns that are
@@ -852,3 +883,7 @@ fn reconcile_duckdb_schema(
 fn qualified_quote(schema: &str, table: &str) -> String {
     format!("{}.{}", quote_ident(schema), quote_ident(table))
 }
+
+#[cfg(test)]
+#[path = "duckdb_reader_tests.rs"]
+mod tests;

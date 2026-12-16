@@ -343,6 +343,12 @@ pub(crate) struct PivotState {
     pub(crate) preview: Option<Result<octa::data::DataTable, String>>,
     /// Hash of the inputs the cached `preview` was computed from.
     pub(crate) preview_key: u64,
+    /// Why the last **Save as Excel pivot...** failed, shown beside its
+    /// button until the inputs change.
+    pub(crate) excel_error: Option<String>,
+    /// Why Excel would refuse these inputs (`ExcelPivot::problem`), worked
+    /// out with the preview so the button is greyed before a file is picked.
+    pub(crate) excel_problem: Option<String>,
 }
 
 impl Default for PivotState {
@@ -359,6 +365,8 @@ impl Default for PivotState {
             size: ui::settings::DialogSize::default(),
             preview: None,
             preview_key: 0,
+            excel_error: None,
+            excel_problem: None,
         }
     }
 }
@@ -433,31 +441,36 @@ impl Default for TimeseriesState {
     }
 }
 
-/// One sort key in the multi-column sort dialog: a column index and a
-/// direction (`true` = ascending).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SortKey {
-    pub(crate) col: usize,
-    pub(crate) ascending: bool,
-}
-
 /// State for the multi-column sort dialog. The ordered `keys` list is the sort
 /// priority: the first key is primary, later keys break ties. App-level (the
 /// sort applies to the active tab in place).
 pub(crate) struct MultiSortState {
-    pub(crate) keys: Vec<SortKey>,
+    pub(crate) keys: Vec<octa::data::SortSpec>,
+    /// The value list open under the keys, for one key's own order.
+    pub(crate) editor: Option<OrderEditor>,
     /// Dialog window sizing (Normal / Maximized / Minimized).
     pub(crate) size: ui::settings::DialogSize,
+}
+
+/// One key's values as the user arranges them. Read from the column when
+/// the list opens, never per frame.
+pub(crate) struct OrderEditor {
+    /// Index into `MultiSortState::keys`.
+    pub(crate) key: usize,
+    /// The column the values came from; a key moved to another column
+    /// closes the list.
+    pub(crate) col: usize,
+    pub(crate) values: Vec<String>,
+    /// The column holds more values than the list shows.
+    pub(crate) more: bool,
 }
 
 impl Default for MultiSortState {
     fn default() -> Self {
         Self {
             // Start with one key so the dialog is never empty.
-            keys: vec![SortKey {
-                col: 0,
-                ascending: true,
-            }],
+            keys: vec![octa::data::SortSpec::new(0, true)],
+            editor: None,
             size: ui::settings::DialogSize::default(),
         }
     }

@@ -39,7 +39,7 @@ pub fn resolve(url: &str) -> String {
     resolve_with(url, std::env::var(BASE_ENV).ok().as_deref())
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_global(Some(Duration::from_secs(1800)))
@@ -47,7 +47,7 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn user_agent() -> String {
+pub(crate) fn user_agent() -> String {
     format!("octa/{}", env!("CARGO_PKG_VERSION"))
 }
 

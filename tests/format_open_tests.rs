@@ -415,3 +415,30 @@ fn test_open_npz_multi_array() {
     assert_eq!(counts.row_count(), 3);
     assert_eq!(counts.format_name.as_deref(), Some("NumPy"));
 }
+
+/// A missing file is reported as missing, by name, in every format. Before,
+/// each reader said it its own way: CSV gave a bare "os error 2" without the
+/// path, Excel said it three times, and Parquet advised recompacting the
+/// file's row groups.
+#[test]
+fn a_missing_file_is_named_as_missing_in_every_format() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        "gone.csv",
+        "gone.parquet",
+        "gone.xlsx",
+        "gone.json",
+        "gone.duckdb",
+        "gone.csv.gz",
+    ] {
+        let path = dir.path().join(name);
+        let err = octa::formats::read_table_auto(&path, None, u64::MAX).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("does not exist") && text.contains(name),
+            "{name}: {text}"
+        );
+        assert!(!text.contains("row group"), "{name}: {text}");
+        assert!(!path.exists(), "reading {name} created it");
+    }
+}

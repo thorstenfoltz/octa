@@ -18,59 +18,11 @@ impl eframe::App for OctaApp {
             let icon = super::init::render_icon(self.resolved_icon.svg_source());
             octa::platform::set_taskbar_icon(&*frame, &icon.rgba, icon.width, icon.height);
         }
-        // Load CLI-provided files on first frame. Multiple paths are queued so
-        // the standard drain logic creates one tab per file. Pinned tabs from
-        // a previous session enqueue alongside (de-duplicated against the
-        // CLI args), and missing pinned paths are pruned from settings so
-        // the list doesn't keep failing.
+        // Files named on the command line, pinned tabs and the last session's
+        // tabs, on the first frame.
         if !self.initial_files.is_empty() || !self.startup_pin_load_done {
-            let files = std::mem::take(&mut self.initial_files);
-            let already: std::collections::HashSet<std::path::PathBuf> =
-                files.iter().cloned().collect();
-            let mut to_enqueue = files;
-            let mut pruned = false;
-            let mut surviving = Vec::with_capacity(self.settings.pinned_tabs.len());
-            for path_str in std::mem::take(&mut self.settings.pinned_tabs) {
-                let path = std::path::PathBuf::from(&path_str);
-                if path.exists() {
-                    if !already.contains(&path) {
-                        to_enqueue.push(path);
-                    }
-                    surviving.push(path_str);
-                } else if std::fs::read_dir(
-                    // A bare file name has an empty parent, which means the
-                    // working directory.
-                    path.parent()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .unwrap_or(std::path::Path::new(".")),
-                )
-                .is_ok()
-                {
-                    // The folder is there and readable, so the file really is
-                    // gone.
-                    pruned = true;
-                } else {
-                    // The folder is not reachable: an unmounted NAS, a volume
-                    // still locked at login, a slow autofs mount. "Missing" is
-                    // not the same as "deleted", and this prune is persisted
-                    // on frame one with no undo.
-                    surviving.push(path_str);
-                }
-            }
-            self.settings.pinned_tabs = surviving;
-            if pruned {
-                self.settings.save();
-            }
-            // Last session's tabs join the queue after the command line and
-            // the pinned ones; the same path is opened once.
-            for path in self.restore_session(&ctx) {
-                if !to_enqueue.contains(&path) {
-                    to_enqueue.push(path);
-                }
-            }
-            if !to_enqueue.is_empty() {
-                self.enqueue_open_files(to_enqueue);
-            }
+            let files = self.files_to_open_at_start(&ctx);
+            self.enqueue_open_files(files);
             self.startup_pin_load_done = true;
         }
 
@@ -106,11 +58,14 @@ impl eframe::App for OctaApp {
             self.reference_started = true;
             self.reference_jobs.set_repaint(ctx.clone());
             self.settings_dialog.reference_jobs = Some(self.reference_jobs.clone());
+            self.ocr_work.set_repaint(ctx.clone());
+            self.settings_dialog.ocr_work = Some(self.ocr_work.clone());
             self.reference_jobs.start_due(&self.settings.reference);
         }
         self.reference_errors
             .extend(self.reference_jobs.take_errors());
         self.reference_jobs.take_finished();
+        self.drive_ocr();
         // Workers spawned from paths that carry no context (a cloud save-back
         // starts three calls below `save_tab`) borrow this one to wake the UI.
         if self.cloud_browser.repaint.is_none() {
@@ -163,6 +118,7 @@ impl eframe::App for OctaApp {
         self.drain_db_load_job();
         self.drain_sql_server_job();
         self.drain_pushdown_job();
+        self.drain_rows_behind_job(&ctx);
         self.drive_sql_jobs(&ctx);
         self.drain_db_write_back_job();
         self.drain_batch_convert();

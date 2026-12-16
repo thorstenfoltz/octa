@@ -324,9 +324,17 @@ impl OctaApp {
         // focus is exactly when this is pressed. Acts on the editor's stored
         // selection, which survives focus moving elsewhere, like Run does.
         if action_fired(SA::ToggleSqlComment) {
+            let shell = self.tabs[self.active_tab]
+                .sql_target
+                .as_deref()
+                .and_then(|id| self.find_db_conn(id))
+                .is_some_and(|c| {
+                    c.engine.query_language() == Some(octa::db::QueryLanguage::MongoShell)
+                });
             let tab = &mut self.tabs[self.active_tab];
             if tab.sql_panel_open && tab.view_mode == ViewMode::Table {
-                view_modes::sql::toggle_comment_in_editor(ctx, &mut tab.sql);
+                let marker = if shell { "//" } else { "--" };
+                view_modes::sql::toggle_comment_in_editor(ctx, &mut tab.sql, marker);
             }
         }
         // Works from inside the editor too, which is where it gets pressed.
@@ -569,6 +577,18 @@ impl OctaApp {
             if action_fired(SA::OpenBands) {
                 self.open_bands();
             }
+            if action_fired(SA::OpenPseudonymise) {
+                self.open_pseudonymise();
+            }
+            if action_fired(SA::OpenRestoreValues) {
+                self.open_restore_values();
+            }
+            if action_fired(SA::OpenConvertUnits) {
+                self.open_convert_units();
+            }
+            if action_fired(SA::OpenSepa) {
+                self.open_sepa();
+            }
             if action_fired(SA::OpenReferenceData) {
                 self.open_reference_data();
             }
@@ -643,15 +663,7 @@ impl OctaApp {
                 && !self.is_readonly()
                 && self.tabs[self.active_tab].table.col_count() > 0
             {
-                let col = self.tabs[self.active_tab]
-                    .table_state
-                    .selected_cell
-                    .map(|(_, c)| c)
-                    .unwrap_or(0);
-                self.retype_dialog = Some(crate::app::state::RetypeState::new(
-                    col,
-                    octa::data::retype::TargetType::Text,
-                ));
+                self.open_retype_dialog();
             }
             if action_fired(SA::OpenImpute)
                 && self.tabs[self.active_tab].table.col_count() > 0
@@ -669,6 +681,10 @@ impl OctaApp {
             }
             if action_fired(SA::OpenFileVersions) {
                 self.open_file_versions_dialog();
+            }
+            if action_fired(SA::ClearRecentFiles) {
+                self.recent_files.clear();
+                self.save_recent_files();
             }
             if action_fired(SA::OpenDbExport) {
                 self.open_db_export_for_active_tab(ctx);
@@ -707,6 +723,9 @@ impl OctaApp {
             }
             if action_fired(SA::OpenRelMap) {
                 self.open_rel_map_dialog();
+            }
+            if action_fired(SA::OpenDbOverview) && !self.settings.db_connections.is_empty() {
+                self.open_db_overview(None);
             }
             if action_fired(SA::OpenJoinKeys) {
                 self.open_join_keys_dialog();
@@ -808,7 +827,10 @@ impl OctaApp {
                 && !self.tabs.is_empty()
                 && self.tabs[self.active_tab].table.col_count() > 0
             {
-                self.partition_dialog = Some(super::state::PartitionState::new());
+                self.partition_dialog = Some(super::state::PartitionState {
+                    zones: self.settings.write_options.zones.clone(),
+                    ..super::state::PartitionState::new()
+                });
             }
             if action_fired(SA::OpenJoin) && self.tabs.len() >= 2 {
                 self.join_dialog = Some(self.default_join_state());
@@ -820,6 +842,9 @@ impl OctaApp {
             }
             if action_fired(SA::OpenPii) && self.tabs[self.active_tab].table.col_count() > 0 {
                 self.open_pii_dialog();
+            }
+            if action_fired(SA::OpenPiiMap) {
+                self.open_pii_map();
             }
             if action_fired(SA::FilterToMarked) {
                 self.toggle_filter_to_marked();
@@ -924,6 +949,11 @@ impl OctaApp {
                 && let Some((r, c)) = self.tabs[self.active_tab].table_state.selected_cell
             {
                 self.open_cell_history(r, c);
+            }
+            if action_fired(SA::ShowRowsBehind)
+                && let Some((r, c)) = self.tabs[self.active_tab].table_state.selected_cell
+            {
+                self.show_rows_behind(r, c);
             }
             if action_fired(SA::OpenBinaryViewer)
                 && let Some((r, c)) = self.tabs[self.active_tab].table_state.selected_cell

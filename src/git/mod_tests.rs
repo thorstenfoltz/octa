@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+use std::process::Command;
 
 /// Init a temp repo with one committed file, then a working-tree edit.
 /// Returns None (test skips) if `git` is unavailable on the runner.

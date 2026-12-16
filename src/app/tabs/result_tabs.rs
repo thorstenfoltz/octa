@@ -4,6 +4,7 @@
 use eframe::egui;
 
 use crate::app::pushdown::{PushdownKind, PushdownNote, server_source_for};
+use crate::app::rows_behind::{DrillSource, DrillSpec};
 use crate::app::state::OctaApp;
 
 impl OctaApp {
@@ -22,7 +23,12 @@ impl OctaApp {
         let blank = self
             .tabs
             .get(self.active_tab)
-            .map(|t| t.table.col_count() == 0 && t.raw_content.is_none() && !t.is_modified())
+            .map(|t| {
+                t.table.col_count() == 0
+                    && t.raw_content.is_none()
+                    && !t.is_modified()
+                    && t.cloud_file.is_none()
+            })
             .unwrap_or(false);
         if blank {
             let keep_panel = self.settings.sql_keep_open;
@@ -201,7 +207,6 @@ impl OctaApp {
         let partial_source_note = source.partial_note();
         let mut snap = source.table.clone();
         snap.apply_edits();
-        let source_label = source.result_source_label();
 
         let enabled = self.settings.summary_stats.clone();
         // `build_summary_table` types its numeric columns as Int64 / Float64, so
@@ -217,16 +222,17 @@ impl OctaApp {
                 return;
             }
         };
-        self.push_summary_tab(table, &source_label, partial_source_note, None);
+        let drill = self.drill_source(DrillSpec::Summary, None);
+        self.push_summary_tab(table, partial_source_note, None, drill);
     }
 
     /// Open a finished Summary table as a detached tab, local or server.
     pub(crate) fn push_summary_tab(
         &mut self,
         table: octa::data::DataTable,
-        source_label: &str,
         partial_source_note: Option<(usize, Option<usize>)>,
         pushdown_note: Option<PushdownNote>,
+        drill: DrillSource,
     ) {
         let enabled = &self.settings.summary_stats;
         // Header tooltips: one localized description per active statistic, in
@@ -246,9 +252,11 @@ impl OctaApp {
         new_tab.table.format_name = None;
         new_tab.table_state.header_tooltips = header_tooltips;
         new_tab.custom_tab_label = Some(format!(
-            "{} - {source_label}",
-            octa::i18n::t("summary.tab_label")
+            "{} - {}",
+            octa::i18n::t("summary.tab_label"),
+            drill.label
         ));
+        new_tab.drill = Some(drill);
         self.tabs.push(new_tab);
         self.active_tab = self.tabs.len() - 1;
     }
@@ -460,6 +468,7 @@ impl OctaApp {
         label: &str,
         source_label: &str,
         note: PushdownNote,
+        drill: Option<DrillSource>,
     ) {
         let mut new_tab = crate::app::state::TabState::new(self.settings.default_search_mode);
         new_tab.table = table;
@@ -467,6 +476,7 @@ impl OctaApp {
         new_tab.table.format_name = None;
         new_tab.custom_tab_label = Some(format!("{label} - {source_label}"));
         new_tab.pushdown_note = Some(note);
+        new_tab.drill = drill;
         new_tab.filter_dirty = true;
         if new_tab.table.row_count() > 0 && new_tab.table.col_count() > 0 {
             new_tab.table_state.selected_cell = Some((0, 0));
@@ -479,17 +489,20 @@ impl OctaApp {
     /// with its unsaved edits, into a new tab "<label> - <source>". On a
     /// database tab with `reason`, the result says it covers the loaded rows
     /// and why, with Load whole table. A file tab passes `None` and gets
-    /// exactly what it got before.
+    /// exactly what it got before. `pivot`: what the result tab remembers of
+    /// a Pivot (Show rows behind this number); the other reshapes pass `None`.
     pub(crate) fn open_reshape_tab_local(
         &mut self,
         sql: &str,
         label: &str,
         failed_key: &str,
         reason: Option<String>,
+        pivot: Option<DrillSpec>,
     ) {
         let Some(source) = self.tabs.get(self.active_tab) else {
             return;
         };
+        let drill = pivot.map(|spec| self.drill_source(spec, None));
         let mut snap = source.table.clone();
         snap.apply_edits();
         let source_label = source.result_source_label();
@@ -508,6 +521,7 @@ impl OctaApp {
                 new_tab.custom_tab_label = Some(format!("{label} - {source_label}"));
                 new_tab.partial_source_note = partial;
                 new_tab.loaded_rows_note = reason.zip(origin);
+                new_tab.drill = drill;
                 new_tab.filter_dirty = true;
                 if new_tab.table.row_count() > 0 && new_tab.table.col_count() > 0 {
                     new_tab.table_state.selected_cell = Some((0, 0));

@@ -434,6 +434,7 @@ fn run_frame_at(
             folder_compare_labels: None,
             header_row_unavailable: None,
             hide_rows_unavailable: None,
+            rows_behind_unavailable: &|_, _, _| None,
             column_filters: &empty_filters,
             hidden_columns: &empty_cols,
             thousands_separators: false,
@@ -1016,7 +1017,7 @@ fn a_read_only_tab_keeps_every_way_of_reading_and_no_edit() {
         ctx_paste: true,
         paste_text: Some("x".into()),
         rename_column: Some((0, "x".into())),
-        change_col_type: Some((0, crate::data::retype::TargetType::ALL[0])),
+        change_col_type: Some((vec![0], crate::data::retype::TargetType::ALL[0])),
         ctx_use_header_rows: Some((0, 0)),
         sort_rows_asc_by: Some(1),
         ctx_copy: true,
@@ -1194,6 +1195,8 @@ fn fit_all_columns_shows_titles_types_and_far_values_whole() {
     use crate::data::{CellValue, ColumnInfo};
     let title = "WWW MMM Quarterly Gross Margin WWW";
     let long_type = "Timestamp(Microsecond, Some(\"Europe/Berlin\"))";
+    // The header shows only the zone.
+    let shown_type = "Timestamp(Europe/Berlin)";
     let far = "a value that only turns up six thousand rows down the table";
     let ctx = egui::Context::default();
     let mut table = DataTable::empty();
@@ -1230,7 +1233,7 @@ fn fit_all_columns_shows_titles_types_and_far_values_whole() {
         out = Some(run_frame(&ctx, &mut table, &mut state, Vec::new()));
     }
     let shapes = out.unwrap().shapes;
-    for text in [title, long_type] {
+    for text in [title, shown_type] {
         let (painted, clip) = shapes
             .iter()
             .find_map(|c| match &c.shape {

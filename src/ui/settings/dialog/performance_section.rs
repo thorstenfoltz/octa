@@ -176,6 +176,28 @@ impl SettingsDialog {
                 });
                 ui.end_row();
 
+                let hint = crate::i18n::t("settings_hint.pii_map_sample_rows");
+                ui.label(crate::i18n::t("settings.pii_map_sample_rows"))
+                    .on_hover_text(&hint);
+                crate::ui::control_row::control_line(ui, |ui| {
+                    ui.add_enabled(
+                        !self.draft.pii_map_sample_rows_unlimited,
+                        egui::TextEdit::singleline(&mut self.pii_map_sample_rows_buf)
+                            .desired_width(120.0)
+                            .hint_text("1,000"),
+                    )
+                    .on_hover_text(&hint)
+                    .on_disabled_hover_text(crate::i18n::t("greyed.library_cache_unlimited"));
+                    ui.checkbox(
+                        &mut self.draft.pii_map_sample_rows_unlimited,
+                        crate::i18n::t("settings.unlimited"),
+                    )
+                    .on_hover_text(crate::i18n::t(
+                        "settings_hint.pii_map_sample_rows_unlimited",
+                    ));
+                });
+                ui.end_row();
+
                 ui.label(crate::i18n::t("settings.chart_max_points"))
                     .on_hover_text(crate::i18n::t("settings_hint.chart_max_points"));
                 ui.add(

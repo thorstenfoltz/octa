@@ -173,3 +173,29 @@ fn event_values_come_in_first_seen_order_and_stop_at_the_cap() {
     );
     assert_eq!(steps_from(["a", " b ", ""]), ["a", "b"]);
 }
+
+/// Every figure is the number of people `people` names for it.
+#[test]
+fn the_people_behind_a_step_are_as_many_as_it_counts() {
+    let t = shop();
+    for within in [None, Some(1)] {
+        let s = spec(&["view", "cart", "pay"], true, within);
+        let users = collect(&t, &s).unwrap().users;
+        for (k, n) in users.iter().enumerate() {
+            let reached = people(&t, &s, k, false).unwrap();
+            assert_eq!(reached.len() as i64, *n, "{within:?} step {k}");
+            let before = if k == 0 { *n } else { users[k - 1] };
+            let dropped = people(&t, &s, k, true).unwrap();
+            assert_eq!(
+                dropped.len() as i64,
+                before - n,
+                "{within:?} dropped at {k}"
+            );
+        }
+    }
+    let s = spec(&["view", "cart", "pay"], true, None);
+    assert_eq!(
+        people(&t, &s, 2, true).unwrap(),
+        HashSet::from(["b".to_string()])
+    );
+}

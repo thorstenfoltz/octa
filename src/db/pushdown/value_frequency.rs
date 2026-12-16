@@ -69,7 +69,12 @@ pub fn run(
                 vec![n]
             } else {
                 let width = (hi - lo) / bins as f64;
-                let b = format!("FLOOR(({f} - {}) / {})", float_lit(lo), float_lit(width));
+                // See `chart.rs`: CockroachDB divides by a double only.
+                let b = format!(
+                    "FLOOR(({f} - {}) / {})",
+                    float_lit(lo),
+                    as_float(e, &float_lit(width))
+                );
                 check_cancel(cancel)?;
                 let t = c.query(&format!(
                     "SELECT octa_b, COUNT(*) FROM (SELECT {b} AS octa_b FROM {from} WHERE {q} IS NOT NULL){} GROUP BY octa_b",

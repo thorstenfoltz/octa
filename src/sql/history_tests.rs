@@ -121,3 +121,18 @@ fn an_entry_saved_before_the_timings_existed_still_loads() {
     assert_eq!(e.rows, 0);
     assert_eq!(e.duration_ms, 0);
 }
+
+#[test]
+fn a_file_in_any_order_loads_newest_first() {
+    // The menu shows the list as loaded, so the order must not depend on
+    // whatever wrote the file last.
+    let mut old = entry("SELECT old", 1);
+    old.at_unix = 100;
+    let mut new = entry("SELECT new", 1);
+    new.at_unix = 300;
+    let mut mid = entry("SELECT mid", 1);
+    mid.at_unix = 200;
+    let text = serde_json::to_string(&vec![old, new, mid]).unwrap();
+    let loaded: Vec<String> = parse(&text).into_iter().map(|e| e.query).collect();
+    assert_eq!(loaded, ["SELECT new", "SELECT mid", "SELECT old"]);
+}

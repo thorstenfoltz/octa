@@ -129,8 +129,8 @@ fn col_type<'a>(table: &'a DataTable, name: &str) -> Option<&'a str> {
 
 /// Join exactly two named in-memory tables on one or more conditions, casting
 /// each condition's columns to a common type so mismatched types still compare.
-/// Output keeps every column of both tables (`SELECT *`). Reuses DuckDB via
-/// [`SqlWorkspace`].
+/// Output keeps every column of both tables (`SELECT *`), a name both carry
+/// numbered (`id`, `id_2`). Reuses DuckDB via [`SqlWorkspace`].
 pub fn join_two(
     left: (&str, &DataTable),
     right: (&str, &DataTable),
@@ -183,7 +183,20 @@ pub fn join_two(
         keyword(how),
         on_parts.join(" AND "),
     );
-    Ok(ws.execute(&sql)?.table)
+    Ok(unique_column_names(ws.execute(&sql)?.table))
+}
+
+/// The joined table with every column name once. `SELECT *` over a join repeats
+/// a name both sides carry (`join_two`'s keys, any shared column), and nothing
+/// after it, a file, a grid or more SQL, can tell two `city` columns apart.
+/// Repeats become `city_2`, ... in column order, so the left one keeps its
+/// name; case is folded as DuckDB folds it.
+fn unique_column_names(mut table: DataTable) -> DataTable {
+    let names: Vec<String> = table.columns.iter().map(|c| c.name.clone()).collect();
+    for (index, _, new) in crate::data::rename_map::plan_dedupe(&names, true) {
+        table.columns[index].name = new;
+    }
+    table
 }
 
 /// Whether the tables type `key` so differently that only text compares them:
@@ -203,8 +216,9 @@ fn key_needs_text(tables: &[(&str, &DataTable)], key: &str) -> bool {
 }
 
 /// Join N named in-memory tables left-to-right on shared key columns, reusing
-/// DuckDB via `SqlWorkspace`. `USING (keys)` collapses the key columns and
-/// disambiguates the rest. Returns the result table.
+/// DuckDB via `SqlWorkspace`. `USING (keys)` collapses the key columns; any
+/// other name the tables share is numbered (`city`, `city_2`). Returns the
+/// result table.
 pub fn join_tables(
     tables: &[(&str, &DataTable)],
     keys: &[String],
@@ -250,7 +264,7 @@ pub fn join_tables(
             using
         ));
     }
-    Ok(ws.execute(&sql)?.table)
+    Ok(unique_column_names(ws.execute(&sql)?.table))
 }
 
 #[cfg(test)]

@@ -198,7 +198,7 @@ pub fn resolve(file: &RulesFile, columns: &[ColumnInfo]) -> (Vec<ValidationRule>
 }
 
 pub fn load(path: &Path) -> anyhow::Result<RulesFile> {
-    let text = std::fs::read_to_string(path)
+    let text = crate::data::encoding::read_to_string_detected(path)
         .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
     Ok(toml::from_str(&text)?)
 }

@@ -25,7 +25,7 @@ struct NamedSpec {
 }
 
 pub fn run(spec_path: PathBuf, file: PathBuf, format: OutputFormat) -> anyhow::Result<()> {
-    let spec_text = std::fs::read_to_string(&spec_path)
+    let spec_text = octa::data::encoding::read_to_string_detected(&spec_path)
         .map_err(|e| anyhow::anyhow!("reading spec {}: {e}", spec_path.display()))?;
     let named: NamedSpec = serde_json::from_str(&spec_text)
         .map_err(|e| anyhow::anyhow!("parsing spec {}: {e}", spec_path.display()))?;

@@ -152,6 +152,9 @@ pub struct SqlWorkspace {
     /// Tables holding servers' answers the last [`Self::use_libraries`]
     /// made, dropped by the next.
     pushed: Vec<String>,
+    /// The UTF-8 copies streamed views read, by view name, for files in
+    /// another character set (see [`Self::add_view_from_scan`]).
+    scan_copies: BTreeMap<String, tempfile::TempPath>,
 }
 
 impl SqlWorkspace {
@@ -185,6 +188,7 @@ impl SqlWorkspace {
             runner: Arc::new(Mutex::new(runner)),
             libraries: BTreeMap::new(),
             pushed: Vec::new(),
+            scan_copies: BTreeMap::new(),
         })
     }
 
@@ -311,16 +315,25 @@ impl SqlWorkspace {
     /// [`ScanKind::for_path`](crate::formats::large::ScanKind::for_path).
     ///
     /// This is what makes `--sql --stream` able to aggregate a file far larger
-    /// than memory: the rows are DuckDB's problem, not ours.
-    pub fn add_view_from_scan(&mut self, sql_name: &str, path: &Path) -> Result<()> {
+    /// than memory: the rows are DuckDB's problem, not ours. DuckDB scans
+    /// UTF-8 only, so a file in another character set is read through a
+    /// UTF-8 copy kept as long as the view. Returns the path the view reads,
+    /// which a [`Self::seal`] has to allow.
+    pub fn add_view_from_scan(&mut self, sql_name: &str, path: &Path) -> Result<PathBuf> {
         let kind = crate::formats::large::ScanKind::for_path(path)
             .ok_or_else(|| anyhow!("{} cannot be scanned in place", path.display()))?;
         let name = sanitize_sql_name(sql_name);
-        let (scan, _) = kind.exact_scan_expr(&self.conn, path)?;
+        let copy = crate::formats::large::utf8_copy(path)?;
+        let scanned = copy.as_deref().unwrap_or(path).to_path_buf();
+        let (scan, _) = kind.exact_scan_expr(&self.conn, &scanned)?;
         self.conn.execute_batch(&format!(
             "CREATE OR REPLACE VIEW {name} AS SELECT * FROM {scan}"
         ))?;
-        Ok(())
+        match copy {
+            Some(copy) => self.scan_copies.insert(name, copy),
+            None => self.scan_copies.remove(&name),
+        };
+        Ok(scanned)
     }
 
     /// Cut this workspace off from everything outside it, for SQL Octa did not

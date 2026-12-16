@@ -59,6 +59,45 @@ pub fn source_for(root: &str, settings: &AppSettings) -> anyhow::Result<FolderSo
     Ok(FolderSource::Local(path))
 }
 
+/// A folder a run may read, as a surface names it: a local path, a folder
+/// of a saved cloud connection as the sidebar names it (bucket-qualified on
+/// an account-level connection), or a cloud URL (CLI and MCP).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Root {
+    Local(PathBuf),
+    Saved { conn_id: String, key: String },
+    Url(String),
+}
+
+/// Open `root` as a source. A saved connection goes through `bind_bucket`
+/// and its stored credentials, which can shell out to the aws, az or gcloud
+/// CLI, so call this on a worker.
+pub fn open_root(root: &Root, settings: &AppSettings) -> anyhow::Result<FolderSource> {
+    match root {
+        Root::Local(p) => {
+            if !p.is_dir() {
+                anyhow::bail!("{} is not a folder", p.display());
+            }
+            Ok(FolderSource::Local(p.clone()))
+        }
+        Root::Url(url) => source_for(url, settings),
+        Root::Saved { conn_id, key } => {
+            let conn = settings
+                .cloud_connections
+                .iter()
+                .find(|c| &c.id == conn_id)
+                .ok_or_else(|| anyhow::anyhow!(crate::i18n::t("gui.conn_gone")))?;
+            let (bound, sub) = crate::cloud::bind_bucket(conn, key);
+            let creds = crate::ui::settings::cloud_secrets::resolve_creds(&bound, settings);
+            Ok(FolderSource::Cloud {
+                provider: crate::cloud::build_provider(&bound, &creds)?,
+                prefix: cloud_prefix(&sub),
+                parallel: conn.parallel_or(settings.cloud_download_concurrency),
+            })
+        }
+    }
+}
+
 fn check(cancel: &AtomicBool) -> anyhow::Result<()> {
     if cancel.load(Ordering::Relaxed) {
         anyhow::bail!("cancelled");
@@ -113,7 +152,8 @@ fn walk_local(
     Ok(false)
 }
 
-fn list(
+/// Every file of `src`, sorted, up to `cap`; true when the cap cut it.
+pub fn list(
     src: &FolderSource,
     recursive: bool,
     cap: usize,

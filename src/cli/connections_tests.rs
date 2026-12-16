@@ -127,9 +127,85 @@ fn ssl_keys_take_either_engines_words_and_only_where_read() {
 }
 
 #[test]
+fn mongodb_keys_are_read_for_mongodb_and_refused_elsewhere() {
+    let spec = parse_spec("kind=mongodb,srv=true,authsource=users").unwrap();
+    assert_eq!(
+        mongo_keys(DbEngine::MongoDb, &spec).unwrap(),
+        (true, Some("users".to_string()))
+    );
+    let spec = parse_spec("kind=mongodb").unwrap();
+    assert_eq!(mongo_keys(DbEngine::MongoDb, &spec).unwrap(), (false, None));
+    let spec = parse_spec("kind=postgres,srv=true").unwrap();
+    let err = mongo_keys(DbEngine::Postgres, &spec).unwrap_err();
+    assert!(err.to_string().contains("only applies to mongodb"), "{err}");
+}
+
+#[test]
+fn billing_project_is_read_for_bigquery_and_refused_elsewhere() {
+    let spec =
+        parse_spec("kind=bigquery,database=bigquery-public-data,billing_project=mine").unwrap();
+    assert_eq!(
+        bigquery_keys(DbEngine::BigQuery, &spec).unwrap(),
+        Some("mine".to_string())
+    );
+    let spec = parse_spec("kind=bigquery,database=mine").unwrap();
+    assert_eq!(bigquery_keys(DbEngine::BigQuery, &spec).unwrap(), None);
+    let spec = parse_spec("kind=postgres,billing_project=mine").unwrap();
+    let err = bigquery_keys(DbEngine::Postgres, &spec).unwrap_err();
+    assert!(
+        err.to_string().contains("only applies to bigquery"),
+        "{err}"
+    );
+}
+
+#[test]
 fn file_database_kinds_are_recognised() {
     assert_eq!(db_engine("SQLite3"), Some(DbEngine::Sqlite));
     assert_eq!(db_engine("duckdb"), Some(DbEngine::DuckDb));
+}
+
+/// The names the "unknown kind" error lists, which between them reach every
+/// engine: a new engine without a `kind=` name fails here.
+#[test]
+fn every_engine_has_a_kind_name() {
+    let names = [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "redshift",
+        "cockroachdb",
+        "yugabytedb",
+        "hana",
+        "mongodb",
+        "cassandra",
+        "elasticsearch",
+        "opensearch",
+        "dynamodb",
+        "cosmosdb",
+        "firestore",
+        "clickhouse",
+        "exasol",
+        "trino",
+        "athena",
+        "snowflake",
+        "databricks",
+        "bigquery",
+        "duckdb",
+        "sqlite",
+    ];
+    let reached: Vec<DbEngine> = names.iter().filter_map(|n| db_engine(n)).collect();
+    assert_eq!(reached.len(), names.len());
+    for engine in DbEngine::ALL {
+        assert!(
+            reached.contains(engine),
+            "{} has no kind name",
+            engine.label()
+        );
+    }
+    assert_eq!(db_engine("es"), Some(DbEngine::Elasticsearch));
+    assert_eq!(db_engine("cosmos"), Some(DbEngine::CosmosDb));
+    assert_eq!(db_engine("dynamo"), Some(DbEngine::DynamoDb));
 }
 
 /// `parallel=N`: the connection's own number of objects at once in a job of
@@ -259,4 +335,31 @@ fn hmac_keys_are_an_access_id_and_a_secret() {
     for bad in ["GOOG1ID", ":secret", "id:", ""] {
         assert!(parse_hmac(bad).is_err(), "{bad:?}");
     }
+}
+
+/// The docs say DynamoDB and Firestore take `host=` only for DynamoDB Local
+/// or the emulator, so leaving it out saves; a server that needs one still
+/// says so.
+#[test]
+fn host_is_asked_for_only_where_the_engine_needs_one() {
+    let mut settings = AppSettings::default();
+    let spec = parse_spec("kind=dynamodb,name=aws,database=eu-central-1").unwrap();
+    add_db(&mut settings, DbEngine::DynamoDb, "aws", &spec, None).unwrap();
+    assert_eq!(settings.db_connections[0].host, "");
+
+    let spec = parse_spec("kind=clickhouse,name=ch").unwrap();
+    let err = add_db(&mut settings, DbEngine::ClickHouse, "ch", &spec, None).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("`host=` is required"),
+        "{err:#}"
+    );
+}
+
+/// BigQuery and Firestore take no password, so a spec saved with one could
+/// never connect; they get Application Default Credentials.
+#[test]
+fn google_engines_sign_in_with_application_default_credentials() {
+    assert_eq!(spec_auth(DbEngine::BigQuery), DbAuth::GcpAdc);
+    assert_eq!(spec_auth(DbEngine::Firestore), DbAuth::GcpAdc);
+    assert_eq!(spec_auth(DbEngine::Postgres), DbAuth::Password);
 }

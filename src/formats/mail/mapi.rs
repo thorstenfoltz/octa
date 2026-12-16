@@ -249,8 +249,13 @@ impl Props {
         }
         match self.tags.get(&tag::BODY_HTML) {
             Some(Value::Str(h)) => mail_parser::decoders::html::html_to_text(h),
+            // Bytes in the item's code page; with none named, told by the
+            // bytes (UTF-8, a `<meta charset>`, else a guess).
             Some(Value::Bin(b)) => {
-                mail_parser::decoders::html::html_to_text(&String::from_utf8_lossy(b))
+                mail_parser::decoders::html::html_to_text(&match self.code_page() {
+                    Some(cp) => decode_8bit(b, Some(cp)),
+                    None => crate::data::encoding::decode_bytes(b).0,
+                })
             }
             _ => String::new(),
         }

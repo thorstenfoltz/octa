@@ -19,6 +19,7 @@ use octa::i18n::t;
 use super::pushdown::{ServerTask, spawn_local_fallible};
 
 use super::dialogs::large_file_notice::{LargeConvertJob, LargeFileNotice};
+use super::file_io::open_order::Open;
 use super::state::{OctaApp, TabState};
 
 impl OctaApp {
@@ -63,10 +64,25 @@ impl OctaApp {
     }
 
     /// Open `path` read-only from disk, converting first when the format
-    /// cannot be scanned in place.
+    /// cannot be scanned in place, or transcoding a CSV or JSON file that is
+    /// not UTF-8.
     pub(crate) fn open_large_file(&mut self, path: PathBuf) {
-        if ScanKind::for_path(&path).is_some() {
-            self.finish_large_open(path, None);
+        // A CSV or JSON file in another character set scans through a UTF-8
+        // copy, made on the same worker as a conversion (`large::open` would
+        // make one too, but on every SQL run of the tab). Only the head is
+        // checked here.
+        let kind = ScanKind::for_path(&path);
+        let transcode = matches!(kind, Some(ScanKind::Csv | ScanKind::Json))
+            && matches!(
+                octa::data::encoding::legacy_charset(
+                    &path,
+                    octa::data::encoding::SNIFF_BYTES as u64
+                ),
+                Ok(Some(_))
+            );
+        if kind.is_some() && !transcode {
+            let open = self.begin_open(&path.to_string_lossy());
+            self.finish_large_open(path, None, open);
             return;
         }
         let name = display_name(&path);
@@ -74,6 +90,8 @@ impl OctaApp {
         let slot: Arc<Mutex<Option<Result<PathBuf, String>>>> = Arc::new(Mutex::new(None));
         self.large_convert_job = Some(LargeConvertJob {
             name,
+            from: path.clone(),
+            open: self.begin_open(&path.to_string_lossy()),
             cancel: cancel.clone(),
             slot: slot.clone(),
         });
@@ -86,18 +104,27 @@ impl OctaApp {
         std::thread::spawn(move || {
             let _task = task;
             let noop = |_: usize| {};
-            let out =
-                large::convert_to_temp_parquet(&path, &noop, &cancel).map_err(|e| format!("{e:#}"));
+            let out = if transcode {
+                large::utf8_scan_copy(&path).map(|copy| copy.unwrap_or_else(|| path.clone()))
+            } else {
+                large::convert_to_temp_parquet(&path, &noop, &cancel)
+            }
+            .map_err(|e| format!("{e:#}"));
             if let Ok(mut g) = slot.lock() {
                 *g = Some(out);
             }
         });
     }
 
-    /// Put an opened scan onto a tab. `original_name` is set when `scan_path`
+    /// Put an opened scan onto a tab. `converted_from` is set when `scan_path`
     /// is a converted temp file, so the tab is still labelled by the file the
     /// user picked.
-    pub(crate) fn finish_large_open(&mut self, scan_path: PathBuf, original_name: Option<String>) {
+    pub(crate) fn finish_large_open(
+        &mut self,
+        scan_path: PathBuf,
+        converted_from: Option<PathBuf>,
+        open: Open,
+    ) {
         // Opening counts every row of the file, and the first page follows:
         // seconds on a big CSV, so both run on a worker.
         let path = scan_path.clone();
@@ -108,11 +135,10 @@ impl OctaApp {
             Ok((handle, first))
         });
         self.large_open_job = Some(LargeOpenJob {
-            name: original_name
-                .clone()
-                .unwrap_or_else(|| display_name(&scan_path)),
+            name: display_name(converted_from.as_deref().unwrap_or(&scan_path)),
             scan_path,
-            original_name,
+            converted_from,
+            open,
             task,
         });
     }
@@ -130,9 +156,9 @@ impl OctaApp {
             return;
         };
         match outcome {
-            Ok((handle, first)) => {
-                self.put_large_on_tab(job.scan_path, job.original_name, handle, first)
-            }
+            Ok((handle, first)) => self.place_open(job.open, |app| {
+                app.put_large_on_tab(job.scan_path, job.converted_from, handle, first)
+            }),
             Err(e) => self.status_message = Some((e, std::time::Instant::now())),
         }
     }
@@ -140,21 +166,26 @@ impl OctaApp {
     fn put_large_on_tab(
         &mut self,
         scan_path: PathBuf,
-        original_name: Option<String>,
+        converted_from: Option<PathBuf>,
         handle: LargeTable,
         first: DataTable,
     ) {
+        let picked = converted_from.as_ref().unwrap_or(&scan_path);
+        if let Some(i) = self.waiting_tab(picked) {
+            self.active_tab = i;
+        }
         let blank = self
             .tabs
             .get(self.active_tab)
             .map(|t| t.table.col_count() == 0 && t.raw_content.is_none() && !t.is_modified())
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && !self.waits_for_another(picked);
         if !blank {
             self.tabs
                 .push(TabState::new(self.settings.default_search_mode));
             self.active_tab = self.tabs.len() - 1;
         }
-        let label = original_name.unwrap_or_else(|| display_name(&scan_path));
+        let label = display_name(picked);
         // A decrypted copy of a protected zip: closing the tab removes it.
         self.claim_protected_origin(self.active_tab, &scan_path);
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
@@ -583,7 +614,8 @@ pub(crate) struct LargeOpenJob {
     /// What the status bar names while it runs.
     pub(crate) name: String,
     scan_path: PathBuf,
-    original_name: Option<String>,
+    converted_from: Option<PathBuf>,
+    open: Open,
     task: ServerTask<(LargeTable, DataTable)>,
 }
 

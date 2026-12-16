@@ -177,6 +177,9 @@ pub struct LargeTable {
     /// value can be matched in a query (see [`LargeTable::values_filter`]).
     duck_types: Vec<String>,
     row_count: usize,
+    /// The UTF-8 copy the scan reads when the file is in another character
+    /// set ([`utf8_copy`]); removed with the table.
+    _utf8_copy: Option<tempfile::TempPath>,
 }
 
 /// Open `path` as a paged scan.
@@ -184,7 +187,8 @@ pub fn open(path: &Path) -> Result<LargeTable> {
     let kind = ScanKind::for_path(path)
         .ok_or_else(|| anyhow::anyhow!("{} cannot be scanned in place", path.display()))?;
     let conn = Connection::open_in_memory().context("opening an in-memory DuckDB connection")?;
-    let (scan, counted) = kind.exact_scan_expr(&conn, path)?;
+    let utf8_copy = utf8_copy(path)?;
+    let (scan, counted) = kind.exact_scan_expr(&conn, utf8_copy.as_deref().unwrap_or(path))?;
 
     let session_tz = duckdb_session_timezone(&conn);
     let mut stmt = conn
@@ -222,6 +226,7 @@ pub fn open(path: &Path) -> Result<LargeTable> {
         columns,
         duck_types,
         row_count,
+        _utf8_copy: utf8_copy,
     })
 }
 
@@ -232,7 +237,8 @@ enum CellKind {
     Text,
     Integer,
     Float,
-    Decimal,
+    /// `DECIMAL(precision, scale)`.
+    Decimal(u8, i8),
     Bool,
     Date,
     Time,
@@ -260,7 +266,9 @@ fn cell_kind(duck_type: &str) -> CellKind {
         | "TIMESTAMP_MS"
         | "TIMESTAMP_NS" => CellKind::Timestamp,
         _ if t == "VARCHAR" || t.starts_with("VARCHAR(") => CellKind::Text,
-        _ if t.starts_with("DECIMAL") => CellKind::Decimal,
+        _ if t.starts_with("DECIMAL") => crate::data::decimal::from_duckdb_type(&t)
+            .and_then(|d| crate::data::decimal::decimal_parts(&d))
+            .map_or(CellKind::Unmatched, |(p, s)| CellKind::Decimal(p, s)),
         _ => CellKind::Unmatched,
     }
 }
@@ -269,13 +277,26 @@ fn sql_str(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+/// A float column's cell as Octa displays it: `2.0` for a whole number, all
+/// the digits from 1e15 on (no exponent), the shortest digits otherwise.
+fn float_text(q: &str) -> String {
+    let d = format!("CAST({q} AS DOUBLE)");
+    format!(
+        "CASE WHEN isnan({d}) THEN 'NaN' \
+         WHEN isinf({d}) THEN CASE WHEN {d} > 0 THEN 'inf' ELSE '-inf' END \
+         WHEN {d} = trunc({d}) AND abs({d}) < 1e15 THEN printf('%.1f', {d}) \
+         WHEN {d} = trunc({d}) AND abs({d}) < 1e38 THEN CAST(CAST({d} AS HUGEINT) AS VARCHAR) \
+         ELSE CAST({d} AS VARCHAR) END"
+    )
+}
+
 /// The text Octa displays for a cell of a column of `kind`, spelled in SQL
 /// over the column `q` (`''` for an empty cell): `duckdb_value_to_cell_tz`
 /// and `CellValue`'s `Display`, rebuilt so a text comparison in a query sees
 /// what the in-memory one sees. `None` when no query can spell it.
-// ponytail: a float DuckDB prints in exponent form (1e-07, 1.5e+20) is
-// spelled that way here, where Octa writes the digits out; values that
-// small or that large are rare in tabular data.
+// ponytail: a tiny float DuckDB prints in exponent form (1e-07) is spelled
+// that way here, where Octa writes the digits out, and so is a whole one past
+// 1e38; values like that are rare in tabular data.
 fn display_sql(kind: CellKind, q: &str, zone: Option<&str>) -> Option<String> {
     // chrono's `%.f`: nothing for whole seconds, else 3 or 6 digits.
     let fraction = |t: &str| {
@@ -288,7 +309,11 @@ fn display_sql(kind: CellKind, q: &str, zone: Option<&str>) -> Option<String> {
     };
     let text = match kind {
         CellKind::Text => q.to_string(),
-        CellKind::Integer | CellKind::Bool | CellKind::Decimal => format!("CAST({q} AS VARCHAR)"),
+        // A decimal of scale 0 holds whole numbers, read as `Int` or as all
+        // their digits (`decimal::server_decimal_cell`).
+        CellKind::Integer | CellKind::Bool | CellKind::Decimal(_, 0) => {
+            format!("CAST({q} AS VARCHAR)")
+        }
         CellKind::Date => format!("strftime({q}, '%Y-%m-%d')"),
         CellKind::Time => {
             let t = format!("(DATE '1970-01-01' + {q})");
@@ -301,15 +326,17 @@ fn display_sql(kind: CellKind, q: &str, zone: Option<&str>) -> Option<String> {
             };
             format!("strftime({t}, '%Y-%m-%d %H:%M:%S') || {}", fraction(&t))
         }
-        CellKind::Float => {
-            let d = format!("CAST({q} AS DOUBLE)");
-            format!(
-                "CASE WHEN isnan({d}) THEN 'NaN' \
-                 WHEN isinf({d}) THEN CASE WHEN {d} > 0 THEN 'inf' ELSE '-inf' END \
-                 WHEN {d} = trunc({d}) AND abs({d}) < 1e15 THEN printf('%.1f', {d}) \
-                 ELSE CAST({d} AS VARCHAR) END"
-            )
-        }
+        CellKind::Float => float_text(q),
+        // A value whose float's shortest text is the same number is a Float
+        // cell (`120.50` shows as 120.5), the rest keep their digits, as
+        // `decimal::number_cell` decides. Up to 15 digits every value is the
+        // former.
+        CellKind::Decimal(p, _) if p <= 15 => float_text(q),
+        CellKind::Decimal(p, s) => format!(
+            "CASE WHEN TRY_CAST(CAST(CAST({q} AS DOUBLE) AS VARCHAR) AS DECIMAL({p},{s})) = {q} \
+             THEN {} ELSE CAST({q} AS VARCHAR) END",
+            float_text(q)
+        ),
         // Typed chip comparisons arrive with the rule engine (Task 16).
         CellKind::Interval | CellKind::Unmatched => return None,
     };
@@ -330,7 +357,13 @@ fn cell_literal(kind: CellKind, v: &str) -> Option<String> {
             let x = v.parse::<f64>().ok()?;
             (CellValue::Float(x).to_string() == v).then(|| format!("CAST('{x:?}' AS DOUBLE)"))
         }
-        CellKind::Decimal => v.parse::<f64>().is_ok().then(|| sql_str(v)),
+        // The digits at the column's scale, if a cell of it shows `v`.
+        CellKind::Decimal(p, s) => {
+            let raw = crate::data::decimal::Exact::parse(v)?.raw_scaled(u32::try_from(s).ok()?)?;
+            let digits = crate::data::decimal::decimal_text(raw, s);
+            (crate::data::decimal::server_decimal_cell(&digits).to_string() == v)
+                .then(|| format!("CAST('{digits}' AS DECIMAL({p},{s}))"))
+        }
         CellKind::Bool => match v {
             "true" | "false" => Some(v.to_string()),
             _ => None,
@@ -386,7 +419,6 @@ impl LargeTable {
         let zone = column_zones(&self.columns).into_iter().nth(col).flatten();
         let expr = match kind {
             CellKind::Float => format!("CAST({q} AS DOUBLE)"),
-            CellKind::Decimal => format!("CAST({q} AS VARCHAR)"),
             // Shown on the zone's wall clock (or UTC without one), and the
             // displayed text is that wall clock with no offset.
             CellKind::Timestamp => match zone {
@@ -650,7 +682,7 @@ impl LargeTable {
                 .filter_map(|i| {
                     let c = self.quoted_column(i)?;
                     Some(match cell_kind(&self.duck_types[i]) {
-                        CellKind::Float | CellKind::Decimal => {
+                        CellKind::Float | CellKind::Decimal(..) => {
                             format!("replace(CAST({c} AS VARCHAR), '.', ',') AS {c}")
                         }
                         _ => c,
@@ -703,6 +735,10 @@ pub enum ExportFormat {
         delimiter: u8,
         decimal_comma: bool,
         bom: bool,
+        /// The character set (`CsvOptions.encoding`).
+        encoding: String,
+        /// Write the closest plain letter for what `encoding` cannot store.
+        replace_unstorable: bool,
     },
     /// `codec` is one of `write_options::PARQUET_CODECS`, which DuckDB
     /// spells the same way.
@@ -719,20 +755,27 @@ impl ExportFormat {
     /// is written. `None` for a format `COPY` cannot write.
     pub fn for_path(
         path: &Path,
-        delimited: Option<(u8, bool, bool)>,
+        delimited: Option<(u8, &crate::formats::write_options::CsvOptions)>,
         parquet: &crate::formats::write_options::ParquetOptions,
     ) -> Option<Self> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
-            "csv" | "tsv" => {
-                let (delimiter, decimal_comma, bom) =
-                    delimited.unwrap_or((if ext == "tsv" { b'\t' } else { b',' }, false, false));
-                Some(Self::Delimited {
+            "csv" | "tsv" => Some(match delimited {
+                Some((delimiter, csv)) => Self::Delimited {
                     delimiter,
-                    decimal_comma,
-                    bom,
-                })
-            }
+                    decimal_comma: csv.decimal_comma,
+                    bom: csv.bom,
+                    encoding: csv.encoding.clone(),
+                    replace_unstorable: csv.replace_unstorable,
+                },
+                None => Self::Delimited {
+                    delimiter: if ext == "tsv" { b'\t' } else { b',' },
+                    decimal_comma: false,
+                    bom: false,
+                    encoding: "utf-8".into(),
+                    replace_unstorable: false,
+                },
+            }),
             "parquet" | "pq" => Some(Self::Parquet {
                 codec: parquet.compression.clone(),
                 row_group_size: parquet.row_group_size,
@@ -770,10 +813,16 @@ impl ExportFormat {
             }
             Self::Json { array } => format!("FORMAT json, ARRAY {array}"),
         };
-        let bom = matches!(self, Self::Delimited { bom: true, .. });
-        // DuckDB writes no byte order mark: the rows go to a second temp
-        // file and are appended behind one.
-        let body = if bom {
+        let target = match self {
+            Self::Delimited { encoding, bom, .. } => {
+                Some(crate::formats::charset::Target::new(encoding, *bom)?)
+            }
+            _ => None,
+        };
+        // DuckDB writes UTF-8 without a byte order mark: anything else goes
+        // to a second temp file first and is transcoded behind it.
+        let transcode = target.filter(|t| !t.is_plain_utf8());
+        let body = if transcode.is_some() {
             let mut b = tmp.as_os_str().to_os_string();
             b.push(".body");
             std::path::PathBuf::from(b)
@@ -786,13 +835,15 @@ impl ExportFormat {
                 [],
             )
             .context("writing the file")?;
-        if bom {
-            let result = (|| -> Result<()> {
-                let mut out = std::fs::File::create(tmp)?;
-                std::io::Write::write_all(&mut out, b"\xEF\xBB\xBF")?;
-                std::io::copy(&mut std::fs::File::open(&body)?, &mut out)?;
-                Ok(())
-            })();
+        if let Some(target) = transcode {
+            let replace = matches!(
+                self,
+                Self::Delimited {
+                    replace_unstorable: true,
+                    ..
+                }
+            );
+            let result = crate::formats::charset::transcode_file(&body, tmp, target, replace, true);
             let _ = std::fs::remove_file(&body);
             result?;
         }
@@ -875,6 +926,54 @@ impl PageReader {
         )?;
         Ok(n.max(0) as usize)
     }
+}
+
+/// A CSV or JSON file whose first megabyte is not UTF-8, transcoded into a
+/// UTF-8 temp copy with the same ending, since DuckDB scans UTF-8 only; the
+/// copy goes when the returned path drops. `None` when the file scans in
+/// place: UTF-8 text, Parquet, or a packed file (`.csv.gz`, which DuckDB
+/// unpacks itself). Damaged UTF-8 comes back as a copy too, its bad bytes as
+/// U+FFFD, as the readers do. Every in-place scan goes through it:
+/// [`open`], the SQL workspace's streamed view, dataset folders, libraries.
+///
+/// ponytail: only the head decides, a whole-file check of a multi-gigabyte
+/// file would stall the open. A bad byte further down fails the scan with
+/// DuckDB's own message.
+pub fn utf8_copy(path: &Path) -> Result<Option<tempfile::TempPath>> {
+    let Some(enc) = scan_charset(path)? else {
+        return Ok(None);
+    };
+    let suffix = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let tmp = tempfile::Builder::new()
+        .suffix(&suffix)
+        .tempfile()
+        .context("creating a temporary UTF-8 copy")?;
+    let out = tmp.path().to_path_buf();
+    crate::data::encoding::transcode_to_utf8(path, &out, enc)
+        .with_context(|| format!("transcoding {} from {}", path.display(), enc.name()))?;
+    Ok(Some(tmp.into_temp_path()))
+}
+
+/// The character set of a file DuckDB would scan, when it is not UTF-8 and
+/// so needs [`utf8_copy`]: a CSV or JSON file whose first megabyte is not
+/// UTF-8. `None` for UTF-8, Parquet and packed files.
+pub fn scan_charset(path: &Path) -> Result<Option<&'static encoding_rs::Encoding>> {
+    if ScanKind::for_path(path).is_none_or(|kind| kind == ScanKind::Parquet) {
+        return Ok(None);
+    }
+    let limit = crate::data::encoding::SNIFF_BYTES as u64;
+    Ok(crate::data::encoding::legacy_charset(path, limit)?)
+}
+
+/// [`utf8_copy`], kept like `convert_to_temp_parquet`'s file: the tab scans
+/// it while open.
+pub fn utf8_scan_copy(path: &Path) -> Result<Option<std::path::PathBuf>> {
+    utf8_copy(path)?
+        .map(|copy| copy.keep().context("keeping the UTF-8 copy"))
+        .transpose()
 }
 
 /// Rewrite a file DuckDB cannot scan in place as a temporary Parquet file, so

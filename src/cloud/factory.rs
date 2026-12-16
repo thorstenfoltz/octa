@@ -9,8 +9,8 @@ use anyhow::Result;
 use super::credentials::{AzureCreds, StaticKeys, resolve_s3_keys};
 use super::{
     CloudConnection, CloudKind, CloudProvider, build_azure_provider, build_gcs_provider,
-    build_gcs_provider_with_token, build_s3_provider, build_sftp_provider,
-    build_webdav_provider_for,
+    build_gcs_provider_with_token, build_huggingface_provider, build_s3_provider,
+    build_sftp_provider, build_webdav_provider_for,
 };
 
 /// Resolved credential material for a provider, per cloud.
@@ -55,6 +55,11 @@ pub fn resolve_ambient_creds(conn: &CloudConnection) -> ProviderCreds {
         // SFTP's agent and key file are read by the SSH sign-in itself;
         // WebDAV without a saved password goes anonymous.
         CloudKind::Sftp | CloudKind::WebDav => ProviderCreds::Ambient,
+        // The token the Hub's own tools read, else anonymous.
+        CloudKind::HuggingFace => match super::huggingface::token_from_env() {
+            Some(t) => ProviderCreds::Password(t),
+            None => ProviderCreds::Ambient,
+        },
     }
 }
 
@@ -86,6 +91,7 @@ pub fn build_provider(
         (CloudKind::Gcs, _) => Box::new(build_gcs_provider(conn, None)?),
         (CloudKind::Sftp, _) => Box::new(build_sftp_provider(conn, creds)),
         (CloudKind::WebDav, _) => Box::new(build_webdav_provider_for(conn, creds)?),
+        (CloudKind::HuggingFace, _) => Box::new(build_huggingface_provider(conn, creds)?),
     };
     Ok(provider)
 }
@@ -96,7 +102,10 @@ pub fn build_provider(
 /// An SFTP session is opened afresh and not kept: the cached ones are keyed
 /// without the password, so a session an earlier sign-in left open would
 /// answer for a wrong one, and a test of unsaved values must not outlive it.
+///
+/// Likewise the `az` / `aws` sign-in is asked for again, not taken from memory.
 pub fn test_connection(conn: &CloudConnection, creds: &ProviderCreds) -> Result<()> {
+    super::forget_cli_logins();
     if conn.account_level {
         super::list_account_buckets(conn)?;
         return Ok(());

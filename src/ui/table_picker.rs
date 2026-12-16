@@ -298,7 +298,7 @@ fn render_picker_body(ui: &mut egui::Ui, state: &mut TablePickerState) -> Option
                                     ui.end_row();
                                     for col in &t.columns {
                                         ui.label(&col.name);
-                                        ui.label(&col.data_type);
+                                        ui.label(crate::data::type_label(&col.data_type));
                                         ui.end_row();
                                     }
                                 });

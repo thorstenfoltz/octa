@@ -17,6 +17,9 @@ fn conn(engine: DbEngine, allow_writes: bool) -> DbConnection {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
+        billing_project: None,
+        srv: false,
+        auth_database: None,
         ssh: None,
         query_timeout_secs: super::super::DEFAULT_QUERY_TIMEOUT_SECS,
         tls: Default::default(),
@@ -52,18 +55,18 @@ fn universal_source_name_qualifies_catalog() {
 #[test]
 fn statements_per_mode() {
     assert_eq!(
-        copy_statements(DbWriteMode::Create, "s", "t"),
+        copy_statements(&DbWriteMode::Create, "s", "t"),
         vec![
             "CREATE TABLE t AS SELECT * FROM s LIMIT 0".to_string(),
             "INSERT INTO t SELECT * FROM s".to_string(),
         ]
     );
     assert_eq!(
-        copy_statements(DbWriteMode::Append, "s", "t"),
+        copy_statements(&DbWriteMode::Append, "s", "t"),
         vec!["INSERT INTO t SELECT * FROM s".to_string()]
     );
     assert_eq!(
-        copy_statements(DbWriteMode::Replace, "s", "t"),
+        copy_statements(&DbWriteMode::Replace, "s", "t"),
         vec![
             "DROP TABLE IF EXISTS t".to_string(),
             "CREATE TABLE t AS SELECT * FROM s LIMIT 0".to_string(),
@@ -186,7 +189,8 @@ impl DbConnector for FakeTarget {
         self.modes.push(mode);
         Ok(DbWriteReport {
             rows_written: data.row_count(),
-            created: false,
+            updated: data.row_count(),
+            ..Default::default()
         })
     }
 }
@@ -212,6 +216,19 @@ fn universal_lane_creates_then_appends() {
         run_universal_with_fakes(1, DbWriteMode::Create),
         vec![DbWriteMode::Create]
     );
+}
+
+#[test]
+fn copy_batches_keep_update_on_every_batch() {
+    let update = DbWriteMode::Update(vec!["a".into()]);
+    assert_eq!(
+        run_universal_with_fakes(3, update.clone()),
+        vec![update.clone(), update.clone(), update.clone()]
+    );
+    let mut src = FakeSource { batches: 3 };
+    let mut tgt = FakeTarget { modes: Vec::new() };
+    let report = copy_batches(&mut src, &mut tgt, "SELECT 1", "s", "t", update, &|_| {}).unwrap();
+    assert_eq!((report.rows_written, report.updated), (3, 3));
 }
 
 #[test]

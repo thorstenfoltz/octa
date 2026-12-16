@@ -18,7 +18,8 @@ use eframe::egui;
 use egui::{RichText, ScrollArea};
 
 use octa::data::compare::{
-    CompareOptions, CompareResult, build_compare_table, compare_join, compare_ordered,
+    CompareLabels, CompareOptions, CompareResult, build_compare_table, compare_join,
+    compare_ordered,
 };
 use octa::data::{CellValue, DataTable};
 use octa::i18n::t;
@@ -43,6 +44,9 @@ pub struct KeyDiffKey {
     join: bool,
     keys: Vec<String>,
     options: CompareOptions,
+    /// The status column's words, by the two tabs' names: a renamed tab
+    /// renames its rows.
+    labels: CompareLabels,
     // The right-hand table is not in the key: every site that changes it drops
     // `compare_cache` (`app/file_io/compare.rs`, `central_panel/views.rs`).
     left: Generation,
@@ -77,11 +81,19 @@ fn reusable(cache: &KeyDiffCache, key: &KeyDiffKey, pass: u64) -> bool {
     cache.key == *key && pass <= cache.pass.saturating_add(1)
 }
 
-pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode, join: bool) {
+/// Draw the Ordered or Join comparison. Returns the whole result table when
+/// the user asked to open it in a tab of its own (every row, not the grid's
+/// display cap).
+pub fn render(
+    ui: &mut egui::Ui,
+    tab: &mut TabState,
+    theme_mode: ThemeMode,
+    join: bool,
+) -> Option<DataTable> {
     let colors = ui::theme::ThemeColors::for_mode(theme_mode);
     if tab.compare_right_table.is_none() {
         ui.label(RichText::new(t("cmptol.no_table")).color(colors.text_muted));
-        return;
+        return None;
     }
     let left_names: Vec<String> = tab.table.columns.iter().map(|c| c.name.clone()).collect();
 
@@ -112,7 +124,7 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode, join
         .collect();
     if join && key_names.is_empty() {
         ui.label(RichText::new(t("cmptol.pick_keys")).color(colors.text_muted));
-        return;
+        return None;
     }
 
     let options = tab.compare_tolerance.options(&left_names);
@@ -120,6 +132,7 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode, join
         join,
         keys: key_names.clone(),
         options: options.clone(),
+        labels: CompareLabels::named(&tab.name(), &tab.compare_right_name()),
         left: generation(&tab.table),
     };
     let pass = ui.ctx().cumulative_pass_nr();
@@ -139,23 +152,22 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode, join
             Ok(compare_ordered(left, right, &options))
         }
         .map(|r| {
-            let table = build_compare_table(left, right, &r);
+            let table = build_compare_table(left, right, &r, &key.labels);
             (r, table)
         })
         .map_err(|e| format!("{e:#}"));
         tab.compare_cache = Some(KeyDiffCache { key, pass, outcome });
     }
-    let Some(cache) = tab.compare_cache.as_mut() else {
-        return;
-    };
+    let cache = tab.compare_cache.as_mut()?;
     cache.pass = pass;
     let (result, table) = match &cache.outcome {
         Ok((result, table)) => (result, table),
         Err(err) => {
             ui.label(RichText::new(err).color(colors.warning));
-            return;
+            return None;
         }
     };
+    let mut open = false;
 
     // Summary line: the true totals up front.
     octa::ui::control_row::control_line(ui, |ui| {
@@ -179,9 +191,19 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode, join
                 .size(12.0),
             );
         }
+        let why = (table.row_count() == 0).then(|| t("cmptol.no_differences"));
+        open |= ui
+            .add_enabled(why.is_none(), egui::Button::new(t("compare.open_table")))
+            .on_hover_text(t("compare.open_table_hint"))
+            .on_disabled_hover_text(octa::ui::menu_entry::disabled_tip(
+                &t("compare.open_table_hint"),
+                why.as_deref().unwrap_or_default(),
+            ))
+            .clicked();
     });
     ui.add_space(6.0);
-    draw_result_table(ui, table, &colors);
+    open |= draw_result_table(ui, table, &cache.key.labels, &colors);
+    open.then(|| table.clone())
 }
 
 /// Checkbox list of the left table's columns, used to pick join keys.
@@ -216,11 +238,17 @@ fn draw_key_picker(
 }
 
 /// Render the annotated compare table (status + changed_columns + data cols)
-/// as a scrollable striped grid, colouring the status cell by kind.
-fn draw_result_table(ui: &mut egui::Ui, table: &DataTable, colors: &ui::theme::ThemeColors) {
+/// as a scrollable striped grid, colouring the status cell by kind. True when
+/// its right-click menu asked to open it as a table.
+fn draw_result_table(
+    ui: &mut egui::Ui,
+    table: &DataTable,
+    labels: &CompareLabels,
+    colors: &ui::theme::ThemeColors,
+) -> bool {
     if table.row_count() == 0 {
         ui.label(RichText::new(t("cmptol.no_differences")).color(colors.success));
-        return;
+        return false;
     }
     let mono = egui::FontId::new(12.0, egui::FontFamily::Monospace);
     let ncols = table.col_count();
@@ -284,7 +312,7 @@ fn draw_result_table(ui: &mut egui::Ui, table: &DataTable, colors: &ui::theme::T
                             };
                             // Colour the leading `status` cell by kind.
                             let color = if c == 0 {
-                                status_color(&text, colors)
+                                status_color(&text, labels, colors)
                             } else {
                                 colors.text_primary
                             };
@@ -309,24 +337,41 @@ fn draw_result_table(ui: &mut egui::Ui, table: &DataTable, colors: &ui::theme::T
         ui.make_persistent_id("compare_key_diff_menu"),
         egui::Sense::click(),
     );
+    let mut open = false;
     area_resp.context_menu(|ui| {
         if ui.button(octa::i18n::t("compare.copy_table")).clicked() {
             ui.ctx().copy_text(copy_text.clone());
+            ui.close();
+        }
+        if ui
+            .button(t("compare.open_table"))
+            .on_hover_text(t("compare.open_table_hint"))
+            .clicked()
+        {
+            open = true;
             ui.close();
         }
     });
     if area_resp.hovered() && octa::ui::text_selection::copy_pressed(ui.ctx()) {
         ui.ctx().copy_text(copy_text);
     }
+    open
 }
 
 /// Map a `status` cell value to a colour.
-fn status_color(status: &str, colors: &ui::theme::ThemeColors) -> egui::Color32 {
-    match status {
-        "only_in_a" => colors.warning,
-        "only_in_b" => colors.accent,
-        "changed_a" | "changed_b" => colors.success,
-        _ => colors.text_primary,
+fn status_color(
+    status: &str,
+    labels: &CompareLabels,
+    colors: &ui::theme::ThemeColors,
+) -> egui::Color32 {
+    if status == labels.only_a {
+        colors.warning
+    } else if status == labels.only_b {
+        colors.accent
+    } else if status == labels.changed_a || status == labels.changed_b {
+        colors.success
+    } else {
+        colors.text_primary
     }
 }
 

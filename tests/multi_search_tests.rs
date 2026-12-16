@@ -34,7 +34,7 @@ fn table_with(rows: &[&[&str]], cols: &[&str]) -> DataTable {
 #[test]
 fn multi_search_scope_labels_are_distinct() {
     assert_eq!(MultiSearchScope::AllOpenTabs.label(), "All Open Tabs");
-    assert_eq!(MultiSearchScope::Directory.label(), "Directory");
+    assert_eq!(MultiSearchScope::Places.label(), "Chosen places...");
     assert_eq!(MultiSearchScope::default(), MultiSearchScope::AllOpenTabs);
 }
 

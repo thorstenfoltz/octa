@@ -1,7 +1,7 @@
 # `list_tables`
 
 List the tables inside a multi-table container (SQLite, DuckDB,
-GeoPackage, Microsoft Access, a MATLAB file, or a SAS transport file with several datasets). Returns each table's name, column schema, and (when
+GeoPackage, Microsoft Access, an Excel workbook, a MATLAB file, or a SAS transport file with several datasets). Returns each table's name, column schema, and (when
 known) row count.
 
 ## When to use
@@ -114,13 +114,16 @@ passing a `table` argument.
 
 ## Supported source formats
 
-| Format                                | Behaviour                                                       |
-|---------------------------------------|-----------------------------------------------------------------|
-| SQLite (`.sqlite`, `.sqlite3`, `.db`) | All user tables; system tables (`sqlite_*`) excluded            |
-| DuckDB (`.duckdb`, `.ddb`)            | All user tables; the synthetic `__octa_row_id` column is hidden |
-| GeoPackage (`.gpkg`)                  | Spatial + non-spatial tables (geometry blobs surface as Binary) |
+| Format                                    | Behaviour                                                                                               |
+|-------------------------------------------|---------------------------------------------------------------------------------------------------------|
+| SQLite (`.sqlite`, `.sqlite3`, `.db`)     | All user tables; system tables (`sqlite_*`) excluded                                                    |
+| DuckDB (`.duckdb`, `.ddb`)                | All user tables; the synthetic `__octa_row_id` column is hidden                                         |
+| GeoPackage (`.gpkg`)                      | Spatial + non-spatial tables (geometry blobs surface as Binary)                                         |
+| Excel (`.xlsx`, `.xlsm`, `.xls`, `.xlsb`) | Every sheet, each followed by the tables found on it (`Report, table 1`, ...) when it holds two or more |
 
-Everything else (Parquet, CSV, Excel, etc.) returns an empty list.
+The other multi-table formats (Access, MATLAB, SAS transport, NumPy
+`.npz`, PDF, HTML, mail files) list theirs the same way. Single-table
+formats (Parquet, CSV, ...) return an empty list.
 
 ## See also
 
@@ -129,3 +132,4 @@ Everything else (Parquet, CSV, Excel, etc.) returns an empty list.
 - [Supported formats](../../getting-started/supported-formats.md)
   lists which formats are single-table vs multi-table.
 - Command line: [`octa --schema`](../../cli/schema.md)
+- In the app: [Several tables on one sheet](../../usage/sheet-tables.md)

@@ -102,12 +102,13 @@ impl SettingsDialog {
         } else {
             "db.add_connection"
         });
-        egui::CollapsingHeader::new(egui::RichText::new(heading).strong())
+        let form = egui::CollapsingHeader::new(egui::RichText::new(heading).strong())
             .id_salt("settings_db_sub_form")
             .open(editing.then_some(true))
             .show(ui, |ui| {
                 self.db_connection_form(ui);
             });
+        self.bring_form_into_view(&form.header_response);
     }
 
     /// The saved-connection list with per-row Edit / Remove.
@@ -180,6 +181,7 @@ impl SettingsDialog {
         }
         if let Some(i) = edit_idx {
             self.load_db_form(i);
+            self.scroll_to_form = true;
         }
     }
 
@@ -289,9 +291,10 @@ impl SettingsDialog {
                     );
                     ui.end_row();
                 } else {
-                    ui.label(t("db.host")).on_hover_text(t("db.host_hint"));
+                    let host_hint = host_hint(self.db_form_engine);
+                    ui.label(t("db.host")).on_hover_text(&host_hint);
                     ui.text_edit_singleline(&mut self.db_form_host)
-                        .on_hover_text(t("db.host_hint"));
+                        .on_hover_text(&host_hint);
                     ui.end_row();
 
                     ui.label(t("db.port")).on_hover_text(t("db.port_hint"));
@@ -303,16 +306,16 @@ impl SettingsDialog {
                     .on_hover_text(t("db.port_hint"));
                     ui.end_row();
 
-                    ui.label(t("db.database"))
-                        .on_hover_text(t("db.database_hint"));
+                    let database_hint = database_hint(self.db_form_engine);
+                    ui.label(t("db.database")).on_hover_text(&database_hint);
                     ui.text_edit_singleline(&mut self.db_form_database)
-                        .on_hover_text(t("db.database_hint"));
+                        .on_hover_text(&database_hint);
                     ui.end_row();
 
-                    ui.label(t("db.username"))
-                        .on_hover_text(t("db.username_hint"));
+                    let username_hint = username_hint(self.db_form_engine);
+                    ui.label(t("db.username")).on_hover_text(&username_hint);
                     ui.text_edit_singleline(&mut self.db_form_username)
-                        .on_hover_text(t("db.username_hint"));
+                        .on_hover_text(&username_hint);
                     ui.end_row();
 
                     ui.label(t("db.auth")).on_hover_text(t("db.auth_hint"));
@@ -399,7 +402,7 @@ impl SettingsDialog {
                                 ui,
                                 &mut self.db_form_secret,
                                 t("db.password"),
-                                t("db.password_hint"),
+                                secret_hint(self.db_form_engine, DbAuthKind::Password),
                             );
                         }
                         DbAuthKind::AwsIam => {
@@ -488,7 +491,7 @@ impl SettingsDialog {
                                 ui,
                                 &mut self.db_form_secret,
                                 t("db.field_pat"),
-                                t("db.password_hint"),
+                                secret_hint(self.db_form_engine, DbAuthKind::Token),
                             );
                         }
                         DbAuthKind::KeyPairJwt => {
@@ -699,10 +702,50 @@ impl SettingsDialog {
                     );
                 });
         }
+        if self.db_form_engine == DbEngine::BigQuery {
+            // An engine field, like Athena's: where the query jobs run, which
+            // need not be the project the sidebar browses.
+            crate::ui::control_row::wrapping_grid(ui, "db_conn_form_bigquery")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    let hint = t("db.bq_billing_project_hint");
+                    ui.label(t("db.bq_billing_project"))
+                        .on_hover_text(hint.clone());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.db_form_bq_billing)
+                            .desired_width(260.0),
+                    )
+                    .on_hover_text(hint);
+                    ui.end_row();
+                });
+        }
         if self.db_form_engine == DbEngine::Mssql {
             // An engine option, like Athena's: how DATETIMEOFFSET reads.
             ui.checkbox(&mut self.db_form_dto_as_timestamp, t("db.dto_as_timestamp"))
                 .on_hover_text(t("db.dto_as_timestamp_hint"));
+        }
+        if self.db_form_engine == DbEngine::MongoDb {
+            // Engine fields, like Athena's: how MongoDB finds its servers and
+            // where the user is defined.
+            crate::ui::control_row::wrapping_grid(ui, "db_conn_form_mongo")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("");
+                    ui.checkbox(&mut self.db_form_srv, t("db.mongo_srv"))
+                        .on_hover_text(t("db.mongo_srv_hint"));
+                    ui.end_row();
+                    ui.label(t("db.auth_database"))
+                        .on_hover_text(t("db.auth_database_hint"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.db_form_auth_database)
+                            .desired_width(260.0)
+                            .hint_text("admin"),
+                    )
+                    .on_hover_text(t("db.auth_database_hint"));
+                    ui.end_row();
+                });
         }
         if crate::db::tls::applies_to(self.db_form_engine) {
             self.draw_db_tls_fields(ui);
@@ -999,6 +1042,12 @@ impl SettingsDialog {
             athena_workgroup: trim_opt(&self.db_form_athena_workgroup),
             athena_output_location: trim_opt(&self.db_form_athena_output),
             datetimeoffset_as_timestamp: self.db_form_dto_as_timestamp,
+            billing_project: (self.db_form_engine == DbEngine::BigQuery)
+                .then(|| trim_opt(&self.db_form_bq_billing))
+                .flatten(),
+            srv: self.db_form_srv,
+            auth_database: (!self.db_form_auth_database.trim().is_empty())
+                .then(|| self.db_form_auth_database.trim().to_string()),
             query_timeout_secs: self
                 .db_form_query_timeout
                 .trim()
@@ -1124,6 +1173,9 @@ impl SettingsDialog {
         self.db_form_athena_workgroup = conn.athena_workgroup.clone().unwrap_or_default();
         self.db_form_athena_output = conn.athena_output_location.clone().unwrap_or_default();
         self.db_form_dto_as_timestamp = conn.datetimeoffset_as_timestamp;
+        self.db_form_bq_billing = conn.billing_project.clone().unwrap_or_default();
+        self.db_form_srv = conn.srv;
+        self.db_form_auth_database = conn.auth_database.clone().unwrap_or_default();
         self.db_form_ssl_mode = conn.tls.mode;
         self.db_form_ca_file = conn.tls.ca_file.clone().unwrap_or_default();
         self.db_form_connect_via = conn.tls.connect_via.clone().unwrap_or_default();
@@ -1247,6 +1299,9 @@ impl SettingsDialog {
         self.db_form_athena_workgroup.clear();
         self.db_form_athena_output.clear();
         self.db_form_dto_as_timestamp = false;
+        self.db_form_bq_billing.clear();
+        self.db_form_srv = false;
+        self.db_form_auth_database.clear();
         self.db_form_ssl_mode = TlsMode::default();
         self.db_form_ca_file.clear();
         self.db_form_connect_via.clear();
@@ -1282,18 +1337,24 @@ impl SettingsDialog {
 
     /// Validate + upsert the form into `draft.db_connections`, storing any
     /// entered password. Stable id: kept on edit, minted fresh on add.
+    ///
+    /// It asks only for what Test connection cannot do without (see
+    /// [`DbEngine::needs_host`]). A refusal goes on the result line under the
+    /// Save row, in red: drawn green under the secret row, it read as nothing
+    /// happening.
     fn save_db_form(&mut self) {
         let name = self.db_form_name.trim().to_string();
-        let host = self.db_form_host.trim().to_string();
-        let database = self.db_form_database.trim().to_string();
-        let file = self.db_form_engine.is_file();
-        let missing = name.is_empty() || database.is_empty() || (!file && host.is_empty());
-        if missing {
-            self.db_secret_status_msg = Some(t(if file {
-                "db.need_name_file"
-            } else {
-                "db.need_fields"
-            }));
+        let engine = self.db_form_engine;
+        let missing = if engine.is_file() {
+            (name.is_empty() || self.db_form_database.trim().is_empty())
+                .then_some("db.need_name_file")
+        } else if engine.needs_host() {
+            (name.is_empty() || self.db_form_host.trim().is_empty()).then_some("db.need_fields")
+        } else {
+            name.is_empty().then_some("dialog.snip_need_name")
+        };
+        if let Some(key) = missing {
+            self.db_test_msg = Some((false, t(key)));
             return;
         }
         if crate::ui::settings::named::name_taken(
@@ -1301,15 +1362,15 @@ impl SettingsDialog {
             &name,
             &self.db_form_id,
         ) {
-            self.db_secret_status_msg = Some(t("cloud.name_taken"));
+            self.db_test_msg = Some((false, t("cloud.name_taken")));
             return;
         }
         let via = self.db_form_connect_via.trim();
-        if crate::db::tls::applies_to(self.db_form_engine)
+        if crate::db::tls::applies_to(engine)
             && !via.is_empty()
             && via.parse::<std::net::IpAddr>().is_err()
         {
-            self.db_secret_status_msg = Some(t("db.connect_via_not_ip"));
+            self.db_test_msg = Some((false, t("db.connect_via_not_ip")));
             return;
         }
         let id = if self.db_form_id.is_empty() {
@@ -1350,6 +1411,77 @@ impl SettingsDialog {
         }
         self.clear_db_form();
     }
+}
+
+/// A field's hover text, with the sentence saying what the field means on
+/// an engine where it means something of its own.
+fn with_extra(base: &str, extra: Option<&str>) -> String {
+    match extra {
+        Some(key) => format!("{} {}", t(base), t(key)),
+        None => t(base),
+    }
+}
+
+/// The Host field's hover text: what the engines that take several servers
+/// make of a list, and where the HTTP engines need no host at all.
+fn host_hint(engine: DbEngine) -> String {
+    with_extra(
+        "db.host_hint",
+        match engine {
+            DbEngine::MongoDb | DbEngine::Cassandra => Some("db.host_hint_many"),
+            DbEngine::Elasticsearch | DbEngine::OpenSearch => Some("db.host_hint_search"),
+            DbEngine::DynamoDb => Some("db.host_hint_dynamodb"),
+            DbEngine::CosmosDb => Some("db.host_hint_cosmos"),
+            DbEngine::Firestore => Some("db.host_hint_firestore"),
+            _ => None,
+        },
+    )
+}
+
+/// The Database field's hover text, with what it means on the engines where
+/// it is no database in the usual sense.
+fn database_hint(engine: DbEngine) -> String {
+    with_extra(
+        "db.database_hint",
+        match engine {
+            DbEngine::Cassandra => Some("db.database_hint_keyspace"),
+            DbEngine::MongoDb => Some("db.database_hint_mongodb"),
+            DbEngine::Hana => Some("db.database_hint_hana"),
+            DbEngine::Elasticsearch | DbEngine::OpenSearch => Some("db.database_hint_search"),
+            DbEngine::DynamoDb => Some("db.database_hint_dynamodb"),
+            DbEngine::CosmosDb => Some("db.database_hint_cosmos"),
+            DbEngine::Firestore => Some("db.database_hint_firestore"),
+            _ => None,
+        },
+    )
+}
+
+/// The Username field's hover text.
+fn username_hint(engine: DbEngine) -> String {
+    with_extra(
+        "db.username_hint",
+        match engine {
+            DbEngine::Elasticsearch | DbEngine::OpenSearch => Some("db.username_hint_search"),
+            DbEngine::DynamoDb => Some("db.username_hint_dynamodb"),
+            DbEngine::CosmosDb => Some("db.username_hint_cosmos"),
+            _ => None,
+        },
+    )
+}
+
+/// The secret field's hover text: what the secret is on the engines where
+/// it is no password, then where it is kept. (The keyring sentence has no
+/// full stop in any language, so it goes last.)
+fn secret_hint(engine: DbEngine, kind: DbAuthKind) -> String {
+    let what = match (engine, kind) {
+        (DbEngine::DynamoDb, DbAuthKind::Password) => "db.password_hint_dynamodb",
+        (DbEngine::CosmosDb, DbAuthKind::Password) => "db.password_hint_cosmos",
+        (DbEngine::Elasticsearch | DbEngine::OpenSearch, DbAuthKind::Token) => {
+            "db.token_hint_search"
+        }
+        _ => return t("db.password_hint"),
+    };
+    format!("{} {}", t(what), t("db.password_hint"))
 }
 
 #[cfg(test)]

@@ -102,11 +102,10 @@ impl DateLayout {
 /// Datetime layout = a `DateLayout` plus a separator and time precision.
 ///
 /// Timezone-aware variants (`*Tz`) accept ISO offsets (`Z`, `+02:00`, `+0200`,
-/// `-05:00`, ...) and **normalize every value to UTC** before storing it. This
-/// keeps cross-row comparison consistent (all instants land in the same
-/// timeline) at the price of silently shifting wall-clock times; the format
-/// banner surfaces that to the user the same way it does for European date
-/// promotion.
+/// `-05:00`, ...) and zone words (`UTC`, `GMT`). A column whose values all
+/// carry one zone keeps it: its type names the zone and each cell holds the
+/// clock as written. A column whose zones differ is moved to UTC and its
+/// type says so, since a column names one zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateTimeLayout {
     /// `YYYY-MM-DD HH:MM[:SS]`
@@ -143,8 +142,8 @@ impl DateTimeLayout {
             Self::DmyDotSpace => "DD.MM.YYYY HH:MM:SS (European)",
             Self::DmySlashSpace => "DD/MM/YYYY HH:MM:SS (European)",
             Self::MdySlashSpace => "MM/DD/YYYY HH:MM:SS (US)",
-            Self::YmdDashSpaceTz => "YYYY-MM-DD HH:MM:SS+/-HH:MM (-> UTC)",
-            Self::YmdDashTTz => "YYYY-MM-DDTHH:MM:SS+/-HH:MM (-> UTC)",
+            Self::YmdDashSpaceTz => "YYYY-MM-DD HH:MM:SS+/-HH:MM",
+            Self::YmdDashTTz => "YYYY-MM-DDTHH:MM:SS+/-HH:MM",
         }
     }
 
@@ -157,10 +156,17 @@ impl DateTimeLayout {
     }
 
     /// Whether this layout consumes a timezone offset. Tz-aware layouts
-    /// branch in [`parse`] to use `DateTime::parse_from_str` and normalize
-    /// to UTC.
+    /// branch in [`parse`] to use `DateTime::parse_from_str`.
     fn has_timezone(self) -> bool {
         matches!(self, Self::YmdDashSpaceTz | Self::YmdDashTTz)
+    }
+
+    /// The zone a column read with this layout names: `zone` for a zoned
+    /// layout (UTC when none is given), none for a plain one.
+    fn column_zone(self, zone: Option<chrono::FixedOffset>) -> Option<chrono::FixedOffset> {
+        use chrono::Offset;
+        self.has_timezone()
+            .then(|| zone.unwrap_or_else(|| chrono::Utc.fix()))
     }
 
     /// Try to parse the value under this layout, allowing `HH:MM`, `HH:MM:SS`,
@@ -171,36 +177,62 @@ impl DateTimeLayout {
     /// only when nanoseconds > 0, so whole-second timestamps still render
     /// without a trailing dot.
     ///
-    /// For timezone-aware layouts the source value is shifted to UTC before
-    /// formatting; the offset itself is not preserved in the canonical
-    /// string because the underlying `Timestamp(Microsecond, None)` cell
-    /// type has no slot for it.
+    /// For timezone-aware layouts the moment is given in UTC.
     pub fn parse(self, s: &str) -> Option<String> {
-        let trimmed = s.trim();
-        if self.has_timezone() {
-            // Chrono doesn't accept the bare `Z` (Zulu/UTC) suffix when
-            // parsing through a `%:z` directive; rewrite it to `+00:00` so
-            // a single offset pattern handles both ISO conventions.
-            let candidate: std::borrow::Cow<str> =
-                if let Some(rest) = trimmed.strip_suffix(['Z', 'z']) {
-                    std::borrow::Cow::Owned(format!("{rest}+00:00"))
-                } else {
-                    std::borrow::Cow::Borrowed(trimmed)
-                };
-            for fmt in self.candidate_formats() {
-                if let Ok(dt) = chrono::DateTime::parse_from_str(&candidate, fmt) {
-                    return Some(dt.naive_utc().format("%Y-%m-%d %H:%M:%S%.f").to_string());
-                }
-            }
-            None
+        let moment = if self.has_timezone() {
+            self.parse_zoned(s).map(|(m, _)| m)
         } else {
-            for fmt in self.candidate_formats() {
-                if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(trimmed, fmt) {
-                    return Some(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string());
-                }
+            self.parse_naive(s)
+        };
+        moment.map(format_moment)
+    }
+
+    /// A zone-aware layout's reading of `s`: the moment moved to UTC and the
+    /// offset it was written with.
+    fn parse_zoned(self, s: &str) -> Option<(chrono::NaiveDateTime, chrono::FixedOffset)> {
+        let candidate = normalise_zone(s.trim());
+        self.candidate_formats().iter().find_map(|fmt| {
+            chrono::DateTime::parse_from_str(&candidate, fmt)
+                .ok()
+                .map(|dt| (dt.naive_utc(), *dt.offset()))
+        })
+    }
+
+    /// A plain layout's reading of `s`, the clock as written.
+    fn parse_naive(self, s: &str) -> Option<chrono::NaiveDateTime> {
+        let trimmed = s.trim();
+        self.candidate_formats()
+            .iter()
+            .find_map(|fmt| chrono::NaiveDateTime::parse_from_str(trimmed, fmt).ok())
+    }
+
+    /// The plain and zone-aware forms of one ISO layout. A column is read
+    /// with both, so values with and without a zone are one column, not a
+    /// majority and a minority. The other layouts have no zone form.
+    fn pair(self) -> (Self, Option<Self>) {
+        match self {
+            Self::YmdDashSpace | Self::YmdDashSpaceTz => {
+                (Self::YmdDashSpace, Some(Self::YmdDashSpaceTz))
             }
-            None
+            Self::YmdDashT | Self::YmdDashTTz => (Self::YmdDashT, Some(Self::YmdDashTTz)),
+            other => (other, None),
         }
+    }
+
+    /// Read `s` with this layout's pair: a zoned value gives its moment in
+    /// UTC and its offset, a plain one its clock as written.
+    pub fn read(self, s: &str) -> Option<Reading> {
+        let (plain, zoned) = self.pair();
+        let zoned = zoned.filter(|_| could_carry_zone(s.trim()));
+        if let Some((moment, offset)) = zoned.and_then(|z| z.parse_zoned(s)) {
+            return Some(Reading {
+                moment,
+                zone: Some(offset),
+            });
+        }
+        plain
+            .parse_naive(s)
+            .map(|moment| Reading { moment, zone: None })
     }
 
     fn candidate_formats(self) -> &'static [&'static str] {
@@ -230,21 +262,235 @@ impl DateTimeLayout {
                 "%m/%d/%Y %H:%M:%S",
                 "%m/%d/%Y %H:%M",
             ],
-            // `%:z` accepts both `+02:00` and `+0200`; chrono's parser is
-            // permissive about the colon. The `Z` suffix is rewritten to
-            // `+00:00` in `parse()` before reaching these patterns.
+            // `%#z` reads `+02:00`, `+0200` and `+02` (Postgres prints a
+            // whole-hour offset that way). A zone written as a word and a
+            // space before the offset are settled by `normalise_zone`
+            // before reaching these patterns.
             Self::YmdDashSpaceTz => &[
-                "%Y-%m-%d %H:%M:%S%.f%:z",
-                "%Y-%m-%d %H:%M:%S%:z",
-                "%Y-%m-%d %H:%M%:z",
+                "%Y-%m-%d %H:%M:%S%.f%#z",
+                "%Y-%m-%d %H:%M:%S%#z",
+                "%Y-%m-%d %H:%M%#z",
             ],
             Self::YmdDashTTz => &[
-                "%Y-%m-%dT%H:%M:%S%.f%:z",
-                "%Y-%m-%dT%H:%M:%S%:z",
-                "%Y-%m-%dT%H:%M%:z",
+                "%Y-%m-%dT%H:%M:%S%.f%#z",
+                "%Y-%m-%dT%H:%M:%S%#z",
+                "%Y-%m-%dT%H:%M%#z",
             ],
         }
     }
+}
+
+/// Whether `t` (trimmed) could end in a zone: a `+` or `-` after the 10
+/// characters of the date, or a trailing letter (`Z`, `UTC`, `GMT`). A plain
+/// value fails this at once, so it never pays for the zone-aware attempt.
+fn could_carry_zone(t: &str) -> bool {
+    t.get(10..).is_some_and(|r| r.contains(['+', '-']))
+        || t.ends_with(|c: char| c.is_ascii_alphabetic())
+}
+
+/// One date-and-time value read with its layout's pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    /// The moment: in UTC when the value carried a zone, else its clock as
+    /// written.
+    pub moment: chrono::NaiveDateTime,
+    /// The offset the value was written with, `None` when it had none.
+    pub zone: Option<chrono::FixedOffset>,
+}
+
+/// How a moment is written into a `DateTime` cell: whole seconds bare,
+/// fractions only when there are any.
+pub fn format_moment(m: chrono::NaiveDateTime) -> String {
+    m.format("%Y-%m-%d %H:%M:%S%.f").to_string()
+}
+
+/// One name per offset, so equal zones count once: `UTC` for zero,
+/// otherwise `+02:00` / `-05:30`.
+pub fn zone_name(offset: chrono::FixedOffset) -> String {
+    let secs = offset.local_minus_utc();
+    if secs == 0 {
+        return "UTC".to_string();
+    }
+    let sign = if secs < 0 { '-' } else { '+' };
+    let minutes = secs.unsigned_abs() / 60;
+    format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// `utc` as the clock reads in `zone`: a name [`zone_name`] gives
+/// (`UTC`, `+02:00`) or an IANA name (`Europe/Berlin`).
+pub fn clock_in(utc: chrono::NaiveDateTime, zone: &str) -> chrono::NaiveDateTime {
+    use chrono::TimeZone;
+    if zone == "UTC" {
+        return utc;
+    }
+    if let Ok(offset) = zone.parse::<chrono::FixedOffset>() {
+        return offset.from_utc_datetime(&utc).naive_local();
+    }
+    zone.parse::<chrono_tz::Tz>()
+        .map_or(utc, |tz| tz.from_utc_datetime(&utc).naive_local())
+}
+
+/// The moment `clock` reads in `zone`, in UTC: [`clock_in`] backwards. The
+/// earliest reading for an hour a clock change repeats; `None` for an hour
+/// it skips or a zone nobody knows.
+pub fn utc_of(clock: chrono::NaiveDateTime, zone: &str) -> Option<chrono::NaiveDateTime> {
+    use chrono::TimeZone;
+    let zone = zone.trim();
+    if zone == "UTC" {
+        return Some(clock);
+    }
+    match zone.parse::<chrono::FixedOffset>() {
+        Ok(offset) => offset
+            .from_local_datetime(&clock)
+            .earliest()
+            .map(|m| m.naive_utc()),
+        Err(_) => zone
+            .parse::<chrono_tz::Tz>()
+            .ok()?
+            .from_local_datetime(&clock)
+            .earliest()
+            .map(|m| m.naive_utc()),
+    }
+}
+
+/// A date and time `cell` of a column typed `data_type` as the clock in UTC,
+/// for a writer that reads a bare clock as UTC (a server, a database file).
+/// A zoned column's cells are clocks in its zone, so `+02:00` 09:35 goes out
+/// as 07:35. `None` when nothing changes: no zone, UTC already, or a cell
+/// that is not a date and time.
+pub fn utc_cell(cell: &CellValue, data_type: &str) -> Option<CellValue> {
+    let CellValue::DateTime(s) = cell else {
+        return None;
+    };
+    let zone = crate::data::timestamp_timezone(data_type).filter(|z| *z != "UTC")?;
+    utc_text(s, zone).map(CellValue::DateTime)
+}
+
+/// The text of a `DateTime` cell, a clock in `zone`, as the clock in UTC.
+/// `None` when the text is not a date and time Octa wrote.
+pub fn utc_text(clock: &str, zone: &str) -> Option<String> {
+    let t = clock.trim();
+    let clock = chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S%.f")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S"))
+        .ok()?;
+    utc_of(clock, zone).map(format_moment)
+}
+
+/// Every zoned column of `table` moved to UTC, cells and type, for a writer
+/// that takes the clock as it stands (the SQL workspace holds a zoned
+/// column's clock, so a file written from it would keep the clock and lose
+/// the moment).
+pub fn zones_to_utc(table: &mut DataTable) {
+    for col in 0..table.columns.len() {
+        let data_type = table.columns[col].data_type.clone();
+        if crate::data::timestamp_timezone(&data_type).is_none_or(|z| z == "UTC") {
+            continue;
+        }
+        for row in &mut table.rows {
+            if let Some(utc) = row.get(col).and_then(|c| utc_cell(c, &data_type)) {
+                row[col] = utc;
+            }
+        }
+        table.columns[col].data_type = datetime_type(Some("UTC"));
+    }
+}
+
+/// How many values of a column carry each zone, and how many carry none.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ZoneMix {
+    /// Zone name and count, most values first, ties by name.
+    pub zones: Vec<(String, usize)>,
+    /// Values read as a date and time without a zone.
+    pub none: usize,
+}
+
+impl ZoneMix {
+    /// Values that carried a zone.
+    pub fn zoned(&self) -> usize {
+        self.zones.iter().map(|(_, n)| n).sum()
+    }
+
+    /// More than one zone, or zoned and zone-less values side by side.
+    pub fn is_mixed(&self) -> bool {
+        self.zones.len() + usize::from(self.none > 0) > 1
+    }
+
+    /// `UTC 980, +02:00 15, no zone 5`, with `no_zone` in the reader's
+    /// language.
+    pub fn summary(&self, no_zone: &str) -> String {
+        let mut parts: Vec<String> = self
+            .zones
+            .iter()
+            .map(|(zone, n)| format!("{zone} {n}"))
+            .collect();
+        if self.none > 0 {
+            parts.push(format!("{no_zone} {}", self.none));
+        }
+        parts.join(", ")
+    }
+
+    /// The zone a column converted from these values names in its type,
+    /// where `zoneless` is the zone the values without one are read in
+    /// (`None` when they stay text): none when no value carries a zone, the
+    /// zone they all share, or UTC when they differ.
+    pub fn column_zone(&self, zoneless: Option<&str>) -> Option<String> {
+        let (first, _) = self.zones.first()?;
+        let zoneless = zoneless.filter(|_| self.none > 0);
+        let one = self.zones.len() == 1 && zoneless.is_none_or(|z| z == first);
+        Some(if one {
+            first.clone()
+        } else {
+            "UTC".to_string()
+        })
+    }
+}
+
+/// Count the zones of `values` read with `layout`'s pair. A value the layout
+/// does not read is not counted.
+pub fn zone_mix<'a>(values: impl IntoIterator<Item = &'a str>, layout: DateTimeLayout) -> ZoneMix {
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut none = 0;
+    for value in values {
+        match layout.read(value) {
+            Some(Reading { zone: Some(z), .. }) => *counts.entry(zone_name(z)).or_default() += 1,
+            Some(_) => none += 1,
+            None => {}
+        }
+    }
+    let mut zones: Vec<(String, usize)> = counts.into_iter().collect();
+    zones.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ZoneMix { zones, none }
+}
+
+/// Zones written as a word that mean UTC everywhere. Abbreviations such as
+/// `CET` or `CST` are left out on purpose: `CST` is China, Cuba or the US
+/// Midwest depending on who wrote it, and a wrong guess moves every value.
+const UTC_WORDS: [&str; 3] = ["UTC", "GMT", "Z"];
+
+/// Rewrite the end of a datetime so one numeric offset pattern reads it:
+/// a trailing `UTC`, `GMT` or `Z` (any case, with or without a space before
+/// it, as BigQuery writes `2020-07-01 07:35:48 UTC`) becomes `+00:00`, and a
+/// space before a numeric offset (`07:35:48 +02:00`) is dropped.
+fn normalise_zone(s: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    for word in UTC_WORDS {
+        let Some(cut) = s.len().checked_sub(word.len()) else {
+            continue;
+        };
+        if let (Some(rest), Some(tail)) = (s.get(..cut), s.get(cut..))
+            && tail.eq_ignore_ascii_case(word)
+        {
+            return Cow::Owned(format!("{}+00:00", rest.trim_end()));
+        }
+    }
+    if let Some((head, tail)) = s.rsplit_once(' ')
+        && let Some(digits) = tail.strip_prefix(['+', '-'])
+        && !digits.is_empty()
+        && digits.chars().all(|c| c.is_ascii_digit() || c == ':')
+    {
+        return Cow::Owned(format!("{}{tail}", head.trim_end()));
+    }
+    Cow::Borrowed(s)
 }
 
 /// Result of a column-wide inference pass.
@@ -254,8 +500,9 @@ pub enum InferOutcome {
     Skip,
     /// Exactly one date layout matches every non-null value.
     PromotedDate(DateLayout),
-    /// Exactly one datetime layout matches every non-null value.
-    PromotedDateTime(DateTimeLayout),
+    /// Exactly one datetime layout matches every non-null value, with the
+    /// zone every value carries (none for a plain layout).
+    PromotedDateTime(DateTimeLayout, Option<chrono::FixedOffset>),
     /// Multiple date layouts match (e.g. DD/MM and MM/DD both consistent).
     /// The UI must ask the user which to use. Sample values are included so
     /// the dialog can show concrete examples.
@@ -279,6 +526,11 @@ pub enum InferOutcome {
         total: usize,
         failures: Vec<String>,
     },
+    /// Every value is a date and time in one ISO layout, but the zones
+    /// differ, or some values have one and others none. Converting would
+    /// move them all to UTC and lose which zone each was written in, so the
+    /// column stays text and Change type settles it.
+    MixedZones { mix: ZoneMix },
 }
 
 /// How many leading values decide which layouts are worth reading a whole
@@ -301,10 +553,13 @@ fn plausible_layouts(sample: &[&str]) -> (Vec<DateLayout>, Vec<DateTimeLayout>) 
         .copied()
         .filter(|l| most(&|s| l.parse(s).is_some()))
         .collect();
+    // One candidate per pair: its plain form, which `read` tests with the
+    // zoned one.
     let datetimes = DateTimeLayout::ALL
         .iter()
         .copied()
-        .filter(|l| most(&|s| l.parse(s).is_some()))
+        .filter(|l| l.pair().0 == *l)
+        .filter(|l| most(&|s| l.read(s).is_some()))
         .collect();
     (dates, datetimes)
 }
@@ -322,8 +577,11 @@ pub fn column_looks_like_dates(table: &DataTable, col_idx: usize) -> bool {
     let mut sample = Vec::new();
     for row in 0..table.row_count() {
         match table.get(row, col_idx) {
-            Some(CellValue::String(s)) if !s.trim().is_empty() => sample.push(s.as_str()),
-            Some(CellValue::String(_) | CellValue::Null) | None => {}
+            Some(c) if cell_text(c).is_some_and(|s| !s.trim().is_empty()) => {
+                sample.extend(cell_text(c));
+            }
+            Some(c) if cell_text(c).is_some() => {}
+            Some(CellValue::Null) | None => {}
             Some(_) => return false,
         }
         if sample.len() == PLAUSIBLE_SAMPLE {
@@ -366,17 +624,42 @@ pub fn infer_column(values: &[Option<&str>]) -> InferOutcome {
         };
     }
 
+    // `datetimes` holds one candidate per pair (its plain form), so each is
+    // read over the column once.
     let dt_passing: Vec<DateTimeLayout> = datetimes
         .iter()
         .copied()
-        .filter(|layout| non_null.iter().all(|v| layout.parse(v).is_some()))
+        .filter(|layout| non_null.iter().all(|v| layout.read(v).is_some()))
         .collect();
+    // A promotion takes the zone-aware form when a value carries a zone.
+    let zoned_form = |plain: DateTimeLayout, zoned: bool| match plain.pair() {
+        (_, Some(z)) if zoned => z,
+        _ => plain,
+    };
 
     match dt_passing.len() {
         0 => best_near_miss(&non_null, &dates, &datetimes),
-        1 => InferOutcome::PromotedDateTime(dt_passing[0]),
+        1 => {
+            let mix = zone_mix(non_null.iter().copied(), dt_passing[0]);
+            if mix.is_mixed() {
+                InferOutcome::MixedZones { mix }
+            } else {
+                // Not mixed: every value has this zone, or none has one.
+                let zone = dt_passing[0].read(non_null[0]).and_then(|r| r.zone);
+                InferOutcome::PromotedDateTime(zoned_form(dt_passing[0], zone.is_some()), zone)
+            }
+        }
         _ => InferOutcome::AmbiguousDateTime {
-            candidates: dt_passing,
+            candidates: dt_passing
+                .iter()
+                .map(|&l| {
+                    let zoned = l
+                        .pair()
+                        .1
+                        .is_some_and(|z| non_null.iter().any(|v| z.parse_zoned(v).is_some()));
+                    zoned_form(l, zoned)
+                })
+                .collect(),
             samples: sample_values(&non_null),
         },
     }
@@ -423,7 +706,7 @@ fn best_near_miss(
             consider(layout.label(), &|s| layout.parse(s).is_some());
         }
         for layout in datetimes {
-            consider(layout.label(), &|s| layout.parse(s).is_some());
+            consider(layout.label(), &|s| layout.read(s).is_some());
         }
     }
 
@@ -462,8 +745,15 @@ pub fn apply_date(table: &mut DataTable, col_idx: usize, layout: DateLayout) {
     table.columns[col_idx].data_type = DATE_TYPE.to_string();
 }
 
-/// Mirror of [`apply_date`] for datetime layouts.
-pub fn apply_datetime(table: &mut DataTable, col_idx: usize, layout: DateTimeLayout) {
+/// Mirror of [`apply_date`] for datetime layouts. A zoned layout keeps
+/// `zone` (UTC when none is given): the type names it and each cell holds the
+/// clock in it.
+pub fn apply_datetime(
+    table: &mut DataTable,
+    col_idx: usize,
+    layout: DateTimeLayout,
+    zone: Option<chrono::FixedOffset>,
+) {
     if col_idx >= table.columns.len() {
         return;
     }
@@ -471,33 +761,72 @@ pub fn apply_datetime(table: &mut DataTable, col_idx: usize, layout: DateTimeLay
     for row in 0..n {
         if let Some(v) = table
             .get(row, col_idx)
-            .and_then(|c| datetime_cell(c, layout))
+            .and_then(|c| datetime_cell(c, layout, zone))
         {
             table.rows[row][col_idx] = v;
         }
     }
-    table.columns[col_idx].data_type = DATETIME_TYPE.to_string();
+    table.columns[col_idx].data_type = promoted_datetime_type(layout, zone);
 }
 
 /// The column type [`apply_date`] gives a promoted column.
 pub const DATE_TYPE: &str = "Date32";
-/// The column type [`apply_datetime`] gives a promoted column.
+/// The type of a date-and-time column without a zone.
 pub const DATETIME_TYPE: &str = "Timestamp(Microsecond, None)";
 
-/// The cell [`apply_date`] writes in place of `cell`, or `None` to leave it.
-pub fn date_cell(cell: &CellValue, layout: DateLayout) -> Option<CellValue> {
+/// The type of a date-and-time column Octa makes: zone-less, or naming the
+/// zone its cells' clocks are in (`Timestamp(Microsecond, Some("UTC"))`).
+/// [`crate::data::timestamp_timezone`] reads the zone back.
+pub fn datetime_type(zone: Option<&str>) -> String {
+    zone.map_or_else(
+        || DATETIME_TYPE.to_string(),
+        |z| format!("Timestamp(Microsecond, Some({z:?}))"),
+    )
+}
+
+/// The type [`apply_datetime`] gives a column read with `layout` in `zone`.
+pub fn promoted_datetime_type(layout: DateTimeLayout, zone: Option<chrono::FixedOffset>) -> String {
+    datetime_type(layout.column_zone(zone).map(zone_name).as_deref())
+}
+
+/// Whether a column type is a date and time, with or without a zone.
+pub fn is_datetime_type(data_type: &str) -> bool {
+    data_type.starts_with("Timestamp")
+}
+
+/// The text of a cell in a text column. The CSV reader types each cell alone,
+/// so a column of date-and-time text holds `String` and `Date`/`DateTime`
+/// cells (the latter still carry the original text); all three count as text.
+fn cell_text(cell: &CellValue) -> Option<&str> {
     match cell {
-        CellValue::String(s) => Some(layout.parse(s).map_or(CellValue::Null, CellValue::Date)),
+        CellValue::String(s) | CellValue::Date(s) | CellValue::DateTime(s) => Some(s),
         _ => None,
     }
 }
 
-/// The cell [`apply_datetime`] writes in place of `cell`, or `None` to leave it.
-pub fn datetime_cell(cell: &CellValue, layout: DateTimeLayout) -> Option<CellValue> {
-    match cell {
-        CellValue::String(s) => Some(layout.parse(s).map_or(CellValue::Null, CellValue::DateTime)),
-        _ => None,
-    }
+/// The cell [`apply_date`] writes in place of `cell`, or `None` to leave it.
+pub fn date_cell(cell: &CellValue, layout: DateLayout) -> Option<CellValue> {
+    cell_text(cell).map(|s| layout.parse(s).map_or(CellValue::Null, CellValue::Date))
+}
+
+/// The cell [`apply_datetime`] writes in place of `cell`, or `None` to leave
+/// it. A zoned value becomes the clock in the column's zone.
+pub fn datetime_cell(
+    cell: &CellValue,
+    layout: DateTimeLayout,
+    zone: Option<chrono::FixedOffset>,
+) -> Option<CellValue> {
+    use chrono::TimeZone;
+    let zone = layout.column_zone(zone);
+    cell_text(cell).map(|s| {
+        let clock = match zone {
+            Some(z) => layout
+                .parse_zoned(s)
+                .map(|(utc, _)| z.from_utc_datetime(&utc).naive_local()),
+            None => layout.parse_naive(s),
+        };
+        clock.map_or(CellValue::Null, |m| CellValue::DateTime(format_moment(m)))
+    })
 }
 
 /// Whether a column is a candidate for the inference pass: must be string-
@@ -518,7 +847,7 @@ pub fn column_is_candidate(table: &DataTable, col_idx: usize) -> bool {
     let mut has_string = false;
     for row in 0..n {
         match table.get(row, col_idx) {
-            Some(CellValue::String(_)) => has_string = true,
+            Some(c) if cell_text(c).is_some() => has_string = true,
             Some(CellValue::Null) => {}
             _ => return false,
         }
@@ -534,7 +863,7 @@ pub fn collect_column_strings(table: &DataTable, col_idx: usize) -> Vec<Option<&
     let mut out = Vec::with_capacity(n);
     for row in 0..n {
         match table.get(row, col_idx) {
-            Some(CellValue::String(s)) => out.push(Some(s.as_str())),
+            Some(c) if cell_text(c).is_some() => out.push(cell_text(c)),
             Some(CellValue::Null) => out.push(None),
             _ => return Vec::new(),
         }
@@ -555,5 +884,4 @@ pub fn label_in_language(label: &str) -> String {
         .replace("(European)", &format!("({})", t("gui.note_european")))
         .replace("(US)", &format!("({})", t("gui.note_us")))
         .replace("(English)", &format!("({})", t("gui.note_english")))
-        .replace("(-> UTC)", &format!("({})", t("gui.note_to_utc")))
 }

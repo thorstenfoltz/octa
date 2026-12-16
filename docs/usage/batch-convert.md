@@ -71,12 +71,22 @@ octa --batch-convert --to parquet --out-dir ./out *.csv || echo "some files fail
 
 ## MCP and the assistant
 
-The **`batch_convert`** tool takes `inputs`, `out_dir`, `to` and
-`overwrite`, and returns `{converted, failed, skipped, items}`. It writes
+The **`batch_convert`** tool takes `inputs`, `out_dir`, `to`, `overwrite`
+and `time_zones`, and returns `{converted, failed, skipped, items}`. It writes
 files, so it is a write tool: removed under `--mcp-read-only` and
 unavailable to a chat profile without **Allow writes**.
 
 - MCP: [`batch_convert`](../mcp/tools/batch_convert.md)
+
+## Time zones
+
+A column with a time zone loses it in most formats, see
+[Time zones](saving.md#time-zones). A batch cannot stop and ask, so the
+dialog's **Time zones a file cannot hold** decides for the whole run: lose it,
+keep the column as text with the zone, or put the zone in a column of its own.
+It starts at your answer in Settings. While that is **Ask every time**, the run
+loses the zones and its report names the columns, `time zone not kept: pickup`.
+A target that keeps time zones, such as Parquet, greys the row out.
 
 ## How outputs are named
 

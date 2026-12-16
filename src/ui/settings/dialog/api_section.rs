@@ -84,6 +84,7 @@ impl SettingsDialog {
         }
         if let Some(i) = edit {
             self.load_api_form(i);
+            self.scroll_to_form = true;
         }
         if let Some(i) = remove {
             let c = self.draft.api_connections.remove(i);
@@ -226,12 +227,14 @@ impl SettingsDialog {
 
     fn api_connection_form(&mut self, ui: &mut egui::Ui) {
         let editing = !self.api_form_id.is_empty();
-        ui.label(egui::RichText::new(if editing {
-            t("api.form_edit")
-        } else {
-            t("api.form_new")
-        }))
-        .on_hover_text(t("api.form_hint"));
+        let heading = ui
+            .label(egui::RichText::new(if editing {
+                t("api.form_edit")
+            } else {
+                t("api.form_new")
+            }))
+            .on_hover_text(t("api.form_hint"));
+        self.bring_form_into_view(&heading);
 
         // Both the label and the field carry the hint: a tooltip on the label
         // alone does not answer a hover over the widget beside it.

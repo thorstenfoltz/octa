@@ -51,10 +51,39 @@ layouts now count `part-0001` per folder, not across the whole run.)
 
 The split reads every row of the source; `--rows N` caps it on purpose.
 
+## One Excel workbook, a sheet per value
+
+`--partition-workbook OUT.xlsx` writes ONE workbook instead of a folder of
+files, with a sheet for every value of the `--partition-by` column:
+
+```
+octa --partition-by region --partition-workbook by_region.xlsx sales.csv
+octa --partition-by region --partition-workbook by_region.xlsx --split-rows 100000 sales.csv
+```
+
+stdout lists `sheet<TAB>rows`, one line per sheet, with no header; a
+summary goes to stderr. `--split-rows` counts per sheet: a group with more
+rows, or more than Excel's 1,048,575 rows, continues on a sheet named like
+the first plus `(2)`, then `(3)`. Sheet names follow Excel's rules: the
+characters `[`, `]`, `:`, `*`, `?`, `/` and backslash become `_`, names are
+cut to 31 characters, names that differ only in case are numbered (Excel
+treats `Berlin` and `BERLIN` as one sheet), and an empty or missing value is
+`(empty)`.
+
+It is refused, with a message saying why, when:
+
+- `--partition-by` is missing (the sheets are its values);
+- `--out-dir`, `--partition-format` or `--partition-layout` is given (the
+  one file is named by `OUT.xlsx`);
+- `--split-size` is given (there is one file, so no size per file);
+- `OUT` does not end in `.xlsx`.
+
 ## See also
 
-- [Partition by Column](../usage/partition-by-column.md) (GUI) and the
-  [`partition_table`](../mcp/tools/partition_table.md) MCP tool.
+- In the app: [Split into files](../usage/partition-by-column.md), including
+  **All in one Excel workbook**.
+- The [`partition_table`](../mcp/tools/partition_table.md) MCP tool
+  (`one_workbook: true`).
 
 ## Layouts
 
@@ -75,9 +104,11 @@ octa --partition-by city --out-dir ./by-city --partition-layout hive sales.csv
 **All four hold the same rows**, and all four can be reopened as one table
 with **File > Open table folder...**, because the partition column is written
 into every file whichever you pick. Only the names differ - and only `flat`
-loses information in them: it folds the value into a SQL-safe stem, so
-`New York`, `new-york` and `NEW_YORK` all become `new_york`, with `_2` and
-`_3` appended to disambiguate. The three folder layouts keep the value as it
+loses information in them: it folds the value to lower case and turns
+anything that is not a letter or digit into an underscore, so `New York`,
+`new-york` and `NEW_YORK` all become `new_york`, with `_2` and `_3` appended
+to disambiguate. Letters of every alphabet stay: `Москва` becomes
+`москва.csv`. The three folder layouts keep the value as it
 is, replacing only characters that cannot appear in a path.
 
 `hive` is what Spark, Athena, DuckDB and pandas expect from a partitioned

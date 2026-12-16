@@ -47,6 +47,37 @@ tables the preview runs against a **sample** of the first 1,000 source rows and
 shows at most 10 result rows; press **Run** to reshape the full table into a new
 tab.
 
+## Save as an Excel pivot table
+
+**Save as Excel pivot...** (in Pivot mode) writes the table and a **real Excel
+pivot table** over it into one `.xlsx` file, set up the way the dialog shows:
+the grouping columns become its row fields, the column whose values spread out
+becomes its column field, and the value column with the aggregate becomes its
+value field. Whoever opens the file in Excel gets a pivot they can rearrange
+themselves, filter, or switch to another aggregate, as if they had built it.
+
+The file has two sheets: **Data** with the rows (your unsaved edits included)
+and **Pivot**, which Excel opens on.
+
+Good to know before you send it:
+
+- **The file holds no pivot results.** Excel builds them from the data sheet
+  when it opens the file, which is also why it asks whether to save changes when
+  you close it. LibreOffice (unless set to refresh pivots on load), file
+  previewers and Octa itself show the pivot sheet empty. The data sheet is
+  always complete.
+- **Every row goes in.** On a tab that holds only part of its file or table
+  (a large file, a database tab not fully loaded) the button is greyed, because
+  the pivot would summarise only the loaded rows. Load the whole table first.
+- Excel finds a pivot field by its column name, ignoring case, so a table with
+  two columns called `Region` and `region` is refused, as is one with more rows
+  than an Excel sheet holds (1,048,575 below the header), and a grouping column
+  that is also the spread or value column. The button is greyed before you
+  pick a file and the reason is shown beside it. A save that fails anyway (the
+  file is open in Excel, the disk is full) says why in the same place.
+- Without grouping columns, every column except the two you picked becomes a
+  row field, the same rule the Pivot itself follows.
+
 ## How it works
 
 Both modes build a DuckDB
@@ -55,6 +86,11 @@ statement and run it against the active table (exposed to DuckDB as
 the table `data`, the same as the [SQL panel](sql.md)). Because the
 output is a detached tab with no source path, **Save as** prompts for
 a new file and the original is safe.
+
+## Which rows are these?
+
+Right-click a figure of the result and choose **Show rows behind this number** to see the rows
+it was counted from. See [Rows behind a number](rows-behind-a-number.md).
 
 ## On a live database
 
@@ -66,7 +102,10 @@ database and Unpivot on the loaded rows; see
 
 The same job without the GUI:
 
-- MCP: [`pivot`](../mcp/tools/pivot.md)
+- MCP: [`pivot`](../mcp/tools/pivot.md); the Excel pivot is
+  [`write_workbook`](../mcp/tools/write_workbook.md) with `pivot`
+- CLI: `octa --to-workbook OUT.xlsx FILE --pivot-on COL --pivot-value COL`
+  writes the Excel pivot, see the [man page](../cli/man-page.md)
 
 ## See also
 

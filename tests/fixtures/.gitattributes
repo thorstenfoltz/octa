@@ -17,3 +17,5 @@
 *.arrow   filter=lfs diff=lfs merge=lfs -text
 *.avro    filter=lfs diff=lfs merge=lfs -text
 *.orc     filter=lfs diff=lfs merge=lfs -text
+*.docx    filter=lfs diff=lfs merge=lfs -text
+*.odt     filter=lfs diff=lfs merge=lfs -text

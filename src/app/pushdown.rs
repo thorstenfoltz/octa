@@ -16,6 +16,7 @@ use octa::ui::settings::{
     DialogSize, center_on_first_show, dialog_header, remember_dialog_rect, size_dialog_window,
 };
 
+use super::rows_behind::DrillSpec;
 use super::state::{DbOrigin, OctaApp, TabState};
 
 /// The one place that decides whether an analysis runs on the server.
@@ -277,6 +278,7 @@ impl OctaApp {
                 .and_then(|cs| cs.task.as_ref())
                 .map(|s| &s.load)
         }))
+        .chain(self.rows_behind_job.as_ref().map(|j| &j.task.load))
         // A query reaching its libraries: a connection or a fetch.
         .chain(
             self.tabs
@@ -524,6 +526,29 @@ pub(crate) enum ReshapeSpec {
     },
 }
 
+impl ReshapeSpec {
+    /// What a Pivot's result remembers; the other reshapes have no rows
+    /// behind a number.
+    fn drill_spec(&self) -> Option<DrillSpec> {
+        match self {
+            Self::Pivot(p) => Some(DrillSpec::pivot(
+                &p.columns, &p.on, &p.value, p.agg, &p.group,
+            )),
+            Self::Resample { .. } | Self::Rolling { .. } => None,
+        }
+    }
+}
+
+impl PushdownKind {
+    fn drill_spec(&self) -> Option<DrillSpec> {
+        match self {
+            Self::Summary => Some(DrillSpec::Summary),
+            Self::Reshape(job) => job.spec.drill_spec(),
+            Self::Quality(_) | Self::Correlation(_) => None,
+        }
+    }
+}
+
 /// A reshape and what "Run on loaded rows" does instead: the file path's
 /// DuckDB SQL, the tab label's verb, the status key if that fails.
 #[derive(Debug, Clone, PartialEq)]
@@ -557,6 +582,8 @@ pub(crate) struct PushdownJob {
     kind: PushdownKind,
     note: PushdownNote,
     source_label: String,
+    /// The source and settings a Summary or a Pivot remembers.
+    drill: Option<super::rows_behind::DrillSource>,
     /// Spinner hint, exit flag, cancel closure and Cancel flag. Its own slot,
     /// not `db_load_job`, so table reads cannot overwrite it.
     pub(crate) load: super::state::DbLoadJob,
@@ -598,6 +625,9 @@ impl OctaApp {
             more: false,
         };
         let source_label = tab.result_source_label();
+        let drill = kind
+            .drill_spec()
+            .map(|spec| self.drill_source(spec, Some(src.clone())));
         let enabled = self.settings.summary_stats.clone();
         let settings = self.settings.clone();
         let cache = self.db_conn_cache.clone();
@@ -711,6 +741,7 @@ impl OctaApp {
             kind: job_kind,
             note,
             source_label,
+            drill,
             load,
             slot,
         });
@@ -740,7 +771,9 @@ impl OctaApp {
                 };
                 match (output, job.kind) {
                     (PushdownOutput::Summary(table), _) => {
-                        self.push_summary_tab(table, &job.source_label, None, Some(note))
+                        if let Some(drill) = job.drill {
+                            self.push_summary_tab(table, None, Some(note), drill)
+                        }
                     }
                     (PushdownOutput::Quality(report), _) => {
                         self.push_quality_tabs(report, &job.source_label, None, Some(note))
@@ -750,7 +783,7 @@ impl OctaApp {
                     }
                     (PushdownOutput::Table(table, more), PushdownKind::Reshape(r)) => {
                         let note = PushdownNote { more, ..note };
-                        self.push_reshape_tab(table, &r.label, &job.source_label, note)
+                        self.push_reshape_tab(table, &r.label, &job.source_label, note, job.drill)
                     }
                     (PushdownOutput::Table(..), _) => {}
                     (PushdownOutput::Correlation(_), _) => {}
@@ -859,7 +892,14 @@ impl OctaApp {
                     PushdownKind::Quality(_) => self.open_quality_tab_local(),
                     PushdownKind::Correlation(m) => self.open_correlation_tab_local(m),
                     PushdownKind::Reshape(r) => {
-                        self.open_reshape_tab_local(&r.local_sql, &r.label, r.failed_key, None)
+                        let pivot = r.spec.drill_spec();
+                        self.open_reshape_tab_local(
+                            &r.local_sql,
+                            &r.label,
+                            r.failed_key,
+                            None,
+                            pivot,
+                        )
                     }
                 }
             }

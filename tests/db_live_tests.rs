@@ -7,6 +7,17 @@
 //! export OCTA_TEST_MSSQL_URL='host=127.0.0.1;port=1433;db=master;user=sa;pass=Str0ng!Pw'
 //! export OCTA_TEST_ORACLE_URL='host=127.0.0.1;port=1521;db=FREEPDB1;user=system;pass=pw'
 //! export OCTA_TEST_TRINO_URL='host=http://127.0.0.1;port=8080;db=tpch;user=octa'
+//! export OCTA_TEST_CLICKHOUSE_URL='host=127.0.0.1;port=8123;user=octa;pass=pw'
+//! export OCTA_TEST_COCKROACH_URL='host=127.0.0.1;port=26257;db=defaultdb;user=root;pass=any'
+//! export OCTA_TEST_YUGABYTE_URL='host=127.0.0.1;port=5433;db=yugabyte;user=yugabyte;pass=any'
+//! export OCTA_TEST_CASSANDRA_URL='host=127.0.0.1;port=9042;user=cassandra;pass=cassandra'
+//! export OCTA_TEST_MONGODB_URL='host=127.0.0.1;port=27017;user=octa;pass=pw'
+//! export OCTA_TEST_HANA_URL='host=127.0.0.1;port=39041;user=SYSTEM;pass=pw'
+//! export OCTA_TEST_ELASTICSEARCH_URL='host=127.0.0.1;port=59200'
+//! export OCTA_TEST_OPENSEARCH_URL='host=127.0.0.1;port=59201'
+//! export OCTA_TEST_DYNAMODB_URL='host=127.0.0.1;port=58000'
+//! export OCTA_TEST_COSMOSDB_URL='host=127.0.0.1;port=58081;db=octa_live;pass=<emulator key>'
+//! export OCTA_TEST_FIRESTORE_URL='host=127.0.0.1;port=58080;db=octa-test'
 //! ```
 //!
 //! Without the env var a test prints "skipped" and passes, so CI stays green
@@ -52,6 +63,9 @@ fn conn_from_env(var: &str, engine: DbEngine) -> Option<(DbConnection, String)> 
             athena_workgroup: None,
             athena_output_location: None,
             datetimeoffset_as_timestamp: false,
+            billing_project: None,
+            srv: false,
+            auth_database: None,
             query_timeout_secs: octa::db::DEFAULT_QUERY_TIMEOUT_SECS,
             ssh: None,
             tls: Default::default(),
@@ -130,9 +144,11 @@ fn exercise(engine: DbEngine, env_var: &str, expect_schema: &str, write_schema: 
     // Quoted value survived (the o'hara row).
     let names = c
         .query(&format!(
-            "SELECT name FROM {}.{} WHERE id = 2",
+            "SELECT {} FROM {}.{} WHERE {} = 2",
+            engine.quote_ident("name"),
             engine.quote_ident(write_schema),
-            engine.quote_ident(&table_name)
+            engine.quote_ident(&table_name),
+            engine.quote_ident("id")
         ))
         .expect("select names");
     assert_eq!(names.rows[0][0], CellValue::String("o'hara".into()));
@@ -178,14 +194,19 @@ fn exercise_write_back(engine: DbEngine, env_var: &str, schema: &str) {
         DbEngine::Mssql => "NVARCHAR(100)",
         _ => "VARCHAR(100)",
     };
+    // Quoted names: HANA and Oracle fold bare ones to upper case.
+    let (id, name) = (engine.quote_ident("id"), engine.quote_ident("name"));
     c.execute(&format!(
-        "CREATE TABLE {target} (id BIGINT PRIMARY KEY, name {text_type})"
+        "CREATE TABLE {target} ({id} BIGINT PRIMARY KEY, {name} {text_type})"
     ))
     .expect("create pk table");
-    c.execute(&format!(
-        "INSERT INTO {target} (id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c')"
-    ))
-    .expect("seed rows");
+    // One row per INSERT: Oracle and HANA have no multi-row VALUES.
+    for (n, text) in [(1, "a"), (2, "b"), (3, "c")] {
+        c.execute(&format!(
+            "INSERT INTO {target} ({id}, {name}) VALUES ({n}, '{text}')"
+        ))
+        .expect("seed rows");
+    }
 
     // Row-key discovery via the shared information_schema query: a primary
     // key when there is one, else a NOT NULL unique constraint.
@@ -277,13 +298,18 @@ fn exercise_write_back(engine: DbEngine, env_var: &str, schema: &str) {
     );
 
     let back = c
-        .query(&format!("SELECT id, name FROM {target} ORDER BY id"))
+        .query(&format!("SELECT {id}, {name} FROM {target} ORDER BY {id}"))
         .expect("re-query");
     assert_eq!(back.row_count(), 3);
     assert_eq!(back.rows[0][0], CellValue::Int(1));
     assert_eq!(back.rows[1][1], CellValue::String("B".into()));
     assert_eq!(back.rows[2][0], CellValue::Int(9));
 
+    // Exasol has no transaction to undo.
+    if engine == DbEngine::Exasol {
+        c.execute(&format!("DROP TABLE {target}")).expect("drop");
+        return;
+    }
     // Rollback: a plan whose insert collides with an existing PK must leave
     // the table unchanged, including the update in the same transaction.
     let mut bad = octa::db::write_back::DbWriteBackPlan::default();
@@ -304,7 +330,7 @@ fn exercise_write_back(engine: DbEngine, env_var: &str, schema: &str) {
     )
     .expect_err("duplicate PK insert must fail");
     let after = c
-        .query(&format!("SELECT name FROM {target} WHERE id = 1"))
+        .query(&format!("SELECT {name} FROM {target} WHERE {id} = 1"))
         .expect("post-rollback query");
     assert_eq!(
         after.rows[0][0],
@@ -349,6 +375,16 @@ fn query_row_cap_live() {
             "SELECT * FROM generate_series(1, 100000)",
         ),
         (
+            DbEngine::CockroachDb,
+            "OCTA_TEST_COCKROACH_URL",
+            "SELECT * FROM generate_series(1, 100000)",
+        ),
+        (
+            DbEngine::YugabyteDb,
+            "OCTA_TEST_YUGABYTE_URL",
+            "SELECT * FROM generate_series(1, 100000)",
+        ),
+        (
             DbEngine::MySql,
             "OCTA_TEST_MYSQL_URL",
             // A cross join, not a recursive CTE: stock MySQL 8 defaults
@@ -389,6 +425,22 @@ fn query_row_cap_live() {
 fn cancel_running_query_live() {
     let cases = [
         (DbEngine::MySql, "OCTA_TEST_MYSQL_URL", "SELECT SLEEP(30)"),
+        (
+            DbEngine::CockroachDb,
+            "OCTA_TEST_COCKROACH_URL",
+            "SELECT pg_sleep(30)",
+        ),
+        (
+            DbEngine::YugabyteDb,
+            "OCTA_TEST_YUGABYTE_URL",
+            "SELECT pg_sleep(30)",
+        ),
+        // HANA has no sleep: count a series far too long to finish.
+        (
+            DbEngine::Hana,
+            "OCTA_TEST_HANA_URL",
+            "SELECT COUNT(*) FROM SERIES_GENERATE_INTEGER(1, 1, 4000000000)",
+        ),
         (
             DbEngine::Mssql,
             "OCTA_TEST_MSSQL_URL",
@@ -441,7 +493,7 @@ fn read_only_connections_are_held_read_only_by_the_server_live() {
         .unwrap()
         .as_millis();
     let t = format!("octa_ro_{stamp}");
-    let cases: [(DbEngine, &str, &str, bool, Vec<String>); 4] = [
+    let cases: [(DbEngine, &str, &str, bool, Vec<String>); 6] = [
         (
             DbEngine::Postgres,
             "OCTA_TEST_POSTGRES_URL",
@@ -454,6 +506,29 @@ fn read_only_connections_are_held_read_only_by_the_server_live() {
                 // session's read-only default off.
                 "SELECT set_config('default_transaction_read_only', 'off', false)".into(),
                 format!("WITH x AS (DELETE FROM {t} RETURNING *) SELECT * FROM x"),
+                format!("DELETE FROM {t}"),
+            ],
+        ),
+        (
+            DbEngine::CockroachDb,
+            "OCTA_TEST_COCKROACH_URL",
+            "CREATE TABLE {t} (a int)",
+            true,
+            vec![
+                format!("WITH x AS (DELETE FROM {t} RETURNING *) SELECT * FROM x"),
+                "SELECT set_config('default_transaction_read_only', 'off', false)".into(),
+                format!("DELETE FROM {t}"),
+            ],
+        ),
+        (
+            DbEngine::YugabyteDb,
+            "OCTA_TEST_YUGABYTE_URL",
+            "CREATE TABLE {t} (a int)",
+            true,
+            vec![
+                format!("WITH x AS (DELETE FROM {t} RETURNING *) SELECT * FROM x"),
+                format!("SELECT * INTO {t}_copy FROM {t}"),
+                "SELECT set_config('default_transaction_read_only', 'off', false)".into(),
                 format!("DELETE FROM {t}"),
             ],
         ),
@@ -579,6 +654,7 @@ fn clickhouse_readonly_profile_still_reads(
 fn explain_names_the_table_and_runs_nothing_live() {
     for (engine, env_var) in [
         (DbEngine::Postgres, "OCTA_TEST_POSTGRES_URL"),
+        (DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL"),
         (DbEngine::MySql, "OCTA_TEST_MYSQL_URL"),
     ] {
         let Some((conn, pass)) = conn_from_env(env_var, engine) else {
@@ -858,6 +934,171 @@ fn postgres_live() {
 }
 
 #[test]
+fn cockroach_live() {
+    exercise(
+        DbEngine::CockroachDb,
+        "OCTA_TEST_COCKROACH_URL",
+        "public",
+        "public",
+    );
+}
+
+#[test]
+fn yugabyte_live() {
+    exercise(
+        DbEngine::YugabyteDb,
+        "OCTA_TEST_YUGABYTE_URL",
+        "public",
+        "public",
+    );
+}
+
+#[test]
+fn cockroach_write_back_live() {
+    exercise_write_back(DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL", "public");
+}
+
+#[test]
+fn yugabyte_write_back_live() {
+    exercise_write_back(DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public");
+}
+
+#[test]
+fn cockroach_write_conflicts_live() {
+    exercise_write_conflicts(DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL", "public");
+}
+
+#[test]
+fn yugabyte_write_conflicts_live() {
+    exercise_write_conflicts(DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public");
+}
+
+#[test]
+fn cockroach_pushdown_parity_live() {
+    pushdown_parity(DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL", "public");
+    key_pushdown_parity(DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL", "public");
+    view_pushdown_parity(DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL", "public");
+    reshape_pushdown_parity(DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL", "public");
+    chart_pushdown_parity(DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL", "public");
+    hash_pushdown_parity(DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL", "public");
+}
+
+#[test]
+fn yugabyte_pushdown_parity_live() {
+    pushdown_parity(DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public");
+    key_pushdown_parity(DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public");
+    view_pushdown_parity(DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public");
+    reshape_pushdown_parity(DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public");
+    chart_pushdown_parity(DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public");
+    hash_pushdown_parity(DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public");
+}
+
+#[test]
+fn cockroach_and_yugabyte_export_tables_live() {
+    for (engine, var) in [
+        (DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL"),
+        (DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL"),
+    ] {
+        exercise_export(
+            engine,
+            var,
+            "public",
+            &[
+                "DROP TABLE IF EXISTS public.octa_export_items",
+                "DROP TABLE IF EXISTS public.octa_export_empty",
+                "CREATE TABLE public.octa_export_items (id BIGINT PRIMARY KEY, label TEXT)",
+                "INSERT INTO public.octa_export_items SELECT g, 'n' || g::text FROM generate_series(1, 120003) g",
+                "CREATE TABLE public.octa_export_empty (id BIGINT, label TEXT)",
+            ],
+        );
+    }
+}
+
+#[test]
+fn hana_live() {
+    exercise(DbEngine::Hana, "OCTA_TEST_HANA_URL", "SYSTEM", "SYSTEM");
+}
+
+#[test]
+fn hana_write_back_live() {
+    exercise_write_back(DbEngine::Hana, "OCTA_TEST_HANA_URL", "SYSTEM");
+}
+
+/// Exasol keeps its keys in its own SYS views; until they were asked, a table
+/// with a primary key opened read-only.
+#[test]
+fn exasol_write_back_live() {
+    let Some((conn, pass)) = conn_from_env("OCTA_TEST_EXASOL_URL", DbEngine::Exasol) else {
+        eprintln!("skipped: OCTA_TEST_EXASOL_URL not set");
+        return;
+    };
+    connect(&conn, Some(&pass), None)
+        .expect("connect")
+        .execute("CREATE SCHEMA IF NOT EXISTS OCTA_UPDATE")
+        .expect("schema");
+    exercise_write_back(DbEngine::Exasol, "OCTA_TEST_EXASOL_URL", "OCTA_UPDATE");
+}
+
+/// Exasol refuses the page every other engine takes (its alias, and an OFFSET
+/// without an ORDER BY), so a copy, an export and a search from it failed.
+#[test]
+fn exasol_reads_in_pages_and_batches_live() {
+    let var = "OCTA_TEST_EXASOL_URL";
+    let Some((conn, pass)) = conn_from_env(var, DbEngine::Exasol) else {
+        eprintln!("skipped: {var} not set");
+        return;
+    };
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    c.execute("CREATE SCHEMA IF NOT EXISTS OCTA_UPDATE")
+        .expect("schema");
+    let rows = (0..20).map(|n| vec![CellValue::Int(n)]).collect();
+    let data = table_of(&[("ID", "Int64")], rows);
+    let (schema, table) = ("OCTA_UPDATE", "PAGES");
+    c.write_table(None, schema, table, DbWriteMode::Replace, &data)
+        .expect("write");
+    let all = octa::db::select_all_sql(DbEngine::Exasol, None, schema, table);
+    // 20 rows in tens: the last batch is full, so one more look ends it.
+    for (size, sizes) in [(10, vec![10, 10]), (8, vec![8, 8, 4])] {
+        let mut got: Vec<DataTable> = Vec::new();
+        c.fetch_batches(&all, size, &mut |batch| {
+            got.push(batch);
+            Ok(())
+        })
+        .expect("batches");
+        let lens: Vec<usize> = got.iter().map(|b| b.row_count()).collect();
+        assert_eq!(lens, sizes);
+        let mut ids: Vec<String> = got
+            .iter()
+            .flat_map(|b| b.rows.iter().map(|r| r[0].to_string()))
+            .collect();
+        ids.sort_by_key(|id| id.parse::<i64>().unwrap());
+        let want: Vec<String> = (0..20).map(|n| n.to_string()).collect();
+        assert_eq!(ids, want, "every row once");
+    }
+    let page = octa::db::paged_sql(DbEngine::Exasol, &all, 15, 15);
+    assert_eq!(c.query(&page).expect("page").row_count(), 5);
+}
+
+#[test]
+fn hana_write_conflicts_live() {
+    exercise_write_conflicts(DbEngine::Hana, "OCTA_TEST_HANA_URL", "SYSTEM");
+}
+
+#[test]
+fn hana_pushdown_parity_live() {
+    pushdown_parity(DbEngine::Hana, "OCTA_TEST_HANA_URL", "SYSTEM");
+    key_pushdown_parity(DbEngine::Hana, "OCTA_TEST_HANA_URL", "SYSTEM");
+    view_pushdown_parity(DbEngine::Hana, "OCTA_TEST_HANA_URL", "SYSTEM");
+    reshape_pushdown_parity(DbEngine::Hana, "OCTA_TEST_HANA_URL", "SYSTEM");
+    chart_pushdown_parity(DbEngine::Hana, "OCTA_TEST_HANA_URL", "SYSTEM");
+}
+
+#[test]
+fn hana_hash_pushdown_parity_live() {
+    hash_pushdown_parity(DbEngine::Hana, "OCTA_TEST_HANA_URL", "SYSTEM");
+}
+
+#[test]
 fn mysql_live() {
     // MySQL "schemas" are databases, and a bare server has only the system
     // ones (which list_schemas hides on purpose) - create a real one first.
@@ -882,6 +1123,306 @@ fn mysql_live() {
 #[test]
 fn mssql_live() {
     exercise(DbEngine::Mssql, "OCTA_TEST_MSSQL_URL", "dbo", "dbo");
+}
+
+/// The Database overview on a live server: the catalogue statements run
+/// (no fall-back to names), every listed table is in the overview, every
+/// column says whether it may be empty, and a table written here shows as a
+/// table. `seed`: the schema to write a throwaway table into (`""` = the
+/// connection's own: the user's on Oracle, the database on Cosmos DB), `None`
+/// for a look at the first three schemas only. The document engines have no
+/// DROP, so their table keeps one name and is replaced on the next run.
+fn overview_live(engine: DbEngine, env_var: &str, seed: Option<&str>) {
+    use octa::db::overview::TableKind;
+    use octa::db::relationships::{scan_described, schema_columns_sql};
+    let Some((conn, pass)) = conn_from_env(env_var, engine) else {
+        eprintln!("skipped: {env_var} not set");
+        return;
+    };
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    let catalog = engine.has_catalogs().then(|| {
+        let cats = c.list_catalogs().expect("catalogs");
+        if cats.contains(&conn.database) {
+            conn.database.clone()
+        } else {
+            cats.first().cloned().expect("a catalog")
+        }
+    });
+    let catalog = catalog.as_deref();
+    if engine == DbEngine::MySql {
+        c.execute("CREATE DATABASE IF NOT EXISTS octa_overview_db")
+            .expect("create db");
+    }
+    if engine == DbEngine::Cassandra {
+        for cql in [
+            "CREATE KEYSPACE IF NOT EXISTS octa_overview_ks WITH replication = \
+             {'class': 'SimpleStrategy', 'replication_factor': 1}",
+            "CREATE TABLE IF NOT EXISTS octa_overview_ks.items (id bigint PRIMARY KEY, name text)",
+        ] {
+            c.execute(cql).expect("create keyspace and table");
+        }
+    }
+    let documents = matches!(
+        engine,
+        DbEngine::MongoDb
+            | DbEngine::Elasticsearch
+            | DbEngine::OpenSearch
+            | DbEngine::DynamoDb
+            | DbEngine::CosmosDb
+            | DbEngine::Firestore
+    );
+    let seeded = seed.map(|s| {
+        let schema = match (s, engine) {
+            ("", DbEngine::CosmosDb) => conn.database.clone(),
+            ("", _) => conn.username.to_uppercase(),
+            _ => s.to_string(),
+        };
+        let (name, mode) = if documents {
+            ("octa_overview".to_string(), DbWriteMode::Replace)
+        } else {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            (format!("octa_ov_{}", now.as_millis()), DbWriteMode::Create)
+        };
+        c.write_table(catalog, &schema, &name, mode, &sample_table())
+            .expect("seed");
+        (schema, name)
+    });
+    let schemas: Vec<String> = match &seeded {
+        Some((s, _)) => vec![s.clone()],
+        None => c
+            .list_schemas(catalog)
+            .expect("schemas")
+            .into_iter()
+            .take(3)
+            .collect(),
+    };
+    for schema in &schemas {
+        let facts = c
+            .table_facts(catalog, schema)
+            .unwrap_or_else(|e| panic!("{engine:?} {schema}: {e:#}"));
+        assert!(
+            facts.names_only.is_none(),
+            "{engine:?} {schema}: the catalogue refused: {:?}",
+            facts.names_only
+        );
+        for t in c.list_tables(catalog, schema).expect("list tables") {
+            assert!(
+                facts.tables.iter().any(|f| f.table == t),
+                "{engine:?} {schema}: {t} is listed but not in the overview"
+            );
+        }
+        let one = std::slice::from_ref(schema);
+        if engine != DbEngine::Cassandra
+            && !schema_columns_sql(engine, catalog, one, None).is_empty()
+        {
+            let cols = scan_described(c.as_mut(), catalog, one, None).expect("columns");
+            assert!(
+                cols.iter().all(|f| f.nullable.is_some()),
+                "{engine:?} {schema}: {:?}",
+                cols.iter().find(|f| f.nullable.is_none())
+            );
+        }
+    }
+    // Without a table of our own the search reads whatever is there: not on
+    // a service that bills for it, and on Trino's generated tables only the
+    // small set (sf1000 alone is billions of rows).
+    let billed = matches!(
+        engine,
+        DbEngine::Snowflake | DbEngine::BigQuery | DbEngine::Athena | DbEngine::Redshift
+    );
+    if !billed {
+        let schemas = match engine {
+            DbEngine::Trino => vec!["tiny".to_string()],
+            _ => schemas.clone(),
+        };
+        let name = seeded.as_ref().map(|(_, n)| n.as_str());
+        places_live(&conn, &pass, catalog, &schemas, name);
+    }
+    if let Some((schema, name)) = seeded {
+        let facts = c.table_facts(catalog, &schema).expect("facts");
+        let t = facts
+            .tables
+            .iter()
+            .find(|t| t.table.eq_ignore_ascii_case(&name))
+            .unwrap_or_else(|| panic!("{engine:?}: {name} is not in {:?}", facts.tables));
+        assert_eq!(t.kind, TableKind::Table, "{t:?}");
+        if matches!(
+            engine,
+            DbEngine::Postgres | DbEngine::MySql | DbEngine::Mssql
+        ) {
+            assert!(t.size_bytes.is_some(), "{engine:?} keeps a size: {t:?}");
+        }
+        if documents && !matches!(engine, DbEngine::CosmosDb | DbEngine::Firestore) {
+            assert!(t.rows.is_some(), "{engine:?} counts documents: {t:?}");
+        }
+        if !documents {
+            c.execute(&format!(
+                "DROP TABLE {}.{}",
+                engine.quote_ident(&schema),
+                engine.quote_ident(&name)
+            ))
+            .expect("drop");
+        }
+    }
+    if engine == DbEngine::MySql {
+        c.execute("DROP DATABASE octa_overview_db")
+            .expect("drop db");
+    }
+}
+
+/// Search across sources and the personal data map over `schemas`: every
+/// table there is searched (on the server where the engine can) and sampled,
+/// and none fails. `seeded` holds "o'hara", so finding it also proves the
+/// quote is escaped. The tables the server makes for itself come and go, so
+/// with `seeded` only that one's outcome counts.
+fn places_live(
+    conn: &DbConnection,
+    pass: &str,
+    catalog: Option<&str>,
+    schemas: &[String],
+    seeded: Option<&str>,
+) {
+    use octa::data::multi_search::HitOrigin;
+    use octa::data::sources::{CancelSlot, DbPick, FileLimits, Find, Reach, RunPlan, Watch};
+    use octa::data::{SearchMode, pii_map, source_search};
+    let engine = conn.engine;
+    let again = |k: &DbConnection| connect(k, Some(pass), None);
+    let reach = Reach {
+        connect: &again,
+        open: &|_| anyhow::bail!("no folders here"),
+        known: Vec::new(),
+        limits: FileLimits {
+            list_cap: 0,
+            max_file_bytes: 0,
+            max_decompressed: u64::MAX,
+        },
+    };
+    let picks = [DbPick {
+        conn: conn.clone(),
+        catalog: catalog.map(str::to_string),
+        schemas: schemas.to_vec(),
+    }];
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let slot = CancelSlot::default();
+    let watch = Watch {
+        progress: &|_, _, _| {},
+        stop: &|| None,
+        slot: &slot,
+    };
+    let only_seeded = |mut plan: RunPlan| {
+        if let Some(name) = seeded {
+            for s in plan.databases.iter_mut().flat_map(|d| &mut d.schemas) {
+                s.listed.retain(|t| t.eq_ignore_ascii_case(name));
+                assert_eq!(s.listed.len(), 1, "{engine:?}: {name} is not listed");
+            }
+        }
+        plan
+    };
+    let find = Find {
+        text: "o'hara".into(),
+        mode: SearchMode::Plain,
+    };
+    let plan = source_search::plan(&find, &picks, &[], &reach, &cancel).expect("search plan");
+    let plan = only_seeded(plan);
+    let mut hits = Vec::new();
+    let done = source_search::run(&plan, &find, &reach, &watch, &mut |h| hits.extend(h));
+    let failed = |problems: Vec<String>| {
+        problems
+            .into_iter()
+            .filter(|p| !p.contains("Only the first"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        failed(done.problems()),
+        Vec::<String>::new(),
+        "{engine:?} search"
+    );
+    if let Some(name) = seeded {
+        assert!(
+            hits.iter().any(|h| matches!(&h.origin,
+                Some(HitOrigin::Db { table, .. }) if table.eq_ignore_ascii_case(name))),
+            "{engine:?}: o'hara not found in {name}: {hits:?}"
+        );
+    }
+    let plan = pii_map::plan(Some(5), &picks, &[], &reach, &cancel).expect("map plan");
+    let map = pii_map::run(&only_seeded(plan), &reach, &watch);
+    assert_eq!(
+        failed(map.problems()),
+        Vec::<String>::new(),
+        "{engine:?} map"
+    );
+    eprintln!(
+        "{engine:?}: {} hits, {} tables sampled",
+        hits.len(),
+        map.checked.row_count()
+    );
+}
+
+/// One test, so a run names every engine it reached; the panic names the
+/// engine that failed. MySQL gets a database of its own, apart from the one
+/// `mysql_live` creates and drops beside it.
+#[test]
+fn overview_search_and_map_live() {
+    for (engine, var, seed) in [
+        (DbEngine::Postgres, "OCTA_TEST_POSTGRES_URL", Some("public")),
+        (
+            DbEngine::CockroachDb,
+            "OCTA_TEST_COCKROACH_URL",
+            Some("public"),
+        ),
+        (
+            DbEngine::YugabyteDb,
+            "OCTA_TEST_YUGABYTE_URL",
+            Some("public"),
+        ),
+        (
+            DbEngine::MySql,
+            "OCTA_TEST_MYSQL_URL",
+            Some("octa_overview_db"),
+        ),
+        (DbEngine::Mssql, "OCTA_TEST_MSSQL_URL", Some("dbo")),
+        (
+            DbEngine::ClickHouse,
+            "OCTA_TEST_CLICKHOUSE_URL",
+            Some("default"),
+        ),
+        (DbEngine::Oracle, "OCTA_TEST_ORACLE_URL", Some("")),
+        (DbEngine::Trino, "OCTA_TEST_TRINO_URL", None),
+        (
+            DbEngine::MongoDb,
+            "OCTA_TEST_MONGODB_URL",
+            Some("octa_overview_db"),
+        ),
+        (DbEngine::Cassandra, "OCTA_TEST_CASSANDRA_URL", None),
+        (
+            DbEngine::Elasticsearch,
+            "OCTA_TEST_ELASTICSEARCH_URL",
+            Some("main"),
+        ),
+        (
+            DbEngine::OpenSearch,
+            "OCTA_TEST_OPENSEARCH_URL",
+            Some("main"),
+        ),
+        (DbEngine::DynamoDb, "OCTA_TEST_DYNAMODB_URL", Some("main")),
+        (DbEngine::CosmosDb, "OCTA_TEST_COSMOSDB_URL", Some("")),
+        (
+            DbEngine::Firestore,
+            "OCTA_TEST_FIRESTORE_URL",
+            Some("(default)"),
+        ),
+        // HANA's first schema is SYS, whose views refuse a plain SELECT.
+        (DbEngine::Hana, "OCTA_TEST_HANA_URL", Some("SYSTEM")),
+        (DbEngine::Exasol, "OCTA_TEST_EXASOL_URL", None),
+        (DbEngine::Redshift, "OCTA_TEST_REDSHIFT_URL", None),
+        (DbEngine::Snowflake, "OCTA_TEST_SNOWFLAKE_URL", None),
+        (DbEngine::BigQuery, "OCTA_TEST_BIGQUERY_URL", None),
+        (DbEngine::Athena, "OCTA_TEST_ATHENA_URL", None),
+    ] {
+        overview_live(engine, var, seed);
+    }
 }
 
 /// Asks SQL Server itself whether the connection is encrypted.
@@ -1827,6 +2368,48 @@ fn postgres_editing_one_cell_keeps_every_other_column_live() {
     }
 }
 
+/// CockroachDB and YugabyteDB: the same column types as the PostgreSQL test,
+/// saved through a whole-row write-back, come back exactly as the server
+/// printed them. A plain session, since neither needs the PostgreSQL test's
+/// role games to show its point.
+#[test]
+fn cockroach_and_yugabyte_editing_one_cell_keeps_every_other_column_live() {
+    for (engine, env_var) in [
+        (DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL"),
+        (DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL"),
+    ] {
+        let Some((conn, secret)) = conn_from_env(env_var, engine) else {
+            eprintln!("skipped: {env_var} not set");
+            continue;
+        };
+        let mut c = connect(&conn, Some(&secret), None).expect("connect");
+        let table = "octa_types_wb";
+        c.execute(&format!("DROP TABLE IF EXISTS {table}")).ok();
+        c.execute(&format!(
+            "CREATE TABLE {table} (id uuid PRIMARY KEY, name text, jb jsonb, \
+             b bytea, iv interval, arr int[], ip inet, ts timestamp, \
+             tstz timestamptz, n numeric(20, 4))"
+        ))
+        .expect("create table");
+        c.execute(&format!(
+            "INSERT INTO {table} VALUES ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', \
+             'before', '{{\"k\": 1}}', '\\x00ff10', '2 days 03:00:00', '{{4,5}}', \
+             '10.1.2.3', '2024-01-02 03:04:05.789012', \
+             '2024-01-02 03:04:05.5+02', 12345.6789)"
+        ))
+        .expect("seed row");
+        let oracle = format!(
+            "SELECT id::text, name, jb::text, encode(b, 'hex'), iv::text, \
+             arr::text, ip::text, ts::text, (tstz AT TIME ZONE 'UTC')::text, n::text \
+             FROM {table}"
+        );
+        let (before, after) =
+            edit_one_cell_round_trip(&mut c, engine, "public", table, "name", &oracle);
+        c.execute(&format!("DROP TABLE {table}")).ok();
+        assert_only_edit_changed(&before, &after, 1);
+    }
+}
+
 /// Read one row from `table` through Octa, edit `edit_col`, write the whole
 /// row back the way a database tab saves, and return the server's own text
 /// for every column before and after (from `oracle`, one column each).
@@ -2565,7 +3148,7 @@ fn key_pushdown_parity(engine: DbEngine, env_var: &str, schema: &str) {
             engine.quote_ident(name)
         ))
         .ok();
-        c.write_table(None, schema, name, DbWriteMode::Create, t)
+        c.write_table(None, schema, name, DbWriteMode::Replace, t)
             .expect("seed");
     }
     let stop = std::sync::atomic::AtomicBool::new(false);
@@ -2742,7 +3325,7 @@ fn view_pushdown_parity(engine: DbEngine, env_var: &str, schema: &str) {
         engine.quote_ident(name)
     ))
     .ok();
-    c.write_table(None, schema, name, DbWriteMode::Create, &t)
+    c.write_table(None, schema, name, DbWriteMode::Replace, &t)
         .expect("seed");
     let src = p::ServerSource {
         conn: conn.clone(),
@@ -3021,7 +3604,7 @@ fn reshape_pushdown_parity(engine: DbEngine, env_var: &str, schema: &str) {
         engine.quote_ident(name)
     ))
     .ok();
-    c.write_table(None, schema, name, DbWriteMode::Create, &t)
+    c.write_table(None, schema, name, DbWriteMode::Replace, &t)
         .expect("seed");
     let src = p::ServerSource {
         conn: conn.clone(),
@@ -3189,7 +3772,7 @@ fn chart_pushdown_parity(engine: DbEngine, env_var: &str, schema: &str) {
         engine.quote_ident(name)
     ))
     .ok();
-    c.write_table(None, schema, name, DbWriteMode::Create, &t)
+    c.write_table(None, schema, name, DbWriteMode::Replace, &t)
         .expect("seed");
     let src = p::ServerSource {
         conn: conn.clone(),
@@ -3344,7 +3927,7 @@ fn hash_pushdown_parity(engine: DbEngine, env_var: &str, schema: &str) {
         engine.quote_ident(name)
     );
     c.execute(&format!("DROP TABLE IF EXISTS {table}")).ok();
-    c.write_table(None, schema, name, DbWriteMode::Create, &t)
+    c.write_table(None, schema, name, DbWriteMode::Replace, &t)
         .expect("seed");
     let src = p::ServerSource {
         conn: conn.clone(),
@@ -3367,6 +3950,12 @@ fn hash_pushdown_parity(engine: DbEngine, env_var: &str, schema: &str) {
                 upper,
             };
             let h = ServerHash::of(&spec, &names, "h");
+            // HANA has no SHA-512 (documented): it says so in its own words.
+            if engine == DbEngine::Hana && algo == HashColumnsAlgo::Sha512 {
+                let e = p::hash::preview(c.as_mut(), &src, &h, 10, &stop).unwrap_err();
+                assert!(format!("{e:#}").contains("HASH_SHA512"), "{e:#}");
+                continue;
+            }
             let mut got = p::hash::preview(c.as_mut(), &src, &h, 10, &stop).unwrap();
             let mut want: Vec<(String, String)> = (0..t.row_count())
                 .map(|r| (row_input(&t, r, &spec), hash_columns_row(&t, r, &spec)))
@@ -3700,6 +4289,31 @@ fn postgres_text_survives_a_write_live() {
 }
 
 #[test]
+fn cockroach_and_yugabyte_text_survives_a_write_live() {
+    for (engine, env_var) in [
+        (DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL"),
+        (DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL"),
+    ] {
+        let Some((conn, secret)) = conn_from_env(env_var, engine) else {
+            eprintln!("skipped: {env_var} not set");
+            continue;
+        };
+        let mut c = connect(&conn, Some(&secret), None).expect("connect");
+        c.execute("DROP TABLE IF EXISTS octa_text_probe").ok();
+        c.execute("CREATE TABLE octa_text_probe (id bigint, t text)")
+            .expect("create");
+        assert_text_survives_a_write(
+            &mut c,
+            None,
+            "public",
+            "octa_text_probe",
+            "SELECT id, t FROM octa_text_probe ORDER BY id",
+        );
+        c.execute("DROP TABLE octa_text_probe").ok();
+    }
+}
+
+#[test]
 fn mysql_text_survives_a_write_live() {
     let env_var = "OCTA_TEST_MYSQL_URL";
     let Some((conn, secret)) = conn_from_env(env_var, DbEngine::MySql) else {
@@ -3926,8 +4540,14 @@ fn trino_writes_dates_times_and_extreme_floats_live() {
     data.rows = vec![row(1, 1.5), row(2, 1e50), row(3, 1e-50), row(4, -2.5e300)];
     // Create, and again into the table that now exists.
     for mode in [DbWriteMode::Create, DbWriteMode::Append] {
-        c.write_table(Some("memory"), "octa", "octa_types_probe", mode, &data)
-            .unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
+        c.write_table(
+            Some("memory"),
+            "octa",
+            "octa_types_probe",
+            mode.clone(),
+            &data,
+        )
+        .unwrap_or_else(|e| panic!("{mode:?}: {e:#}"));
     }
     let back = c
         .query(
@@ -3954,6 +4574,20 @@ fn an_extreme_float_survives_a_write_on_every_engine_live() {
         (
             "OCTA_TEST_POSTGRES_URL",
             DbEngine::Postgres,
+            "CREATE TABLE public.octa_float_probe (f DOUBLE PRECISION)",
+            "public",
+            "public.octa_float_probe",
+        ),
+        (
+            "OCTA_TEST_COCKROACH_URL",
+            DbEngine::CockroachDb,
+            "CREATE TABLE public.octa_float_probe (f DOUBLE PRECISION)",
+            "public",
+            "public.octa_float_probe",
+        ),
+        (
+            "OCTA_TEST_YUGABYTE_URL",
+            DbEngine::YugabyteDb,
             "CREATE TABLE public.octa_float_probe (f DOUBLE PRECISION)",
             "public",
             "public.octa_float_probe",
@@ -4028,6 +4662,13 @@ fn decimals_keep_every_digit_on_a_server_live() {
     const LONG: &str = "123456789012345678901234567890123456.78";
     let engines = [
         (DbEngine::Postgres, "OCTA_TEST_POSTGRES_URL", "public", ""),
+        (
+            DbEngine::CockroachDb,
+            "OCTA_TEST_COCKROACH_URL",
+            "public",
+            "",
+        ),
+        (DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public", ""),
         (DbEngine::MySql, "OCTA_TEST_MYSQL_URL", "octa_wb_db", ""),
         (DbEngine::Mssql, "OCTA_TEST_MSSQL_URL", "dbo", ""),
         (
@@ -4142,6 +4783,13 @@ fn decimal_sums_are_exact_on_a_server_live() {
 
     let engines = [
         (DbEngine::Postgres, "OCTA_TEST_POSTGRES_URL", "public", ""),
+        (
+            DbEngine::CockroachDb,
+            "OCTA_TEST_COCKROACH_URL",
+            "public",
+            "",
+        ),
+        (DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public", ""),
         (DbEngine::MySql, "OCTA_TEST_MYSQL_URL", "octa_wb_db", ""),
         (DbEngine::Mssql, "OCTA_TEST_MSSQL_URL", "dbo", ""),
         (
@@ -4308,6 +4956,7 @@ fn an_attached_server_reads_and_is_never_written_live() {
 
     for (engine, var, schema) in [
         (DbEngine::Postgres, "OCTA_TEST_POSTGRES_URL", "public"),
+        (DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public"),
         (DbEngine::MySql, "OCTA_TEST_MYSQL_URL", "octa_attach_db"),
     ] {
         let Some((conn, pass)) = conn_from_env(var, engine) else {
@@ -4386,7 +5035,7 @@ fn an_attached_server_reads_and_is_never_written_live() {
                 &mut ws,
                 &format!("SELECT id, name, n FROM {attached} WHERE id <> 2 ORDER BY id DESC")
             ),
-            [["3", "列", "-2.25"], ["1", "ada", "1.50"]],
+            [["3", "列", "-2.25"], ["1", "ada", "1.5"]],
             "{engine:?}"
         );
         // One query over the server and a local table.
@@ -4433,10 +5082,20 @@ fn an_attached_server_reads_and_is_never_written_live() {
 fn libraries_attach_postgres_and_mysql_live() {
     use octa::sql::SqlWorkspace;
     use octa::sql::library::{Library, LibraryEnv, LibrarySource};
+    // CockroachDB is fetched table by table rather than attached; the names
+    // a query writes are the same.
     let cases = [
         (DbEngine::Postgres, "OCTA_TEST_POSTGRES_URL"),
+        (DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL"),
+        (DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL"),
         (DbEngine::MySql, "OCTA_TEST_MYSQL_URL"),
     ];
+    let pg_like = |e: DbEngine| {
+        matches!(
+            e,
+            DbEngine::Postgres | DbEngine::CockroachDb | DbEngine::YugabyteDb
+        )
+    };
     for (engine, var) in cases {
         let Some((conn, pass)) = conn_from_env(var, engine) else {
             eprintln!("skipped: {var} not set");
@@ -4444,7 +5103,7 @@ fn libraries_attach_postgres_and_mysql_live() {
         };
         let mut c = connect(&conn, Some(&pass), None).unwrap();
         let (schema, setup) = match engine {
-            DbEngine::Postgres => (
+            e if pg_like(e) => (
                 "octa_lib_s",
                 "DROP SCHEMA IF EXISTS octa_lib_s CASCADE; CREATE SCHEMA octa_lib_s; \
                  CREATE TABLE octa_lib_s.orders(id int); INSERT INTO octa_lib_s.orders VALUES (1),(2)",
@@ -4465,7 +5124,7 @@ fn libraries_attach_postgres_and_mysql_live() {
                 table: table.map(str::to_string),
             };
         let libs = match engine {
-            DbEngine::Postgres => vec![
+            e if pg_like(e) => vec![
                 Library::new("s", db(None, Some(schema), None)),
                 Library::new("whole", db(None, None, None)),
                 Library::new("just", db(None, Some(schema), Some("orders"))),
@@ -4490,15 +5149,1675 @@ fn libraries_attach_postgres_and_mysql_live() {
             connect: None,
         };
         let mut queries = vec!["SELECT count(*) FROM s.orders", "SELECT count(*) FROM just"];
-        if engine == DbEngine::Postgres {
+        if pg_like(engine) {
             queries.push("SELECT count(*) FROM whole.octa_lib_s.orders");
         }
         for sql in queries {
             let mut ws = SqlWorkspace::new().unwrap();
-            let notes = ws.use_libraries(env.clone(), sql).unwrap().notes;
-            assert!(notes.is_empty(), "{engine:?} {sql}: {notes:?}");
-            let t = ws.execute(sql).unwrap().table;
+            let used = ws.use_libraries(env.clone(), sql).unwrap();
+            assert!(used.notes.is_empty(), "{engine:?} {sql}: {:?}", used.notes);
+            // A fetched engine (CockroachDB) may answer the count itself;
+            // `query` is then what reads that answer, as the panel runs it.
+            let t = ws.execute(&used.query).unwrap().table;
             assert_eq!(t.rows[0][0].to_string(), "2", "{engine:?} {sql}");
         }
     }
+}
+
+/// Cassandra end to end: keyspaces and tables listed without the system
+/// ones, every CQL type read into Octa's cells, a page read by skipping (CQL
+/// has no OFFSET), a full read in batches with the same columns, an append
+/// through a prepared INSERT, the refused create, and errors named as the
+/// server's.
+#[test]
+fn cassandra_live() {
+    let env_var = "OCTA_TEST_CASSANDRA_URL";
+    let Some((conn, pass)) = conn_from_env(env_var, DbEngine::Cassandra) else {
+        eprintln!("skipped: {env_var} not set");
+        return;
+    };
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    // Test connection's probe: no CQL, so the connector answers it itself.
+    c.query("SELECT 1").expect("Test connection");
+    c.execute(
+        "CREATE KEYSPACE IF NOT EXISTS octa_ks WITH replication = \
+         {'class': 'SimpleStrategy', 'replication_factor': 1}",
+    )
+    .expect("keyspace");
+    c.execute("DROP TABLE IF EXISTS octa_ks.items")
+        .expect("drop");
+    c.execute(
+        "CREATE TABLE octa_ks.items (id int PRIMARY KEY, name text, amount decimal, \
+         at timestamp, day date, t time, d duration, tags list<text>, u uuid, b blob, \
+         f float, big varint)",
+    )
+    .expect("create");
+    c.execute(
+        "INSERT INTO octa_ks.items (id, name, amount, at, day, t, d, tags, u, b, f, big) \
+         VALUES (1, 'it''s', 12.50, '2024-01-02 03:04:05.678+0000', '2024-01-02', \
+         '10:11:12.000000013', 2d3h, ['a', 'b'], 5e2a1b4e-1c9b-4b5e-9d0e-6b5f7a1f0c11, \
+         0x00ff, 0.1, 123456789012345678901234567890)",
+    )
+    .expect("insert");
+
+    let schemas = c.list_schemas(None).expect("keyspaces");
+    assert!(schemas.contains(&"octa_ks".to_string()), "{schemas:?}");
+    assert!(
+        !schemas.iter().any(|s| s.starts_with("system")),
+        "{schemas:?}"
+    );
+    let tables = c.list_tables(None, "octa_ks").expect("tables");
+    assert!(tables.contains(&"items".to_string()), "{tables:?}");
+
+    let t = c
+        .query(&octa::db::select_sample_sql(
+            DbEngine::Cassandra,
+            None,
+            "octa_ks",
+            "items",
+            10,
+        ))
+        .expect("read");
+    let col = |name: &str| t.columns.iter().position(|c| c.name == name).unwrap();
+    let get = |name: &str| t.rows[0][col(name)].clone();
+    assert_eq!(get("name"), CellValue::String("it's".into()));
+    assert_eq!(get("amount"), CellValue::Float(12.5));
+    assert_eq!(
+        get("at"),
+        CellValue::DateTime("2024-01-02 03:04:05.678".into())
+    );
+    assert_eq!(get("day"), CellValue::Date("2024-01-02".into()));
+    assert_eq!(get("t"), CellValue::Time(36_672_000_000_013));
+    assert!(matches!(get("d"), CellValue::Duration(_)), "{:?}", get("d"));
+    assert_eq!(get("tags"), CellValue::Nested("['a', 'b']".into()));
+    assert_eq!(get("b"), CellValue::Binary(vec![0x00, 0xff]));
+    assert_eq!(get("f"), CellValue::Float(0.1));
+    assert_eq!(
+        get("big").to_string(),
+        "123456789012345678901234567890",
+        "a varint past i64 keeps its digits"
+    );
+
+    // Append through the prepared INSERT, then pages and batches.
+    let mut data = DataTable::empty();
+    data.columns = vec![
+        ColumnInfo {
+            name: "id".into(),
+            data_type: "Int64".into(),
+        },
+        ColumnInfo {
+            name: "name".into(),
+            data_type: "Utf8".into(),
+        },
+        ColumnInfo {
+            name: "amount".into(),
+            data_type: "Decimal128(10, 2)".into(),
+        },
+    ];
+    data.rows = (2..=2_500)
+        .map(|i| {
+            vec![
+                CellValue::Int(i),
+                CellValue::String(format!("n{i}")),
+                CellValue::String(format!("{i}.25")),
+            ]
+        })
+        .collect();
+    let report = c
+        .write_table(None, "octa_ks", "items", DbWriteMode::Append, &data)
+        .expect("append");
+    assert_eq!(report.rows_written, 2_499);
+    let refused = c
+        .write_table(None, "octa_ks", "fresh", DbWriteMode::Create, &data)
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("primary key"),
+        "{refused:#}"
+    );
+
+    let base = octa::db::select_all_sql(DbEngine::Cassandra, None, "octa_ks", "items");
+    let page = c
+        .query(&octa::db::paged_sql(DbEngine::Cassandra, &base, 100, 2_450))
+        .expect("page");
+    assert_eq!(page.row_count(), 50, "the last 50 of 2,500 rows");
+
+    // Decimal columns are sized per batch on every engine; the names hold.
+    let mut batches = Vec::new();
+    c.fetch_batches(&base, 1_000, &mut |b| {
+        let names: Vec<String> = b.columns.iter().map(|c| c.name.clone()).collect();
+        batches.push((b.row_count(), names));
+        Ok(())
+    })
+    .expect("batches");
+    assert_eq!(
+        batches.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        [1_000, 1_000, 500]
+    );
+    assert!(
+        batches.windows(2).all(|w| w[0].1 == w[1].1),
+        "columns stay the same"
+    );
+
+    // The server's own refusal is named as the server's.
+    let bad = c.query("SELECT nope FROM octa_ks.items").unwrap_err();
+    assert!(
+        format!("{bad:#}").starts_with("Apache Cassandra returned an error."),
+        "{bad:#}"
+    );
+    // Read-only: CQL writes are refused before they are sent.
+    let mut ro = conn.clone();
+    ro.allow_writes = false;
+    assert!(ensure_write_allowed(&ro, Some("INSERT INTO octa_ks.items (id) VALUES (9)")).is_err());
+    assert!(ensure_write_allowed(&ro, Some("SELECT * FROM octa_ks.items")).is_ok());
+
+    // A library over the keyspace: fetched whole (CQL narrows nothing Octa
+    // asks), then filtered and counted by DuckDB.
+    {
+        use octa::sql::SqlWorkspace;
+        use octa::sql::library::{Library, LibraryEnv, LibrarySource};
+        let env = LibraryEnv {
+            libraries: vec![Library::new(
+                "ks",
+                LibrarySource::Db {
+                    connection: conn.id.clone(),
+                    catalog: None,
+                    schema: Some("octa_ks".to_string()),
+                    table: None,
+                },
+            )],
+            db: vec![conn.clone()],
+            cloud: Vec::new(),
+            db_secrets: [(conn.id.clone(), (Some(pass.clone()), None))].into(),
+            cloud_creds: Default::default(),
+            cloud_hmac: Default::default(),
+            row_cap: usize::MAX,
+            reuse_minutes: 0,
+            list_cap: usize::MAX,
+            parquet: Default::default(),
+            gui: false,
+            connect: None,
+        };
+        // A fetched table lands in the library cache, which needs a folder.
+        let cache = tempfile::tempdir().unwrap();
+        octa::sql::library::cache::LibraryCache::global().configure(
+            octa::sql::library::cache::CacheConfig {
+                folder: cache.path().to_path_buf(),
+                keep: false,
+                limit: None,
+            },
+        );
+        let sql = "SELECT count(*) FROM ks.items WHERE id > 2000";
+        let mut ws = SqlWorkspace::new().unwrap();
+        let used = ws.use_libraries(env, sql).unwrap();
+        assert!(used.notes.is_empty(), "{:?}", used.notes);
+        let t = ws.execute(&used.query).unwrap().table;
+        assert_eq!(t.rows[0][0].to_string(), "500");
+    }
+    c.execute("DROP TABLE octa_ks.items").ok();
+}
+
+/// MongoDB end to end: a collection written from a table (nested values
+/// going back as documents), a field only the later documents hold, the
+/// documents for the JSON view, counts and pages from Octa's own
+/// statements, a full read in batches whose columns are known up front, the
+/// refusal of any other SQL, and a library over the database.
+#[test]
+fn mongodb_live() {
+    let env_var = "OCTA_TEST_MONGODB_URL";
+    let Some((conn, pass)) = conn_from_env(env_var, DbEngine::MongoDb) else {
+        eprintln!("skipped: {env_var} not set");
+        return;
+    };
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    let one = c.query("SELECT 1").expect("ping");
+    assert_eq!(one.row_count(), 1);
+
+    let col = |name: &str, ty: &str| ColumnInfo {
+        name: name.into(),
+        data_type: ty.into(),
+    };
+    let mut first = DataTable::empty();
+    first.columns = vec![
+        col("name", "Utf8"),
+        col("n", "Int64"),
+        col("amount", "Decimal128(10, 2)"),
+        col("meta", "Utf8"),
+        col("at", "Timestamp(Microsecond, None)"),
+    ];
+    first.rows = (0..2_000)
+        .map(|i| {
+            vec![
+                CellValue::String(format!("n{i}")),
+                CellValue::Int(i),
+                CellValue::String(format!("{i}.50")),
+                CellValue::Nested(format!("{{\"tags\": [\"a\", {i}]}}")),
+                CellValue::DateTime("2024-01-02 03:04:05.5".into()),
+            ]
+        })
+        .collect();
+    let report = c
+        .write_table(None, "octa_db", "people", DbWriteMode::Replace, &first)
+        .expect("replace");
+    assert_eq!(report.rows_written, 2_000);
+    // A field the first 2,000 documents do not have.
+    let mut later = DataTable::empty();
+    later.columns = vec![col("name", "Utf8"), col("extra", "Boolean")];
+    later.rows = (0..500)
+        .map(|i| vec![CellValue::String(format!("late{i}")), CellValue::Bool(true)])
+        .collect();
+    c.write_table(None, "octa_db", "people", DbWriteMode::Append, &later)
+        .expect("append");
+    let refused = c
+        .write_table(None, "octa_db", "people", DbWriteMode::Create, &later)
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("already exists"),
+        "{refused:#}"
+    );
+
+    let schemas = c.list_schemas(None).expect("databases");
+    assert!(schemas.contains(&"octa_db".to_string()), "{schemas:?}");
+    assert!(!schemas.contains(&"admin".to_string()), "{schemas:?}");
+    assert_eq!(
+        c.list_tables(None, "octa_db").expect("collections"),
+        ["people"]
+    );
+
+    // A tab's read: the table and the documents, from one read.
+    let (t, docs) = c
+        .query_with_documents(&octa::db::select_sample_sql(
+            DbEngine::MongoDb,
+            None,
+            "octa_db",
+            "people",
+            10,
+        ))
+        .expect("first page");
+    assert_eq!(t.row_count(), 10);
+    let names: Vec<&str> = t.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["_id", "name", "n", "amount", "meta", "at"]);
+    assert_eq!(t.rows[1][2], CellValue::Int(1));
+    assert_eq!(t.rows[1][3], CellValue::Float(1.5));
+    assert!(
+        matches!(&t.rows[1][4], CellValue::Nested(s) if s.contains("\"tags\":[\"a\",1]")),
+        "{:?}",
+        t.rows[1][4]
+    );
+    assert_eq!(
+        t.rows[1][5],
+        CellValue::DateTime("2024-01-02 03:04:05.5".into())
+    );
+    let docs = docs.expect("documents for the JSON view");
+    assert_eq!(docs.as_array().map(Vec::len), Some(10));
+    assert_eq!(docs[1]["meta"]["tags"][1], serde_json::json!(1));
+    assert_eq!(
+        docs[1]["amount"]["$numberDecimal"],
+        serde_json::json!("1.50")
+    );
+
+    let count = c
+        .query(&octa::db::count_sql(
+            DbEngine::MongoDb,
+            None,
+            "octa_db",
+            "people",
+        ))
+        .expect("count");
+    assert_eq!(count.rows[0][0], CellValue::Int(2_500));
+    let all = octa::db::select_all_sql(DbEngine::MongoDb, None, "octa_db", "people");
+    let page = c
+        .query(&octa::db::paged_sql(DbEngine::MongoDb, &all, 100, 2_450))
+        .expect("page");
+    assert_eq!(page.row_count(), 50);
+
+    // The full read knows `extra` from the first batch on.
+    let mut batches = Vec::new();
+    c.fetch_batches(&all, 1_000, &mut |b| {
+        batches.push((
+            b.row_count(),
+            b.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+        ));
+        Ok(())
+    })
+    .expect("batches");
+    assert_eq!(
+        batches.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        [1_000, 1_000, 500]
+    );
+    assert!(
+        batches[0].1.contains(&"extra".to_string()),
+        "{:?}",
+        batches[0].1
+    );
+    assert!(batches.windows(2).all(|w| w[0].1 == w[1].1));
+
+    let fields = c.describe_table(None, "octa_db", "people").expect("fields");
+    assert_eq!(
+        octa::db::column_names_from_metadata(&fields),
+        ["_id", "amount", "at", "extra", "meta", "n", "name"]
+    );
+
+    // Anything else is Octa's refusal, in words, not a server error.
+    let e = c
+        .query("SELECT name FROM \"octa_db\".\"people\"")
+        .unwrap_err();
+    let e = format!("{e:#}");
+    assert!(e.starts_with("Octa did not send this"), "{e}");
+    assert!(e.contains("written as in mongosh"), "{e}");
+
+    // Queries in MongoDB's own language, as the editor, `--db-query` and
+    // `query_db` send them. This connection names no database, so each
+    // query names one.
+    let mut shell = |q: &str| c.query(q).unwrap_or_else(|e| panic!("{q}\n{e:#}"));
+    let top = shell(
+        r#"db.getSiblingDB("octa_db").people.find({ n: { $gte: 1990 } }, { _id: 0, name: 1, n: 1 })
+            .sort({ n: -1 }).limit(3)"#,
+    );
+    let names: Vec<&str> = top.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["name", "n"]);
+    assert_eq!(
+        top.rows.iter().map(|r| r[1].clone()).collect::<Vec<_>>(),
+        [
+            CellValue::Int(1999),
+            CellValue::Int(1998),
+            CellValue::Int(1997)
+        ]
+    );
+    let one = |t: DataTable| t.rows[0][0].clone();
+    assert_eq!(
+        one(shell(
+            r#"db.getSiblingDB("octa_db").people.countDocuments({ name: /^LATE/i })"#
+        )),
+        CellValue::Int(500)
+    );
+    assert_eq!(
+        one(shell(
+            r#"db.getSiblingDB("octa_db").getCollection("people").aggregate([
+                { $match: { extra: true } },  // the appended ones
+                { $group: { _id: null, total: { $sum: 1 } } },
+                { $project: { _id: 0, total: 1 } },
+            ])"#
+        )),
+        CellValue::Int(500)
+    );
+    let distinct = shell(r#"db.getSiblingDB("octa_db").people.distinct("extra")"#);
+    assert_eq!(distinct.columns[0].name, "extra");
+    assert_eq!(distinct.rows, [[CellValue::Bool(true)]]);
+    assert_eq!(
+        one(shell(
+            r#"db.getSiblingDB("octa_db").people.estimatedDocumentCount()"#
+        )),
+        CellValue::Int(2_500)
+    );
+    assert_eq!(
+        one(shell(
+            r#"db.getSiblingDB("octa_db").people.find({ at: { $lt: ISODate("2024-01-03") } }).count()"#
+        )),
+        CellValue::Int(2_000)
+    );
+    let exact =
+        shell(r#"db.getSiblingDB("octa_db").people.findOne({ amount: NumberDecimal("1.50") })"#);
+    assert_eq!(exact.row_count(), 1);
+    assert_eq!(exact.rows[0][2], CellValue::Int(1));
+    // Refused in words: no database named, a write, and the server's own.
+    let mut refusal = |q: &str| format!("{:#}", c.query(q).unwrap_err());
+    let e = refusal("db.people.find()");
+    assert!(e.contains("names no database"), "{e}");
+    let e = refusal(r#"db.getSiblingDB("octa_db").people.deleteMany({})"#);
+    assert!(e.contains("deleteMany changes data"), "{e}");
+    let e = refusal(r#"db.getSiblingDB("octa_db").people.aggregate([{ $bogus: 1 }])"#);
+    assert!(e.starts_with("MongoDB returned an error"), "{e}");
+    // Explain plans a query in MongoDB's language and runs nothing; through
+    // `connect`, as the GUI does, so the wrapper must hand it on.
+    let plan = octa::sql::explain::explain_db(
+        c.as_mut(),
+        r#"db.getSiblingDB("octa_db").people.aggregate([{ $match: { n: { $gt: 5 } } }, { $group: { _id: "$name", t: { $sum: "$n" } } }])"#,
+    )
+    .expect("explain");
+    let kinds: Vec<_> = plan.steps.iter().map(|s| s.kind).collect();
+    assert!(
+        kinds.contains(&octa::sql::explain::StepKind::Group),
+        "{kinds:?}"
+    );
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| s.table.as_deref() == Some("octa_db.people")),
+        "{:?}",
+        plan.steps
+    );
+    let e = format!(
+        "{:#}",
+        octa::sql::explain::explain_db(
+            c.as_mut(),
+            r#"db.getSiblingDB("octa_db").people.deleteMany({})"#
+        )
+        .unwrap_err()
+    );
+    assert!(e.contains("deleteMany changes data"), "{e}");
+    assert_eq!(
+        one(c
+            .query(r#"db.getSiblingDB("octa_db").people.countDocuments()"#)
+            .unwrap()),
+        CellValue::Int(2_500),
+        "nothing was deleted"
+    );
+
+    // A library over the database, counted by DuckDB over the full read.
+    {
+        use octa::sql::SqlWorkspace;
+        use octa::sql::library::{Library, LibraryEnv, LibrarySource};
+        let cache = tempfile::tempdir().unwrap();
+        octa::sql::library::cache::LibraryCache::global().configure(
+            octa::sql::library::cache::CacheConfig {
+                folder: cache.path().to_path_buf(),
+                keep: false,
+                limit: None,
+            },
+        );
+        let env = LibraryEnv {
+            libraries: vec![Library::new(
+                "mdb",
+                LibrarySource::Db {
+                    connection: conn.id.clone(),
+                    catalog: None,
+                    schema: Some("octa_db".to_string()),
+                    table: None,
+                },
+            )],
+            db: vec![conn.clone()],
+            cloud: Vec::new(),
+            db_secrets: [(conn.id.clone(), (Some(pass.clone()), None))].into(),
+            cloud_creds: Default::default(),
+            cloud_hmac: Default::default(),
+            row_cap: usize::MAX,
+            reuse_minutes: 0,
+            list_cap: usize::MAX,
+            parquet: Default::default(),
+            gui: false,
+            connect: None,
+        };
+        let sql = "SELECT count(*) FROM mdb.people WHERE extra";
+        let mut ws = SqlWorkspace::new().unwrap();
+        let used = ws.use_libraries(env, sql).unwrap();
+        assert!(used.notes.is_empty(), "{:?}", used.notes);
+        let t = ws.execute(&used.query).unwrap().table;
+        assert_eq!(t.rows[0][0].to_string(), "500");
+    }
+}
+
+/// HANA beyond the shared helpers: text with every awkward character, a
+/// 38-digit decimal, every column type surviving a whole-row save of one
+/// edited cell, an export over three pages and an empty table's header, and
+/// a library query whose count runs on the server.
+#[test]
+fn hana_types_text_export_and_libraries_live() {
+    let env_var = "OCTA_TEST_HANA_URL";
+    let Some((conn, pass)) = conn_from_env(env_var, DbEngine::Hana) else {
+        eprintln!("skipped: {env_var} not set");
+        return;
+    };
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    let drop = |c: &mut Box<dyn octa::db::DbConnector>, t: &str| {
+        c.execute(&format!("DROP TABLE \"SYSTEM\".\"{t}\"")).ok();
+    };
+
+    drop(&mut c, "octa_text_probe");
+    c.execute("CREATE TABLE \"SYSTEM\".\"octa_text_probe\" (\"id\" BIGINT, \"t\" NVARCHAR(5000))")
+        .expect("create text table");
+    assert_text_survives_a_write(
+        &mut c,
+        None,
+        "SYSTEM",
+        "octa_text_probe",
+        "SELECT \"id\", \"t\" FROM \"SYSTEM\".\"octa_text_probe\" ORDER BY \"id\"",
+    );
+    drop(&mut c, "octa_text_probe");
+
+    // Every type through a one-cell save, compared by the server's own text.
+    drop(&mut c, "octa_types_wb");
+    c.execute(
+        "CREATE TABLE \"SYSTEM\".\"octa_types_wb\" (\"id\" INT PRIMARY KEY, \"name\" NVARCHAR(50), \
+         \"d\" DECIMAL(38, 2), \"day\" DATE, \"ts\" TIMESTAMP, \"sd\" SECONDDATE, \"t\" TIME, \
+         \"b\" VARBINARY(10), \"ok\" BOOLEAN, \"f\" DOUBLE, \"big\" BIGINT)",
+    )
+    .expect("create types table");
+    c.execute(
+        "INSERT INTO \"SYSTEM\".\"octa_types_wb\" VALUES (1, 'before', \
+         123456789012345678901234567890123456.78, '2024-01-02', '2024-01-02 03:04:05.1234567', \
+         '2024-01-02 03:04:05', '14:30:00', X'00FF10', TRUE, 0.1, 9007199254740993)",
+    )
+    .expect("seed types");
+    let read = c
+        .query("SELECT \"d\", \"big\" FROM \"SYSTEM\".\"octa_types_wb\"")
+        .expect("read decimal");
+    assert_eq!(
+        read.rows[0][0].to_string(),
+        "123456789012345678901234567890123456.78"
+    );
+    assert_eq!(read.rows[0][1], CellValue::Int(9_007_199_254_740_993));
+    let oracle = "SELECT TO_VARCHAR(\"id\"), \"name\", TO_VARCHAR(\"d\"), TO_VARCHAR(\"day\"), \
+                  TO_VARCHAR(\"ts\"), TO_VARCHAR(\"sd\"), TO_VARCHAR(\"t\"), BINTOHEX(\"b\"), \
+                  TO_VARCHAR(\"ok\"), TO_VARCHAR(\"f\"), TO_VARCHAR(\"big\") \
+                  FROM \"SYSTEM\".\"octa_types_wb\"";
+    let (before, after) = edit_one_cell_round_trip(
+        &mut c,
+        DbEngine::Hana,
+        "SYSTEM",
+        "octa_types_wb",
+        "name",
+        oracle,
+    );
+    assert_only_edit_changed(&before, &after, 1);
+    drop(&mut c, "octa_types_wb");
+
+    // Export: 120,003 rows in three pages, and an empty table's header.
+    drop(&mut c, "octa_export_items");
+    drop(&mut c, "octa_export_empty");
+    exercise_export(
+        DbEngine::Hana,
+        env_var,
+        "SYSTEM",
+        &[
+            "CREATE TABLE \"SYSTEM\".\"octa_export_items\" (\"id\" BIGINT PRIMARY KEY, \"label\" NVARCHAR(20))",
+            "INSERT INTO \"SYSTEM\".\"octa_export_items\" SELECT GENERATED_PERIOD_START, \
+             'n' || TO_VARCHAR(GENERATED_PERIOD_START) FROM SERIES_GENERATE_INTEGER(1, 1, 120004)",
+            "CREATE TABLE \"SYSTEM\".\"octa_export_empty\" (\"id\" BIGINT, \"label\" NVARCHAR(20))",
+        ],
+    );
+
+    // A library: the count goes to the server, the filter is sent along.
+    {
+        use octa::sql::SqlWorkspace;
+        use octa::sql::library::{Library, LibraryEnv, LibrarySource};
+        let cache = tempfile::tempdir().unwrap();
+        octa::sql::library::cache::LibraryCache::global().configure(
+            octa::sql::library::cache::CacheConfig {
+                folder: cache.path().to_path_buf(),
+                keep: false,
+                limit: None,
+            },
+        );
+        let env = LibraryEnv {
+            libraries: vec![Library::new(
+                "h",
+                LibrarySource::Db {
+                    connection: conn.id.clone(),
+                    catalog: None,
+                    schema: Some("SYSTEM".to_string()),
+                    table: None,
+                },
+            )],
+            db: vec![conn.clone()],
+            cloud: Vec::new(),
+            db_secrets: [(conn.id.clone(), (Some(pass.clone()), None))].into(),
+            cloud_creds: Default::default(),
+            cloud_hmac: Default::default(),
+            row_cap: usize::MAX,
+            reuse_minutes: 0,
+            list_cap: usize::MAX,
+            parquet: Default::default(),
+            gui: false,
+            connect: None,
+        };
+        for (sql, want) in [
+            (
+                "SELECT count(*) FROM h.octa_export_items WHERE id > 120000",
+                "3",
+            ),
+            ("SELECT label FROM h.octa_export_items WHERE id = 7", "n7"),
+        ] {
+            let mut ws = SqlWorkspace::new().unwrap();
+            let used = ws.use_libraries(env.clone(), sql).unwrap();
+            assert!(used.notes.is_empty(), "{sql}: {:?}", used.notes);
+            let t = ws.execute(&used.query).unwrap().table;
+            assert_eq!(t.rows[0][0].to_string(), want, "{sql}");
+        }
+    }
+    drop(&mut c, "octa_export_items");
+    drop(&mut c, "octa_export_empty");
+}
+
+/// Elasticsearch and OpenSearch (one connector): a save in all three modes,
+/// the listing, a tab's read with its documents, a count, a page past the
+/// search window (read by scrolling), a full read whose batches share their
+/// columns, the mapping, and the user's own SQL paged through its cursor.
+fn search_engine_round_trip(env_var: &str, engine: DbEngine) {
+    let Some((conn, pass)) = conn_from_env(env_var, engine) else {
+        eprintln!("skipped: {env_var} not set");
+        return;
+    };
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    assert_eq!(c.query("SELECT 1").expect("ping").row_count(), 1);
+
+    let col = |name: &str, ty: &str| ColumnInfo {
+        name: name.into(),
+        data_type: ty.into(),
+    };
+    let index = "octa_people";
+    let mut first = DataTable::empty();
+    first.columns = vec![
+        col("_id", "Utf8"),
+        col("name", "Utf8"),
+        col("n", "Int64"),
+        col("amount", "Decimal128(10, 2)"),
+        col("meta", "Utf8"),
+        col("at", "Timestamp(Microsecond, None)"),
+    ];
+    first.rows = (0..12_000)
+        .map(|i| {
+            vec![
+                CellValue::String(format!("id{i}")),
+                CellValue::String(format!("n{i}")),
+                CellValue::Int(i),
+                CellValue::String(format!("{i}.50")),
+                // A search engine maps one type per field, so no mixed array.
+                CellValue::Nested(format!("{{\"tags\": [\"a\", \"b\"], \"k\": {i}}}")),
+                CellValue::DateTime("2024-01-02 03:04:05.5".into()),
+            ]
+        })
+        .collect();
+    let report = c
+        .write_table(None, "main", index, DbWriteMode::Replace, &first)
+        .expect("replace");
+    assert_eq!(report.rows_written, 12_000);
+    assert!(report.created);
+    let mut later = DataTable::empty();
+    later.columns = vec![col("name", "Utf8"), col("extra", "Boolean")];
+    later.rows = (0..500)
+        .map(|i| vec![CellValue::String(format!("late{i}")), CellValue::Bool(true)])
+        .collect();
+    let report = c
+        .write_table(None, "main", index, DbWriteMode::Append, &later)
+        .expect("append");
+    assert!(!report.created);
+    let refused = c
+        .write_table(None, "main", index, DbWriteMode::Create, &later)
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("already exists"),
+        "{refused:#}"
+    );
+
+    assert_eq!(c.list_schemas(None).expect("schemas"), ["main"]);
+    let tables = c.list_tables(None, "main").expect("indices");
+    assert!(tables.contains(&index.to_string()), "{tables:?}");
+    assert!(tables.iter().all(|t| !t.starts_with('.')), "{tables:?}");
+
+    let (t, docs) = c
+        .query_with_documents(&octa::db::select_sample_sql(
+            engine, None, "main", index, 10,
+        ))
+        .expect("first page");
+    assert_eq!(t.row_count(), 10);
+    assert_eq!(t.columns[0].name, "_id");
+    let docs = docs.expect("documents for the JSON view");
+    assert_eq!(docs.as_array().map(Vec::len), Some(10));
+    let id1 = c
+        .query_with_documents(&format!(
+            "SELECT * FROM {}.{} LIMIT 12000",
+            engine.quote_ident("main"),
+            engine.quote_ident(index)
+        ))
+        .expect("read")
+        .1
+        .expect("documents");
+    let one = id1
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["_id"] == "id1")
+        .expect("id1 was written with its own id");
+    assert_eq!(one["amount"], serde_json::json!(1.5));
+    assert_eq!(one["meta"]["k"], serde_json::json!(1));
+    assert_eq!(one["at"], serde_json::json!("2024-01-02T03:04:05.5"));
+
+    let count = c
+        .query(&octa::db::count_sql(engine, None, "main", index))
+        .expect("count");
+    assert_eq!(count.rows[0][0], CellValue::Int(12_500));
+    let all = octa::db::select_all_sql(engine, None, "main", index);
+    let page = c
+        .query(&octa::db::paged_sql(engine, &all, 100, 12_450))
+        .expect("a page past the search window");
+    assert_eq!(page.row_count(), 50);
+
+    let mut batches = Vec::new();
+    c.fetch_batches(&all, 5_000, &mut |b| {
+        batches.push((
+            b.row_count(),
+            b.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+        ));
+        Ok(())
+    })
+    .expect("batches");
+    assert_eq!(
+        batches.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        [5_000, 5_000, 2_500]
+    );
+    assert!(
+        batches[0].1.contains(&"extra".to_string()),
+        "{:?}",
+        batches[0].1
+    );
+    assert!(batches.windows(2).all(|w| w[0].1 == w[1].1));
+
+    let fields = c.describe_table(None, "main", index).expect("mapping");
+    let names: Vec<String> = fields.rows.iter().map(|r| r[0].to_string()).collect();
+    assert!(names.contains(&"meta.tags".to_string()), "{names:?}");
+
+    // The user's own SQL, past one cursor page.
+    let few = c
+        .query(&format!("SELECT n FROM {index} WHERE n < 3 ORDER BY n"))
+        .expect("sql");
+    assert_eq!(few.row_count(), 3);
+    assert_eq!(few.rows[2][0], CellValue::Int(2));
+    let many = c
+        .query(&format!("SELECT n FROM {index} WHERE n >= 0"))
+        .expect("sql over several pages");
+    assert_eq!(many.row_count(), 12_000);
+    let refused = c.execute(&format!("DELETE FROM {index}")).unwrap_err();
+    assert!(format!("{refused:#}").contains("only reads"), "{refused:#}");
+
+    // Searches and counts written as in Kibana's Dev Tools.
+    let mut request = |text: &str| {
+        let (t, docs) = c
+            .query_with_documents(text)
+            .unwrap_or_else(|e| panic!("{text}\n{e:#}"));
+        (t, docs.unwrap_or_default())
+    };
+    let (top, docs) = request(&format!(
+        "GET {index}/_search
+        {{
+          \"query\": {{ \"range\": {{ \"n\": {{ \"gte\": 11997 }} }} }},
+          \"sort\": [{{ \"n\": \"desc\" }}],
+          \"_source\": [\"name\", \"n\"],
+          \"size\": 2
+        }}"
+    ));
+    let names: Vec<&str> = top.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["_id", "name", "n"]);
+    assert_eq!(
+        (docs[0]["n"].clone(), docs[1]["n"].clone()),
+        (11_999.into(), 11_998.into())
+    );
+    let (buckets, docs) = request(&format!(
+        "POST /{index}/_search\n{{\"size\": 0, \"aggs\": {{\"by_extra\": {{\"terms\": {{\"field\": \"extra\"}}}}}}}}"
+    ));
+    assert_eq!(buckets.row_count(), 1);
+    assert_eq!(
+        docs[0],
+        serde_json::json!({"by_extra": "true", "doc_count": 500})
+    );
+    let (_, docs) = request(&format!(
+        "GET {index}/_search\n{{\"size\": 0, \"aggs\": {{\"top\": {{\"max\": {{\"field\": \"n\"}}}}}}}}"
+    ));
+    assert_eq!(docs[0]["top"], serde_json::json!(11_999.0));
+    for text in [
+        format!("GET {index}/_count?q=extra:true"),
+        format!("GET {index}/_count\n{{\"query\": {{\"term\": {{\"extra\": true}}}}}}"),
+    ] {
+        assert_eq!(request(&text).0.rows[0][0], CellValue::Int(500), "{text}");
+    }
+    let mut refusal = |text: &str| format!("{:#}", c.query(text).unwrap_err());
+    let e = refusal(&format!("DELETE {index}"));
+    assert!(e.contains("Octa sends only a search or a count"), "{e}");
+    let e = refusal(&format!(
+        "POST {index}/_delete_by_query\n{{\"query\": {{\"match_all\": {{}}}}}}"
+    ));
+    assert!(e.contains("Octa sends only a search or a count"), "{e}");
+    let e = refusal(&format!(
+        "GET {index}/_search\n{{\"query\": {{\"bogus\": {{}}}}}}"
+    ));
+    assert!(e.contains("HTTP 400"), "{e}");
+    assert_eq!(
+        c.query(&octa::db::count_sql(engine, None, "main", index))
+            .unwrap()
+            .rows[0][0],
+        CellValue::Int(12_500),
+        "nothing was deleted"
+    );
+    let mut rows = 0;
+    c.fetch_batches(
+        &format!("GET {index}/_search\n{{\"size\": 7}}"),
+        5,
+        &mut |b| {
+            rows += b.row_count();
+            Ok(())
+        },
+    )
+    .expect("a request read whole");
+    assert_eq!(rows, 7);
+}
+
+#[test]
+fn elasticsearch_live() {
+    search_engine_round_trip("OCTA_TEST_ELASTICSEARCH_URL", DbEngine::Elasticsearch);
+}
+
+#[test]
+fn opensearch_live() {
+    search_engine_round_trip("OCTA_TEST_OPENSEARCH_URL", DbEngine::OpenSearch);
+}
+
+/// Amazon DynamoDB (against DynamoDB Local): a save in all three modes and
+/// the refusals, the listing, a tab's read with its key first, a count, a
+/// page, a full read whose batches share their columns, the key as
+/// metadata, and the user's own PartiQL both ways.
+#[test]
+fn dynamodb_live() {
+    let Some((conn, pass)) = conn_from_env("OCTA_TEST_DYNAMODB_URL", DbEngine::DynamoDb) else {
+        eprintln!("skipped: OCTA_TEST_DYNAMODB_URL not set");
+        return;
+    };
+    let engine = DbEngine::DynamoDb;
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    assert_eq!(c.query("SELECT 1").expect("ping").row_count(), 1);
+
+    let col = |name: &str, ty: &str| ColumnInfo {
+        name: name.into(),
+        data_type: ty.into(),
+    };
+    let table = "octa_people";
+    let mut first = DataTable::empty();
+    first.columns = vec![
+        col("name", "Utf8"),
+        col("id", "Int64"),
+        col("amount", "Decimal128(30, 2)"),
+        col("meta", "Utf8"),
+        col("bytes", "Binary"),
+        col("f", "Float64"),
+    ];
+    first.rows = (0..2_100)
+        .map(|i| {
+            vec![
+                CellValue::String(format!("n{i}")),
+                CellValue::Int(i),
+                CellValue::String(if i == 1 {
+                    "12345678901234567890.12".into()
+                } else {
+                    format!("{i}.50")
+                }),
+                CellValue::Nested(format!("{{\"tags\": [\"a\", {i}], \"none\": null}}")),
+                CellValue::Binary(vec![1, 2, 255]),
+                CellValue::Float(1e50),
+            ]
+        })
+        .collect();
+    let report = c
+        .write_table(None, "main", table, DbWriteMode::Replace, &first)
+        .expect("replace");
+    assert_eq!(report.rows_written, 2_100);
+    assert!(report.created);
+    let mut later = DataTable::empty();
+    later.columns = vec![col("id", "Int64"), col("extra", "Boolean")];
+    later.rows = (5_000..5_100)
+        .map(|i| vec![CellValue::Int(i), CellValue::Bool(true)])
+        .collect();
+    let report = c
+        .write_table(None, "main", table, DbWriteMode::Append, &later)
+        .expect("append");
+    assert!(!report.created);
+    let refused = c
+        .write_table(None, "main", table, DbWriteMode::Create, &later)
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("already exists"),
+        "{refused:#}"
+    );
+    let mut keyless = later.clone();
+    keyless.rows[3][0] = CellValue::Null;
+    let refused = c
+        .write_table(None, "main", table, DbWriteMode::Append, &keyless)
+        .unwrap_err();
+    assert!(format!("{refused:#}").contains("row 4"), "{refused:#}");
+
+    assert_eq!(c.list_schemas(None).expect("schemas"), ["main"]);
+    assert!(
+        c.list_tables(None, "main")
+            .expect("tables")
+            .contains(&table.to_string())
+    );
+
+    let (t, docs) = c
+        .query_with_documents(&octa::db::select_sample_sql(
+            engine, None, "main", table, 10,
+        ))
+        .expect("first page");
+    assert_eq!(t.row_count(), 10);
+    assert_eq!(t.columns[0].name, "id", "the key comes first");
+    assert_eq!(docs.expect("documents").as_array().map(Vec::len), Some(10));
+
+    let all = octa::db::select_all_sql(engine, None, "main", table);
+    let (t, docs) = c.query_with_documents(&all).expect("read");
+    assert_eq!(t.row_count(), 2_200);
+    let docs = docs.expect("documents");
+    let one = docs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == 1)
+        .expect("id 1");
+    assert_eq!(one["amount"], serde_json::json!("12345678901234567890.12"));
+    assert_eq!(one["meta"]["tags"][1], serde_json::json!(1));
+    assert_eq!(one["meta"]["none"], serde_json::Value::Null);
+    assert_eq!(one["bytes"], serde_json::json!("AQL/"));
+    // Stored as decimal digits, which a double cannot hold exactly.
+    assert_eq!(one["f"], serde_json::json!(format!("1{}", "0".repeat(50))));
+    let two = docs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == 2)
+        .expect("id 2");
+    assert_eq!(two["amount"], serde_json::json!(2.5));
+
+    let count = c
+        .query(&octa::db::count_sql(engine, None, "main", table))
+        .expect("count");
+    assert_eq!(count.rows[0][0], CellValue::Int(2_200));
+    let page = c
+        .query(&octa::db::paged_sql(engine, &all, 100, 2_150))
+        .expect("a page");
+    assert_eq!(page.row_count(), 50);
+
+    let mut batches = Vec::new();
+    c.fetch_batches(&all, 1_000, &mut |b| {
+        batches.push((
+            b.row_count(),
+            b.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+        ));
+        Ok(())
+    })
+    .expect("batches");
+    assert_eq!(
+        batches.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        [1_000, 1_000, 200]
+    );
+    assert_eq!(batches[0].1[0], "id");
+    assert!(
+        batches[0].1.contains(&"extra".to_string()),
+        "{:?}",
+        batches[0].1
+    );
+    assert!(batches.windows(2).all(|w| w[0].1 == w[1].1));
+
+    let meta = c.describe_table(None, "main", table).expect("metadata");
+    assert_eq!(meta.rows[0][0], CellValue::String("id".into()));
+    assert_eq!(meta.rows[0][2], CellValue::String("partition key".into()));
+
+    // The user's own PartiQL, a read and a write.
+    let few = c
+        .query(&format!("SELECT name FROM \"{table}\" WHERE id = 7"))
+        .expect("partiql");
+    assert_eq!(few.rows, vec![vec![CellValue::String("n7".into())]]);
+    c.execute(&format!(
+        "UPDATE \"{table}\" SET name = 'seven' WHERE id = 7"
+    ))
+    .expect("partiql write");
+    let few = c
+        .query(&format!("SELECT name FROM \"{table}\" WHERE id = 7"))
+        .expect("partiql");
+    assert_eq!(few.rows, vec![vec![CellValue::String("seven".into())]]);
+
+    // Replace keeps the key the table has.
+    let report = c
+        .write_table(None, "main", table, DbWriteMode::Replace, &later)
+        .expect("replace again");
+    assert!(report.created);
+    let count = c
+        .query(&octa::db::count_sql(engine, None, "main", table))
+        .expect("count");
+    assert_eq!(count.rows[0][0], CellValue::Int(100));
+}
+
+/// Azure Cosmos DB (against the vnext emulator over plain HTTP): a save in
+/// all three modes, the listing, a tab's read with `id` first and no system
+/// fields, a count per partition key range, a page, a full read whose
+/// batches share their columns, the container as metadata, the user's own
+/// SQL on the container its FROM names (and on the only one for `FROM c`),
+/// and the refusal of a write.
+#[test]
+fn cosmosdb_live() {
+    let Some((conn, pass)) = conn_from_env("OCTA_TEST_COSMOSDB_URL", DbEngine::CosmosDb) else {
+        eprintln!("skipped: OCTA_TEST_COSMOSDB_URL not set");
+        return;
+    };
+    let engine = DbEngine::CosmosDb;
+    let db = conn.database.clone();
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    assert_eq!(c.query("SELECT 1").expect("ping").row_count(), 1);
+
+    let col = |name: &str, ty: &str| ColumnInfo {
+        name: name.into(),
+        data_type: ty.into(),
+    };
+    let table = "octa_people";
+    let mut first = DataTable::empty();
+    first.columns = vec![
+        col("name", "Utf8"),
+        col("id", "Int64"),
+        col("amount", "Decimal128(10, 2)"),
+        col("meta", "Utf8"),
+    ];
+    first.rows = (0..1_200)
+        .map(|i| {
+            vec![
+                CellValue::String(format!("n{i}")),
+                CellValue::Int(i),
+                CellValue::String(format!("{i}.50")),
+                CellValue::Nested(format!("{{\"tags\": [\"a\", {i}]}}")),
+            ]
+        })
+        .collect();
+    let report = c
+        .write_table(None, &db, table, DbWriteMode::Replace, &first)
+        .expect("replace");
+    assert_eq!(report.rows_written, 1_200);
+    assert!(report.created);
+    let mut later = DataTable::empty();
+    later.columns = vec![col("name", "Utf8"), col("extra", "Boolean")];
+    later.rows = (0..30)
+        .map(|i| vec![CellValue::String(format!("late{i}")), CellValue::Bool(true)])
+        .collect();
+    let report = c
+        .write_table(None, &db, table, DbWriteMode::Append, &later)
+        .expect("append, ids made up");
+    assert!(!report.created);
+    let refused = c
+        .write_table(None, &db, table, DbWriteMode::Create, &later)
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("already exists"),
+        "{refused:#}"
+    );
+
+    assert!(c.list_schemas(None).expect("databases").contains(&db));
+    assert_eq!(c.list_tables(None, &db).expect("containers"), [table]);
+
+    let (t, docs) = c
+        .query_with_documents(&octa::db::select_sample_sql(engine, None, &db, table, 10))
+        .expect("first page");
+    assert_eq!(t.row_count(), 10);
+    assert_eq!(t.columns[0].name, "id");
+    assert!(
+        t.columns
+            .iter()
+            .all(|c| c.name != "_rid" && c.name != "_etag")
+    );
+    assert!(t.columns.iter().any(|c| c.name == "_ts"));
+    assert_eq!(docs.expect("documents").as_array().map(Vec::len), Some(10));
+
+    let all = octa::db::select_all_sql(engine, None, &db, table);
+    let (t, docs) = c.query_with_documents(&all).expect("read");
+    assert_eq!(t.row_count(), 1_230);
+    let docs = docs.expect("documents");
+    let one = docs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == "1")
+        .expect("id 1 kept as text");
+    assert_eq!(one["amount"], serde_json::json!(1.5));
+    assert_eq!(one["meta"]["tags"][1], serde_json::json!(1));
+
+    let count = c
+        .query(&octa::db::count_sql(engine, None, &db, table))
+        .expect("count");
+    assert_eq!(count.rows[0][0], CellValue::Int(1_230));
+    let page = c
+        .query(&octa::db::paged_sql(engine, &all, 100, 1_200))
+        .expect("a page");
+    assert_eq!(page.row_count(), 30);
+
+    let mut batches = Vec::new();
+    c.fetch_batches(&all, 500, &mut |b| {
+        batches.push((
+            b.row_count(),
+            b.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+        ));
+        Ok(())
+    })
+    .expect("batches");
+    assert_eq!(
+        batches.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        [500, 500, 230]
+    );
+    assert!(
+        batches[0].1.contains(&"extra".to_string()),
+        "{:?}",
+        batches[0].1
+    );
+    assert!(batches.windows(2).all(|w| w[0].1 == w[1].1));
+
+    let meta = c.describe_table(None, &db, table).expect("metadata");
+    assert_eq!(meta.rows[0][1], CellValue::String(r#"["/id"]"#.into()));
+
+    // The user's own SQL: by the container's name, and by an alias.
+    for sql in [
+        format!("SELECT o.name FROM {table} o WHERE o.n_missing = null OR o.id = '7'"),
+        "SELECT c.name FROM c WHERE c.id = '7'".to_string(),
+    ] {
+        let few = c.query(&sql).expect("sql");
+        assert_eq!(
+            few.rows,
+            vec![vec![CellValue::String("n7".into())]],
+            "{sql}"
+        );
+    }
+    let refused = c.execute("DELETE FROM c").unwrap_err();
+    assert!(format!("{refused:#}").contains("only reads"), "{refused:#}");
+}
+
+/// Google Firestore (against the emulator): a save in all three modes, the
+/// listing, a tab's read with `_id` first, a count, a page, a full read
+/// whose batches share their columns, the fields as metadata, and the
+/// refusal of SQL.
+#[test]
+fn firestore_live() {
+    let Some((conn, pass)) = conn_from_env("OCTA_TEST_FIRESTORE_URL", DbEngine::Firestore) else {
+        eprintln!("skipped: OCTA_TEST_FIRESTORE_URL not set");
+        return;
+    };
+    let engine = DbEngine::Firestore;
+    let db = "(default)";
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    assert_eq!(c.query("SELECT 1").expect("ping").row_count(), 1);
+
+    let col = |name: &str, ty: &str| ColumnInfo {
+        name: name.into(),
+        data_type: ty.into(),
+    };
+    let table = "octa_people";
+    let mut first = DataTable::empty();
+    first.columns = vec![
+        col("_id", "Utf8"),
+        col("name", "Utf8"),
+        col("n", "Int64"),
+        col("amount", "Decimal128(10, 2)"),
+        col("meta", "Utf8"),
+        col("at", "Timestamp(Microsecond, None)"),
+    ];
+    first.rows = (0..1_200)
+        .map(|i| {
+            vec![
+                CellValue::String(format!("id{i:05}")),
+                CellValue::String(format!("n{i}")),
+                CellValue::Int(i),
+                CellValue::String(format!("{i}.50")),
+                CellValue::Nested(format!("{{\"tags\": [\"a\", {i}]}}")),
+                CellValue::DateTime("2024-01-02 03:04:05.5".into()),
+            ]
+        })
+        .collect();
+    let report = c
+        .write_table(None, db, table, DbWriteMode::Replace, &first)
+        .expect("replace");
+    assert_eq!(report.rows_written, 1_200);
+    let mut later = DataTable::empty();
+    later.columns = vec![col("name", "Utf8"), col("extra", "Boolean")];
+    later.rows = (0..30)
+        .map(|i| vec![CellValue::String(format!("late{i}")), CellValue::Bool(true)])
+        .collect();
+    let report = c
+        .write_table(None, db, table, DbWriteMode::Append, &later)
+        .expect("append, ids made up");
+    assert!(!report.created);
+    let refused = c
+        .write_table(None, db, table, DbWriteMode::Create, &later)
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("already exists"),
+        "{refused:#}"
+    );
+
+    assert_eq!(c.list_schemas(None).expect("databases"), [db]);
+    assert!(
+        c.list_tables(None, db)
+            .expect("collections")
+            .contains(&table.to_string())
+    );
+
+    let (t, docs) = c
+        .query_with_documents(&octa::db::select_sample_sql(engine, None, db, table, 10))
+        .expect("first page");
+    assert_eq!(t.row_count(), 10);
+    assert_eq!(t.columns[0].name, "_id");
+    assert_eq!(docs.expect("documents").as_array().map(Vec::len), Some(10));
+    let all = octa::db::select_all_sql(engine, None, db, table);
+    let docs = c
+        .query_with_documents(&all)
+        .expect("read")
+        .1
+        .expect("documents");
+    let one = docs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["_id"] == "id00001")
+        .expect("written under its own id");
+    assert_eq!(one["n"], serde_json::json!(1));
+    assert_eq!(one["amount"], serde_json::json!(1.5));
+    assert_eq!(one["meta"]["tags"][1], serde_json::json!(1));
+    assert_eq!(one["at"], serde_json::json!("2024-01-02T03:04:05.500Z"));
+
+    let count = c
+        .query(&octa::db::count_sql(engine, None, db, table))
+        .expect("count");
+    assert_eq!(count.rows[0][0], CellValue::Int(1_230));
+    let page = c
+        .query(&octa::db::paged_sql(engine, &all, 100, 1_150))
+        .expect("a page");
+    assert_eq!(page.row_count(), 80);
+
+    let mut batches = Vec::new();
+    c.fetch_batches(&all, 500, &mut |b| {
+        batches.push((
+            b.row_count(),
+            b.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+        ));
+        Ok(())
+    })
+    .expect("batches");
+    assert_eq!(
+        batches.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        [500, 500, 230]
+    );
+    assert_eq!(batches[0].1[0], "_id");
+    assert!(
+        batches[0].1.contains(&"extra".to_string()),
+        "{:?}",
+        batches[0].1
+    );
+    assert!(batches.windows(2).all(|w| w[0].1 == w[1].1));
+
+    let meta = c.describe_table(None, db, table).expect("metadata");
+    let fields: Vec<String> = meta.rows.iter().map(|r| r[0].to_string()).collect();
+    assert!(fields.contains(&"at".to_string()), "{fields:?}");
+    let at = meta.rows.iter().find(|r| r[0].to_string() == "at").unwrap();
+    assert_eq!(at[1], CellValue::String("timestamp".into()));
+
+    let refused = c.query("SELECT name FROM people").unwrap_err();
+    assert!(format!("{refused:#}").contains("no SQL"), "{refused:#}");
+
+    // Replace empties the collection first.
+    let report = c
+        .write_table(None, db, table, DbWriteMode::Replace, &later)
+        .expect("replace again");
+    assert!(report.created);
+    let count = c
+        .query(&octa::db::count_sql(engine, None, db, table))
+        .expect("count");
+    assert_eq!(count.rows[0][0], CellValue::Int(30));
+}
+
+/// Update matching rows on every server that runs here: the counts before
+/// anything is written, the write, and the counts again. The last one is the
+/// strict part: what the server hands back must equal what was written, for
+/// every type, or each update would rewrite unchanged rows.
+#[test]
+fn update_matching_rows_live() {
+    for (engine, var, schema) in [
+        (DbEngine::Postgres, "OCTA_TEST_POSTGRES_URL", "public"),
+        (DbEngine::CockroachDb, "OCTA_TEST_COCKROACH_URL", "public"),
+        (DbEngine::YugabyteDb, "OCTA_TEST_YUGABYTE_URL", "public"),
+        (DbEngine::MySql, "OCTA_TEST_MYSQL_URL", "octa_update_db"),
+        (DbEngine::Mssql, "OCTA_TEST_MSSQL_URL", "dbo"),
+        (DbEngine::Oracle, "OCTA_TEST_ORACLE_URL", ""),
+        (DbEngine::Hana, "OCTA_TEST_HANA_URL", "SYSTEM"),
+        (DbEngine::Exasol, "OCTA_TEST_EXASOL_URL", "OCTA_UPDATE"),
+        (DbEngine::Trino, "OCTA_TEST_TRINO_URL", "octa_update"),
+        (DbEngine::Redshift, "OCTA_TEST_REDSHIFT_URL", "public"),
+    ] {
+        update_rows_live(engine, var, schema);
+    }
+}
+
+/// The same for the engines that match on their own id.
+#[test]
+fn update_documents_live() {
+    for (engine, var, schema, key) in [
+        (
+            DbEngine::MongoDb,
+            "OCTA_TEST_MONGODB_URL",
+            "octa_update_db",
+            "_id",
+        ),
+        (
+            DbEngine::Elasticsearch,
+            "OCTA_TEST_ELASTICSEARCH_URL",
+            "main",
+            "_id",
+        ),
+        (
+            DbEngine::OpenSearch,
+            "OCTA_TEST_OPENSEARCH_URL",
+            "main",
+            "_id",
+        ),
+        (DbEngine::DynamoDb, "OCTA_TEST_DYNAMODB_URL", "main", "id"),
+        // Its own database: `cosmosdb_live` counts the containers of its own.
+        (
+            DbEngine::CosmosDb,
+            "OCTA_TEST_COSMOSDB_URL",
+            "octa_update_db",
+            "id",
+        ),
+        (
+            DbEngine::Firestore,
+            "OCTA_TEST_FIRESTORE_URL",
+            "(default)",
+            "_id",
+        ),
+        (
+            DbEngine::Cassandra,
+            "OCTA_TEST_CASSANDRA_URL",
+            "octa_update_ks",
+            "id",
+        ),
+    ] {
+        update_documents(engine, var, schema, key);
+    }
+}
+
+fn table_of(columns: &[(&str, &str)], rows: Vec<Vec<CellValue>>) -> DataTable {
+    let mut t = DataTable::empty();
+    t.columns = columns
+        .iter()
+        .map(|(name, ty)| ColumnInfo {
+            name: name.to_string(),
+            data_type: ty.to_string(),
+        })
+        .collect();
+    t.rows = rows;
+    t
+}
+
+fn text(s: &str) -> CellValue {
+    CellValue::String(s.into())
+}
+
+fn update_rows_live(engine: DbEngine, var: &str, schema: &str) {
+    use octa::db::upsert::{UpsertCounts, count_upsert, target_keys};
+    let Some((conn, pass)) = conn_from_env(var, engine) else {
+        eprintln!("skipped: {var} not set");
+        return;
+    };
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    // Trino changes rows only where the connector can, and `memory` cannot.
+    let catalog = (engine == DbEngine::Trino).then_some("iceberg");
+    if let Some(name) = catalog
+        && !c.list_catalogs().expect("catalogs").contains(&name.into())
+    {
+        eprintln!("skipped: {var} has no catalog {name} (samples/servers/)");
+        return;
+    }
+    let schema = match engine {
+        DbEngine::Oracle => conn.username.to_uppercase(),
+        _ => schema.to_string(),
+    };
+    match engine {
+        DbEngine::MySql => c.execute(&format!("CREATE DATABASE IF NOT EXISTS {schema}")),
+        DbEngine::Exasol => c.execute(&format!("CREATE SCHEMA IF NOT EXISTS {schema}")),
+        DbEngine::Trino => c.execute(&format!("CREATE SCHEMA IF NOT EXISTS iceberg.{schema}")),
+        _ => Ok(0),
+    }
+    .expect("schema");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let label = engine.label();
+    let full = |table: &str| {
+        let parts = catalog.into_iter().chain([schema.as_str(), table]);
+        let quoted: Vec<String> = parts.map(|p| engine.quote_ident(p)).collect();
+        quoted.join(".")
+    };
+    let counts = |updated, inserted, unchanged| UpsertCounts {
+        updated,
+        inserted,
+        unchanged: Some(unchanged),
+    };
+
+    // A table Octa made: every type it writes, no key of its own.
+    let table = format!("octa_up_{stamp}");
+    let columns = [
+        ("id", "Int64"),
+        ("name", "Utf8"),
+        ("price", "Float64"),
+        ("day", "Date32"),
+        ("seen", "Timestamp(Microsecond, None)"),
+        ("ok", "Boolean"),
+        ("note", "Utf8"),
+    ];
+    let row = |id: i64, name: &str, price: f64| {
+        vec![
+            CellValue::Int(id),
+            text(name),
+            CellValue::Float(price),
+            CellValue::Date("2024-02-29".into()),
+            CellValue::DateTime("2024-02-29 13:14:15.250".into()),
+            CellValue::Bool(id % 2 == 1),
+        ]
+    };
+    let noted = |mut r: Vec<CellValue>, note: CellValue| {
+        r.push(note);
+        r
+    };
+    let stored = table_of(
+        &columns,
+        vec![
+            noted(row(1, "pen", 1.1), text("a")),
+            noted(row(2, "ink", 2.0), text("b")),
+            noted(row(3, "o'hara", 0.1), CellValue::Null),
+        ],
+    );
+    c.write_table(catalog, &schema, &table, DbWriteMode::Create, &stored)
+        .unwrap_or_else(|e| panic!("{label}: create: {e:#}"));
+    let mut blank = row(4, "cap", 4.5);
+    blank[3] = CellValue::Null;
+    blank[5] = CellValue::Null;
+    // Without `note`: what only the table has stays.
+    let newer = table_of(
+        &columns[..6],
+        vec![
+            row(1, "pen", 1.1),
+            row(2, "quill", 2.5),
+            row(3, "o'hara", 0.1),
+            blank,
+        ],
+    );
+    let key = vec!["id".to_string()];
+    let mut count = |data: &DataTable, when: &str| {
+        count_upsert(c.as_mut(), catalog, &schema, &table, data, &key)
+            .unwrap_or_else(|e| panic!("{label}: {when}: {e:#}"))
+    };
+    assert_eq!(count(&newer, "count"), counts(1, 1, 2), "{label}: before");
+    assert_eq!(
+        count(&newer, "count"),
+        counts(1, 1, 2),
+        "{label}: counting writes nothing"
+    );
+    let report = c
+        .write_table(
+            catalog,
+            &schema,
+            &table,
+            DbWriteMode::Update(key.clone()),
+            &newer,
+        )
+        .unwrap_or_else(|e| panic!("{label}: update: {e:#}"));
+    assert_eq!(
+        (report.updated, report.inserted, report.unchanged),
+        (1, 1, 2),
+        "{label}"
+    );
+    let after = count_upsert(c.as_mut(), catalog, &schema, &table, &newer, &key)
+        .unwrap_or_else(|e| panic!("{label}: count after: {e:#}"));
+    assert_eq!(after, counts(0, 0, 4), "{label}: what was written is equal");
+    let notes = c
+        .query(&format!(
+            "SELECT {} FROM {} ORDER BY {}",
+            engine.quote_ident("note"),
+            full(&table),
+            engine.quote_ident("id")
+        ))
+        .unwrap_or_else(|e| panic!("{label}: notes: {e:#}"));
+    let notes: Vec<CellValue> = notes.rows.into_iter().map(|mut r| r.remove(0)).collect();
+    assert_eq!(
+        notes,
+        [text("a"), text("b"), CellValue::Null, CellValue::Null],
+        "{label}: a column the data lacks keeps its values"
+    );
+
+    // Refused: a key twice in the data, and a key that is not one.
+    let mut twice = newer.clone();
+    twice.rows[0][0] = CellValue::Int(2);
+    let mut update = |data: &DataTable, key: &str| {
+        let mode = DbWriteMode::Update(vec![key.into()]);
+        c.write_table(catalog, &schema, &table, mode, data)
+            .map(|_| ())
+            .expect_err(label)
+            .to_string()
+    };
+    let said = update(&twice, "id");
+    assert!(said.contains("more than once"), "{label}: {said}");
+    let same_day = table_of(&columns[3..5], vec![newer.rows[0][3..5].to_vec()]);
+    let said = update(&same_day, "seen");
+    assert!(said.contains("more than one row"), "{label}: {said}");
+    c.execute(&format!("DROP TABLE {}", full(&table)))
+        .unwrap_or_else(|e| panic!("{label}: drop: {e:#}"));
+
+    // A table of the server's own: bare names (some engines fold them), a
+    // decimal, and a key in two columns that Octa finds itself.
+    if engine == DbEngine::Trino {
+        return;
+    }
+    let table = format!("octa_upk_{stamp}");
+    c.execute(&format!(
+        "CREATE TABLE {} (shop VARCHAR(20) NOT NULL, id DECIMAL(10,0) NOT NULL, \
+         cost DECIMAL(10,2), PRIMARY KEY (shop, id))",
+        full(&table)
+    ))
+    .unwrap_or_else(|e| panic!("{label}: own table: {e:#}"));
+    for (shop, id, cost) in [("a", 1, "1.50"), ("a", 2, "2.00"), ("b", 1, "3.00")] {
+        c.execute(&format!(
+            "INSERT INTO {} (shop, id, cost) VALUES ('{shop}', {id}, {cost})",
+            full(&table)
+        ))
+        .unwrap_or_else(|e| panic!("{label}: own rows: {e:#}"));
+    }
+    let keys =
+        target_keys(c.as_mut(), &schema, &table).unwrap_or_else(|e| panic!("{label}: keys: {e:#}"));
+    let found: Vec<String> = keys.own.iter().map(|k| k.to_lowercase()).collect();
+    assert_eq!(found, ["shop", "id"], "{label}: the table's own key");
+    let newer = table_of(
+        &[("Id", "Int64"), ("Shop", "Utf8"), ("Cost", "Float64")],
+        vec![
+            vec![CellValue::Int(1), text("a"), CellValue::Float(1.5)],
+            vec![CellValue::Int(1), text("b"), CellValue::Float(3.25)],
+            vec![CellValue::Int(2), text("b"), CellValue::Null],
+        ],
+    );
+    let report = c
+        .write_table(
+            catalog,
+            &schema,
+            &table,
+            DbWriteMode::Update(Vec::new()),
+            &newer,
+        )
+        .unwrap_or_else(|e| panic!("{label}: update by its own key: {e:#}"));
+    assert_eq!(
+        (report.updated, report.inserted, report.unchanged),
+        (1, 1, 1),
+        "{label}: own key"
+    );
+    let after = count_upsert(c.as_mut(), catalog, &schema, &table, &newer, &[])
+        .unwrap_or_else(|e| panic!("{label}: own key, count after: {e:#}"));
+    assert_eq!(after, counts(0, 0, 3), "{label}: own key, after");
+    c.execute(&format!("DROP TABLE {}", full(&table)))
+        .unwrap_or_else(|e| panic!("{label}: drop own: {e:#}"));
+    eprintln!("updated on {label}");
+}
+
+fn update_documents(engine: DbEngine, var: &str, schema: &str, key: &str) {
+    use octa::db::upsert::{UpsertCounts, count_upsert};
+    let Some((conn, pass)) = conn_from_env(var, engine) else {
+        eprintln!("skipped: {var} not set");
+        return;
+    };
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    let label = engine.label();
+    let table = "octa_update";
+    let id = |n: i64| text(&format!("k{n}"));
+    let stored = table_of(
+        &[(key, "Utf8"), ("name", "Utf8"), ("note", "Utf8")],
+        (0..250)
+            .map(|n| vec![id(n), text("old"), text("kept")])
+            .collect(),
+    );
+    let mode = if engine == DbEngine::Cassandra {
+        for cql in [
+            "CREATE KEYSPACE IF NOT EXISTS octa_update_ks WITH replication = \
+             {'class': 'SimpleStrategy', 'replication_factor': 1}",
+            "DROP TABLE IF EXISTS octa_update_ks.octa_update",
+            "CREATE TABLE octa_update_ks.octa_update (id text PRIMARY KEY, name text, note text)",
+        ] {
+            c.execute(cql).expect("create keyspace and table");
+        }
+        DbWriteMode::Append
+    } else {
+        DbWriteMode::Replace
+    };
+    c.write_table(None, schema, table, mode, &stored)
+        .unwrap_or_else(|e| panic!("{label}: seed: {e:#}"));
+
+    // 150 that are there, 60 that are not: more than one batch everywhere.
+    let newer = table_of(
+        &[("name", "Utf8"), (key, "Utf8")],
+        (100..310).map(|n| vec![text("new"), id(n)]).collect(),
+    );
+    let counts = |updated, inserted| UpsertCounts {
+        updated,
+        inserted,
+        unchanged: None,
+    };
+    let mut count = |when: &str| {
+        count_upsert(c.as_mut(), None, schema, table, &newer, &[])
+            .unwrap_or_else(|e| panic!("{label}: {when}: {e:#}"))
+    };
+    assert_eq!(count("count"), counts(150, 60), "{label}: before");
+    assert_eq!(count("count"), counts(150, 60), "{label}: wrote nothing");
+    let report = c
+        .write_table(None, schema, table, DbWriteMode::Update(Vec::new()), &newer)
+        .unwrap_or_else(|e| panic!("{label}: update: {e:#}"));
+    assert_eq!((report.updated, report.inserted), (150, 60), "{label}");
+    let after = count_upsert(c.as_mut(), None, schema, table, &newer, &[])
+        .unwrap_or_else(|e| panic!("{label}: count after: {e:#}"));
+    assert_eq!(after, counts(210, 0), "{label}: after");
+
+    let all = octa::db::select_all_sql(engine, None, schema, table);
+    let read = c
+        .query(&all)
+        .unwrap_or_else(|e| panic!("{label}: read: {e:#}"));
+    assert_eq!(read.row_count(), 310, "{label}");
+    let at = |name: &str| read.columns.iter().position(|c| c.name == name).unwrap();
+    let (k, name, note) = (at(key), at("name"), at("note"));
+    for r in &read.rows {
+        let n: i64 = r[k].to_string()[1..].parse().unwrap();
+        let want = if n < 100 { "old" } else { "new" };
+        assert_eq!(r[name].to_string(), want, "{label}: {n}");
+        let want = if n < 250 { "kept" } else { "" };
+        assert_eq!(r[note].to_string(), want, "{label}: note of {n}");
+    }
+
+    let mut twice = newer.clone();
+    twice.rows[1][1] = twice.rows[0][1].clone();
+    let refused = c
+        .write_table(None, schema, table, DbWriteMode::Update(Vec::new()), &twice)
+        .expect_err(label);
+    let said = format!("{refused:#}");
+    assert!(said.contains("more than once"), "{label}: {said}");
+    eprintln!("updated on {label}");
 }

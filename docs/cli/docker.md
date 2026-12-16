@@ -91,6 +91,19 @@ makes the current directory available inside the container at `/data`.
       octa --convert /data/in.csv /data/out.parquet
     ```
 
+## Text recognition
+
+The models that read scanned PDFs and pictures go into the settings folder,
+`/config` in this image. Mount a volume there, download the models into it
+once, and mount it on every run that reads such files:
+
+```bash
+docker run --rm -v octa-config:/config octa --download-ocr-models
+docker run --rm -v octa-config:/config -v "$PWD:/data" octa --head /data/scan.pdf
+```
+
+See [`--download-ocr-models`](ocr-models.md).
+
 ## Run the MCP server
 
 The MCP server speaks JSON-RPC over stdio, so it needs an interactive stdin

@@ -169,58 +169,116 @@ impl OctaApp {
         // explains *why* a column the user expected to be a date is still
         // text. Dismiss-only - nothing was changed.
         let mut dismiss_date_parse = false;
+        let mut dismiss_zones = false;
+        let mut retype_zones: Option<Vec<(usize, String)>> = None;
         if let Some(warning) = self
             .pending_date_parse_warning
             .as_ref()
-            .filter(|w| w.tab_idx == self.active_tab && !w.entries.is_empty())
+            .filter(|w| w.tab_idx == self.active_tab)
         {
-            let colors = ui::theme::ThemeColors::for_mode(self.theme_mode);
-            let names: Vec<String> = warning
-                .entries
-                .iter()
-                .map(|e| {
-                    let samples = e.samples.join(", ");
-                    octa::i18n::t("gui.dates_near_miss")
-                        .replace("{column}", &e.column_name)
-                        .replace(
-                            "{layout}",
-                            &octa::data::date_infer::label_in_language(e.source_label),
+            if !warning.entries.is_empty() {
+                let colors = ui::theme::ThemeColors::for_mode(self.theme_mode);
+                let names: Vec<String> = warning
+                    .entries
+                    .iter()
+                    .map(|e| {
+                        let samples = e.samples.join(", ");
+                        octa::i18n::t("gui.dates_near_miss")
+                            .replace("{column}", &e.column_name)
+                            .replace(
+                                "{layout}",
+                                &octa::data::date_infer::label_in_language(e.source_label),
+                            )
+                            .replace("{parsed}", &e.parsed.to_string())
+                            .replace("{total}", &e.total.to_string())
+                            .replace("{samples}", &samples)
+                    })
+                    .collect();
+                // These entries are long sentences, so the cap is lower.
+                let summary = ui::message::elide_list(&names, 2);
+                let full = names.join("; ");
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(
+                            octa::i18n::t("banner.dates_unparsed").replace("{cols}", &summary),
                         )
-                        .replace("{parsed}", &e.parsed.to_string())
-                        .replace("{total}", &e.total.to_string())
-                        .replace("{samples}", &samples)
-                })
-                .collect();
-            // These entries are long sentences, so the cap is lower.
-            let summary = ui::message::elide_list(&names, 2);
-            let full = names.join("; ");
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new(
-                        octa::i18n::t("banner.dates_unparsed").replace("{cols}", &summary),
+                        .color(colors.warning)
+                        .size(12.0),
                     )
-                    .color(colors.warning)
-                    .size(12.0),
-                )
-                .on_hover_text(&full);
-                if ui
-                    .small_button(octa::i18n::t("banner.dismiss"))
-                    .on_hover_text(octa::i18n::t("banner.close_tip"))
-                    .clicked()
-                {
-                    dismiss_date_parse = true;
-                }
-                ui.label(
-                    egui::RichText::new(octa::i18n::t("banner.disable_hint"))
-                        .color(colors.text_muted)
-                        .size(11.0),
-                );
-            });
-            ui.add_space(4.0);
+                    .on_hover_text(&full);
+                    if ui
+                        .small_button(octa::i18n::t("banner.dismiss"))
+                        .on_hover_text(octa::i18n::t("banner.close_tip"))
+                        .clicked()
+                    {
+                        dismiss_date_parse = true;
+                    }
+                    ui.label(
+                        egui::RichText::new(octa::i18n::t("banner.disable_hint"))
+                            .color(colors.text_muted)
+                            .size(11.0),
+                    );
+                });
+                ui.add_space(4.0);
+            }
+            if !warning.zones.is_empty() {
+                let colors = ui::theme::ThemeColors::for_mode(self.theme_mode);
+                let no_zone = octa::i18n::t("retype.no_zone");
+                let names: Vec<String> = warning
+                    .zones
+                    .iter()
+                    .map(|z| format!("{} ({})", z.column_name, z.mix.summary(&no_zone)))
+                    .collect();
+                let summary = ui::message::elide_list(&names, ui::message::BANNER_LIST_MAX);
+                let full = names.join(", ");
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(
+                            octa::i18n::t("banner.zones_mixed").replace("{cols}", &summary),
+                        )
+                        .color(colors.warning)
+                        .size(12.0),
+                    )
+                    .on_hover_text(&full);
+                    if ui
+                        .small_button(octa::i18n::t("retype.menu_entry"))
+                        .on_hover_text(octa::i18n::t("banner.zones_change_type_hint"))
+                        .clicked()
+                    {
+                        retype_zones = Some(
+                            warning
+                                .zones
+                                .iter()
+                                .map(|z| (z.col, z.column_name.clone()))
+                                .collect(),
+                        );
+                    }
+                    if ui
+                        .small_button(octa::i18n::t("banner.dismiss"))
+                        .on_hover_text(octa::i18n::t("banner.close_tip"))
+                        .clicked()
+                    {
+                        dismiss_zones = true;
+                    }
+                });
+                ui.add_space(4.0);
+            }
         }
-        if dismiss_date_parse {
-            self.pending_date_parse_warning = None;
+        if let Some(w) = self.pending_date_parse_warning.as_mut() {
+            if dismiss_date_parse {
+                w.entries.clear();
+            }
+            if dismiss_zones || retype_zones.is_some() {
+                w.zones.clear();
+            }
+            if w.entries.is_empty() && w.zones.is_empty() {
+                self.pending_date_parse_warning = None;
+            }
+        }
+        if let Some(zones) = retype_zones {
+            self.open_retype_on_zone_columns(&zones);
         }
 
         // Whitespace-trim banner. Lists the columns whose string cells had
@@ -386,6 +444,63 @@ impl OctaApp {
             self.tabs[self.active_tab].header_suggestion = None;
         }
 
+        // The sheet holds several tables; one click opens each in its own tab.
+        let found = self.tabs[self.active_tab].sheet_tables.len();
+        if found > 0 {
+            let colors = ui::theme::ThemeColors::for_mode(self.theme_mode);
+            let n = found.to_string();
+            let (mut open, mut dismiss) = (false, false);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(t("banner.sheet_tables").replace("{n}", &n))
+                        .color(colors.warning)
+                        .size(12.0),
+                );
+                open = ui
+                    .small_button(t("banner.sheet_tables_open").replace("{n}", &n))
+                    .on_hover_text(t("banner.sheet_tables_open_hint"))
+                    .clicked();
+                dismiss = ui
+                    .small_button(t("banner.dismiss"))
+                    .on_hover_text(t("banner.close_tip"))
+                    .clicked();
+            });
+            ui.add_space(4.0);
+            if open {
+                self.open_sheet_tables();
+            } else if dismiss {
+                self.tabs[self.active_tab].sheet_tables.clear();
+            }
+        }
+
+        // What Excel hides, while the tab still hides some of it or the
+        // workbook hides sheets.
+        let tab = &self.tabs[self.active_tab];
+        let excel_note = tab.excel_note.as_ref().and_then(|note| {
+            note.text_in_effect(
+                &tab.hidden_columns,
+                !tab.table.hidden_rows.is_empty(),
+                tab.table.col_count(),
+            )
+        });
+        if let Some(text) = excel_note {
+            let colors = ui::theme::ThemeColors::for_mode(self.theme_mode);
+            let mut dismiss = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(text).color(colors.warning).size(12.0));
+                dismiss = ui
+                    .small_button(t("banner.dismiss"))
+                    .on_hover_text(t("banner.close_tip"))
+                    .clicked();
+            });
+            ui.add_space(4.0);
+            if dismiss && let Some(note) = &mut self.tabs[self.active_tab].excel_note {
+                note.dismiss();
+            }
+        }
+
         // Per-tab notice banner (parse fallback, inventory truncation, the
         // file-internals facts). The Raw view renders this itself inside
         // its scroll area, so only the other views need it here - without
@@ -428,6 +543,7 @@ impl OctaApp {
                 col.data_type = "Utf8".to_string();
             }
         }
+        tab.table.snapshot_sheet_origin();
         tab.filter_dirty = true;
         tab.table_state.invalidate_row_heights();
     }
@@ -460,6 +576,7 @@ impl OctaApp {
                 col.data_type = "Utf8".to_string();
             }
         }
+        tab.table.snapshot_sheet_origin();
         tab.filter_dirty = true;
         tab.table_state.invalidate_row_heights();
     }
@@ -490,6 +607,7 @@ impl OctaApp {
         // Restoring whitespace is an in-place change; re-sync the DB diff-save
         // baseline so it isn't later seen as an edit / schema change.
         crate::app::file_io::resync_db_meta_baseline(tab);
+        tab.table.snapshot_sheet_origin();
         // Nothing the SQL panel's stamp looks at changed, only the cells.
         tab.sql_data_stamp = None;
         // Rows streamed in from now on keep their whitespace too.

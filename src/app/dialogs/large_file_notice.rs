@@ -35,6 +35,9 @@ pub(crate) struct LargeFileNotice {
 /// A conversion running on a worker thread, with its cancel flag.
 pub(crate) struct LargeConvertJob {
     pub(crate) name: String,
+    /// The file the user picked, and their open of it.
+    pub(crate) from: PathBuf,
+    pub(crate) open: crate::app::file_io::open_order::Open,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) slot: Arc<std::sync::Mutex<Option<Result<PathBuf, String>>>>,
 }
@@ -195,9 +198,10 @@ fn render_convert_progress(app: &mut OctaApp, ctx: &egui::Context) {
     let mut cancel = false;
 
     if let Some(res) = job.slot.lock().ok().and_then(|mut g| g.take()) {
+        let (from, open) = (job.from.clone(), job.open);
         app.large_convert_job = None;
         match res {
-            Ok(tmp) => app.finish_large_open(tmp, Some(name)),
+            Ok(tmp) => app.finish_large_open(tmp, Some(from), open),
             Err(e) => app.status_message = Some((e, std::time::Instant::now())),
         }
         return;

@@ -72,6 +72,8 @@ fn exports_the_whole_file_or_what_the_filter_keeps_in_order() {
         delimiter: b';',
         decimal_comma: false,
         bom: true,
+        encoding: "utf-8".into(),
+        replace_unstorable: false,
     };
     let (job, _) = t
         .export_job(&out, fmt, Some((0, false)), String::new())
@@ -115,13 +117,84 @@ fn exports_decimal_commas_and_refuses_formats_copy_cannot_write() {
     let t = open(f.path()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("eu.csv");
-    let fmt = ExportFormat::for_path(&out, Some((b';', true, false)), &Default::default()).unwrap();
+    let csv = crate::formats::write_options::CsvOptions {
+        decimal_comma: true,
+        ..Default::default()
+    };
+    let fmt = ExportFormat::for_path(&out, Some((b';', &csv)), &Default::default()).unwrap();
     let (job, _) = t.export_job(&out, fmt, None, String::new()).unwrap();
     if let Err(e) = job() {
         panic!("{e:#}");
     }
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "x\n1,5\n");
+
+    // Another character set is transcoded behind DuckDB's UTF-8.
+    let latin = dir.path().join("latin.csv");
+    let csv = crate::formats::write_options::CsvOptions {
+        encoding: "windows-1252".into(),
+        ..Default::default()
+    };
+    let fmt = ExportFormat::for_path(&latin, Some((b',', &csv)), &Default::default()).unwrap();
+    let mut g = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
+    writeln!(g, "name").unwrap();
+    writeln!(g, "Müller").unwrap();
+    g.flush().unwrap();
+    let (job, _) = open(g.path())
+        .unwrap()
+        .export_job(&latin, fmt.clone(), None, String::new())
+        .unwrap();
+    job().unwrap();
+    assert_eq!(std::fs::read(&latin).unwrap(), b"name\nM\xfcller\n");
+    // A character it cannot store refuses the export and keeps nothing.
+    let mut h = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
+    writeln!(h, "name").unwrap();
+    writeln!(h, "Őr").unwrap();
+    h.flush().unwrap();
+    let refused = dir.path().join("refused.csv");
+    let (job, _) = open(h.path())
+        .unwrap()
+        .export_job(&refused, fmt, None, String::new())
+        .unwrap();
+    let err = job().unwrap_err();
+    assert!(
+        crate::formats::charset::Refusal::of(&err).is_some(),
+        "{err:#}"
+    );
+    assert!(!refused.exists());
     assert!(
         ExportFormat::for_path(&dir.path().join("a.xlsx"), None, &Default::default()).is_none()
     );
+}
+
+/// The dialog's question about time zones is not raised for a large file:
+/// DuckDB writes the offset behind every value, so nothing is lost.
+#[test]
+fn a_csv_of_a_zoned_column_keeps_the_offset() {
+    use crate::data::{CellValue, ColumnInfo, DataTable, date_infer};
+    use crate::formats::FormatReader;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("z.parquet");
+    let table = DataTable {
+        columns: vec![ColumnInfo {
+            name: "t".into(),
+            data_type: date_infer::datetime_type(Some("UTC")),
+        }],
+        rows: vec![vec![CellValue::DateTime("2020-07-01 07:35:48".into())]],
+        ..DataTable::empty()
+    };
+    crate::formats::parquet_reader::ParquetReader
+        .write_file(&path, &table)
+        .unwrap();
+    let out = dir.path().join("z.csv");
+    let fmt = ExportFormat::for_path(&out, Some((b',', &Default::default())), &Default::default())
+        .unwrap();
+    let t = open(&path).unwrap();
+    let (job, _) = t.export_job(&out, fmt, None, String::new()).unwrap();
+    assert_eq!(job().unwrap(), 1);
+    let text = std::fs::read_to_string(&out).unwrap();
+    let value = text.lines().nth(1).unwrap();
+    let moment = chrono::DateTime::parse_from_str(&format!("{value}00"), "%Y-%m-%d %H:%M:%S%z")
+        .unwrap_or_else(|e| panic!("{value}: {e}"));
+    assert_eq!(moment.to_utc().to_string(), "2020-07-01 07:35:48 UTC");
 }

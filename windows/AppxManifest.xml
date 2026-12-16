@@ -124,6 +124,9 @@
               <uap:FileType>.xpt</uap:FileType>
               <uap:FileType>.xport</uap:FileType>
               <uap:FileType>.qvd</uap:FileType>
+              <uap:FileType>.docx</uap:FileType>
+              <uap:FileType>.docm</uap:FileType>
+              <uap:FileType>.odt</uap:FileType>
               <uap:FileType>.mat</uap:FileType>
               <uap:FileType>.dta</uap:FileType>
               <uap:FileType>.sav</uap:FileType>

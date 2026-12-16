@@ -292,7 +292,8 @@ fn table(bytes: &[u8], m: &Member, path: &Path) -> DataTable {
                 Kind::DateTime => "DateTime",
                 Kind::Time => "Duration(s)",
                 Kind::Number => {
-                    if whole_numbers(&mut rows, col) {
+                    // SAS has one number type.
+                    if crate::data::whole_numbers(&mut rows, col) {
                         "Int64"
                     } else {
                         "Float64"
@@ -311,24 +312,6 @@ fn table(bytes: &[u8], m: &Member, path: &Path) -> DataTable {
     };
     narrow_time_columns(&mut table);
     table
-}
-
-/// SAS has one number type. A column whose every value is whole (and exact
-/// in a float) is turned into integers; returns whether it was.
-fn whole_numbers(rows: &mut [Vec<CellValue>], col: usize) -> bool {
-    let whole = |c: &CellValue| match c {
-        CellValue::Float(f) => f.fract() == 0.0 && f.abs() < 9e15,
-        _ => true,
-    };
-    if !rows.iter().all(|r| whole(&r[col])) || rows.iter().all(|r| r[col] == CellValue::Null) {
-        return false;
-    }
-    for r in rows {
-        if let CellValue::Float(f) = r[col] {
-            r[col] = CellValue::Int(f as i64);
-        }
-    }
-    true
 }
 
 fn cell(raw: &[u8], kind: Kind) -> CellValue {

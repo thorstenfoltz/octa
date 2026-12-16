@@ -17,6 +17,10 @@ impl FormatReader for ArrowIpcReader {
         &["arrow", "ipc", "feather"]
     }
 
+    fn keeps_time_zones(&self) -> bool {
+        true
+    }
+
     fn supports_write(&self) -> bool {
         true
     }

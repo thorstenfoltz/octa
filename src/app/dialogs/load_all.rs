@@ -89,6 +89,21 @@ impl OctaApp {
         if !tab.source_has_more() || tab.loading_all {
             return;
         }
+        // A MongoDB tab holds its first page: a later one can bring fields
+        // it has no column for (the menu entry is greyed with the reason).
+        if let Some(conn) = tab
+            .db_origin
+            .as_ref()
+            .and_then(|o| self.find_db_conn(&o.conn_id))
+            && conn.engine.stores_documents()
+        {
+            self.status_message = Some((
+                octa::i18n::t("greyed.documents_first_page")
+                    .replace("{engine}", conn.engine.label()),
+                std::time::Instant::now(),
+            ));
+            return;
+        }
         let slot: CountSlot = Arc::new(Mutex::new(None));
         match tab.db_origin.clone() {
             None => {

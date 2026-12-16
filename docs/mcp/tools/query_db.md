@@ -7,12 +7,31 @@ MySQL/MariaDB, T-SQL, Snowflake SQL and so on. Nothing is rewritten on
 the way. That is the difference from [`run_sql`](run_sql.md), which
 loads files into an embedded DuckDB and speaks DuckDB SQL.
 
+Some engines take less. **Cassandra** takes CQL: no joins, and filters
+only on a table's key columns. **MongoDB** has no SQL: `sql` is a query in
+MongoDB's own language, as `mongosh` writes it
+(`db.orders.find({ status: "A" }).sort({ total: -1 }).limit(10)`,
+`aggregate`, `countDocuments`, `estimatedDocumentCount`, `distinct`), reads
+only; one column per top-level field, a nested object or array as JSON
+text. See [MongoDB](../../usage/database-connections.md#mongodb) for what it
+reads. **Google Firestore** has no query language and answers only
+`SELECT * FROM "(default)"."collection"`, optionally with `LIMIT n`; map a
+collection in a library and query it with [`run_sql`](run_sql.md)
+instead.
+**Elasticsearch** and **OpenSearch** take a search or count written as in
+Kibana's Dev Tools (`GET orders/_search` on the first line, the JSON body
+after it; with `"size": 0`, aggregations answer one row per bucket) or their
+own SQL, reads only; an index is a table under the schema `main`. **Amazon DynamoDB** runs PartiQL, writes
+included when the connection allows them. **Azure Cosmos DB** runs its own
+query language, reads only, on the container named after `FROM`
+(`SELECT * FROM orders o`).
+
 ## Input schema
 
 | Name         | Type              | Meaning                                                                   |
 |--------------|-------------------|---------------------------------------------------------------------------|
 | `connection` | string (required) | Saved connection name or id                                               |
-| `sql`        | string (required) | One statement, in the server's native dialect                             |
+| `sql`        | string (required) | One statement, in the server's native dialect (MongoDB: a mongosh query)  |
 | `limit`      | integer           | Response row cap for a SELECT. Absent: the server default. `0`: unlimited |
 | `explain`    | boolean           | Return the query plan instead of running it (see [Explain](#explain))     |
 
@@ -41,8 +60,9 @@ A mutation returns how much it changed:
 ## Explain
 
 Pass `explain: true` to get the server's plan instead of running the
-statement (DuckDB, PostgreSQL, MySQL / MariaDB, Databricks and BigQuery; one statement; never
-`EXPLAIN ANALYZE`). The response is:
+statement (DuckDB, PostgreSQL, YugabyteDB, MySQL / MariaDB, Databricks,
+BigQuery and MongoDB, there a query in its own language; one statement;
+never `EXPLAIN ANALYZE`). The response is:
 
 ```json
 {

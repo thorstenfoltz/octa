@@ -267,3 +267,35 @@ fn join_tables_leaves_number_keys_of_different_widths_as_numbers() {
     let out = join_tables(&[("a", &a), ("b", &b)], &["id".into()], JoinType::Inner).unwrap();
     assert_eq!(out.row_count(), 1);
 }
+
+/// A column both sides carry comes out once per side under its own name: the
+/// result is saved, shown and queried, and two `city` columns cannot be told
+/// apart by any of those. A suffix another column already owns is skipped.
+#[test]
+fn a_name_both_tables_carry_is_numbered_not_repeated() {
+    let a = tbl(
+        &[("id", "Int64"), ("city", "Utf8"), ("city_2", "Utf8")],
+        vec![vec![
+            CellValue::Int(1),
+            CellValue::String("Tokyo".into()),
+            CellValue::String("x".into()),
+        ]],
+    );
+    let b = tbl(
+        &[("id", "Int64"), ("City", "Utf8")],
+        vec![vec![CellValue::Int(1), CellValue::String("Kyoto".into())]],
+    );
+    let names = |t: &DataTable| t.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+
+    let shared = join_tables(&[("a", &a), ("b", &b)], &["id".into()], JoinType::Inner).unwrap();
+    assert_eq!(names(&shared), ["id", "city", "city_2", "City_3"]);
+    assert_eq!(shared.rows[0][3], CellValue::String("Kyoto".into()));
+
+    let cond = JoinCond {
+        left_col: "id".into(),
+        op: JoinOp::Eq,
+        right_col: "id".into(),
+    };
+    let two = join_two(("l", &a), ("r", &b), &[cond], JoinType::Inner).unwrap();
+    assert_eq!(names(&two), ["id", "city", "city_2", "id_2", "City_3"]);
+}

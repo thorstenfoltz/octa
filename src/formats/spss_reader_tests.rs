@@ -41,3 +41,20 @@ fn clock_format_column_narrows_to_time_but_dtime_stays_duration() {
     narrow_clock_columns(&mut dtime, |_| false);
     assert_eq!(dtime.rows[0][0], CellValue::Duration(3_600_000_000_000));
 }
+
+/// A column converted from zoned text names its zone; SPSS has none, so it
+/// is still written as a date and time, never as text.
+#[test]
+fn a_zoned_date_and_time_is_written_as_one() {
+    for ty in [
+        "Timestamp(Microsecond, None)",
+        r#"Timestamp(Microsecond, Some("UTC"))"#,
+        r#"Timestamp(Microsecond, Some("+02:00"))"#,
+    ] {
+        assert_eq!(
+            arrow57_type_for_column(ty),
+            Arrow57DataType::Timestamp(Arrow57TimeUnit::Microsecond, None),
+            "{ty}"
+        );
+    }
+}

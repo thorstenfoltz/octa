@@ -41,6 +41,8 @@ pub struct BatchItem {
     pub status: BatchStatus,
     /// The input stopped at the row cap, so its copy holds only the first rows.
     pub partial: bool,
+    /// Columns whose time zone the written format does not hold.
+    pub zones_lost: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +119,7 @@ pub fn plan_batch(
                 output,
                 status,
                 partial: false,
+                zones_lost: Vec::new(),
             }
         })
         .collect()
@@ -142,9 +145,10 @@ pub fn run_batch(
             continue;
         }
         item.status = match convert_one(&registry, &item.input, &item.output, opts, passphrase) {
-            Ok((rows, partial)) => {
-                item.partial = partial;
-                BatchStatus::Done { rows }
+            Ok(done) => {
+                item.partial = done.partial;
+                item.zones_lost = done.zones_lost;
+                BatchStatus::Done { rows: done.rows }
             }
             Err(e) => BatchStatus::Failed(format!("{e:#}")),
         };
@@ -172,20 +176,35 @@ pub fn run_batch(
     }
 }
 
+struct Converted {
+    rows: usize,
+    partial: bool,
+    zones_lost: Vec<String>,
+}
+
 fn convert_one(
     registry: &FormatRegistry,
     input: &Path,
     output: &Path,
     opts: &crate::formats::write_options::WriteOptions,
     passphrase: Option<&str>,
-) -> anyhow::Result<(usize, bool)> {
+) -> anyhow::Result<Converted> {
     // read_table_auto, not the registry directly, so .gz and .zst inputs work
     // with no extra code here.
-    let table = read_table_auto(input, None, compression::max_decompressed())?;
+    let mut table = read_table_auto(input, None, compression::max_decompressed())?;
     table.refuse_partial_overwrite(input, output)?;
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    // Inside a zip the format is the entry's, `data.csv` of `data.csv.zip`.
+    let named = match passphrase {
+        Some(_) => output.with_extension(""),
+        None => output.to_path_buf(),
+    };
+    let keeps = registry
+        .reader_for_path(&named)
+        .is_some_and(|r| r.keeps_time_zones());
+    let zones_lost = crate::data::zone_save::settle(&mut table, keeps, &opts.zones);
     match passphrase {
         Some(pass) => {
             // The entry is the output's name without `.zip`.
@@ -202,7 +221,11 @@ fn convert_one(
             writer.write_file_with_options(output, &table, opts)?;
         }
     }
-    Ok((table.row_count(), table.is_partial()))
+    Ok(Converted {
+        rows: table.row_count(),
+        partial: table.is_partial(),
+        zones_lost,
+    })
 }
 
 /// The report as a table, so the GUI can open it in a tab and the CLI and MCP
@@ -238,12 +261,17 @@ pub fn report_table(report: &BatchReport) -> DataTable {
                 BatchStatus::Done { rows } => ("done", CellValue::Int(*rows as i64), String::new()),
                 BatchStatus::Failed(e) => ("failed", CellValue::Null, e.clone()),
             };
+            let mut notes = vec![error];
+            if !i.zones_lost.is_empty() {
+                notes.push(format!("time zone not kept: {}", i.zones_lost.join(", ")));
+            }
+            notes.retain(|n| !n.is_empty());
             vec![
                 CellValue::String(i.input.display().to_string()),
                 CellValue::String(i.output.display().to_string()),
                 CellValue::String(status.to_string()),
                 rows,
-                CellValue::String(error),
+                CellValue::String(notes.join("; ")),
             ]
         })
         .collect();

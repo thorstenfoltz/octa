@@ -24,6 +24,7 @@ fn key(t: &DataTable, join: bool) -> KeyDiffKey {
         join,
         keys: vec![],
         options: CompareOptions::default(),
+        labels: CompareLabels::default(),
         left: generation(t),
     }
 }

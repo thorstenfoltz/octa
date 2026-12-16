@@ -25,7 +25,7 @@ directory unless the path is absolute and the profile's **Allow writes** is on.
 | `overwrite`  | boolean           | Replace files that are already there; default `false` (skip them) |
 | `catalog`    | string            | Catalog on Snowflake, Databricks or BigQuery                      |
 
-CSV and TSV take their quoting, line endings, decimal mark and byte order mark
+CSV and TSV take their quoting, line endings, decimal mark and character set
 from **Settings > Saving files > Write options**, like every other write.
 
 ## Result

@@ -55,6 +55,85 @@ impl SettingsDialog {
             ui.push_id(d.id(), |ui| self.online_block(ui, d, dir.as_deref()));
             ui.add_space(10.0);
         }
+        ui.push_id("ocr", |ui| self.ocr_block(ui));
+    }
+
+    /// Text recognition: the models' state, Download now, Delete, credit.
+    fn ocr_block(&mut self, ui: &mut egui::Ui) {
+        use crate::formats::ocr::{models, work};
+        use crate::ui::status_bar::human_size;
+        ui.label(RichText::new(t("ocr.settings_title")).strong())
+            .on_hover_text(t("ocr.settings_hint"));
+        let work = self.ocr_work.clone();
+        let running = work.as_ref().is_some_and(|w| w.busy());
+        let dir = models::dir();
+        let state = dir.as_deref().map_or(models::State::Missing, |d| {
+            models::state_in(d, models::FILES)
+        });
+        let size = dir
+            .as_deref()
+            .map_or(0, |d| models::stored_bytes_in(d, models::FILES));
+        let status = match state {
+            models::State::Ready => t("ocr.settings_ready").replace("{size}", &human_size(size)),
+            models::State::Missing => t("ocr.settings_missing"),
+            models::State::Damaged => t("ocr.settings_damaged"),
+        };
+        ui.label(RichText::new(status).weak());
+        control_line(ui, |ui| {
+            let why = if running {
+                Some(t("greyed.online_running"))
+            } else if state == models::State::Ready {
+                Some(t("greyed.ocr_ready"))
+            } else {
+                None
+            };
+            let b = ui.add_enabled(
+                why.is_none() && work.is_some(),
+                egui::Button::new(t("online.download_now")),
+            );
+            let b = match &why {
+                None => b.on_hover_text(t("ocr.download_now_hint")),
+                Some(w) => b.on_disabled_hover_text(disabled_tip(&t("ocr.download_now_hint"), w)),
+            };
+            if b.clicked()
+                && let Some(w) = &work
+                && let Some(m) = models::Models::real()
+            {
+                w.start(m, true, None);
+            }
+            if running {
+                ui.spinner();
+                if let Some(w) = &work {
+                    ui.label(RichText::new(work::describe(&w.step())).weak());
+                }
+            }
+            let del_why = if size == 0 {
+                Some(t("greyed.online_nothing"))
+            } else if running {
+                Some(t("greyed.online_running"))
+            } else {
+                None
+            };
+            let del = ui.add_enabled(
+                del_why.is_none(),
+                egui::Button::new(t("online.delete").replace("{size}", &human_size(size))),
+            );
+            let del = match &del_why {
+                None => del.on_hover_text(t("ocr.delete_hint")),
+                Some(w) => del.on_disabled_hover_text(disabled_tip(&t("ocr.delete_hint"), w)),
+            };
+            if del.clicked()
+                && let Some(d) = &dir
+                && let Err(e) = models::delete_in(d, models::FILES)
+            {
+                self.online_error = Some(format!("{e:#}"));
+            }
+        });
+        ui.hyperlink_to(
+            RichText::new(models::CREDIT).weak().size(11.0),
+            models::CREDIT_URL,
+        )
+        .on_hover_text(t("online.credit_hint"));
     }
 
     fn online_block(&mut self, ui: &mut egui::Ui, d: Dataset, dir: Option<&Path>) {

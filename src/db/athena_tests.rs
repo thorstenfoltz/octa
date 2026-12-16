@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::DbAuth;
 
 #[test]
 fn cells_come_out_of_varcharvalue() {
@@ -54,6 +55,9 @@ fn region_comes_from_auth_then_host() {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
+        billing_project: None,
+        srv: false,
+        auth_database: None,
         ssh: None,
         query_timeout_secs: super::super::DEFAULT_QUERY_TIMEOUT_SECS,
         tls: Default::default(),

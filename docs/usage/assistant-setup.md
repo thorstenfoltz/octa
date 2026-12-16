@@ -413,15 +413,15 @@ Two things keep it from being much worse.
 
 #### Tools are loaded when they are needed
 
-Describing all 86 tools costs about 49,000 tokens, on every request, whether or
-not any of them is used. So Octa sends the **core** group in full, about 6,700
+Describing all 93 tools costs about 57,700 tokens, on every request, whether or
+not any of them is used. So Octa sends the **core** group in full, about 7,600
 tokens: reading, schemas, counting, search, profiling and SQL, which is what
 most questions need. The other tools are listed for the assistant by name only,
 grouped, and it loads a group when a job calls for one.
 
 You see this happen: a `enable_tools` step appears in the conversation, then the
 tool it wanted. It costs one extra round trip on the questions that need it, and
-saves around 41,500 tokens on every request that does not.
+saves around 50,000 tokens on every request that does not.
 
 The groups are `quality`, `compare`, `combine`, `reshape`, `databases`, `cloud`
 and `write`, plus `core`, which is always sent. What is in each group, and what
@@ -445,8 +445,8 @@ reports every token that went out, cached or not.
 **Settings > Chat / Assistant > Assistant tools** lists every tool, grouped, with
 what its description costs per request and a running total at the top:
 
-> About 6,742 tokens with every message, 42,309 more, sent only when the
-> assistant asks for them, 49,051 in total.
+> About 6,884 tokens with every message, 50,776 more, sent only when the
+> assistant asks for them, 57,660 in total.
 
 Hovering a tool shows what it does and when you would want it on. Switching one
 off removes it completely: it is not sent, it is not named in the group listing
@@ -616,7 +616,7 @@ in settings (default `http://localhost:11434`).
 ### Context window
 
 Ollama picks a default context window from the machine's VRAM: 4k tokens on a
-modest box. Octa's first request already carries about 7.5k tokens of tool
+modest box. Octa's first request already carries about 7.6k tokens of tool
 definitions, so on such a machine the conversation does not fit, and Ollama
 silently drops the **oldest** messages to make room. In a round that has run a
 tool, the oldest message is your question, and the model then answers something

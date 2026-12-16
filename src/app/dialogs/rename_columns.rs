@@ -101,7 +101,7 @@ pub(crate) fn render_rename_columns_dialog(app: &mut OctaApp, ctx: &egui::Contex
                 .button(octa::i18n::t("dialog.rename_load_file"))
                 .clicked()
                 && let Some(path) = rfd::FileDialog::new().pick_file()
-                && let Ok(text) = std::fs::read_to_string(&path)
+                && let Ok(text) = octa::data::encoding::read_to_string_detected(&path)
             {
                 if !state.input_buf.is_empty() && !state.input_buf.ends_with('\n') {
                     state.input_buf.push('\n');

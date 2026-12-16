@@ -24,8 +24,8 @@ pub struct ServerFunnel<'a> {
     pub within_days: Option<u32>,
 }
 
-/// The two statements: people per step (`octa_k`, `octa_n`), skipped rows.
-pub fn sql(e: DbEngine, from: &str, spec: &ServerFunnel) -> [String; 2] {
+/// `WITH x .., s0 .., s1 ..`: one set of people per step, `octa_w` each once.
+fn steps_with(e: DbEngine, from: &str, spec: &ServerFunnel) -> String {
     let q = |n: &str| e.quote_ident(n);
     let (w, t) = (q(spec.who), q(spec.when));
     let mut with = format!(
@@ -34,7 +34,6 @@ pub fn sql(e: DbEngine, from: &str, spec: &ServerFunnel) -> [String; 2] {
         ev = text(e, &q(spec.event)),
         secs = epoch_seconds(e, &t),
     );
-    let mut counts = Vec::new();
     for (k, step) in spec.steps.iter().enumerate() {
         let lit = str_lit(e, step);
         if k == 0 {
@@ -53,12 +52,37 @@ pub fn sql(e: DbEngine, from: &str, spec: &ServerFunnel) -> [String; 2] {
                  WHERE x.octa_e = {lit} AND x.octa_t >= {p}.octa_t{within} GROUP BY x.octa_w)"
             ));
         }
-        counts.push(format!(
-            "SELECT {k} AS octa_k, COUNT(*) AS octa_n FROM s{k}"
-        ));
     }
+    with
+}
+
+/// The people behind one figure of step `k`, as [`crate::data::funnel::people`]
+/// picks them from loaded rows.
+pub fn people_sql(e: DbEngine, from: &str, spec: &ServerFunnel, k: usize, dropped: bool) -> String {
+    let with = steps_with(e, from, spec);
+    match (dropped, k) {
+        (true, 1..) => format!(
+            "{with} SELECT octa_w FROM s{p} WHERE octa_w NOT IN (SELECT octa_w FROM s{k})",
+            p = k - 1
+        ),
+        // Nobody can drop out before the first step.
+        (true, 0) => format!("{with} SELECT octa_w FROM s0 WHERE 1 = 0"),
+        (false, _) => format!("{with} SELECT octa_w FROM s{k}"),
+    }
+}
+
+/// The two statements: people per step (`octa_k`, `octa_n`), skipped rows.
+pub fn sql(e: DbEngine, from: &str, spec: &ServerFunnel) -> [String; 2] {
+    let (w, t) = (e.quote_ident(spec.who), e.quote_ident(spec.when));
+    let counts: Vec<String> = (0..spec.steps.len())
+        .map(|k| format!("SELECT {k} AS octa_k, COUNT(*) AS octa_n FROM s{k}"))
+        .collect();
     [
-        format!("{with} {}", counts.join(" UNION ALL ")),
+        format!(
+            "{} {}",
+            steps_with(e, from, spec),
+            counts.join(" UNION ALL ")
+        ),
         format!("SELECT COUNT(*) FROM {from} WHERE {w} IS NULL OR {t} IS NULL"),
     ]
 }

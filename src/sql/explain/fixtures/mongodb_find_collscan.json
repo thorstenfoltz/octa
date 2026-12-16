@@ -1,0 +1,42 @@
+{
+  "explainVersion": "1",
+  "queryPlanner": {
+    "namespace": "shop.orders",
+    "parsedQuery": {
+      "customer": {
+        "$eq": "c7"
+      }
+    },
+    "indexFilterSet": false,
+    "queryHash": "1F9E7A8A",
+    "planCacheShapeHash": "1F9E7A8A",
+    "planCacheKey": "3E6278FA",
+    "optimizationTimeMillis": 0,
+    "maxIndexedOrSolutionsReached": false,
+    "maxIndexedAndSolutionsReached": false,
+    "maxScansToExplodeReached": false,
+    "prunedSimilarIndexes": false,
+    "winningPlan": {
+      "isCached": false,
+      "stage": "SORT",
+      "sortPattern": {
+        "n": -1
+      },
+      "memLimit": 104857600,
+      "limitAmount": 5,
+      "type": "simple",
+      "inputStage": {
+        "stage": "COLLSCAN",
+        "filter": {
+          "customer": {
+            "$eq": "c7"
+          }
+        },
+        "nss": "shop.orders",
+        "direction": "forward"
+      }
+    },
+    "rejectedPlans": []
+  },
+  "ok": 1
+}

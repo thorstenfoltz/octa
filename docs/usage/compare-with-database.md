@@ -14,14 +14,19 @@ first and diffing the two files.
 Rows are matched on the **key columns** you pick, the way a join would,
 and the result opens in a detached tab in the standard compare shape:
 
-| Column            | Meaning                                            |
-|-------------------|----------------------------------------------------|
-| `status`          | `only_in_a`, `only_in_b`, `changed_a`, `changed_b` |
-| `changed_columns` | Which columns differ, for the changed pairs        |
-| (data columns)    | The row itself                                     |
+| Column            | Meaning                                        |
+|-------------------|------------------------------------------------|
+| `status`          | Which side the row comes from, by name (below) |
+| `changed_columns` | Which columns differ, for the changed pairs    |
+| (data columns)    | The row itself                                 |
 
-"A" is your open tab, "B" is the database table. So `only_in_a` is in
-your file but not the warehouse, and `only_in_b` is the other way round.
+The status names the two sides: your open tab by its tab name, the other
+side as `schema.table @ connection` (or the cloud address). Comparing
+`orders.csv` with `public.orders @ warehouse`, a row in your file but not
+the warehouse reads `only in orders.csv`, one the other way round
+`only in public.orders @ warehouse`, and the two halves of a changed pair
+read `orders.csv` and `public.orders @ warehouse`. The command line keeps
+fixed values, below.
 
 There is no new comparison logic here: this is the same
 `compare_join` engine behind
@@ -32,13 +37,14 @@ side instead of a file.
 
 Set **Compare against** to **Cloud object** and paste the object's URL:
 
-| Provider             | URL form                        |
-|----------------------|---------------------------------|
-| Amazon S3, MinIO, R2 | `s3://bucket/key.parquet`       |
-| Azure Blob Storage   | `az://container/blob`           |
-| Google Cloud Storage | `gs://bucket/key`               |
-| SFTP server          | `sftp://user@host/path/key.csv` |
-| WebDAV / Nextcloud   | `davs://host/path/key.csv`      |
+| Provider             | URL form                           |
+|----------------------|------------------------------------|
+| Amazon S3, MinIO, R2 | `s3://bucket/key.parquet`          |
+| Azure Blob Storage   | `az://container/blob`              |
+| Google Cloud Storage | `gs://bucket/key`                  |
+| SFTP server          | `sftp://user@host/path/key.csv`    |
+| WebDAV / Nextcloud   | `davs://host/path/key.csv`         |
+| Hugging Face dataset | `hf://datasets/owner/name/key.csv` |
 
 The object is downloaded to a temporary file and read like any local file,
 so every format Octa opens works here. Credentials come from a saved cloud
@@ -99,7 +105,9 @@ octa --diff orders.csv \
 ```
 
 `--diff-db` names a saved connection, so a single file is the whole
-positional input. Output is the same compare table, on stdout:
+positional input. Output is the same compare table, on stdout, with fixed
+status values that scripts can match: "A" is the file, "B" the database
+table.
 
 ```text
 status     changed_columns  id  city      amount

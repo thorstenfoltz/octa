@@ -105,8 +105,9 @@ USER 65532:65532
 ENV HOME=/home/octa
 
 # One obvious place to mount settings.toml, instead of a nested
-# ~/.config/octa. Everything Octa persists (saved cloud / database
-# connections, MCP row + cell caps, chat profiles) lives in this one file, so
+# ~/.config/octa. Everything Octa persists (settings.toml with the saved
+# cloud / database connections, MCP row + cell caps and chat profiles, beside
+# it cache/ with the downloaded models) lives in this one folder, so
 # `-v ./octa-config:/config` is all it takes to make a container's setup
 # survive `docker run --rm`. Unmounted, the directory exists and is writable,
 # so the container still works; the settings just do not outlive it.

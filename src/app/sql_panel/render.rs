@@ -105,6 +105,7 @@ impl OctaApp {
                 id: c.id.clone(),
                 name: c.name.clone(),
                 engine: c.engine,
+                database: c.database.clone(),
             })
             .collect();
         let ask_running = self
@@ -188,6 +189,8 @@ impl OctaApp {
                     extra_identifiers: &server_identifiers,
                     thousands_separators: self.settings.thousands_separators_in_cells,
                     number_style: self.settings.number_separator_style,
+                    highlight_max_bytes: self.settings.syntax_highlight_max_bytes,
+                    mark_problems: self.settings.sql_mark_problems,
                 },
             )
         };
@@ -303,6 +306,12 @@ impl OctaApp {
         }
         if let Some(conn_id) = sql_action.library_sign_in {
             self.db_sign_in(ctx, conn_id);
+        }
+        if let Some(key) = sql_action.hide_library {
+            self.set_sidebar_hidden(key, true);
+        }
+        if let Some(key) = sql_action.show_library {
+            self.set_sidebar_hidden(key, false);
         }
         if let Some((lib, table)) = sql_action.refresh_library_table {
             self.refresh_library_table(&lib, &table);
@@ -531,11 +540,12 @@ impl OctaApp {
                 [sch] => (None, *sch),
                 _ => return,
             };
-            let sql = octa::db::table_metadata_sql(conn.engine, catalog, schema, table);
             let secret = octa::ui::settings::db_secrets::get_db_secret(&conn.id, &settings);
             let ssh = octa::ui::settings::db_secrets::get_ssh_secret(&conn.id, &settings);
             let cols = cache
-                .with_conn(&conn, secret.as_deref(), ssh.as_deref(), |c| c.query(&sql))
+                .with_conn(&conn, secret.as_deref(), ssh.as_deref(), |c| {
+                    c.describe_table(catalog, schema, table)
+                })
                 .map(|t| octa::db::column_names_from_metadata(&t));
             if let Ok(cols) = cols
                 && let Ok(mut m) = slot.lock()

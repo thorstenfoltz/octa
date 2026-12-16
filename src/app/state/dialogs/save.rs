@@ -9,6 +9,7 @@
 //! import churn for no gain. Definitions moved unchanged.
 
 use super::*;
+use octa::data::zone_save::ZoneSave;
 
 /// What a save does with the tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,8 +38,13 @@ pub(crate) struct SaveAsPrompt {
     /// Rows the search and filters show, and rows in the table.
     pub(crate) visible: usize,
     pub(crate) total: usize,
-    /// `Some` for a `.csv` target: how to write it.
+    /// `Some` for a text target (CSV, TSV, fixed width, text): how to
+    /// write it.
     pub(crate) csv: Option<CsvChoice>,
+    /// Which text target, deciding which of the CSV questions apply.
+    pub(crate) text_kind: Option<TextKind>,
+    /// A fixed-width target: its column layout, edited in the window.
+    pub(crate) fwf: Option<crate::app::dialogs::save_as_fwf::FwfDraft>,
     /// A `.parquet` target of a table with Duration columns: one line says
     /// how they are written.
     pub(crate) duration_note: bool,
@@ -73,12 +79,104 @@ pub(crate) struct XlsxStylePrompt {
     pub(crate) round_decision: Option<bool>,
 }
 
+/// "Save into the workbook" could not write this save as cells: what changed,
+/// and whether the whole-workbook writer may replace the file. Set by
+/// `do_save_tab_inner` through `workbook_route`; resolved by
+/// `dialogs::workbook_save`.
+#[derive(Debug, Clone)]
+pub(crate) struct WorkbookPrompt {
+    pub(crate) tab: crate::app::tabs::TabId,
+    pub(crate) reasons: Vec<String>,
+    /// `false` for `.xlsm`: the whole-workbook writer writes `.xlsx` only,
+    /// and an `.xlsx` body under that name drops the macros.
+    pub(crate) can_replace: bool,
+}
+
+/// What a save that would lose a time zone was writing.
+pub(crate) enum ZoneSaveOf {
+    Tab {
+        tab: crate::app::tabs::TabId,
+        mode: SaveMode,
+    },
+    SqlResult(Box<octa::data::DataTable>),
+}
+
+/// A save whose format cannot hold a time zone, waiting for the user to say
+/// what becomes of it. Set by `file_io::zone_save`, drawn by
+/// `dialogs::zone_save`.
+pub(crate) struct ZoneSavePrompt {
+    pub(crate) what: ZoneSaveOf,
+    pub(crate) path: std::path::PathBuf,
+    /// The table's columns, for the list shown and for names already taken.
+    pub(crate) columns: Vec<octa::data::ColumnInfo>,
+    /// The columns whose zone is at stake, by index.
+    pub(crate) cols: Vec<usize>,
+    /// Nothing picked yet: the user decides, so no answer comes ticked.
+    pub(crate) way: Option<ZoneSave>,
+    /// The name of each one's new column.
+    pub(crate) names: Vec<String>,
+    /// Make the answer the Settings default.
+    pub(crate) remember: bool,
+}
+
+/// What the user said about the zones of one tab saved to one file.
+pub(crate) struct ZoneAnswer {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) fix: octa::data::zone_save::ZoneFix,
+}
+
+/// The text formats Save As asks about: the separator only for CSV, the
+/// decimal mark for those with numbers in columns, the character set for
+/// all four. A tab saving its own text is `Text` whatever the ending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextKind {
+    Csv,
+    Tsv,
+    Text,
+    Fwf,
+}
+
 /// How one CSV is written, as picked in the Save As dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CsvChoice {
     pub(crate) delimiter: u8,
     pub(crate) decimal_comma: bool,
-    pub(crate) bom: bool,
+    /// A `formats::charset::CHARSETS` id (the byte order mark is folded in:
+    /// `utf-8-bom`), or a read file's own character set name.
+    pub(crate) charset: &'static str,
+}
+
+/// What a retried save may fix, and what the first try ran with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SaveFix {
+    /// Write the closest plain letter for characters the character set lacks.
+    pub(crate) replace_unstorable: bool,
+    /// Cut fixed-width values longer than their column.
+    pub(crate) cut_to_fit: bool,
+}
+
+impl SaveFix {
+    pub(crate) fn merge(self, other: SaveFix) -> SaveFix {
+        SaveFix {
+            replace_unstorable: self.replace_unstorable || other.replace_unstorable,
+            cut_to_fit: self.cut_to_fit || other.cut_to_fit,
+        }
+    }
+}
+
+/// A save that stopped before replacing its file, waiting for the user's
+/// answer in the refusal window. Holds everything needed to run it again.
+pub(crate) struct WriteRefusal {
+    pub(crate) tab: crate::app::tabs::TabId,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) mode: SaveMode,
+    pub(crate) choice: Option<CsvChoice>,
+    /// The fixed-width layout Save As picked.
+    pub(crate) fwf: Option<octa::formats::fwf_writer::FwfOptions>,
+    /// Rounding, schema and formatting answers, as `do_save_tab_inner` takes them.
+    pub(crate) decisions: [Option<bool>; 3],
+    pub(crate) fix: SaveFix,
+    pub(crate) refusal: octa::formats::charset::Refusal,
 }
 
 /// A deferred DB save waiting on the user's "apply schema changes?" decision.
@@ -127,6 +225,8 @@ impl Default for PdfExportState {
 }
 
 pub(crate) struct WorkbookState {
+    /// What becomes of time zones, which a workbook cannot hold.
+    pub(crate) zones: octa::data::zone_save::ZoneOptions,
     /// One entry per open tab, in tab order.
     pub(crate) selected: Vec<bool>,
     pub(crate) names: Vec<String>,
@@ -192,6 +292,11 @@ impl BatchConvertState {
             .map(|n| n.to_string())
             .unwrap_or_default();
         self.write_options = opts;
+        // A batch cannot stop to ask, so it starts at what it did without an
+        // answer; the report names every zone a file lost.
+        if self.write_options.zones.save == ZoneSave::Ask {
+            self.write_options.zones.save = ZoneSave::Lose;
+        }
         self
     }
 }

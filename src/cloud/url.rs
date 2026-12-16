@@ -1,11 +1,13 @@
 //! Parsing of cloud object-storage URLs into (kind, bucket, key).
 //!
 //! Supported schemes: `s3://`, `az://`, `gs://`, `sftp://`, `davs://` (and
-//! `dav://`). A URL is `scheme://<bucket>/<key...>`, where `bucket` is the
+//! `dav://`), `hf://datasets/`. A URL is `scheme://<bucket>/<key...>`, where `bucket` is the
 //! first path segment (the S3 bucket, Azure container, GCS bucket, or a file
 //! server's `host[:port]`) and `key` is the rest (possibly empty for a bucket
 //! root). Trailing slashes on the key are kept as-is so a directory prefix
-//! round-trips.
+//! round-trips. A Hugging Face dataset is two segments, `owner/name`, with
+//! `@revision` after the name when it is not `main`
+//! (`hf://datasets/owner/name@rev/key`, DuckDB's form).
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +23,9 @@ pub enum CloudKind {
     /// A WebDAV server (Nextcloud, ownCloud, NAS boxes). `bucket` holds
     /// `host[:port]`, the connection's `endpoint` the full address.
     WebDav,
+    /// A Hugging Face dataset, read-only. `bucket` holds `owner/name`, with
+    /// `@revision` when it is not `main`.
+    HuggingFace,
 }
 
 impl CloudKind {
@@ -32,13 +37,33 @@ impl CloudKind {
             CloudKind::Gcs => "gs",
             CloudKind::Sftp => "sftp",
             CloudKind::WebDav => "davs",
+            CloudKind::HuggingFace => "hf",
         }
     }
 
-    /// A file server (SFTP, WebDAV) rather than an object store: no buckets
-    /// to list, no vendor CLI to sign in with, no anonymous mode.
+    /// A file server (SFTP, WebDAV) or a Hugging Face dataset rather than an
+    /// object store: no buckets to list, no vendor CLI to sign in with, no
+    /// anonymous switch (a dataset without a token is read anonymously).
     pub fn is_file_server(self) -> bool {
-        matches!(self, CloudKind::Sftp | CloudKind::WebDav)
+        matches!(
+            self,
+            CloudKind::Sftp | CloudKind::WebDav | CloudKind::HuggingFace
+        )
+    }
+
+    /// Whether Octa can write to this kind at all. Hugging Face datasets are
+    /// read-only; every other kind writes when its connection allows it.
+    pub fn writable(self) -> bool {
+        self != CloudKind::HuggingFace
+    }
+
+    /// Whether the store can keep earlier versions of a file (when versioning
+    /// is on for the bucket): the three object stores, not the file servers.
+    pub fn keeps_versions(self) -> bool {
+        match self {
+            CloudKind::S3 | CloudKind::AzureBlob | CloudKind::Gcs => true,
+            CloudKind::Sftp | CloudKind::WebDav | CloudKind::HuggingFace => false,
+        }
     }
 }
 
@@ -63,6 +88,9 @@ impl CloudLocation {
             Some(u) => format!("{u}@"),
             None => String::new(),
         };
+        if self.kind == CloudKind::HuggingFace {
+            return format!("hf://datasets/{}/{key}", self.bucket);
+        }
         format!("{}://{user}{}/{key}", self.kind.scheme(), self.bucket)
     }
 }
@@ -71,6 +99,9 @@ impl CloudLocation {
 /// for a non-cloud scheme or a URL with no bucket segment.
 pub fn parse_cloud_url(input: &str) -> Option<CloudLocation> {
     let (scheme, rest) = input.split_once("://")?;
+    if scheme == "hf" {
+        return parse_hf(rest);
+    }
     let kind = match scheme {
         "s3" => CloudKind::S3,
         "az" => CloudKind::AzureBlob,
@@ -107,6 +138,29 @@ pub fn parse_cloud_url(input: &str) -> Option<CloudLocation> {
         bucket,
         key: key.to_string(),
         user,
+    })
+}
+
+/// `datasets/owner/name[@rev]/key...` (after `hf://`). Models and spaces are
+/// not read, so anything but `datasets/` is no cloud address here.
+fn parse_hf(rest: &str) -> Option<CloudLocation> {
+    let rest = rest.strip_prefix("datasets/")?;
+    let mut parts = rest.splitn(3, '/');
+    let owner = parts.next().filter(|s| !s.is_empty())?;
+    let name = parts.next().filter(|s| !s.is_empty())?;
+    let key = parts.next().unwrap_or("");
+    let (name, rev) = match name.split_once('@') {
+        Some((n, r)) => (n, Some(r)),
+        None => (name, None),
+    };
+    if name.is_empty() {
+        return None;
+    }
+    Some(CloudLocation {
+        kind: CloudKind::HuggingFace,
+        bucket: super::huggingface::with_revision(&format!("{owner}/{name}"), rev),
+        key: key.to_string(),
+        user: None,
     })
 }
 

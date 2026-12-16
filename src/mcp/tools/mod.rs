@@ -17,6 +17,7 @@ pub mod compare_folders;
 pub mod compare_schemas;
 pub mod consent;
 pub mod convert;
+pub mod convert_units;
 pub mod copy_db_table;
 pub mod copy_object;
 pub mod correlation;
@@ -25,6 +26,7 @@ pub mod count_rows;
 pub mod create_chart;
 pub mod create_report;
 pub mod data_drift;
+pub mod database_overview;
 pub mod db_relationships;
 pub mod dedupe;
 pub mod delete_object;
@@ -59,9 +61,12 @@ pub mod merge_tables;
 pub mod move_object;
 pub mod outliers;
 pub mod partition;
+pub mod personal_data_map;
 pub mod pii;
 pub mod pivot;
+pub mod places;
 pub mod profile;
+pub mod pseudonymize;
 pub mod quality_report;
 pub mod query_api;
 pub mod query_db;
@@ -70,14 +75,18 @@ pub mod read_table;
 pub mod read_text;
 pub mod reference_data;
 pub mod resample;
+pub mod restore_values;
 pub mod rfm;
 pub mod rolling_window;
+pub mod run_gate;
 pub mod run_sql;
 pub mod sample;
 pub mod schema;
 pub mod schema_drift;
 pub mod search;
+pub mod search_sources;
 pub mod seasonality;
+pub mod sepa_transfer;
 pub mod spatial_join;
 pub mod suggest_join_keys;
 pub mod sync_sql;
@@ -352,6 +361,9 @@ pub struct ToolContext {
     /// Chat only: asks the user before a saved connection is used (see
     /// `consent.rs`). `None` for the MCP server and the CLI.
     pub consent: Option<consent::ConsentGate>,
+    /// Chat only: asks the user before a run over several places starts
+    /// (`run_gate.rs`). `None` for the MCP server, where `confirm` decides.
+    pub run_gate: Option<run_gate::RunGate>,
 }
 
 impl ToolContext {
@@ -396,6 +408,7 @@ impl ToolContext {
             libraries: Vec::new(),
             read_only,
             consent: None,
+            run_gate: None,
         }
     }
 
@@ -708,6 +721,13 @@ impl ToolContext {
     /// an open tab wins over the path, URLs are not local files, and
     /// `ensure_readable` decides.
     pub fn scan_for(&self, source: &Source) -> Option<octa::formats::large::LargeTable> {
+        octa::formats::large::open(self.streams(source)?).ok()
+    }
+
+    /// The file [`Self::scan_for`] would scan, without opening it: what
+    /// `run_sql` asks before registering its own view, so a file in another
+    /// character set is transcoded once, not twice.
+    pub fn streams<'a>(&self, source: &'a Source) -> Option<&'a Path> {
         if self.large_file_min_bytes == 0 {
             return None;
         }
@@ -736,10 +756,7 @@ impl ToolContext {
         self.ensure_readable(path).ok()?;
         octa::formats::large::ScanKind::for_path(path)?;
         let len = std::fs::metadata(path).ok()?.len();
-        if (len as usize) < self.large_file_min_bytes {
-            return None;
-        }
-        octa::formats::large::open(path).ok()
+        ((len as usize) >= self.large_file_min_bytes).then_some(path.as_path())
     }
 
     /// Resolve a cloud URL to a provider + parsed location. Prefers a saved
@@ -856,6 +873,8 @@ connection (an az:// URL cannot carry the account name)"
                 CloudConnection::ephemeral_azure(account, &loc.bucket)
             }
             CloudKind::Sftp => CloudConnection::ephemeral_sftp(&loc.bucket, loc.user.clone()),
+            // Public datasets read anonymously, `HF_TOKEN` opens the rest.
+            CloudKind::HuggingFace => CloudConnection::ephemeral_huggingface(&loc.bucket),
             CloudKind::WebDav => anyhow::bail!(
                 "no saved WebDAV connection covers {}; add a saved connection in Settings > \
 Cloud storage",
@@ -1327,8 +1346,40 @@ pub fn source_from(open_tab: &Option<String>, path: &Path, table: &Option<String
 pub fn say_if_partial<E>(run: impl FnOnce() -> Result<Value, E>) -> Result<Value, E> {
     // Worker threads are reused, and a tool may have failed before anyone took these.
     octa::formats::partial_reads::take();
+    octa::formats::partial_reads::take_left_out();
+    octa::formats::partial_reads::take_pages();
+    octa::formats::partial_reads::take_layout();
     let mut answer = run();
     let reads = octa::formats::partial_reads::take();
+    let left_out = octa::formats::partial_reads::take_left_out();
+    let pages = octa::formats::partial_reads::take_pages();
+    let layout = octa::formats::partial_reads::take_layout();
+    // A folder read as one table leaves out the files of another format
+    // than most of them; the GUI names them in a banner, the answer here.
+    if let (Ok(Value::Object(out)), false) = (&mut answer, left_out.is_empty()) {
+        let files: Vec<String> = left_out
+            .iter()
+            .flat_map(|l| l.files.iter().map(|f| l.dir.join(f).display().to_string()))
+            .collect();
+        out.entry("files_left_out_note").or_insert_with(|| {
+            Value::String(format!(
+                "Read as one table, the folder left out {} file(s) of another format than \
+                 most of its files; this answer does not cover them.",
+                files.len()
+            ))
+        });
+        out.entry("files_left_out")
+            .or_insert_with(|| Value::Array(files.into_iter().map(Value::String).collect()));
+    }
+    if let (Ok(Value::Object(out)), false) = (&mut answer, pages.is_empty()) {
+        out.entry("scanned_pages_note")
+            .or_insert_with(|| pages.join(" ").into());
+    }
+    // Excel hides rows, columns or sheets the answer holds all the same.
+    if let (Ok(Value::Object(out)), false) = (&mut answer, layout.is_empty()) {
+        out.entry("layout_note")
+            .or_insert_with(|| layout.join(" ").into());
+    }
     if let (Ok(Value::Object(out)), Some(first)) = (&mut answer, reads.first()) {
         let files = reads
             .iter()
@@ -1573,6 +1624,42 @@ pub fn build_data_table(
     Ok(table)
 }
 
+/// Write options for a tool's `encoding` and `replace_unstorable` (a CSV,
+/// TSV, text or fixed-width output in that character set) and its
+/// fixed-width layout; the rest as built in.
+pub fn text_write_options(
+    encoding: Option<&str>,
+    replace_unstorable: bool,
+    fwf: octa::formats::fwf_writer::FwfOptions,
+) -> octa::formats::write_options::WriteOptions {
+    let mut opts = octa::formats::write_options::WriteOptions {
+        fwf,
+        ..Default::default()
+    };
+    if let Some(name) = encoding {
+        let (encoding, bom) =
+            octa::formats::charset::from_choice(&name.trim().to_ascii_lowercase());
+        opts.csv.encoding = encoding;
+        opts.csv.bom = bom;
+    }
+    opts.csv.replace_unstorable = replace_unstorable;
+    opts
+}
+
+/// A tool's `time_zones`: what becomes of a zone the output cannot hold.
+pub fn zone_options(way: Option<&str>) -> anyhow::Result<octa::data::zone_save::ZoneOptions> {
+    use octa::data::zone_save::{ZoneOptions, ZoneSave};
+    let save = match way {
+        Some(word) => ZoneSave::parse(word)
+            .ok_or_else(|| anyhow::anyhow!("`time_zones` is lose, text or column, not {word:?}"))?,
+        None => ZoneSave::Lose,
+    };
+    Ok(ZoneOptions {
+        save,
+        ..Default::default()
+    })
+}
+
 /// The `[{name, type}, ...]` array every tool uses to describe columns.
 pub fn columns_json(columns: &[ColumnInfo]) -> Value {
     Value::Array(
@@ -1658,6 +1745,11 @@ pub struct SortParam {
     /// Sort high to low. Default false.
     #[serde(default)]
     pub descending: bool,
+    /// The column's values in the order wanted (`["Low","Medium","High"]`),
+    /// matched ignoring case; values not listed come after them, in the usual
+    /// order. `descending` reverses the list. Default: the usual order.
+    #[serde(default)]
+    pub order: Vec<String>,
 }
 
 /// The recipe sort step for a tool's `sort` and `natural`, the same one a
@@ -1669,6 +1761,7 @@ pub(crate) fn sort_step(sort: &[SortParam], natural: bool) -> Option<octa::data:
             .map(|k| octa::data::recipe::SortKey {
                 column: k.column.clone(),
                 descending: k.descending,
+                order: k.order.clone(),
             })
             .collect(),
         natural,

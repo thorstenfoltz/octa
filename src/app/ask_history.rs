@@ -1,10 +1,10 @@
 //! The questions asked in the two Ask boxes, kept between sessions in
-//! `<config_dir>/ask_history.json`, one list per box, most recent first. The
+//! `<config_dir>/sql/ask_history.json`, one list per box, most recent first. The
 //! `ask_history_limit` setting caps each list, and 0 keeps none.
 
 use serde::{Deserialize, Serialize};
 
-const FILE: &str = "ask_history.json";
+const FILE: octa::config_paths::Item = octa::config_paths::ASK_HISTORY;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

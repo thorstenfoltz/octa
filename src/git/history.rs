@@ -4,10 +4,10 @@
 //! any format kept in Git works, not only CSV.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::data::DataTable;
 use crate::data::cell_history::{CommitInfo, Version};
+use crate::platform::tool_command;
 
 /// One commit that touched the file, with the path the file had then.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub struct FileRevision {
 /// Up to `n` commits touching `relpath` after skipping `skip`, newest first,
 /// following renames.
 pub fn file_history(root: &Path, relpath: &str, skip: usize, n: usize) -> Vec<FileRevision> {
-    let out = Command::new("git")
+    let out = tool_command("git")
         .arg("-C")
         .arg(root)
         .args([

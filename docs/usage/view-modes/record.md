@@ -63,8 +63,8 @@ why. The grid has it too, on hover.
 
 The formula disappears once you edit the field, or once you move, add or
 delete rows or columns, because it would then point at the wrong cells.
-See [saving](../saving.md#excel-write-options) for writing formulas back
-into an `.xlsx`.
+Saving into the workbook [keeps its formulas](../saving.md#excel-xlsx-xlsm);
+for a new `.xlsx` there is a [switch](../saving.md#excel-write-options).
 
 ## See also
 

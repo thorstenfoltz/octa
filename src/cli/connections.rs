@@ -22,7 +22,7 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use octa::cloud::{CloudConnection, CloudKind, CloudSecret};
 use octa::db::tls::{self, DbTls, TlsMode};
-use octa::db::{DbAuth, DbConnection, DbEngine};
+use octa::db::{DbAuth, DbAuthKind, DbConnection, DbEngine};
 use octa::ui::settings::AppSettings;
 use octa::ui::settings::named::{Named, SavedEntry, describe_ambiguous, find_named};
 
@@ -100,6 +100,7 @@ fn cloud_kind(name: &str) -> Option<CloudKind> {
         "gcs" | "gs" | "google" => Some(CloudKind::Gcs),
         "sftp" => Some(CloudKind::Sftp),
         "webdav" | "dav" | "davs" | "nextcloud" => Some(CloudKind::WebDav),
+        "hf" | "huggingface" | "hugging-face" => Some(CloudKind::HuggingFace),
         _ => None,
     }
 }
@@ -112,6 +113,16 @@ fn db_engine(name: &str) -> Option<DbEngine> {
         "mssql" | "sqlserver" => Some(DbEngine::Mssql),
         "oracle" => Some(DbEngine::Oracle),
         "redshift" => Some(DbEngine::Redshift),
+        "cockroachdb" | "cockroach" | "crdb" => Some(DbEngine::CockroachDb),
+        "yugabytedb" | "yugabyte" | "yb" => Some(DbEngine::YugabyteDb),
+        "hana" | "saphana" | "sap-hana" => Some(DbEngine::Hana),
+        "mongodb" | "mongo" => Some(DbEngine::MongoDb),
+        "cassandra" | "scylladb" | "scylla" => Some(DbEngine::Cassandra),
+        "elasticsearch" | "elastic" | "es" => Some(DbEngine::Elasticsearch),
+        "opensearch" => Some(DbEngine::OpenSearch),
+        "dynamodb" | "dynamo" => Some(DbEngine::DynamoDb),
+        "cosmosdb" | "cosmos" => Some(DbEngine::CosmosDb),
+        "firestore" => Some(DbEngine::Firestore),
         "clickhouse" => Some(DbEngine::ClickHouse),
         "exasol" => Some(DbEngine::Exasol),
         "trino" => Some(DbEngine::Trino),
@@ -147,6 +158,8 @@ const CLOUD_KEYS: &[&str] = &[
     "key",
     "accept_new_host_key",
     "parallel",
+    "dataset",
+    "revision",
 ];
 
 /// A DuckDB or SQLite file has a path and the write switch, nothing else:
@@ -165,6 +178,9 @@ const DB_KEYS: &[&str] = &[
     "sslmode",
     "sslrootcert",
     "hostaddr",
+    "srv",
+    "authsource",
+    "billing_project",
 ];
 
 /// Turn the value of `--secret-env`'s variable into a [`CloudSecret`].
@@ -217,7 +233,10 @@ pub fn parse_cloud_secret(kind: CloudKind, raw: &str) -> Result<CloudSecret> {
              stored secret. Run `gcloud auth application-default login`, or add the connection \
              without --secret-env."
         ),
-        CloudKind::Sftp | CloudKind::WebDav => Ok(CloudSecret::Password(raw.to_string())),
+        // A Hugging Face access token is stored like a password.
+        CloudKind::Sftp | CloudKind::WebDav | CloudKind::HuggingFace => {
+            Ok(CloudSecret::Password(raw.to_string()))
+        }
     }
 }
 
@@ -299,9 +318,10 @@ pub fn add(spec: String, secret_env: Option<String>, hmac_env: Option<String>) -
         add_db(&mut settings, engine, &name, &spec, secret.as_deref())?
     } else {
         bail!(
-            "unknown kind `{kind}`. Cloud: s3, azure, gcs, sftp, webdav. Database: postgres, mysql, mssql, \
-             oracle, redshift, clickhouse, exasol, trino, athena, snowflake, \
-             databricks, bigquery, duckdb, sqlite."
+            "unknown kind `{kind}`. Cloud: s3, azure, gcs, sftp, webdav, hf. Database: postgres, mysql, mssql, \
+             oracle, redshift, cockroachdb, yugabytedb, hana, mongodb, cassandra, elasticsearch, \
+             opensearch, dynamodb, cosmosdb, firestore, clickhouse, exasol, trino, athena, \
+             snowflake, databricks, bigquery, duckdb, sqlite."
         );
     };
 
@@ -348,6 +368,17 @@ fn add_cloud(
                 Some(other) => bail!("`auth={other}` is not one of agent, password, key"),
             });
             octa::cloud::sftp_authority(&host, port)
+        }
+        CloudKind::HuggingFace => {
+            let raw = required(spec, "dataset")?;
+            let dataset = octa::cloud::huggingface::parse_dataset(&raw)
+                .ok_or_else(|| anyhow!("`dataset={raw}` is not a dataset id like owner/name"))?;
+            if flag(spec, "allow_writes", false)? {
+                bail!("Hugging Face datasets are read-only in Octa; drop `allow_writes`");
+            }
+            let (repo, pasted) = octa::cloud::huggingface::split_dataset(&dataset);
+            let rev = opt(spec, "revision").unwrap_or(pasted);
+            octa::cloud::huggingface::with_revision(&repo, Some(&rev))
         }
         CloudKind::WebDav => {
             let url = required(spec, "url")?;
@@ -482,6 +513,8 @@ fn add_db(
         None => engine.default_port(),
     };
     let tls = db_tls(engine, spec)?;
+    let (srv, auth_database) = mongo_keys(engine, spec)?;
+    let billing_project = bigquery_keys(engine, spec)?;
     let existing = existing_by_name(&settings.db_connections, name, "database connection")?;
     let id = existing
         .map(|i| settings.db_connections[i].id.clone())
@@ -492,14 +525,18 @@ fn add_db(
             id: id.clone(),
             name: name.to_string(),
             engine,
-            host: required(spec, "host")?,
+            host: if engine.needs_host() {
+                required(spec, "host")?
+            } else {
+                opt(spec, "host").unwrap_or_default()
+            },
             port,
             database: opt(spec, "database").unwrap_or_default(),
             username: opt(spec, "user").unwrap_or_default(),
             // Password is the only auth a spec can express: every other method
             // (AWS IAM, Azure AD, key-pair JWT, browser sign-in) needs fields and
             // interactive steps that do not belong in a one-line flag.
-            auth: DbAuth::Password,
+            auth: spec_auth(engine),
             allow_writes: flag(spec, "allow_writes", false)?,
             oauth_client_id: None,
             oauth_tenant: None,
@@ -509,6 +546,9 @@ fn add_db(
             athena_workgroup: None,
             athena_output_location: None,
             datetimeoffset_as_timestamp: false,
+            billing_project,
+            srv,
+            auth_database,
             query_timeout_secs: match opt(spec, "query_timeout") {
                 Some(v) => v.parse::<u32>().ok().filter(|n| *n >= 1).with_context(|| {
                     format!("`query_timeout={v}` is not a whole number of seconds")
@@ -553,7 +593,8 @@ fn db_tls(engine: DbEngine, spec: &BTreeMap<String, String>) -> Result<DbTls> {
     if !tls::applies_to(engine) {
         if !given.is_empty() {
             bail!(
-                "{} only applies to postgres, redshift and mysql connections",
+                "{} only applies to postgres, redshift, cockroachdb, yugabytedb, mysql, \
+                 hana, mongodb and cassandra connections",
                 given.join(", ")
             );
         }
@@ -585,6 +626,44 @@ fn db_tls(engine: DbEngine, spec: &BTreeMap<String, String>) -> Result<DbTls> {
         ca_file: opt(spec, "sslrootcert"),
         connect_via,
     })
+}
+
+/// The sign-in a one-line spec can give: a password, or for the Google
+/// engines, which take none, Application Default Credentials. A BigQuery or
+/// Firestore connection saved with Password could never connect.
+fn spec_auth(engine: DbEngine) -> DbAuth {
+    let offers = engine.supported_auth();
+    if !offers.contains(&DbAuthKind::Password) && offers.contains(&DbAuthKind::GcpAdc) {
+        DbAuth::GcpAdc
+    } else {
+        DbAuth::Password
+    }
+}
+
+/// `billing_project=` (the project BigQuery runs query jobs in). BigQuery only,
+/// refused elsewhere like the MongoDB keys.
+fn bigquery_keys(engine: DbEngine, spec: &BTreeMap<String, String>) -> Result<Option<String>> {
+    if engine != DbEngine::BigQuery && spec.contains_key("billing_project") {
+        bail!("billing_project only applies to bigquery connections");
+    }
+    Ok(opt(spec, "billing_project"))
+}
+
+/// `srv=` (the Atlas `mongodb+srv` seed list) and `authsource=` (MongoDB's own
+/// name for the auth database). MongoDB only; refused elsewhere rather than
+/// saved and ignored.
+fn mongo_keys(engine: DbEngine, spec: &BTreeMap<String, String>) -> Result<(bool, Option<String>)> {
+    if engine != DbEngine::MongoDb {
+        let given: Vec<&str> = ["srv", "authsource"]
+            .into_iter()
+            .filter(|k| spec.contains_key(*k))
+            .collect();
+        if !given.is_empty() {
+            bail!("{} only applies to mongodb connections", given.join(", "));
+        }
+        return Ok((false, None));
+    }
+    Ok((flag(spec, "srv", false)?, opt(spec, "authsource")))
 }
 
 /// Index of the saved entry named `name` (ignoring case), if any. Two entries

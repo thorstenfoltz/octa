@@ -99,6 +99,11 @@ says how many. Purchases after the As of day are left out as well; when no
 customer bought on or before it, Octa says so. On a tab that holds only part of a file, the result is built
 from the loaded rows, and the status line says so.
 
+## Which rows are these?
+
+Right-click a figure and choose **Show rows behind this number** to see the rows
+it was counted from. See [Rows behind a number](rows-behind-a-number.md).
+
 ## On a live database
 
 On a database tab that does not hold every row, the database adds up every

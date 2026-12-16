@@ -53,6 +53,8 @@ struct TabBarAction {
     export_pdf: Option<usize>,
     refresh: Option<usize>,
     load_all: Option<usize>,
+    /// "Add as library..." from a tab's menu: the form's name and source.
+    add_library: Option<(String, octa::sql::library::LibrarySource)>,
     /// Each tab's rect this frame, in tab order. A member of a folded group
     /// is not drawn and gets its chip's rect, so index `i` is always tab `i`.
     rects: Vec<egui::Rect>,
@@ -148,6 +150,8 @@ struct TabMenuContext {
     tiled: Option<(TileSetId, TileLayout)>,
     /// How many tabs that set holds.
     set_size: usize,
+    /// What **Add as library...** would make a library of, or why not.
+    library: Result<(String, octa::sql::library::LibrarySource), &'static str>,
 }
 
 impl OctaApp {
@@ -282,6 +286,7 @@ impl OctaApp {
                 .iter()
                 .filter(|t| t.tile.is_some() && t.tile == tab.tile)
                 .count(),
+            library: crate::app::libraries::library_source_of(tab, &std::env::temp_dir()),
         };
         let on_screen = self.active_tile_members().map(|(id, _)| id);
         let tile_tint = tab.tile.is_some() && tab.tile != on_screen;
@@ -358,6 +363,17 @@ impl OctaApp {
                             ui.label(m);
                         }
                         ui.label(&hover_path);
+                        // A sheet Excel itself hides opens all the same.
+                        use octa::formats::excel_layout::SheetState;
+                        match tab.excel_note.as_ref().map(|n| n.sheet_state) {
+                            Some(SheetState::Hidden) => {
+                                ui.label(t("banner.excel_sheet_hidden"));
+                            }
+                            Some(SheetState::VeryHidden) => {
+                                ui.label(t("banner.excel_sheet_very_hidden"));
+                            }
+                            _ => {}
+                        }
                         // The same figure View -> Tab memory shows, under
                         // the path, so "which tab is holding the memory"
                         // needs no dialog. The estimate samples at most
@@ -614,6 +630,9 @@ impl OctaApp {
     }
 
     fn apply_tab_bar_action(&mut self, action: TabBarAction, ctx: &egui::Context) {
+        if let Some((name, source)) = action.add_library {
+            self.open_library_form_for(&name, source);
+        }
         if let Some((what, to)) = action.drop {
             match what {
                 Dragged::Tab(from) => self.drop_tab(from, to),
@@ -998,6 +1017,16 @@ fn tab_context_menu(ui: &mut egui::Ui, menu: &TabMenuContext, action: &mut TabBa
         .clicked()
     {
         action.export_pdf = Some(idx);
+        ui.close();
+    }
+    let why_not = menu.library.as_ref().err().map(|key| octa::i18n::t(key));
+    if menu_entry(
+        ui,
+        &octa::i18n::t("library.add_as"),
+        &octa::i18n::t("library.add_as_hint"),
+        why_not.as_deref(),
+    ) {
+        action.add_library = menu.library.clone().ok();
         ui.close();
     }
 }
