@@ -145,3 +145,109 @@ fn dbf_writes_a_date_column_whatever_the_type_name_is_spelled() {
         assert_eq!(back.get(1, 1), Some(&CellValue::Null));
     }
 }
+
+/// A one-field (`NAME`, C 30) dBase III file with `mark` as its code page
+/// byte and `rows` already encoded.
+fn legacy_dbf(mark: u8, rows: &[&[u8]]) -> Vec<u8> {
+    let mut out = vec![0x03, 126, 12, 6];
+    out.extend((rows.len() as u32).to_le_bytes());
+    out.extend(65u16.to_le_bytes()); // header: 32 + one 32-byte field + 0x0D
+    out.extend(31u16.to_le_bytes()); // record: deletion flag + 30
+    out.extend([0u8; 17]);
+    out.push(mark);
+    out.extend([0u8; 2]);
+    let mut field = b"NAME".to_vec();
+    field.resize(11, 0);
+    field.push(b'C');
+    field.extend([0u8; 4]);
+    field.extend([30, 0]);
+    field.extend([0u8; 14]);
+    out.extend(field);
+    out.push(0x0D);
+    for row in rows {
+        let mut rec = vec![b' '];
+        rec.extend_from_slice(row);
+        rec.resize(31, b' ');
+        out.extend(rec);
+    }
+    out.push(0x1A);
+    out
+}
+
+fn read_names(bytes: &[u8], cpg: Option<&str>) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.dbf");
+    std::fs::write(&path, bytes).unwrap();
+    if let Some(label) = cpg {
+        std::fs::write(dir.path().join("legacy.cpg"), label).unwrap();
+    }
+    let registry = FormatRegistry::new();
+    let table = registry
+        .reader_by_name("DBF")
+        .unwrap()
+        .read_file(&path)
+        .unwrap_or_else(|e| panic!("{e:#}"));
+    (0..table.row_count())
+        .map(|r| table.get(r, 0).unwrap().to_string())
+        .collect()
+}
+
+/// DBF files are rarely UTF-8: the header's code page byte names the set,
+/// and Windows (0x03, 0x57 "ANSI") and DOS (0x01, 0x02) sets must read as
+/// letters. Code pages 0x01-0x03 used to refuse the file outright.
+#[test]
+fn a_dbf_reads_in_the_code_page_its_header_names() {
+    let w1252: &[&[u8]] = &[b"M\xFCller", b"Gr\xFC\xDFe"];
+    assert_eq!(
+        read_names(&legacy_dbf(0x03, w1252), None),
+        ["Müller", "Grüße"]
+    );
+    let dos850: &[&[u8]] = &[b"M\x81ller", b"Gr\x81\xE1e"];
+    assert_eq!(
+        read_names(&legacy_dbf(0x02, dos850), None),
+        ["Müller", "Grüße"]
+    );
+    let dos437: &[&[u8]] = &[b"M\x81ller", b"Caf\x82"];
+    assert_eq!(
+        read_names(&legacy_dbf(0x01, dos437), None),
+        ["Müller", "Café"]
+    );
+    let cyrillic: &[&[u8]] = &[b"\xCC\xEE\xF1\xEA\xE2\xE0"];
+    assert_eq!(read_names(&legacy_dbf(0xC9, cyrillic), None), ["Москва"]);
+}
+
+/// No code page byte (0x00) or ESRI's 0x57 says nothing: UTF-8 stays UTF-8
+/// (Octa and QGIS write it so), anything else is guessed from the records.
+#[test]
+fn a_dbf_without_a_code_page_is_told_by_its_bytes() {
+    let w1252: &[&[u8]] = &[b"M\xFCller", b"Gr\xFC\xDFe aus K\xF6ln"];
+    assert_eq!(
+        read_names(&legacy_dbf(0x00, w1252), None),
+        ["Müller", "Grüße aus Köln"]
+    );
+    assert_eq!(
+        read_names(&legacy_dbf(0x57, w1252), None),
+        ["Müller", "Grüße aus Köln"]
+    );
+    let utf8: &[&[u8]] = &["Müller".as_bytes(), "Łódź 東京".as_bytes()];
+    assert_eq!(
+        read_names(&legacy_dbf(0x00, utf8), None),
+        ["Müller", "Łódź 東京"]
+    );
+}
+
+/// A `.cpg` beside the file (the shapefile convention) names the set and
+/// wins over a guess.
+#[test]
+fn a_cpg_sidecar_names_the_character_set() {
+    let w1251: &[&[u8]] = &[b"\xCC\xEE\xF1\xEA\xE2\xE0"];
+    assert_eq!(
+        read_names(&legacy_dbf(0x00, w1251), Some("1251\n")),
+        ["Москва"]
+    );
+    let utf8: &[&[u8]] = &["Grüße".as_bytes()];
+    assert_eq!(
+        read_names(&legacy_dbf(0x00, utf8), Some("UTF-8")),
+        ["Grüße"]
+    );
+}

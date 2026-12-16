@@ -60,7 +60,8 @@ pub fn run(
                 CompareMode::Join => compare::compare_join(&a, &b, &on, &options)?,
                 CompareMode::Set => unreachable!(),
             };
-            let out = compare::build_compare_table(&a, &b, &result);
+            let out =
+                compare::build_compare_table(&a, &b, &result, &compare::CompareLabels::default());
             write_table(&out, format)?;
             let mut summary = format!(
                 "mode {} - unchanged: {} - changed: {} - only in A: {} - only in B: {}",

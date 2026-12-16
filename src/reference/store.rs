@@ -71,10 +71,10 @@ impl RefTable {
     }
 }
 
-/// `<config dir>/reference`, created on first write.
+/// `<config dir>/cache/reference`, created on first write.
 pub fn dir() -> anyhow::Result<PathBuf> {
-    crate::ui::settings::AppSettings::config_dir()
-        .map(|d| d.join("reference"))
+    crate::config_paths::REFERENCE
+        .path()
         .context("no config directory: set OCTA_CONFIG_DIR to a writable path")
 }
 

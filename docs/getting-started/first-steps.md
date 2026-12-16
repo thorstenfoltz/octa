@@ -14,8 +14,9 @@ Three ways to get a file open:
 2. **From recently-opened**, via `File → Recent files`, which lists
    the last files you opened (configurable count under
    [**Settings → Opening files**](../reference/settings.md#opening-files)).
-   Right-click an entry for **Remove from list**, or **Clear all** to
-   empty the list. The files themselves are not touched.
+   The cross at the right of an entry takes it off the list, and
+   **Clear list** at the bottom empties it. The files themselves are not
+   touched.
 3. **From the command line**, with [`octa data.parquet`](../cli/index.md),
    which opens straight into that file. Pass multiple paths and each
    lands in a new tab.

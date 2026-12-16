@@ -75,6 +75,9 @@ impl OctaApp {
         if let Some(reader_name) = action.open_as {
             self.reopen_active_as(reader_name);
         }
+        if let Some(id) = action.reopen_charset {
+            self.reopen_active_with_charset(id);
+        }
         if action.open_tab_memory {
             self.open_tab_memory();
         }

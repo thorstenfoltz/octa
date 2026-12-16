@@ -11,7 +11,7 @@ use clap::{Parser, ValueEnum};
 
 use octa::data::schema_export::SchemaTarget;
 
-use super::action::parse_codec;
+use super::action::{parse_codec, parse_time_zones};
 
 const AFTER_HELP: &str = "\
 Examples:
@@ -95,6 +95,8 @@ FROM data GROUP BY region' \
   Anonymise / mask columns for sharing:
     octa --anonymize spec.json data.csv
     octa --anonymize spec.json data.parquet -f json
+    octa --pseudonymize name,email data.csv --key-file key.csv.zip --password-env KEY_PW
+    octa --restore-values name,email back.csv --key-file key.csv.zip --password-env KEY_PW
 
   Union (vertical stack of multiple files):
     octa --union jan.csv --union-file feb.csv --union-file mar.csv
@@ -166,18 +168,21 @@ Notes:
       octa --db-tables --db warehouse
       octa --db-query \"SELECT * FROM public.users LIMIT 10\" --db warehouse
       octa --db-write-table staging.users --db warehouse users.parquet
+      octa --db-write-table shop.items --db warehouse items.csv --db-write-mode update --db-key id
     Queries run on the server in its native SQL dialect (PostgreSQL,
     MySQL/MariaDB, SQL Server). Mutations and --db-write-table are refused
     unless the connection's \"Allow writes\" switch is on.
-  * --mcp starts an MCP (Model Context Protocol) server on stdio. Tools:
+  * --mcp starts an MCP (Model Context Protocol) server on stdio. Tools,
+    among others (docs: MCP server > Tools):
     read_table, tail, sample, schema, list_tables, count_rows, run_sql,
     convert, export_schema, profile, find_duplicates, fuzzy_duplicates,
     value_frequency, search, compare_schemas, diff_tables, union_tables,
     validate_against_schema, describe_file, unique_columns, pivot,
     correlation, grep_files, list_objects, write_table, edit_table,
-    transform_columns, anonymize, list_db_connections, list_db_tables,
-    query_db, write_db_table, copy_db_table. The file-writing tools (convert,
-    write_table, edit_table, transform_columns, anonymize) and the database
+    transform_columns, anonymize, pseudonymize, restore_values,
+    list_db_connections, list_db_tables, query_db, write_db_table,
+    copy_db_table. The file-writing tools (convert, write_table, edit_table,
+    transform_columns, anonymize, pseudonymize, restore_values) and the database
     write tools (write_db_table, copy_db_table) are dropped under
     --mcp-read-only. Read tools also accept cloud URLs (s3://, az://, gs://)
     in their `path`, and `list_objects` browses a bucket; both use ambient
@@ -626,6 +631,93 @@ pub struct Cli {
     #[arg(long = "bands-back", value_name = "middle|lower|upper")]
     pub bands_back: Option<String>,
 
+    /// Convert units: add `--convert-column` in the unit of `--to-unit`
+    /// right after it, and print the table. Without `--from-unit` or
+    /// `--from-unit-column`, each cell names its own unit (`12 kg`). Never
+    /// modifies FILE.
+    #[arg(long = "convert-units", value_name = "FILE", group = "action")]
+    pub convert_units: Option<PathBuf>,
+
+    /// The column holding the values, for `--convert-units`.
+    #[arg(long = "convert-column", value_name = "COL")]
+    pub convert_column: Option<String>,
+
+    /// The unit to convert into, by symbol or name (`lb`, `pounds`).
+    #[arg(long = "to-unit", value_name = "UNIT")]
+    pub to_unit: Option<String>,
+
+    /// The unit every value is in, when the cells hold bare numbers. A cell
+    /// naming its own unit keeps it.
+    #[arg(long = "from-unit", value_name = "UNIT")]
+    pub from_unit: Option<String>,
+
+    /// A column naming the unit of each row.
+    #[arg(long = "from-unit-column", value_name = "COL")]
+    pub from_unit_column: Option<String>,
+
+    /// SEPA credit transfer: write the rows of FILE as payments into a
+    /// pain.001 file for online banking. Every row is checked first; with
+    /// any problem nothing is written and each is listed with its row.
+    #[arg(long = "sepa", value_name = "FILE", group = "action")]
+    pub sepa: Option<PathBuf>,
+
+    /// Where `--sepa` writes the file.
+    #[arg(long = "sepa-out", value_name = "OUT")]
+    pub sepa_out: Option<PathBuf>,
+
+    /// The column with each payee's name.
+    #[arg(long = "sepa-name", value_name = "COL")]
+    pub sepa_name: Option<String>,
+
+    /// The column with each payee's IBAN.
+    #[arg(long = "sepa-iban", value_name = "COL")]
+    pub sepa_iban: Option<String>,
+
+    /// The column with each amount, in euros.
+    #[arg(long = "sepa-amount", value_name = "COL")]
+    pub sepa_amount: Option<String>,
+
+    /// The column with each payee's BIC, when the bank wants one.
+    #[arg(long = "sepa-bic", value_name = "COL")]
+    pub sepa_bic: Option<String>,
+
+    /// The column with each payment's reference (up to 140 characters).
+    #[arg(
+        long = "sepa-reference",
+        value_name = "COL",
+        conflicts_with = "sepa_reference_text"
+    )]
+    pub sepa_reference: Option<String>,
+
+    /// One reference for every payment, instead of `--sepa-reference`.
+    #[arg(long = "sepa-reference-text", value_name = "TEXT")]
+    pub sepa_reference_text: Option<String>,
+
+    /// The column with each payment's end-to-end ID (up to 35 characters).
+    #[arg(long = "sepa-end-to-end", value_name = "COL")]
+    pub sepa_end_to_end: Option<String>,
+
+    /// The account holder the money leaves, for `--sepa`.
+    #[arg(long = "debtor-name", value_name = "TEXT")]
+    pub debtor_name: Option<String>,
+
+    /// The IBAN the money leaves.
+    #[arg(long = "debtor-iban", value_name = "IBAN")]
+    pub debtor_iban: Option<String>,
+
+    /// The BIC of the paying bank, when it wants one.
+    #[arg(long = "debtor-bic", value_name = "BIC")]
+    pub debtor_bic: Option<String>,
+
+    /// The execution date, `YYYY-MM-DD`. Default today.
+    #[arg(long = "sepa-date", value_name = "DATE")]
+    pub sepa_date: Option<String>,
+
+    /// `09` (default, pain.001.001.09) or `03` for banks still on
+    /// pain.001.001.03.
+    #[arg(long = "sepa-version", value_name = "09|03")]
+    pub sepa_version: Option<String>,
+
     /// Reference data: convert currency at the row's date
     /// (`--ref-mode currency`), adjust amounts for inflation
     /// (`inflation`), or look up places and region keys (`places`). Uses
@@ -804,6 +896,48 @@ pub struct Cli {
     )]
     pub anonymize: Vec<PathBuf>,
 
+    /// Swap the values of the named columns of FILE for codes such as
+    /// `TDZAFJ-04817` and print the table (the input file is never modified).
+    ///
+    /// Comma-separated names; all of them share one key, so one value gets one
+    /// code everywhere. Needs `--key-file`, where the password-protected key is
+    /// written, and `--password-env`. `--restore-values` turns the codes back.
+    #[arg(
+        long = "pseudonymize",
+        value_names = ["COL,COL,...", "FILE"],
+        num_args = 2,
+        group = "action"
+    )]
+    pub pseudonymize: Vec<String>,
+
+    /// Turn the codes `--pseudonymize` wrote in the named columns of FILE back
+    /// into the real values and print the table.
+    ///
+    /// Needs `--key-file` and `--password-env`. A cell that holds no code from
+    /// this key stays as it is; how many there were goes to stderr.
+    #[arg(
+        long = "restore-values",
+        value_names = ["COL,COL,...", "FILE"],
+        num_args = 2,
+        group = "action"
+    )]
+    pub restore_values: Vec<String>,
+
+    /// The key file of `--pseudonymize` and `--restore-values`: a zip protected
+    /// with AES-256. An existing one is never overwritten.
+    #[arg(long = "key-file", value_name = "PATH")]
+    pub key_file: Option<PathBuf>,
+
+    /// With `--pseudonymize`: read the key at `--key-file`, keep its codes and
+    /// add new ones for values it does not know yet.
+    #[arg(long = "extend-key")]
+    pub extend_key: bool,
+
+    /// With `--pseudonymize`: what the codes start with (default `TDZAFJ`).
+    /// `--extend-key` keeps the prefix of the key.
+    #[arg(long = "prefix", value_name = "TEXT")]
+    pub prefix: Option<String>,
+
     /// Stack two or more tabular files into one output table, reconciling differing schemas.
     ///
     /// Combine with `--union-file` to add further sources; use `--union-drop` to
@@ -926,6 +1060,23 @@ pub struct Cli {
     /// `last`.
     #[arg(long = "dedupe-keep", value_name = "first|last")]
     pub dedupe_keep: Option<String>,
+
+    /// With `--dedupe`: merge each group of duplicates into one row instead
+    /// of dropping all but one. Every column takes its first filled value
+    /// unless `--dedupe-rule` says otherwise.
+    #[arg(long = "dedupe-merge")]
+    pub dedupe_merge: bool,
+
+    /// With `--dedupe-merge`: how one column is filled, COL=RULE. Rules:
+    /// first, last, newest, common, largest, smallest, sum, longest, all.
+    /// Repeatable.
+    #[arg(long = "dedupe-rule", value_name = "COL=RULE")]
+    pub dedupe_rule: Vec<String>,
+
+    /// With `--dedupe-merge`: the date or number column that decides which
+    /// row is the newest, for the `newest` rule.
+    #[arg(long = "dedupe-newest-by", value_name = "COL")]
+    pub dedupe_newest_by: Option<String>,
 
     /// Fill missing/empty cells in one or more columns of FILE.
     ///
@@ -1144,8 +1295,8 @@ pub struct Cli {
     #[arg(long = "detect-pii", value_name = "FILE", group = "action")]
     pub detect_pii: Option<PathBuf>,
 
-    /// Number of rows to sample per column when running `--detect-pii`
-    /// (default 500).
+    /// Rows sampled per column by --detect-pii (default 500), or per table
+    /// and file by --pii-map (default: the Settings row, 1,000).
     #[arg(long = "pii-sample", value_name = "N")]
     pub pii_sample: Option<usize>,
 
@@ -1174,6 +1325,13 @@ pub struct Cli {
     #[arg(long, value_name = "LAYOUT")]
     pub partition_layout: Option<String>,
 
+    /// With --partition-by: write ONE Excel workbook OUT.xlsx with a sheet per
+    /// value instead of a file per value. --split-rows then applies per sheet;
+    /// a sheet past it, or past Excel's 1,048,575 rows, continues on
+    /// "Name (2)". Takes no --out-dir.
+    #[arg(long = "partition-workbook", value_name = "OUT.xlsx")]
+    pub partition_workbook: Option<PathBuf>,
+
     /// At most N rows per output file. Works alone (splits the whole table)
     /// or with --partition-by (splits each group). Every file then gets a
     /// part number: `name_part_0001.ext`, or `part-0001.ext` inside a folder.
@@ -1199,7 +1357,8 @@ pub struct Cli {
     /// With --convert or --batch-convert: write each output inside a
     /// password-protected zip (AES-256), taking the passphrase from the
     /// environment variable VAR. Only a zip is written: `out.csv` becomes
-    /// `out.csv.zip`. The passphrase is never read from the command line,
+    /// `out.csv.zip`. With --pseudonymize or --restore-values: the passphrase
+    /// of the key file. The passphrase is never read from the command line,
     /// which would leave it in shell history and process lists.
     #[arg(long = "password-env", value_name = "VAR")]
     pub password_env: Option<String>,
@@ -1266,6 +1425,21 @@ pub struct Cli {
     /// Write the positional FILEs into one .xlsx, one worksheet per file.
     #[arg(long, value_name = "OUT.xlsx", group = "action")]
     pub to_workbook: Option<PathBuf>,
+    /// With --to-workbook: add a native Excel pivot table over the first
+    /// file's sheet, whose columns are this column's values.
+    #[arg(long, value_name = "COL")]
+    pub pivot_on: Option<String>,
+    /// The column the --to-workbook pivot sums (or counts, averages...).
+    #[arg(long, value_name = "COL")]
+    pub pivot_value: Option<String>,
+    /// How the pivot aggregates --pivot-value: sum (default), count, avg,
+    /// min or max.
+    #[arg(long, value_name = "AGG")]
+    pub pivot_agg: Option<String>,
+    /// The pivot's row fields (comma separated). Default: every column but
+    /// --pivot-on and --pivot-value.
+    #[arg(long, value_name = "COLS")]
+    pub pivot_group: Option<String>,
     /// Target table for --sync-sql, as SCHEMA.TABLE.
     #[arg(long, value_name = "SCHEMA.TABLE")]
     pub sync_table: Option<String>,
@@ -1276,6 +1450,62 @@ pub struct Cli {
     /// List schemas and tables of a saved database connection. Needs --db.
     #[arg(long = "db-tables", group = "action")]
     pub db_tables: bool,
+
+    /// List every table of the places named with --in-db, read from the
+    /// database's catalogue only: kind, rows, size, column count and last
+    /// change where the database keeps them.
+    ///
+    /// Prints what it will touch and asks before starting; --yes answers for
+    /// you. --overview-columns prints every column instead.
+    #[arg(long = "db-overview", group = "action")]
+    pub db_overview: bool,
+
+    /// A database place --db-overview, --search and --pii-map read:
+    /// CONNECTION, CONNECTION/SCHEMA, or on an engine with catalogs
+    /// CONNECTION/CATALOG or CONNECTION/CATALOG/SCHEMA. Repeat for more.
+    #[arg(long = "in-db", value_name = "CONNECTION[/SCHEMA]")]
+    pub in_db: Vec<String>,
+
+    /// Start --db-overview, --search or --pii-map without asking. Without it,
+    /// they ask Start? [y/N] on a terminal, and run nothing when there is none.
+    #[arg(long)]
+    pub yes: bool,
+
+    /// --db-overview prints every column (type, nullable) instead of every
+    /// table.
+    #[arg(long = "overview-columns")]
+    pub overview_columns: bool,
+
+    /// Search the places named with --in-db, --in-cloud and --in-folder for
+    /// TEXT in every column of every table and file.
+    ///
+    /// Databases that can search on their server do so; the others, and
+    /// files, are read up to the initial-load row cap (--rows) and searched
+    /// here. Prints what it will touch and asks before starting; --yes
+    /// answers for you. Hits go to stdout as source, row, column and value.
+    #[arg(long = "search", value_name = "TEXT", group = "action")]
+    pub search: Option<String>,
+
+    /// How --search matches: plain (the default, ignores case), wildcard
+    /// (* and ?) or regex. A regular expression cannot search a database.
+    #[arg(long = "search-mode", value_enum, value_name = "MODE")]
+    pub search_mode: Option<SearchModeArg>,
+
+    /// List the columns that look like personal data in the places named
+    /// with --in-db, --in-cloud and --in-folder, from the first rows of
+    /// every table and file (--pii-sample, else the Settings row, 1,000 by
+    /// default). Prints what it will touch and asks before starting.
+    #[arg(long = "pii-map", group = "action")]
+    pub pii_map: bool,
+
+    /// A cloud folder --search and --pii-map read (s3://, az://, gs://).
+    /// Repeat for more.
+    #[arg(long = "in-cloud", value_name = "URL")]
+    pub in_cloud: Vec<String>,
+
+    /// A folder on this computer --search and --pii-map read. Repeat for more.
+    #[arg(long = "in-folder", value_name = "PATH")]
+    pub in_folder: Vec<PathBuf>,
 
     /// Write the positional FILE into a database table (SCHEMA.TABLE).
     ///
@@ -1299,9 +1529,13 @@ pub struct Cli {
     #[arg(long = "api-path", value_name = "PATH")]
     pub api_path: Option<String>,
 
-    /// Write mode for --db-write-table.
-    #[arg(long = "db-write-mode", value_enum, default_value_t = SqlWriteModeArg::Create)]
-    pub db_write_mode: SqlWriteModeArg,
+    /// Write mode for --db-write-table and --db-copy.
+    #[arg(long = "db-write-mode", value_enum, default_value_t = DbWriteModeArg::Create)]
+    pub db_write_mode: DbWriteModeArg,
+
+    /// Columns --db-write-mode update matches rows on. Default: the table's primary key.
+    #[arg(long = "db-key", value_name = "COL[,COL...]", value_delimiter = ',')]
+    pub db_key: Vec<String>,
 
     /// Catalog (top namespace level) for a three-level engine.
     ///
@@ -1467,6 +1701,49 @@ pub struct Cli {
     #[arg(long = "row-group-size", value_name = "N")]
     pub row_group_size: Option<usize>,
 
+    /// What becomes of a time zone the written format cannot hold (Excel,
+    /// CSV, JSON, ...): lose writes the clock alone, text writes the date and
+    /// time as text with its zone, column adds a text column with the zone.
+    /// Without it the answer in Settings counts, and while that is to ask,
+    /// the clock is written alone with a note. Applies to --convert and
+    /// --batch-convert.
+    #[arg(long = "time-zones", value_name = "WAY", value_parser = parse_time_zones)]
+    pub time_zones: Option<octa::data::zone_save::ZoneSave>,
+
+    /// Character set for every CSV, TSV, text or fixed-width file written:
+    /// utf-8 (default), utf-8-bom, utf-16le, utf-16be, windows-1252,
+    /// iso-8859-15, windows-1250, windows-1251, windows-1253, windows-1254,
+    /// windows-1257, shift_jis, gb18030, big5, euc-kr, or any WHATWG label. Applies to
+    /// --convert, --batch-convert, --harmonise and --db-export, and is
+    /// refused for a target that is not CSV, TSV, text or fixed width.
+    #[arg(long = "encoding", value_name = "NAME")]
+    pub encoding: Option<String>,
+
+    /// Write the closest plain letter for characters --encoding cannot store
+    /// (o for ő, a straight quote for a curly one, ? for the rest). Without
+    /// it such a write stops, lists them and writes nothing.
+    #[arg(long = "replace-unstorable")]
+    pub replace_unstorable: bool,
+
+    /// Column widths for a fixed-width output (.fwf, .prn), one per column,
+    /// comma separated (30,12,8). Without it every column is as wide as its
+    /// longest value.
+    #[arg(long = "fwf-widths", value_name = "LIST", value_delimiter = ',')]
+    pub fwf_widths: Option<Vec<usize>>,
+
+    /// Leave the column names out of a fixed-width output.
+    #[arg(long = "fwf-no-header")]
+    pub fwf_no_header: bool,
+
+    /// No space between the columns of a fixed-width output (an exact
+    /// layout; Octa then cannot find the columns when it reads the file).
+    #[arg(long = "fwf-no-gap")]
+    pub fwf_no_gap: bool,
+
+    /// Cut fixed-width values longer than their column instead of stopping.
+    #[arg(long = "fwf-cut")]
+    pub fwf_cut: bool,
+
     /// For --unique-columns only: maximum combo size to test (1 = single columns, 2 = + pairs, 3 = + triples).
     ///
     /// Clamped to [1, 3]. Default 1.
@@ -1552,9 +1829,21 @@ pub struct Cli {
     ///
     /// For --cloud-ls this flattens the listing; for --cloud-delete it is the
     /// required confirmation that a folder delete is meant; for
-    /// --schema-drift it walks subdirectories.
+    /// --schema-drift it walks subdirectories; with --search and --pii-map
+    /// it reads the subfolders of every --in-cloud and --in-folder too.
     #[arg(long = "recursive")]
     pub recursive: bool,
+
+    /// With --cloud-ls on a file: list the versions its bucket keeps of it,
+    /// newest first (S3, Azure and Google Cloud with versioning on).
+    #[arg(long = "versions")]
+    pub versions: bool,
+
+    /// With --cloud-get or --cloud-copy: read this stored version of the
+    /// source (an id from --cloud-ls --versions) instead of the current one.
+    /// --cloud-copy onto the source's own address restores that version.
+    #[arg(long = "version-id", value_name = "ID")]
+    pub version_id: Option<String>,
 
     /// Scan a folder and report which files disagree about their columns.
     /// Exits 1 when they do, so a CI step can gate on it.
@@ -1572,7 +1861,7 @@ pub struct Cli {
     pub relationships: Option<PathBuf>,
 
     /// Compare two or more folders file by file. FOLDER arguments are local
-    /// paths or cloud URLs (s3://, az://, gs://, sftp://, davs://). Files are
+    /// paths or cloud URLs (s3://, az://, gs://, sftp://, davs://, hf://datasets/). Files are
     /// matched by their path inside each folder; copies of equal size are
     /// compared by a BLAKE3 hash of their contents. Prints one row per file
     /// (status same / different / missing) and exits 1 when anything differs
@@ -1646,12 +1935,17 @@ pub struct Cli {
     /// Cloud (kind=s3|azure|gcs): bucket, region, endpoint, prefix, account,
     /// profile, account_level, anonymous, allow_writes, force_path_style,
     /// allow_http.
-    /// Database (kind=postgres|mysql|mssql|oracle|redshift|clickhouse|exasol|
-    /// trino|athena|snowflake|databricks|bigquery): host, port, database,
-    /// user, allow_writes, query_timeout; postgres, redshift and mysql also
-    /// sslmode (disable|prefer|require|verify-ca|verify-full, or MySQL's
+    /// Database (kind=postgres|mysql|mssql|oracle|redshift|cockroachdb|
+    /// yugabytedb|hana|mongodb|cassandra|elasticsearch|opensearch|dynamodb|
+    /// cosmosdb|firestore|clickhouse|exasol|trino|athena|snowflake|
+    /// databricks|bigquery): host, port, database, user,
+    /// allow_writes, query_timeout; postgres, redshift, cockroachdb,
+    /// yugabytedb, mysql, hana, mongodb and cassandra also sslmode
+    /// (disable|prefer|require|verify-ca|verify-full, or MySQL's
     /// disabled|preferred|required|verify_identity), sslrootcert (CA file)
-    /// and hostaddr (IP address to dial instead of host).
+    /// and hostaddr (IP address to dial instead of host); mongodb also srv
+    /// (true for a mongodb+srv address) and authsource (auth database,
+    /// default admin).
     ///
     /// Pass the password / access key via --secret-env, never in the spec.
     #[arg(long = "add-connection", value_name = "SPEC", group = "action")]
@@ -1661,6 +1955,12 @@ pub struct Cli {
     /// writes its tables. Connects to nothing.
     #[arg(long = "list-libraries", group = "action")]
     pub list_libraries: bool,
+
+    /// Download the text recognition models (about 12 MB) that read scanned
+    /// PDF pages and pictures, into the settings folder (OCTA_CONFIG_DIR
+    /// moves it). Needs no file.
+    #[arg(long = "download-ocr-models", group = "action")]
+    pub download_ocr_models: bool,
 
     /// Add or update a saved library from a `key=value,key=value` spec.
     ///
@@ -1801,13 +2101,49 @@ impl SqlWriteModeArg {
             Self::Append => octa::sql::WriteMode::Append,
         }
     }
+}
 
-    /// The same three modes, as the live-database write enum.
-    pub(super) fn to_db_write_mode(self) -> octa::db::DbWriteMode {
+/// Write mode of the --db-* actions, mirrored from
+/// [`octa::db::DbWriteMode`].
+#[derive(ValueEnum, Clone, Copy, Debug, Default, PartialEq)]
+pub enum DbWriteModeArg {
+    /// Error if the target table already exists.
+    #[default]
+    Create,
+    /// Drop the target table (if any) and recreate it.
+    Replace,
+    /// Insert into an existing target table.
+    Append,
+    /// Change the rows whose key is in the table, add the others.
+    Update,
+}
+
+impl DbWriteModeArg {
+    pub(super) fn to_db_write_mode(self, key: &[String]) -> octa::db::DbWriteMode {
         match self {
             Self::Create => octa::db::DbWriteMode::Create,
             Self::Replace => octa::db::DbWriteMode::Replace,
             Self::Append => octa::db::DbWriteMode::Append,
+            Self::Update => octa::db::DbWriteMode::Update(key.to_vec()),
+        }
+    }
+}
+
+/// --search-mode, mirrored from [`octa::data::SearchMode`] so the library
+/// needs no clap.
+#[derive(ValueEnum, Clone, Copy, Debug)]
+pub enum SearchModeArg {
+    Plain,
+    Wildcard,
+    Regex,
+}
+
+impl SearchModeArg {
+    pub(super) fn to_search_mode(self) -> octa::data::SearchMode {
+        match self {
+            Self::Plain => octa::data::SearchMode::Plain,
+            Self::Wildcard => octa::data::SearchMode::Wildcard,
+            Self::Regex => octa::data::SearchMode::Regex,
         }
     }
 }

@@ -223,7 +223,17 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "settings/dialog/db_section.rs",
+        "self.db_form_engine == DbEngine::BigQuery",
+        "fields of another type stay hidden (user's choice, spec section 8)",
+    ),
+    (
+        "settings/dialog/db_section.rs",
         "self.db_form_engine == DbEngine::Mssql",
+        "fields of another type stay hidden (user's choice, spec section 8)",
+    ),
+    (
+        "settings/dialog/db_section.rs",
+        "self.db_form_engine == DbEngine::MongoDb",
         "fields of another type stay hidden (user's choice, spec section 8)",
     ),
     (

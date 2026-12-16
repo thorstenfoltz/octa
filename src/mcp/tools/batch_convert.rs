@@ -38,6 +38,14 @@ pub struct Params {
     /// Replace outputs that already exist. Default: skip them.
     #[serde(default)]
     pub overwrite: bool,
+
+    /// What becomes of a time zone the output format cannot hold (Excel,
+    /// CSV, JSON, ...): `lose` writes the clock alone (default), `text` writes
+    /// the date and time as text with its zone, `column` adds a text column
+    /// with the zone. The columns that lost theirs come back as
+    /// `time_zones_lost`.
+    #[serde(default)]
+    pub time_zones: Option<String>,
 }
 
 pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
@@ -48,14 +56,12 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     let out_dir = ctx.resolve_write_path(&p.out_dir)?;
     std::fs::create_dir_all(&out_dir)?;
 
+    let opts = octa::formats::write_options::WriteOptions {
+        zones: super::zone_options(p.time_zones.as_deref())?,
+        ..Default::default()
+    };
     let plan = plan_batch(&p.inputs, &out_dir, &p.to, p.overwrite, false);
-    let report = run_batch(
-        plan,
-        &|_, _| {},
-        &AtomicBool::new(false),
-        &Default::default(),
-        None,
-    );
+    let report = run_batch(plan, &|_, _| {}, &AtomicBool::new(false), &opts, None);
 
     let items: Vec<Value> = report
         .items
@@ -73,6 +79,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
                 "status": status,
                 "rows": rows,
                 "error": error,
+                "time_zones_lost": i.zones_lost,
             })
         })
         .collect();

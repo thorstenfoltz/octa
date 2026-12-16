@@ -35,7 +35,9 @@ Then pick the join type (hover a type in the list for what it keeps):
   an equal one. See below.
 
 The matched result opens in a new tab. Joins run through DuckDB, so they are
-fast even on large tables.
+fast even on large tables. A column name both tables carry, the key
+included, appears once per table: the right table's copy is numbered
+(`id`, `id_2`).
 
 ## As-of join: the nearest row, not an equal one
 

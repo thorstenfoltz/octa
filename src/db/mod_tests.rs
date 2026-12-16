@@ -24,6 +24,9 @@ fn conn(allow_writes: bool) -> DbConnection {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
+        billing_project: None,
+        srv: false,
+        auth_database: None,
         ssh: None,
         query_timeout_secs: super::DEFAULT_QUERY_TIMEOUT_SECS,
         tls: Default::default(),
@@ -226,12 +229,13 @@ fn a_read_only_connection_runs_only_statements_that_start_with_a_read() {
         "WITH x AS (SELECT 1) SELECT * FROM x"
     ));
     // A WITH leading into a write, on every engine that does not hold a read-only
-    // connection itself. In text it is only a word.
-    for engine in DbEngine::ALL
-        .iter()
-        .copied()
-        .filter(|e| !e.enforces_read_only() && !e.is_file() && *e != DbEngine::Databricks)
-    {
+    // connection itself. In text it is only a word. MongoDB takes no SQL: its
+    // own reader refuses any write (`a_mongodb_query_passes_a_read_only_connection`).
+    for engine in DbEngine::ALL.iter().copied().filter(|e| {
+        !e.enforces_read_only()
+            && !e.is_file()
+            && !matches!(e, DbEngine::Databricks | DbEngine::MongoDb)
+    }) {
         for sql in [
             "WITH x AS (SELECT 1) DELETE FROM t",
             "WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x",
@@ -450,4 +454,118 @@ fn append_keeps_the_datas_names_when_the_catalog_cannot_be_read() {
         sql.contains(r#"INTO "APP"."orders" ("id", "note", "extra")"#),
         "{sql}"
     );
+}
+
+/// A write names the catalog it was given in every statement. The CREATE was
+/// built from schema and table alone, so it landed in the session's catalog
+/// while the DROP and INSERT went to the one asked for: Trino refused it in
+/// its read-only `tpch`, and on Snowflake, Databricks and BigQuery, where each
+/// statement commits, a Replace dropped the target and built the table in
+/// another database.
+#[test]
+fn every_statement_of_a_write_names_the_catalog() {
+    for engine in [
+        DbEngine::Trino,
+        DbEngine::Snowflake,
+        DbEngine::Databricks,
+        DbEngine::BigQuery,
+    ] {
+        let mut c = CatalogConn {
+            columns: None,
+            sent: vec![],
+        };
+        write_table_generic(
+            &mut c,
+            engine,
+            Some("memory"),
+            "octa",
+            "t",
+            DbWriteMode::Replace,
+            &id_note_extra(),
+        )
+        .expect("write");
+        let target = qualified_name(engine, Some("memory"), "octa", "t");
+        let writes: Vec<&String> = c
+            .sent
+            .iter()
+            .filter(|s| {
+                ["DROP", "CREATE", "INSERT"]
+                    .iter()
+                    .any(|w| s.starts_with(w))
+            })
+            .collect();
+        assert_eq!(writes.len(), 3, "{engine:?}: {:?}", c.sent);
+        for sql in writes {
+            assert!(sql.contains(&target), "{engine:?}: {sql}");
+        }
+    }
+}
+
+/// MongoDB's queries are in its own language and its connector only reads,
+/// so a read-only connection sends them; a write method is refused by the
+/// query reader before anything is sent.
+#[test]
+fn a_mongodb_query_passes_a_read_only_connection() {
+    assert!(!may_write(
+        DbEngine::MongoDb,
+        r#"db.orders.find({ status: "A" })"#
+    ));
+    assert!(!may_write(
+        DbEngine::MongoDb,
+        "db.orders.aggregate([{ $match: {} }])"
+    ));
+    assert!(may_write(DbEngine::Postgres, "db.orders.find()"));
+}
+
+/// A search request is not a write on Elasticsearch or OpenSearch, whose
+/// connector refuses every other request itself; elsewhere it is no read.
+#[test]
+fn a_search_request_passes_a_read_only_connection() {
+    let search = "GET orders/_search\n{ \"query\": { \"match_all\": {} } }";
+    for engine in [DbEngine::Elasticsearch, DbEngine::OpenSearch] {
+        assert!(!may_write(engine, search), "{engine:?}");
+        assert!(!may_write(engine, "POST orders/_count"), "{engine:?}");
+        assert!(!may_write(engine, "SELECT * FROM orders"), "{engine:?}");
+    }
+    assert!(may_write(DbEngine::Postgres, search));
+}
+
+/// Cassandra's connector takes Octa's page wrapper apart again and sends what
+/// is inside as it is, so a write typed inside the wrapper must not pass as
+/// the SELECT it starts with. A read inside it, a CTE included, still passes.
+#[test]
+fn a_write_inside_the_page_wrapper_is_refused() {
+    let wrap = |inner: &str| format!("SELECT * FROM ({inner}) AS _octa_page LIMIT 1 OFFSET 0");
+    for engine in DbEngine::ALL
+        .iter()
+        .copied()
+        .filter(|e| *e != DbEngine::MongoDb)
+    {
+        for inner in [
+            "DROP KEYSPACE shop",
+            "TRUNCATE t",
+            "GRANT ALL ON KEYSPACE shop TO bob",
+        ] {
+            assert!(may_write(engine, &wrap(inner)), "{engine:?}: {inner}");
+        }
+        // SQL Server reads BEGIN as a batch it rolls back; CQL's is a write.
+        if engine == DbEngine::Cassandra {
+            let batch = "BEGIN BATCH DELETE FROM t WHERE id = 1; APPLY BATCH";
+            assert!(may_write(engine, &wrap(batch)), "{batch}");
+        }
+        for inner in [
+            "SELECT * FROM \"shop\".\"orders\"",
+            "WITH x AS (SELECT 1 AS a) SELECT * FROM x",
+        ] {
+            assert!(!may_write(engine, &wrap(inner)), "{engine:?}: {inner}");
+        }
+    }
+    let ro = DbConnection {
+        engine: DbEngine::Cassandra,
+        ..conn(false)
+    };
+    let err = ensure_write_allowed(&ro, Some(&wrap("DROP KEYSPACE shop")))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Allow writes"), "{err}");
 }

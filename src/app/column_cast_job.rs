@@ -41,8 +41,8 @@ fn convert(
         ChunkCast::Date(crate::app::file_io::passes::Promotion::Date(l)) => {
             octa::data::date_infer::apply_date(&mut table, 0, l)
         }
-        ChunkCast::Date(crate::app::file_io::passes::Promotion::DateTime(l)) => {
-            octa::data::date_infer::apply_datetime(&mut table, 0, l)
+        ChunkCast::Date(crate::app::file_io::passes::Promotion::DateTime(l, zone)) => {
+            octa::data::date_infer::apply_datetime(&mut table, 0, l, zone)
         }
         ChunkCast::Number(style) => octa::data::num_parse::apply_style(&mut table, 0, style),
         ChunkCast::Times(kind) => octa::data::times::apply_kind(&mut table, 0, kind),

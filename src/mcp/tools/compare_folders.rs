@@ -16,7 +16,7 @@ use crate::mcp::OctaMcpServer;
 use super::{ToolContext, table_to_json};
 
 pub const DESCRIPTION: &str = "Compare two or more folders file by file. `folders` are local paths \
-or cloud URLs (s3://, az://, gs://, sftp://, davs://). Files are matched by their path inside each \
+or cloud URLs (s3://, az://, gs://, sftp://, davs://, hf://datasets/). Files are matched by their path inside each \
 folder; copies of equal size are compared by a BLAKE3 hash of their contents. Returns one row per \
 file: path, status (same / different / missing), in, missing from, and size / modified / hash per \
 folder; plus any_difference and the folders whose listing stopped at the file limit \

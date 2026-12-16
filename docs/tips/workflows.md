@@ -101,7 +101,7 @@ table:
 octa --convert invoice.pdf invoice.csv
 ```
 
-A scanned PDF has no text to read; Octa says so. See
+A scanned PDF is read by [text recognition](../usage/text-recognition.md). See
 [Tables from PDFs](../usage/pdf-tables.md).
 
 ## Open a huge file without blowing memory

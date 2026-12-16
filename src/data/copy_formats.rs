@@ -1,9 +1,9 @@
 //! The selection as clipboard text: tab-separated for a plain copy (and back,
 //! for a paste), JSON or SQL `INSERT` statements for **Copy as**. Pure: the
 //! app resolves the selection into a [`Block`] with the rule every copy
-//! shares, then puts the text on the clipboard. Markdown and the IN list keep
-//! their own builders (`app/clipboard.rs`, `data::in_list`). No HTML: egui
-//! can put only text on the clipboard.
+//! shares, then puts the text on the clipboard. The Markdown table also
+//! serves the Markdown writer; the IN list keeps its own builder
+//! (`data::in_list`). No HTML: egui can put only text on the clipboard.
 
 use std::collections::HashSet;
 
@@ -217,6 +217,39 @@ pub fn to_json(b: &Block) -> String {
         })
         .collect();
     serde_json::to_string_pretty(&serde_json::Value::Array(rows)).unwrap_or_default()
+}
+
+/// A GitHub-flavoured Markdown table with a heading row, the names as the
+/// table has them. Shared by Copy as and the Markdown writer.
+pub fn to_markdown(b: &Block) -> String {
+    let line = |cells: Vec<String>| format!("| {} |\n", cells.join(" | "));
+    let names = b
+        .cols
+        .iter()
+        .map(|&c| md_escape(b.table.columns.get(c).map_or("", |ci| ci.name.as_str())))
+        .collect();
+    let mut out = line(names);
+    out.push('|');
+    out.push_str(&" --- |".repeat(b.cols.len()));
+    out.push('\n');
+    for &r in &b.rows {
+        out.push_str(&line(
+            b.cols
+                .iter()
+                .map(|&c| md_escape(&b.cell(r, c).to_string()))
+                .collect(),
+        ));
+    }
+    out
+}
+
+/// A cell value inside a Markdown table cell: a pipe would end the cell and
+/// a line break the row.
+fn md_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace('\r', "")
+        .replace('\n', "<br>")
 }
 
 fn ident(s: &str) -> String {

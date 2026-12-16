@@ -25,8 +25,7 @@ impl FormatReader for DbfReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let mut reader = Reader::from_path(path)
-            .with_context(|| format!("opening DBF file {}", path.display()))?;
+        let mut reader = open(path)?;
 
         let columns: Vec<ColumnInfo> = reader
             .fields()
@@ -63,6 +62,56 @@ impl FormatReader for DbfReader {
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
         write_dbf(path, table)
     }
+}
+
+/// A reader of the DBF file at `path` that decodes its text, field names
+/// included, in the file's character set: a `.cpg` beside it (the shapefile
+/// convention) names it, else the code page byte in its header does. A
+/// header naming none (0x00, or ESRI's 0x57 "the system's ANSI page") is told
+/// by its records: valid UTF-8 is UTF-8 (Octa, QGIS), anything else is
+/// chardetng's guess. Shared with the shapefile reader.
+pub(crate) fn open(path: &Path) -> Result<Reader<std::io::BufReader<std::fs::File>>> {
+    let builder = dbase::ReaderBuilder::new();
+    let builder = match unnamed_charset(path) {
+        Some(enc) => builder.with_encoding(enc),
+        None => builder,
+    };
+    builder
+        .open(path)
+        .with_context(|| format!("opening DBF file {}", path.display()))
+}
+
+/// The character set of a DBF file whose header names none; `None` lets the
+/// header's code page decide.
+fn unnamed_charset(path: &Path) -> Option<dbase::encoding::DynEncoding> {
+    use std::io::{Read, Seek, SeekFrom};
+    if let Some(enc) = std::fs::read_to_string(path.with_extension("cpg"))
+        .ok()
+        .and_then(|label| dbase::encoding::DynEncoding::from_name(&label))
+    {
+        return Some(enc);
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 32];
+    file.read_exact(&mut head).ok()?;
+    if !matches!(
+        dbase::CodePageMark::from(head[29]),
+        dbase::CodePageMark::Undefined | dbase::CodePageMark::Invalid
+    ) {
+        return None;
+    }
+    let records_at = u16::from_le_bytes([head[8], head[9]]);
+    file.seek(SeekFrom::Start(u64::from(records_at))).ok()?;
+    let mut records = Vec::new();
+    let limit = crate::data::encoding::SNIFF_BYTES;
+    file.take(limit as u64).read_to_end(&mut records).ok()?;
+    let enc = match std::str::from_utf8(&records) {
+        Ok(_) => encoding_rs::UTF_8,
+        // A sequence cut at the limit, not a bad byte.
+        Err(e) if e.error_len().is_none() && records.len() == limit => encoding_rs::UTF_8,
+        Err(_) => crate::data::encoding::guess(&records),
+    };
+    Some(dbase::encoding::EncodingRs::from(enc).into())
 }
 
 pub(crate) fn dbf_type_string(info: &FieldInfo) -> &'static str {

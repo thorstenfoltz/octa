@@ -102,3 +102,24 @@ fn fetched_library_tables_are_kept_without_reopen_last_session() {
     let written = toml::to_string(&old).unwrap();
     assert!(written.contains("keep_library_tables = true"), "{written}");
 }
+
+#[test]
+fn old_settings_files_get_the_word_table_limit() {
+    let s: AppSettings = toml::from_str("").unwrap();
+    assert_eq!(s.doc_max_auto_tables, 5);
+}
+
+#[test]
+fn the_map_sample_defaults_to_1000_and_unlimited_reads_every_row() {
+    let mut s = AppSettings::default();
+    assert_eq!(s.pii_map_sample(), Some(1_000));
+    s.pii_map_sample_rows = 0;
+    assert_eq!(s.pii_map_sample(), Some(1), "never zero rows");
+    s.pii_map_sample_rows_unlimited = true;
+    assert_eq!(s.pii_map_sample(), None);
+    let old: AppSettings = toml::from_str("").unwrap();
+    assert_eq!(
+        old.pii_map_sample_rows, 1_000,
+        "a settings file from before keeps the default"
+    );
+}

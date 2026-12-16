@@ -223,8 +223,12 @@ impl Library {
                     return catalog.as_ref().map(|_| Shape::Three);
                 }
                 match engine {
-                    // A SQLite file has one schema.
-                    DbEngine::Sqlite => Some(Shape::Two),
+                    // A SQLite file has one schema, and so do the engines
+                    // with one level of tables.
+                    DbEngine::Sqlite
+                    | DbEngine::Elasticsearch
+                    | DbEngine::OpenSearch
+                    | DbEngine::DynamoDb => Some(Shape::Two),
                     // MySQL's database is its schema; a connection with none
                     // set reaches every database on the server.
                     DbEngine::MySql if !conn.database.trim().is_empty() => Some(Shape::Two),

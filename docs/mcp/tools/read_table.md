@@ -10,9 +10,21 @@ Use `read_table` when you want to give Claude the actual data, not
 just metadata. For peek-only operations, [`schema`](schema.md) and
 [`count_rows`](count_rows.md) are cheaper.
 
-For multi-table sources (SQLite, DuckDB, GeoPackage), call
+For multi-table sources (SQLite, DuckDB, GeoPackage, PDF), call
 [`list_tables`](list_tables.md) first to discover available tables,
 then pass `table` here.
+
+Tables on scanned PDF pages and in pictures (PNG, JPEG, WebP, TIFF) are
+read by [text recognition](../../usage/text-recognition.md). Until
+[`octa --download-ocr-models`](../../cli/ocr-models.md) has run once, such
+a file is refused with that advice. A PDF with tables on its other pages is
+read without its scanned ones, and the answer's `scanned_pages_note` names
+the pages that were not read, or that were read from pictures.
+
+An Excel sheet is read whole, the rows and columns Excel hides included,
+and a merged cell's value repeats in every cell it covers. The answer's
+`layout_note` says what Excel hides: rows, columns, sheets. See
+[Hidden rows and merged cells](../../usage/hidden-and-merged-cells.md).
 
 ## Input schema
 
@@ -23,7 +35,7 @@ then pass `table` here.
 | `limit`     | int    | no        | server default (1000) | Maximum rows to return in the response. `0` means unlimited                                                    |
 | `table`     | string | no        | (no default)          | Specific table to read for multi-table sources                                                                 |
 | `unlimited` | bool   | no        | `false`               | Lift the 2,000,000-row file-loader cap so every row is read from disk. Use with `limit: 0`                     |
-| `sort`      | array  | no        | none                  | Sort before `limit` cuts: `[{column, descending}]`, first key first                                            |
+| `sort`      | array  | no        | none                  | Sort before `limit` cuts: `[{column, descending, order}]`, first key first                                     |
 | `natural`   | bool   | no        | `false`               | Sort text naturally (`file2` before `file10`). Default letter order                                            |
 
 \* `path` or `open_tab` is required.
@@ -32,8 +44,14 @@ Rows are sorted before `limit` takes the first ones, so `sort` plus
 `limit` gives the top N. On an open tab only the response is sorted,
 never the tab. A column the table does not have is refused with a
 message naming it. A file that is read page by page (a big Parquet or
-CSV) sorts by one column, letter by letter; for more, use
-[`run_sql`](run_sql.md).
+CSV) sorts by one column, letter by letter, in the usual order; for more,
+use [`run_sql`](run_sql.md).
+
+`order` lists a column's values in the order wanted, for values with an
+order of their own (`["Low", "Medium", "High"]`, weekdays): they are
+matched ignoring case, values not listed come after them in the usual
+order, and `descending` reverses the list. The same as
+[Sort by your own order](../../usage/table-view.md#sort-by-your-own-order) in the app.
 
 ## Response shape
 
@@ -159,3 +177,4 @@ out only when the user has a real need.
   needed.
 - [`run_sql`](run_sql.md) is for filtered or aggregated results.
 - Command line: [`octa --head`](../../cli/head.md)
+- In the app: [Hidden rows and merged cells](../../usage/hidden-and-merged-cells.md)

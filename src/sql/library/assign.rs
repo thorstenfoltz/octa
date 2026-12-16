@@ -769,8 +769,8 @@ impl Ctx<'_> {
                 UnionRead::Parquet(lit)
             }
             Some(kind) => {
-                landed.scanned.push(path.to_path_buf());
-                UnionRead::Expr(no_hive(&kind.exact_scan_expr(self.conn, path)?.0))
+                let at = self.scanned_or_utf8_copy(path, shown, landed)?;
+                UnionRead::Expr(no_hive(&kind.exact_scan_expr(self.conn, &at)?.0))
             }
             None => {
                 let copy = self.local_copy(path, None, shown, landed)?;
@@ -796,13 +796,47 @@ impl Ctx<'_> {
         if table.is_none()
             && let Some(kind) = scannable(path)
         {
-            landed.scanned.push(path.to_path_buf());
-            return create_view(self.conn, view, &kind.exact_scan_expr(self.conn, path)?.0);
+            let at = self.scanned_or_utf8_copy(path, view, landed)?;
+            return create_view(self.conn, view, &kind.exact_scan_expr(self.conn, &at)?.0);
         }
         let copy = self.local_copy(path, table, shown, landed)?;
         create_view(self.conn, view, &read_parquet(&copy.file.path))?;
         landed.held.push((view.to_string(), copy));
         Ok(())
+    }
+
+    /// The file DuckDB scans for the local CSV or JSON file `path`: the file
+    /// itself, noted in `landed.scanned`, or, when it is in another character
+    /// set, a cached UTF-8 copy held under `held_as` (DuckDB scans UTF-8
+    /// only), reused while the file is unchanged.
+    fn scanned_or_utf8_copy(
+        &self,
+        path: &Path,
+        held_as: &str,
+        landed: &mut LibraryLanded,
+    ) -> Result<PathBuf> {
+        let Some(enc) = crate::formats::large::scan_charset(path)? else {
+            landed.scanned.push(path.to_path_buf());
+            return Ok(path.to_path_buf());
+        };
+        let want = Want {
+            key: CopyKey {
+                library_id: self.lib.id.clone(),
+                member: format!("{}\u{1f}utf-8", path.display()),
+            },
+            request: Request::default(),
+            stamp: file_stamp(path),
+            ext: kept_ext(&path.file_name().unwrap_or_default().to_string_lossy()),
+            shown: held_as.to_string(),
+        };
+        let copy = self.cached(want, landed, |out| {
+            crate::data::encoding::transcode_to_utf8(path, out, enc)
+                .with_context(|| format!("transcoding {} from {}", path.display(), enc.name()))?;
+            Ok(false)
+        })?;
+        let at = copy.file.path.clone();
+        landed.held.push((held_as.to_string(), copy));
+        Ok(at)
     }
 
     /// A cached Parquet copy of a local file read through Octa's reader
@@ -1099,7 +1133,11 @@ impl Ctx<'_> {
          -> Result<()> {
             let copy = copy_of(entry, shown, landed)?;
             let source = match scannable(&copy.file.path) {
-                Some(kind) => kind.exact_scan_expr(self.conn, &copy.file.path)?.0,
+                Some(ScanKind::Parquet) => read_parquet(&copy.file.path),
+                Some(kind) => {
+                    let at = self.scanned_or_utf8_copy(&copy.file.path, view, landed)?;
+                    kind.exact_scan_expr(self.conn, &at)?.0
+                }
                 None => read_parquet(&copy.file.path),
             };
             create_view(self.conn, view, &source)?;
@@ -1318,6 +1356,10 @@ impl Ctx<'_> {
         let (Some(tree), Some(push)) = (self.tree, self.push) else {
             return Ok(false);
         };
+        // MongoDB has no SQL and CQL groups only on key columns.
+        if !c.engine().pushes_down() {
+            return Ok(false);
+        }
         let target: Vec<String> = written.iter().map(|p| p.to_ascii_lowercase()).collect();
         if !aggregate::any_candidate(&tree.borrow(), &target) {
             return Ok(false);
@@ -1412,6 +1454,11 @@ impl Ctx<'_> {
     ) -> (Request, String) {
         let engine = c.engine();
         let plain = || (Request::default(), format!("SELECT * FROM {qualified}"));
+        // MongoDB reads only Octa's plain SELECT, and CQL filters only on
+        // key columns, so both fetch the whole table and DuckDB narrows it.
+        if !engine.pushes_down() {
+            return plain();
+        }
         let Some(need) = self
             .tree
             .map(|t| super::pushdown::need(&t.borrow(), written))
@@ -1541,10 +1588,13 @@ pub(crate) fn hidden_alias(lib: &Library) -> String {
 }
 
 /// Where a single table lives when the library names none: `public` on
-/// Postgres and Redshift, the database on MySQL.
+/// Postgres and Redshift, the database on MySQL, MongoDB and Cosmos DB,
+/// `main` on the engines with one level of tables, Firestore's usual database.
 fn default_schema(db: &DbConnection) -> &str {
     match db.engine {
-        DbEngine::MySql => db.database.as_str(),
+        DbEngine::MySql | DbEngine::MongoDb | DbEngine::CosmosDb => db.database.as_str(),
+        DbEngine::Elasticsearch | DbEngine::OpenSearch | DbEngine::DynamoDb => "main",
+        DbEngine::Firestore => "(default)",
         _ => "public",
     }
 }

@@ -5,6 +5,13 @@ writable.
 Unknown extensions fall back to the plain-text reader so you can
 always open *something*.
 
+## How formats are named
+
+The save picker names each format with a few words of purpose, such as
+"Excel workbook", and lists the everyday formats first. Hover a name for one
+sentence on what the format is for. An opened `.xls` or `.xlsb` is saved as
+`.xlsx` through Save As, the Excel format Octa writes.
+
 ## At-a-glance matrix
 
 | Format                        | Extensions                                         | Read | Write |
@@ -40,6 +47,10 @@ always open *something*.
 | **Markdown**                  | `.md`, `.markdown`, `.mdown`, `.mkd`               |  ✅   |   ✅   |
 | **HTML**                      | `.html`, `.htm`                                    |  ✅   |   ❌   |
 | **PDF** (tables)              | `.pdf`                                             |  ✅   |   ❌   |
+| **Picture** (tables)          | `.png`, `.jpg`, `.jpeg`, `.webp`, `.tif`, `.tiff`  |  ✅   |   ❌   |
+| **Word** (tables)             | `.docx`, `.docm`                                   |  ✅   |   ❌   |
+| **Writer** (tables)           | `.odt`                                             |  ✅   |   ❌   |
+| **E-invoice**                 | `.xml`, `.pdf` (XRechnung, ZUGFeRD, Factur-X)      |  ✅   |   ❌   |
 | **SQL dump**                  | `.sql` (opt-in, see below)                         |  ✅   |   ❌   |
 | **EPUB**                      | `.epub`                                            |  ✅   |   ❌   |
 | **GeoJSON**                   | `.geojson`                                         |  ✅   |   ❌   |
@@ -52,7 +63,7 @@ always open *something*.
 | **MessagePack**               | `.msgpack`, `.mpk`                                 |  ✅   |   ❌   |
 | **BSON**                      | `.bson`                                            |  ✅   |   ❌   |
 | **Archive (zip / tar / tgz)** | `.zip`, `.tar`, `.tgz`                             |  ✅   |   ❌   |
-| **Fixed-width (FWF)**         | `.fwf`, `.prn`                                     |  ✅   |   ❌   |
+| **Fixed-width (FWF)**         | `.fwf`, `.prn`                                     |  ✅   |   ✅   |
 | **Log files**                 | `.log`, `syslog`, `access.log.1`                   |  ✅   |   ❌   |
 | **Email / Mailbox**           | `.eml`, `.mbox`                                    |  ✅   |   ❌   |
 | **Outlook**                   | `.msg`, `.oft`, `.pst`, `.olm`                     |  ✅   |   ❌   |
@@ -60,10 +71,10 @@ always open *something*.
 | **Source code / config**      | `.py`, `.rs`, `.go`, `.ts`, `.js`, ... (see below) |  ✅   |   ✅   |
 | **Plain text**                | anything else                                      |  ✅   |   ✅   |
 
-\* **Excel write** always produces `.xlsx` structure, because the
-writer uses `rust_xlsxwriter` which doesn't emit legacy `.xls` /
-`.xlsm` / `.xlsb`. Save those as `.xlsx` to round-trip them through
-Octa.
+\* **Excel**: Save writes your changes into the `.xlsx` or `.xlsm` you opened
+and keeps its other sheets, formulas, charts and macros, see
+[Saving](../usage/saving.md#excel-xlsx-xlsm). New files are always `.xlsx`,
+and a legacy `.xls` or `.xlsb` is saved as one.
 
 DuckDB's lists, vectors, structs and maps show as text, such as `[0.5, 1.5]`
 or `{'x': 1}`, also in SQL results. You can edit them there, and a value that
@@ -111,7 +122,9 @@ as a matching pair. Where they were, it is deliberate and documented:
   notebook.
 - **Markdown, source code and plain text** open as one row per line and
   are written back line for line, so editing prose or code in Octa is
-  lossless.
+  lossless. A table of several columns saved as text is written one row
+  per line, its values separated by tabs, under a line of the column
+  names; saved as Markdown it becomes a Markdown table.
 - **SQLite, DuckDB and GeoPackage** are edited in place with a diff, so
   everything you did not touch (other tables, indexes, views) stays as it
   was.
@@ -335,9 +348,39 @@ table 1` and so on; pick one and it opens as a normal tab. A table is
 text laid out in two or more aligned columns, and the lines just above
 it (titles, headings) are left out.
 
-**Scanned pages are pictures, not text.** Octa does no OCR, so a table
-on a scanned page cannot be read, and Octa says so rather than showing
-nothing. See [Tables from PDFs](../usage/pdf-tables.md).
+**Scanned pages** are read by [text recognition](../usage/text-recognition.md)
+once its models are downloaded; until then Octa names the pages it could
+not read. See [Tables from PDFs](../usage/pdf-tables.md).
+
+A ZUGFeRD or Factur-X PDF carries its invoice as attached data: the picker
+lists the **Invoice** and **Invoice lines** tables first, see below.
+
+### Pictures
+
+Read-only. The tables in a PNG, JPEG, WebP or TIFF (every page of a TIFF)
+are read by [text recognition](../usage/text-recognition.md) and listed
+like a PDF's, `Page 1, table 1` and so on. Clean print scanned at 200 to
+300 dpi works best; only the English alphabet is known. Octa is not
+offered as the program for pictures in your file manager.
+
+### Word and Writer
+
+Read-only. **Every table of a Word (`.docx`, `.docm`) or Writer (`.odt`)
+document becomes a table**, opening in its own tab like the sheets of a
+workbook, up to **Word and Writer tables to auto-open** (5) and then a
+picker. Tables are named after their captions, else `Table 1`, `Table 2`;
+header rows name the columns, merged cells repeat their value, tracked
+changes read as accepted. Old `.doc` files and password-protected files are
+not read. See [Tables in Word and Writer files](../usage/word-and-writer-tables.md).
+
+### E-invoices
+
+Read-only. An XRechnung XML (UBL or CII syntax) or a ZUGFeRD 2 / Factur-X
+PDF opens as two tables: **Invoice** (one row: number, dates, seller,
+buyer, totals, bank account) and **Invoice lines** (one row per line).
+Octa tells an invoice from other XML by its first element, so other `.xml`
+files still open as XML. Amounts are exact, codes are given their names.
+ZUGFeRD 1.0 is not read. See [E-invoices](../usage/e-invoices.md).
 
 ### HTML
 
@@ -562,16 +605,31 @@ text. `.ost`/`.nst` offline caches, `.pab` and `.nk2` are not read. See
 
 ### Fixed-width (FWF)
 
-Read-only, best-effort. Fixed-width files have no delimiter: each
+Reading is best-effort. Fixed-width files have no delimiter: each
 field sits in a fixed range of character columns, padded with
 spaces. Octa infers the column boundaries by sampling the leading
 lines and finding the character positions that are blank in every
 line (the gaps between fields), and treats the first line as the
-header (blank header cells become `col_1`, `col_2`, ...). All
-columns are read as text. Detection works best on cleanly aligned
+header (blank header cells become `col_1`, `col_2`, ...). In a short
+file a space inside a value or a name can line up on every line and
+look like a gap, so two stretches one space apart stay one column when
+no name sits over the second (`2024-01-05 10:00`, `Zürich Łódź`) or no
+value sits under one of them while the name's words touch the space
+(`Unit price`). An entirely empty column one space from its neighbour
+is joined to it the same way, as the file cannot tell the two apart.
+Values are typed like a CSV's: whole numbers, decimals, ISO dates and
+true/false. Detection works best on cleanly aligned
 exports (typical mainframe / spreadsheet `.prn` output); a column
 whose values run together with its neighbour cannot be split.
 Claims `.fwf` and `.prn` only (not `.txt`, which stays plain text).
+
+Writing pads every value to its column's width. By default each column
+is as wide as its longest value or name, numbers at the right edge, with
+one space between columns and the names on the first line, so the file
+reads back as it was. **Save as** to a `.fwf` or `.prn` lets you set every
+width, the side each column sits on, zero filling and both switches, with a
+preview; see [Saving a fixed-width file](../usage/saving.md#saving-a-fixed-width-file).
+A value longer than its column stops the save unless you cut it to fit.
 
 ### Source code and config files
 
@@ -607,18 +665,79 @@ so you can always open *something*.
 
 ### Text file encodings
 
-Text, source-code, and Markdown files do not have to be UTF-8. Octa
-detects the encoding automatically: it honours a byte-order mark (BOM),
-takes the UTF-8 fast path when the bytes are valid UTF-8, and otherwise
+Text, source-code, Markdown, JSON, JSON Lines, YAML, TOML, XML, HTML,
+Jupyter, GeoJSON, vCard and iCalendar files do not have to be UTF-8. Octa detects the
+encoding automatically: it honours a byte order mark (BOM), recognises
+UTF-16 without one by its zero bytes, takes the UTF-8 fast path when the
+bytes are valid UTF-8, reads an XML or HTML file in the character set its
+`<?xml ... encoding="...">` or `<meta charset="...">` names, and otherwise
 falls back to character-set detection. Files saved as **Windows-1252 /
-Latin-1** or **UTF-16** (common on non-English Windows, and from Excel's
-"Unicode text" export) open correctly instead of failing or showing
-garbled characters. The detected text is decoded to UTF-8 in memory; your
-file on disk is untouched.
+Latin-1** or **UTF-16** (common on non-English Windows, from Excel's
+"Unicode text" export, and from Windows PowerShell, which writes UTF-16 by
+default) open correctly instead of failing or showing garbled characters.
+The detected text is decoded to UTF-8 in memory; your file on disk is
+untouched. JSON, JSON Lines, YAML, TOML, Markdown, Jupyter and GeoJSON
+files are saved as UTF-8, and so is a table saved as XML or HTML. XML or
+HTML edited in the Raw view is saved in the character set
+its declaration names, so the declaration stays true; a letter that set
+cannot store stops the save, see
+[Characters that do not fit](../usage/saving.md#characters-that-do-not-fit).
+**UTF-32** is not read: such a file is refused by name, so save it as
+UTF-8 or UTF-16 first.
 
-CSV and TSV use their own streaming decoder and can additionally be
-re-decoded through the [malformed-file repair](#repairing-malformed-csv-tsv-files)
-prompt.
+The files you write by hand for Octa are read the same way: a JSON
+Schema for `--validate-schema`, a rules file, a recipe and an anonymise
+spec. So one saved by Notepad with a byte order mark, or redirected
+from Windows PowerShell (`octa --export-schema ... > schema.json`
+writes UTF-16 there), works like a UTF-8 one. An e-invoice (XRechnung,
+ZUGFeRD) is read in the character set its declaration names, and the
+HTML body of an Outlook `.msg` in the item's own code page.
+
+**DBF** files, and the attributes of a shapefile, name their character
+set in their header: the Windows code pages, the DOS ones dBase and
+Clipper wrote (437, 850, 852 and others) and the East Asian ones are
+all read. A `.cpg` file beside it (the shapefile convention) wins over
+the header. A header that names none, or only "the system's ANSI page",
+is told from the records: valid UTF-8 is UTF-8, anything else is
+guessed as described below. Octa writes DBF files in UTF-8 and says so
+in the header.
+
+CSV, TSV and fixed-width files are detected the same way. A CSV or TSV
+in another character set is first copied into a temporary UTF-8 file,
+which then streams in like any CSV: the first rows at once, the rest in
+batches as you scroll. Fixed-width and text files are decoded in memory,
+as they are read whole anyway. A UTF-8 file with a few damaged bytes
+opens as UTF-8, those bytes shown as the replacement character (a
+question mark in a diamond).
+
+When the guess is wrong, **View > Reopen as > Character set** reads the
+file again in the one you pick: UTF-8, UTF-16, Western European
+(Windows-1252 or ISO-8859-15), Central European (Windows-1250), Cyrillic
+(Windows-1251), Greek (Windows-1253), Turkish (Windows-1254), Baltic
+(Windows-1257), Japanese (Shift_JIS), Chinese simplified (GB18030),
+Chinese traditional (Big5) or Korean (EUC-KR). The entries are greyed
+for formats other than CSV, TSV, fixed-width and text. The Raw view
+shows the file in the same character set.
+
+DuckDB reads files in place in UTF-8 only, so wherever it does, a CSV,
+TSV or JSON Lines file in another character set is first copied into a
+temporary UTF-8 file: in [large-file mode](../usage/large-files.md), for
+the parts of a folder opened as one table, for a file or folder
+[library](../usage/sql.md) in the SQL panel, for `--sql --stream`, and
+for the MCP tools on a large file. Only the first megabyte decides the
+character set there. A packed part (`.csv.gz`) is handed to DuckDB as it
+is, so it has to be UTF-8.
+
+A file in an older character set does not say which one it is (an XML
+or HTML file that declares it is the exception), so Octa
+guesses from its bytes. ISO-8859-15 cannot be told from its neighbours
+(its euro sign reads as `¤`), and a short Baltic file can read as Central
+European: open those through **Reopen as**. A SQL query that names such
+a file itself, in `read_csv(...)`, reads it through DuckDB, which needs
+the set named:
+`read_csv('file.csv', encoding = 'utf-16')`. For sets other than UTF-8,
+UTF-16 and Latin-1, DuckDB downloads its encodings extension (about
+290 MB) the first time.
 
 ## Regional conventions in delimited files
 
@@ -656,12 +775,14 @@ open as the right thing.
 
 ## Repairing malformed CSV / TSV files
 
-CSV and TSV files in the wild are often slightly broken: the wrong text
-encoding, control characters, a delimiter that disagrees with the
-extension (a `.csv` that is really tab-separated), or ragged rows with
-uneven column counts. Octa can offer to clean these up on open. A UTF-8
-byte order mark at the start is not one of them: spreadsheet programs
-want it, Octa writes it on request, and it is read without a prompt.
+CSV and TSV files in the wild are often slightly broken: control
+characters, a delimiter that disagrees with the extension (a `.csv` that
+is really tab-separated), or ragged rows with uneven column counts. Octa
+can offer to clean these up on open. A UTF-8 byte order mark at the start
+is not one of them: spreadsheet programs want it, Octa writes it on
+request, and it is read without a prompt. Nor is a character set other
+than UTF-8 (see [Text file encodings](#text-file-encodings)): the file is
+read in it, with or without a repair.
 
 This is **off by default**. Turn on **Offer repair on malformed files**
 in [**Settings → Opening files**](../reference/settings.md#opening-files).
@@ -669,8 +790,7 @@ With it on, when a CSV/TSV reads but looks malformed, a prompt appears
 that lists what was detected and shows a preview of the repaired result.
 You choose:
 
-- **Repair and open** re-decodes the text, re-detects the delimiter,
-  and strips stray markers.
+- **Repair and open** re-detects the delimiter and strips stray markers.
 - **Open without repair** loads the file as-is.
 - **Cancel** backs out.
 
@@ -717,10 +837,23 @@ own tab.
 The first row of each sheet is used as the header row, the same as the
 single-sheet behaviour.
 
+Excel stores every number as a floating-point number. A column opens as
+whole numbers when every value in it is whole, else as decimals, so a column
+of 1, 2, 3 shows `1`, `2`, `3` and not `1.0`. An error cell opens as the text
+Excel shows, such as `#DIV/0!` or `#N/A`. ODS files are read the same way.
+
+A sheet opens as Excel shows it: rows and columns Excel hides stay hidden,
+a merged cell's value repeats in every cell it covers, and hidden sheets
+open with a mark on their tab. See
+[Hidden rows and merged cells](../usage/hidden-and-merged-cells.md).
+
 Every tab is labelled `workbook.xlsx - Sheet name`, so three sheets of one
 file are three tabs you can tell apart rather than three tabs called
 `workbook.xlsx`. The same goes for a table you pick out of a SQLite or DuckDB
 file. Renaming the tab (right-click it) still overrides the label.
+
+Saving one sheet's tab leaves the other sheets as they are, see
+[Saving](../usage/saving.md#excel-xlsx-xlsm).
 
 ## Compressed files
 
@@ -759,7 +892,7 @@ octa --convert measurements.dta measurements.json
 ```
 
 Read-only formats (SAS, Microsoft Access, QVD, RDS, HDF5, MATLAB, NetCDF, NumPy, MessagePack, BSON,
-EPUB, PDF, GeoJSON, Shapefile, GPX, KML, Delta Lake, Iceberg, archives) are rejected up-front as conversion targets, so Octa surfaces a
+EPUB, PDF, Word, Writer, GeoJSON, Shapefile, GPX, KML, Delta Lake, Iceberg, archives) are rejected up-front as conversion targets, so Octa surfaces a
 clear error rather than silently writing a malformed file.
 
 ## See also

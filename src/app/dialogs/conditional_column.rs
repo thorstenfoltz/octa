@@ -707,7 +707,7 @@ fn apply_conditional_column(
     // A chosen type goes through Change type, so values that do not fit keep
     // their text as problem cells (F10) and the status line says how many.
     if let Some(target) = st.output_type {
-        app.run_retype(idx, target);
+        app.run_retype(&[idx], target);
     }
     Ok(())
 }

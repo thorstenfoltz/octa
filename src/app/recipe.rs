@@ -279,13 +279,23 @@ impl OctaApp {
     /// Record a sort on the active tab's columns, `(index, ascending)`,
     /// first key first.
     pub(crate) fn record_sort_keys(&mut self, keys: &[(usize, bool)]) {
+        let keys: Vec<octa::data::SortSpec> = keys
+            .iter()
+            .map(|&(c, a)| octa::data::SortSpec::new(c, a))
+            .collect();
+        self.record_sort_by(&keys);
+    }
+
+    /// [`Self::record_sort_keys`] with each key's own order, if it has one.
+    pub(crate) fn record_sort_by(&mut self, keys: &[octa::data::SortSpec]) {
         let cols = &self.tabs[self.active_tab].table.columns;
         let by = keys
             .iter()
-            .filter_map(|&(c, asc)| {
-                cols.get(c).map(|ci| octa::data::recipe::SortKey {
+            .filter_map(|k| {
+                cols.get(k.col).map(|ci| octa::data::recipe::SortKey {
                     column: ci.name.clone(),
-                    descending: !asc,
+                    descending: !k.ascending,
+                    order: k.order.clone(),
                 })
             })
             .collect();

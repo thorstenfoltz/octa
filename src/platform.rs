@@ -1,6 +1,7 @@
 //! Platform / packaging detection.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::OnceLock;
 
 /// True when Octa is running as an MSIX package installed from the Microsoft
@@ -288,6 +289,47 @@ pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
 fn show_items_arg(path: &Path) -> Option<String> {
     let uri = url::Url::from_file_path(path).ok()?;
     Some(format!("array:string:{}", uri.as_str().replace(',', "%2C")))
+}
+
+/// A [`Command`] for a command-line tool (`az`, `git`, `claude`). Every tool
+/// Octa runs starts here, for two Windows reasons:
+///
+/// - Many are installed as `<name>.cmd` (`az`, `gcloud`, whatever npm puts
+///   there), and `Command` looks for `<name>.exe` alone.
+/// - A console program started by a windowed one opens a console window,
+///   which flashes up even when its output is captured.
+pub fn tool_command(name: &str) -> Command {
+    let mut cmd = if cfg!(windows) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        Command::new(windows_tool_name(name, &dirs))
+    } else {
+        Command::new(name)
+    };
+    hide_console(&mut cmd);
+    cmd
+}
+
+/// `<name>.cmd` when `dirs` hold that and no `<name>.exe`, else `name`.
+fn windows_tool_name(name: &str, dirs: &[PathBuf]) -> String {
+    let there = |file: &str| dirs.iter().any(|d| d.join(file).is_file());
+    let wrapper = format!("{name}.cmd");
+    if !there(&format!("{name}.exe")) && there(&wrapper) {
+        wrapper
+    } else {
+        name.to_string()
+    }
+}
+
+fn hide_console(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
 
 #[cfg(test)]

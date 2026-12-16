@@ -7,29 +7,31 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use octa::ui::settings::AppSettings;
+use octa::config_paths::Item;
 
-/// Read `<config_dir>/<file>`, or the default when there is nothing usable.
-pub(crate) fn load<T: DeserializeOwned + Default>(file: &str) -> T {
-    AppSettings::config_dir()
-        .and_then(|dir| std::fs::read_to_string(dir.join(file)).ok())
+/// Read `file`, or the default when there is nothing usable.
+pub(crate) fn load<T: DeserializeOwned + Default>(file: Item) -> T {
+    file.path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
 }
 
-/// Write `value` as pretty JSON to `<config_dir>/<file>`.
-pub(crate) fn save<T: Serialize + ?Sized>(file: &str, value: &T) {
+/// Write `value` as pretty JSON to `file`.
+pub(crate) fn save<T: Serialize + ?Sized>(file: Item, value: &T) {
     // Unit tests build a real `OctaApp` and drive paths that save; none of
     // them may touch the developer's config folder.
     if cfg!(test) {
         return;
     }
-    let Some(dir) = AppSettings::config_dir() else {
+    let Some(path) = file.path() else {
         return;
     };
-    let _ = std::fs::create_dir_all(&dir);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     if let Ok(text) = serde_json::to_string_pretty(value) {
-        let _ = octa::formats::write_atomically(&dir.join(file), |tmp| {
+        let _ = octa::formats::write_atomically(&path, |tmp| {
             std::fs::write(tmp, text)?;
             Ok(())
         });

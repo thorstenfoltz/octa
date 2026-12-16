@@ -4,7 +4,7 @@
 //! hashes there, and the result opens as a table tab. A row's two copies open
 //! side by side in the Compare view through "Compare these files...".
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use eframe::egui;
@@ -14,9 +14,8 @@ use octa::data::folder_compare::{STATUS_DIFFERENT, STATUS_MISSING};
 use octa::data::{CellValue, DataTable};
 use octa::i18n::t;
 use octa::ui::settings::AppSettings;
-use octa::ui::settings::cloud_secrets::resolve_creds;
 
-use super::cloud_browser::{CloudOpenResult, bind_bucket, fetch_object_to_temp};
+use super::cloud_browser::{CloudOpenResult, fetch_object_to_temp};
 use super::dialogs::folder_compare::FolderCompareState;
 use super::state::{OctaApp, TabState};
 
@@ -54,37 +53,21 @@ pub(crate) fn status_counts(table: &DataTable) -> (usize, usize) {
 /// `known` (the registry's plus the Settings text-mode list), looking through
 /// one `.gz` / `.zst`, since `data.csv.gz` opens as the csv inside it.
 pub(crate) fn comparable(rel: &str, known: &[String]) -> bool {
-    let path = Path::new(rel);
-    let inner = octa::formats::compression::detect_codec(path)
-        .and_then(|_| octa::formats::compression::inner_file_name(path));
-    Path::new(inner.as_deref().unwrap_or(rel))
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| known.iter().any(|k| k.eq_ignore_ascii_case(ext)))
+    octa::data::sources::readable(rel, known)
 }
 
 /// Resolve one root to a source, on the worker thread (cloud credentials can
 /// shell out to the aws/az/gcloud CLIs). `bind_bucket` passes a normal
 /// connection through and binds an account-level one to the key's bucket.
 fn source_for_root(root: &GuiFolderRoot, settings: &AppSettings) -> anyhow::Result<FolderSource> {
-    match root {
-        GuiFolderRoot::Local(p) => Ok(FolderSource::Local(p.clone())),
-        GuiFolderRoot::Cloud { conn_id, key } => {
-            let conn = settings
-                .cloud_connections
-                .iter()
-                .find(|c| &c.id == conn_id)
-                .ok_or_else(|| anyhow::anyhow!(octa::i18n::t("gui.conn_gone")))?;
-            let (bconn, sub) = bind_bucket(conn, key);
-            let creds = resolve_creds(&bconn, settings);
-            let provider = octa::cloud::build_provider(&bconn, &creds)?;
-            Ok(FolderSource::Cloud {
-                provider,
-                prefix: cloud_prefix(&sub),
-                parallel: conn.parallel_or(settings.cloud_download_concurrency),
-            })
-        }
-    }
+    let root = match root {
+        GuiFolderRoot::Local(p) => octa::data::folder_compare::scan::Root::Local(p.clone()),
+        GuiFolderRoot::Cloud { conn_id, key } => octa::data::folder_compare::scan::Root::Saved {
+            conn_id: conn_id.clone(),
+            key: key.clone(),
+        },
+    };
+    octa::data::folder_compare::scan::open_root(&root, settings)
 }
 
 impl OctaApp {

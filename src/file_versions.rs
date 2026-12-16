@@ -131,7 +131,7 @@ pub struct Version {
 
 /// `<config>/versions`, or `None` without a config directory.
 pub fn default_root() -> Option<PathBuf> {
-    crate::ui::settings::AppSettings::config_dir().map(|d| d.join("versions"))
+    crate::config_paths::versions_dir()
 }
 
 /// The folder holding `file`'s versions under `root`.

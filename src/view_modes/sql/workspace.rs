@@ -17,7 +17,7 @@ pub(super) fn render_workspace_section(
     data: &WorkspaceData<'_>,
 ) -> bool {
     let extras = data.tables.iter().filter(|t| !t.is_active).count();
-    let libraries = data.libraries.len();
+    let libraries = data.libraries.iter().filter(|l| !l.hidden).count();
     let summary = if extras == 0 && libraries == 0 {
         octa::i18n::t("sql.ws_only_data")
     } else {
@@ -110,9 +110,16 @@ pub(super) fn render_workspace_list(
                     }
                 });
             }
-            for lib in libraries {
+            for lib in libraries.iter().filter(|l| !l.hidden) {
                 render_library(ui, tab, lib, inspector_selection, action);
             }
+            let hidden: Vec<(String, String)> = libraries
+                .iter()
+                .filter(|l| l.hidden)
+                .map(|l| (library_key(&l.id), l.name.clone()))
+                .collect();
+            action.show_library =
+                crate::app::sidebar_hidden::hidden_section(ui, "sql_workspace_libraries", &hidden);
             ui.add_space(2.0);
             octa::ui::control_row::control_line(ui, |ui| {
                 if ui
@@ -124,6 +131,11 @@ pub(super) fn render_workspace_list(
                 }
             });
         });
+}
+
+/// The `sidebar_hidden` key of a saved library.
+fn library_key(id: &str) -> String {
+    crate::app::sidebar_hidden::key(crate::app::sidebar_hidden::Kind::Library, id)
 }
 
 /// One library: its name, kind and how a query writes it, its state, and,
@@ -159,6 +171,11 @@ fn render_library(
         if tri.clicked() || name.clicked() {
             action.toggle_tree_key = Some(key.clone());
         }
+        name.context_menu(|ui| {
+            if crate::app::sidebar_hidden::hide_entry(ui) {
+                action.hide_library = Some(library_key(&lib.id));
+            }
+        });
         ui.label(
             egui::RichText::new(format!(
                 "[{}]",
@@ -532,7 +549,7 @@ fn render_workspace_inspector(
                             for col in &inspection.columns {
                                 ui.label(egui::RichText::new(&col.name).monospace());
                                 ui.label(
-                                    egui::RichText::new(&col.data_type)
+                                    egui::RichText::new(octa::data::type_label(&col.data_type))
                                         .monospace()
                                         .small()
                                         .color(weak),

@@ -39,3 +39,18 @@ fn attribute_values_are_unescaped() {
     let tree = parse_tree(r#"<r><c name="a&nbsp;b"/></r>"#).unwrap();
     assert_eq!(tree[0].children[0].attributes[0].1, "a&nbsp;b");
 }
+
+/// Element text is typed like a CSV column: `<id>22</id>` is a number.
+#[test]
+fn whole_numbers_are_typed() {
+    let f = tempfile::Builder::new().suffix(".xml").tempfile().unwrap();
+    std::fs::write(
+        f.path(),
+        "<rows><row><id>1</id><name>a</name></row><row><id>22</id><name>b</name></row></rows>",
+    )
+    .unwrap();
+    let t = XmlFormatReader.read_file(f.path()).unwrap();
+    let id = t.columns.iter().position(|c| c.name == "id").unwrap();
+    assert_eq!(t.columns[id].data_type, "Int64");
+    assert_eq!(t.rows[1][id], CellValue::Int(22));
+}

@@ -45,7 +45,7 @@ impl FormatReader for LogReader {
             if self.forced {
                 anyhow::bail!("no known log format found in {}", path.display());
             }
-            return crate::formats::text_reader::read_text_file(path);
+            return crate::formats::text_reader::read_file_as(path, None);
         };
         let mut table = build_table(
             &lines,

@@ -43,6 +43,7 @@ octa --detect-pii customers.parquet --pii-sample 2000 -f json
 
 ## See also
 
+- Many places at once: [`--pii-map`](pii-map.md).
 - [Detect PII](../usage/detect-pii.md) (GUI) and the
   [`detect_pii`](../mcp/tools/detect_pii.md) MCP tool.
 - [`--anonymize`](anonymize.md): mask the columns you find.

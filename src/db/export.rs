@@ -43,6 +43,16 @@ impl ExportFormat {
         }
     }
 
+    /// The `[fmtname]` stem of this format, for its hover sentence.
+    pub fn name_stem(self) -> &'static str {
+        match self {
+            Self::Parquet => "parquet",
+            Self::Csv => "csv",
+            Self::Tsv => "tsv",
+            Self::Jsonl => "jsonl",
+        }
+    }
+
     /// What the picker shows.
     pub fn label(self) -> &'static str {
         match self {
@@ -344,8 +354,13 @@ fn file_name(table: &str, format: ExportFormat, used: &mut HashSet<String>) -> S
 /// A file being written one batch at a time.
 enum Sink {
     Delimited {
-        writer: csv::Writer<std::io::BufWriter<std::fs::File>>,
+        writer:
+            csv::Writer<crate::formats::charset::EncodingWriter<std::io::BufWriter<std::fs::File>>>,
         decimal_comma: bool,
+        /// What the character set cannot store, over the whole table.
+        fitter: crate::formats::charset::Fitter,
+        /// The written row number of the next batch's first row.
+        next_row: usize,
     },
     Parquet(crate::formats::parquet_reader::ParquetStreamWriter),
     Jsonl(std::io::BufWriter<std::fs::File>),
@@ -376,17 +391,22 @@ impl Sink {
                 } else {
                     csv.delimiter
                 };
+                let mut fitter =
+                    crate::formats::charset::Fitter::new(csv.target()?, csv.replace_unstorable);
                 let mut writer =
                     crate::formats::csv_reader::delimited_writer(file()?, csv, delimiter)?;
                 if csv.write_header {
                     crate::formats::csv_reader::write_delimited_header(
                         &mut writer,
                         &first.columns,
+                        &mut fitter,
                     )?;
                 }
                 Self::Delimited {
                     writer,
                     decimal_comma: csv.decimal_comma,
+                    fitter,
+                    next_row: 1,
                 }
             }
             ExportFormat::Jsonl => Self::Jsonl(file()?),
@@ -398,7 +418,19 @@ impl Sink {
             Self::Delimited {
                 writer,
                 decimal_comma,
-            } => crate::formats::csv_reader::write_delimited_rows(writer, batch, *decimal_comma),
+                fitter,
+                next_row,
+            } => {
+                crate::formats::csv_reader::write_delimited_rows(
+                    writer,
+                    batch,
+                    *decimal_comma,
+                    fitter,
+                    *next_row,
+                )?;
+                *next_row += batch.row_count();
+                Ok(())
+            }
             Self::Parquet(writer) => writer.write(batch),
             Self::Jsonl(out) => {
                 let rows = crate::formats::json_reader::table_to_json_marked(batch);
@@ -416,7 +448,12 @@ impl Sink {
 
     fn finish(self) -> anyhow::Result<()> {
         match self {
-            Self::Delimited { mut writer, .. } => writer.flush()?,
+            Self::Delimited {
+                mut writer, fitter, ..
+            } => {
+                writer.flush()?;
+                fitter.finish()?;
+            }
             Self::Parquet(writer) => writer.finish()?,
             Self::Jsonl(mut out) => out.flush()?,
         }

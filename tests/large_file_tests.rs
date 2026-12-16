@@ -52,8 +52,9 @@ fn a_filter_is_counted_without_reading_the_file_into_memory() {
 /// the query's count with the same test run on all rows in memory.
 /// A Parquet file with one column of every type the filters handle: whole
 /// and fractional numbers, decimals, booleans, dates, timestamps with
-/// milliseconds, zoned timestamps across a daylight-saving change, times,
-/// text with gaps and quotes, and empty strings.
+/// milliseconds, a decimal too wide for a float to say every value, a
+/// decimal of whole numbers, zoned timestamps across a daylight-saving
+/// change, times, text with gaps and quotes, and empty strings.
 fn typed_file(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("typed.parquet");
     duckdb::Connection::open_in_memory()
@@ -61,6 +62,8 @@ fn typed_file(dir: &std::path::Path) -> std::path::PathBuf {
         .execute_batch(&format!(
             "COPY (SELECT range AS i, range * 0.5 AS d, CAST(range AS FLOAT) / 4 AS f, \
              CAST(range / 3 AS DECIMAL(10,2)) AS dec, range % 2 = 0 AS b, \
+             CAST(1234567890123456.25 AS DECIMAL(38,2)) + range * 0.25 AS wide, \
+             CAST(range * 7 AS DECIMAL(12,0)) AS whole, \
              DATE '2024-01-01' + CAST(range % 5 AS INTEGER) AS dt, \
              TIMESTAMP '2024-01-01 10:00:00' + INTERVAL (range % 7) HOUR \
                + INTERVAL (range % 3 * 123) MILLISECOND AS ts, \
@@ -231,4 +234,20 @@ fn a_value_filter_on_time_and_interval_columns_keeps_the_same_rows() {
             );
         }
     }
+}
+
+#[test]
+fn a_windows_1252_csv_scans_through_a_utf8_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("w.csv");
+    std::fs::write(&src, b"name\nM\xfcller \x80\n").unwrap();
+    let copy = large::utf8_scan_copy(&src).unwrap().expect("a copy");
+    assert_eq!(copy.extension().unwrap(), "csv");
+    let t = large::open(&copy).unwrap();
+    let page = t.page(0, 10, None, None).unwrap();
+    assert_eq!(page.get(0, 0).unwrap().to_string(), "Müller €");
+    std::fs::remove_file(&copy).unwrap();
+    // A UTF-8 file scans in place.
+    std::fs::write(&src, "name\nMüller\n").unwrap();
+    assert!(large::utf8_scan_copy(&src).unwrap().is_none());
 }

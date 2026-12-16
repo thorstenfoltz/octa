@@ -24,6 +24,10 @@ pub struct HeaderSuggestion {
     pub last: usize,
 }
 
+/// A column the header actions left as text because its values mix time
+/// zones: its index, its name and how the zones split.
+pub type MixedZones = (usize, String, date_infer::ZoneMix);
+
 /// How far down [`suggest`] looks for the real header.
 const SUGGEST_SCAN_ROWS: usize = 20;
 
@@ -31,12 +35,13 @@ const SUGGEST_SCAN_ROWS: usize = 20;
 /// row above them are removed. Text columns are then typed again, dates
 /// included only with `detect_dates` (the GUI passes its "Detect dates on
 /// load" setting: the check is automatic here, so it follows that switch).
+/// Returns the columns left as text because their time zones mix.
 pub fn use_header_rows(
     table: &mut DataTable,
     first: usize,
     last: usize,
     detect_dates: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<MixedZones>> {
     if first > last || last >= table.row_count() {
         anyhow::bail!(
             "the table has {} rows, so rows {}-{} cannot be the header",
@@ -47,6 +52,12 @@ pub fn use_header_rows(
     }
     // Everything below reads and writes `rows`; pending edits must be in it.
     table.apply_edits();
+    // The sheet rows that become the names, for a save into the workbook.
+    let gone: Vec<Option<i64>> = table
+        .sheet_origin
+        .as_ref()
+        .map(|o| o.row_tags.iter().take(last + 1).copied().collect())
+        .unwrap_or_default();
     let header: Vec<Vec<String>> = (first..=last)
         .map(|r| {
             (0..table.col_count())
@@ -62,15 +73,20 @@ pub fn use_header_rows(
     for (i, name) in names.into_iter().enumerate() {
         table.rename_column(i, name);
     }
-    redetect_types(table, detect_dates);
+    let mixed = redetect_types(table, detect_dates);
+    table.sheet_header_moved(&gone, first == last);
     table.coalesce_undo_since(start);
-    Ok(())
+    Ok(mixed)
 }
 
 /// Turn the column names into the first row and name the columns
 /// `column_1 .. column_N`: for a file that has no header, whose first data
-/// row became the names. `detect_dates` as for [`use_header_rows`].
-pub fn header_is_data(table: &mut DataTable, detect_dates: bool) -> anyhow::Result<()> {
+/// row became the names. `detect_dates` and the answer as for
+/// [`use_header_rows`].
+pub fn header_is_data(
+    table: &mut DataTable,
+    detect_dates: bool,
+) -> anyhow::Result<Vec<MixedZones>> {
     if table.col_count() == 0 {
         anyhow::bail!("the table has no columns");
     }
@@ -86,9 +102,10 @@ pub fn header_is_data(table: &mut DataTable, detect_dates: bool) -> anyhow::Resu
     for c in 0..names.len() {
         table.rename_column(c, format!("column_{}", c + 1));
     }
-    redetect_types(table, detect_dates);
+    let mixed = redetect_types(table, detect_dates);
+    table.sheet_header_became_data();
     table.coalesce_undo_since(start);
-    Ok(())
+    Ok(mixed)
 }
 
 /// The rows the load banner should offer as the header, or `None`.
@@ -210,7 +227,9 @@ fn is_text_type(data_type: &str) -> bool {
 /// applied to text columns; an ambiguous one stays text, as nobody can be
 /// asked in the middle of an edit. Each changed column pushes one
 /// `ConvertColumn`, so undo and redo restore types and values together.
-fn redetect_types(table: &mut DataTable, detect_dates: bool) {
+/// Returns the text columns whose time zones mix, which stay text.
+fn redetect_types(table: &mut DataTable, detect_dates: bool) -> Vec<MixedZones> {
+    let mut mixed = Vec::new();
     for col in 0..table.col_count() {
         let old_type = table.columns[col].data_type.clone();
         let old_values = column_values(table, col);
@@ -218,8 +237,10 @@ fn redetect_types(table: &mut DataTable, detect_dates: bool) {
         if is_text_type(&old_type) || inferred == "Utf8" {
             table.columns[col].data_type = inferred.to_string();
         }
-        if is_text_type(&table.columns[col].data_type) {
-            promote_text_column(table, col, detect_dates);
+        if is_text_type(&table.columns[col].data_type)
+            && let Some(mix) = promote_text_column(table, col, detect_dates)
+        {
+            mixed.push((col, table.columns[col].name.clone(), mix));
         }
         let new_type = table.columns[col].data_type.clone();
         let new_values = column_values(table, col);
@@ -235,6 +256,7 @@ fn redetect_types(table: &mut DataTable, detect_dates: bool) {
             table.structural_changes = true;
         }
     }
+    mixed
 }
 
 fn column_values(table: &DataTable, col: usize) -> Vec<CellValue> {
@@ -244,8 +266,13 @@ fn column_values(table: &DataTable, col: usize) -> Vec<CellValue> {
 }
 
 /// The loader's date detection (when `detect_dates`), then its number
-/// detection, on one text column, keeping only certain outcomes.
-fn promote_text_column(table: &mut DataTable, col: usize, detect_dates: bool) {
+/// detection, on one text column, keeping only certain outcomes. Returns how
+/// the zones split when the column is dates that mix them.
+fn promote_text_column(
+    table: &mut DataTable,
+    col: usize,
+    detect_dates: bool,
+) -> Option<date_infer::ZoneMix> {
     if crate::data::times::detect_on_open() {
         let kind = {
             let values = date_infer::collect_column_strings(table, col);
@@ -253,7 +280,7 @@ fn promote_text_column(table: &mut DataTable, col: usize, detect_dates: bool) {
         };
         if let Some(kind) = kind {
             crate::data::times::apply_kind(table, col, kind);
-            return;
+            return None;
         }
     }
     if detect_dates && date_infer::column_is_candidate(table, col) {
@@ -264,12 +291,13 @@ fn promote_text_column(table: &mut DataTable, col: usize, detect_dates: bool) {
         match outcome {
             date_infer::InferOutcome::PromotedDate(layout) => {
                 date_infer::apply_date(table, col, layout);
-                return;
+                return None;
             }
-            date_infer::InferOutcome::PromotedDateTime(layout) => {
-                date_infer::apply_datetime(table, col, layout);
-                return;
+            date_infer::InferOutcome::PromotedDateTime(layout, zone) => {
+                date_infer::apply_datetime(table, col, layout, zone);
+                return None;
             }
+            date_infer::InferOutcome::MixedZones { mix } => return Some(mix),
             _ => {}
         }
     }
@@ -282,6 +310,7 @@ fn promote_text_column(table: &mut DataTable, col: usize, detect_dates: bool) {
             num_parse::apply_style(table, col, style);
         }
     }
+    None
 }
 
 /// An empty name, or the one a reader or Octa invents for a column without

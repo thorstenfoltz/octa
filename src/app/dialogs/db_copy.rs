@@ -10,6 +10,7 @@ use eframe::egui;
 use egui::RichText;
 
 use octa::db::copy::{CopyLane, DbCopyEnd, DbCopyReport, choose_lane, copy_table};
+use octa::db::upsert::UpsertCounts;
 use octa::db::{DbEngine, DbWriteMode};
 use octa::i18n::t;
 use octa::ui::settings::{
@@ -17,9 +18,11 @@ use octa::ui::settings::{
 };
 
 use super::super::state::OctaApp;
+use super::db_update::{KeyPick, done_text, mode_blocked, mode_text};
 
-/// Shared slot the copy worker writes its outcome into.
-type CopySlot = Arc<Mutex<Option<Result<DbCopyReport, String>>>>;
+/// Shared slot the copy worker writes its outcome into: what it did, or why
+/// not.
+type CopySlot = Arc<Mutex<Option<Result<String, String>>>>;
 
 pub(crate) struct DbCopyState {
     pub(crate) size: DialogSize,
@@ -34,7 +37,9 @@ pub(crate) struct DbCopyState {
     pub(crate) tgt_conn_id: String,
     pub(crate) tgt_schema: String,
     pub(crate) tgt_table: String,
+    /// An update's key columns are in `keys`, not in here.
     pub(crate) mode: DbWriteMode,
+    keys: KeyPick,
     /// In-flight worker slot; `Some` while a copy runs.
     pub(crate) job: Option<CopySlot>,
     /// Last finished outcome (ok flag + message).
@@ -45,9 +50,13 @@ pub(crate) struct DbCopyState {
 /// live in `public`; a MySQL "schema" is a database, so the connection's own.
 fn default_schema(engine: DbEngine, database: &str) -> String {
     match engine {
-        DbEngine::Postgres => "public".to_string(),
+        DbEngine::Postgres | DbEngine::CockroachDb | DbEngine::YugabyteDb => "public".to_string(),
         // A file's Database field is its path.
         DbEngine::DuckDb | DbEngine::Sqlite => "main".to_string(),
+        // Elasticsearch, OpenSearch and DynamoDB have one level of tables, listed
+        // under `main` as a SQLite file's are; Firestore's usual database.
+        DbEngine::Elasticsearch | DbEngine::OpenSearch | DbEngine::DynamoDb => "main".to_string(),
+        DbEngine::Firestore => "(default)".to_string(),
         _ => database.to_string(),
     }
 }
@@ -92,6 +101,7 @@ impl OctaApp {
                 .unwrap_or_default(),
             tgt_table: table,
             mode: DbWriteMode::Create,
+            keys: KeyPick::default(),
             job: None,
             result_msg: None,
         });
@@ -141,9 +151,13 @@ impl OctaApp {
         let slot: CopySlot = Arc::new(Mutex::new(None));
         st.job = Some(slot.clone());
         st.result_msg = None;
-        let mode = st.mode;
+        let mode = match &st.mode {
+            DbWriteMode::Update(_) => DbWriteMode::Update(st.keys.names(st.keys.columns())),
+            other => other.clone(),
+        };
         let settings = self.settings.clone();
         let ctx = ctx.clone();
+        let updates = matches!(mode, DbWriteMode::Update(_));
         std::thread::spawn(move || {
             let src_secret =
                 octa::ui::settings::db_secrets::get_db_secret(&source.conn.id, &settings);
@@ -159,6 +173,7 @@ impl OctaApp {
                 // count would need its own shared slot and a repaint per batch.
                 &|_| {},
             )
+            .map(|report| done_message(&target, updates, &report))
             .map_err(|e| format!("{e:#}"));
             if let Ok(mut g) = slot.lock() {
                 *g = Some(outcome);
@@ -183,15 +198,23 @@ pub(crate) fn render_db_copy_dialog(app: &mut OctaApp, ctx: &egui::Context) {
         && let Some(res) = slot.lock().ok().and_then(|mut g| g.take())
     {
         st.result_msg = Some(match res {
-            Ok(report) => (
-                true,
-                t("dialog.dbc_done").replace("{n}", &report.rows_copied.to_string()),
-            ),
+            Ok(done) => (true, done),
             Err(e) => (false, e),
         });
         st.job = None;
     }
     let running = st.job.is_some();
+    st.keys.drain(None);
+    let target = app
+        .settings
+        .db_connections
+        .iter()
+        .find(|c| c.id == st.tgt_conn_id)
+        .cloned();
+    let tgt_engine = target.as_ref().map(|c| c.engine);
+    let updating = matches!(st.mode, DbWriteMode::Update(_));
+    // A name still being typed is no table to ask about.
+    let mut typing = false;
 
     let dialog_id = egui::Id::new("octa_db_copy_dialog");
     let window = egui::Window::new("octa_db_copy")
@@ -227,10 +250,17 @@ pub(crate) fn render_db_copy_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                     ui.add_space(4.0);
                 }
                 octa::ui::control_row::control_line(ui, |ui| {
-                    if ui
-                        .add_enabled(!running, egui::Button::new(t("dialog.dbc_copy")))
-                        .clicked()
-                    {
+                    let why = match updating {
+                        true => st.keys.blocked(tgt_engine),
+                        false => None,
+                    };
+                    let copy = egui::Button::new(t("dialog.dbc_copy"));
+                    let copy = ui.add_enabled(!running && why.is_none(), copy);
+                    let copy = match why {
+                        Some(why) => copy.on_disabled_hover_text(why),
+                        None => copy,
+                    };
+                    if copy.clicked() {
                         run = true;
                     }
                     if running {
@@ -282,6 +312,9 @@ pub(crate) fn render_db_copy_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                                 if ui.selectable_label(st.tgt_conn_id == c.id, label).clicked() {
                                     st.tgt_conn_id = c.id.clone();
                                     st.tgt_schema = default_schema(c.engine, &c.database);
+                                    if mode_blocked(Some(c.engine), &st.mode).is_some() {
+                                        st.mode = DbWriteMode::Append;
+                                    }
                                 }
                             }
                         });
@@ -294,40 +327,59 @@ pub(crate) fn render_db_copy_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                         .iter()
                         .find(|c| c.id == st.src_conn_id)
                         .map(|c| c.engine);
-                    let tgt_engine = app
-                        .settings
-                        .db_connections
-                        .iter()
-                        .find(|c| c.id == st.tgt_conn_id)
-                        .map(|c| c.engine);
                     if let (Some(s), Some(g)) = (src_engine, tgt_engine) {
                         ui.label(t("dialog.dbc_lane"));
-                        ui.label(t(lane_note_key(choose_lane(s, g))));
+                        let lane = match updating {
+                            true => CopyLane::Universal,
+                            false => choose_lane(s, g),
+                        };
+                        ui.label(t(lane_note_key(lane)));
                         ui.end_row();
                     }
 
                     ui.label(t("dialog.dbc_schema"));
-                    ui.add(egui::TextEdit::singleline(&mut st.tgt_schema).desired_width(220.0));
+                    let field = egui::TextEdit::singleline(&mut st.tgt_schema);
+                    typing |= ui.add(field.desired_width(220.0)).has_focus();
                     ui.end_row();
 
                     ui.label(t("dialog.dbc_table"));
-                    ui.add(egui::TextEdit::singleline(&mut st.tgt_table).desired_width(220.0));
+                    let field = egui::TextEdit::singleline(&mut st.tgt_table);
+                    typing |= ui.add(field.desired_width(220.0)).has_focus();
                     ui.end_row();
 
                     ui.label(t("dialog.swb_mode"));
                     egui::ComboBox::from_id_salt("db_copy_mode")
-                        .selected_text(mode_label(st.mode))
+                        .selected_text(mode_text(&st.mode).0)
                         .show_ui(ui, |ui| {
                             for mode in [
                                 DbWriteMode::Create,
                                 DbWriteMode::Append,
                                 DbWriteMode::Replace,
+                                DbWriteMode::Update(Vec::new()),
                             ] {
-                                ui.selectable_value(&mut st.mode, mode, mode_label(mode));
+                                let why = mode_blocked(tgt_engine, &mode);
+                                let (label, hint) = mode_text(&mode);
+                                ui.add_enabled_ui(why.is_none(), |ui| {
+                                    let entry = ui.selectable_value(&mut st.mode, mode, label);
+                                    match why {
+                                        Some(why) => {
+                                            entry.on_disabled_hover_text(why);
+                                        }
+                                        None if !hint.is_empty() => {
+                                            entry.on_hover_text(hint);
+                                        }
+                                        None => {}
+                                    }
+                                });
                             }
                         });
                     ui.end_row();
                 });
+            if updating {
+                ui.add_space(6.0);
+                let columns = st.keys.columns().to_vec();
+                st.keys.show(ui, "db_copy_keys", tgt_engine, &columns);
+            }
             ui.add_space(6.0);
             ui.label(
                 RichText::new(t("dialog.dbc_hint"))
@@ -342,6 +394,13 @@ pub(crate) fn render_db_copy_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     }
     st.size = size;
 
+    if updating
+        && !typing
+        && let Some(conn) = &target
+    {
+        let (schema, table) = (st.tgt_schema.trim(), st.tgt_table.trim());
+        app.look_up_keys(ctx, &mut st.keys, conn, schema, table);
+    }
     if run {
         app.spawn_db_copy(&mut st, ctx);
     }
@@ -352,12 +411,16 @@ pub(crate) fn render_db_copy_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     }
 }
 
-fn mode_label(mode: DbWriteMode) -> String {
-    match mode {
-        DbWriteMode::Create => t("dialog.swb_mode_create"),
-        DbWriteMode::Append => t("dialog.swb_mode_append"),
-        DbWriteMode::Replace => t("dialog.swb_mode_replace"),
+/// What a finished copy did, for an update how its rows split.
+fn done_message(target: &DbCopyEnd, updated: bool, report: &DbCopyReport) -> String {
+    if !updated {
+        return t("dialog.dbc_done").replace("{n}", &report.rows_copied.to_string());
     }
+    let engine = target.conn.engine;
+    done_text(
+        &format!("{}.{}", target.schema, target.table),
+        &UpsertCounts::done(engine, report.updated, report.inserted, report.unchanged),
+    )
 }
 
 /// i18n key describing a copy lane (fast server-to-server vs streamed).

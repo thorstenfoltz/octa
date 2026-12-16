@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use octa::data::SearchMode;
 use octa::data::predicate_filter::PredicateFilter;
 use octa::data::value_frequency::ValueFrequency;
+use octa::data::{SearchMode, SortSpec};
 use octa::db::DbConnection;
 use octa::db::pushdown::ServerSource;
 use octa::db::pushdown::view::{ServerView, SortKey, ViewFilter};
@@ -981,6 +981,13 @@ impl OctaApp {
     /// loaded rows, as before. The header, the Edit menu, Multi-sort and Ask
     /// all come through here.
     pub(crate) fn sort_tab_rows(&mut self, idx: usize, keys: &[(usize, bool)]) {
+        let keys: Vec<SortSpec> = keys.iter().map(|&(c, a)| SortSpec::new(c, a)).collect();
+        self.sort_tab_by(idx, &keys);
+    }
+
+    /// [`Self::sort_tab_rows`] where a key may carry its own order of values.
+    /// A server sort cannot follow one; Multi-sort greys it there.
+    pub(crate) fn sort_tab_by(&mut self, idx: usize, keys: &[SortSpec]) {
         let natural = self.settings.natural_sort;
         let server = self.tabs.get(idx).is_some_and(|t| {
             view_source_for(t, self.settings.db_pushdown, &self.settings.db_connections).is_some()
@@ -1012,10 +1019,11 @@ impl OctaApp {
             return;
         }
         if server {
-            tab.sort_on_server(keys);
+            let keys: Vec<(usize, bool)> = keys.iter().map(|k| (k.col, k.ascending)).collect();
+            tab.sort_on_server(&keys);
         } else {
             tab.table
-                .sort_rows_by_columns(keys, octa::data::TextOrder::from_natural(natural));
+                .sort_rows_by(keys, octa::data::TextOrder::from_natural(natural));
             // A local sort replaces a server one left from before the setting
             // was switched off, which would otherwise return with it.
             tab.server_sort.clear();

@@ -16,6 +16,9 @@ The key columns need not have the same type in every file. Numbers match by
 value (`1` and `1.0`), dates by date, and a number against text is compared as
 text, so `1` matches `"1"` and text that is no number simply finds no partner.
 
+The key columns appear once. Any other column name several files carry
+appears once per file, numbered after the first (`city`, `city_2`).
+
 ## Join types
 
 - `left` (default) - keep every row of the first file.

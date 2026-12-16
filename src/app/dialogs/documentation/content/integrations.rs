@@ -25,6 +25,12 @@ Output format is controlled with `-f / --format {tsv|json|csv}` (TSV
 default). The action flags are mutually exclusive. `-h` and `--help`
 show the same long-form output with worked examples for every action.
 
+A FILE can be a folder, read as one table the way the app opens it: a
+Delta, Iceberg or Lance table, or a folder of Parquet, CSV or JSON Lines
+files in file name order. Files of another format are left out and named
+on stderr. MCP tools take a folder as their `path` the same way, and their
+answer lists the files left out in `files_left_out`.
+
 ## Progress on long runs
 
 `--batch-convert`, `--harmonise-schema` and `--partition-by` print a
@@ -67,7 +73,8 @@ The most-used tools cover roughly the CLI surface plus row counting:
 (That is a small part of the roster; the full set covers data
 quality, joins, drift, reporting, live databases and cloud objects.
 See the online MCP docs for the tool-by-tool reference.) Tools also
-accept **cloud URLs** (`s3://`, `az://`, `gs://`, `sftp://`, `davs://`)
+accept **cloud URLs** (`s3://`, `az://`, `gs://`, `sftp://`, `davs://`,
+`hf://datasets/`)
 wherever they take a
 `path`, for both reading and writing, using ambient cloud credentials;
 `list_objects` browses a bucket.
@@ -107,8 +114,8 @@ claude mcp add --scope user octa -- octa --mcp --mcp-tools core
 
 ## Advertising fewer tools
 
-Octa exposes 82 tools, and their descriptions and schemas come
-to roughly 48,000 tokens. An MCP client reads that list once and then
+Octa exposes 89 tools, and their descriptions and schemas come
+to roughly 56,000 tokens. An MCP client reads that list once and then
 carries it in every request to its model, so a server you only use for
 reading files is still paying for `fuzzy_join` and `detect_pii` on
 every message.
@@ -294,14 +301,14 @@ turn a server said nothing about cannot be counted.
 
 Two things keep it from being worse.
 
-**Tools are loaded when they are needed.** Describing all 86 tools
-costs about 49,000 tokens on every request, used or not. So the core
-group goes out in full, about 6,700 tokens: reading, schemas,
+**Tools are loaded when they are needed.** Describing all 93 tools
+costs about 57,700 tokens on every request, used or not. So the core
+group goes out in full, about 7,600 tokens: reading, schemas,
 counting, search, profiling and SQL, which is what most questions
 need. The rest are listed for the assistant by name only, grouped, and
 it loads a group when a job calls for one. You see it happen: an
 `enable_tools` step, then the tool it wanted. One extra round trip on
-the questions that need it, about 41,500 tokens saved on every request
+the questions that need it, about 50,000 tokens saved on every request
 that does not.
 
 **Prompt caching.** The unchanging part of a request, the tool
@@ -634,7 +641,8 @@ The assistant sees only your **open tabs** (and the other sheets/tables
 of an open workbook or database). It cannot read arbitrary files. It reaches a
 saved database connection, cloud connection or API endpoint only after
 asking you, see **Connections ask first** below. It can
-also read and list **cloud objects** (s3://, az://, gs://, sftp://, davs://)
+also read and list **cloud objects** (s3://, az://, gs://, sftp://, davs://,
+hf://datasets/)
 in buckets you
 have saved as a connection under **Settings > Cloud storage**; unsaved
 buckets are refused. New files go to the export directory
@@ -759,7 +767,7 @@ Assistant**). Routine manual saves are not backed up.
 
 ## Sessions
 
-Conversations are saved automatically as JSON under `chat_sessions/` in
+Conversations are saved automatically as JSON under `assistant/chat_sessions/` in
 your config directory. Use **New chat** to start fresh and **History**
 to reopen or delete past conversations.
 
@@ -788,7 +796,7 @@ reusable prompts. **Save current prompt...** names and stores whatever is
 in the input box; each saved prompt has **Insert** (drop it into the
 input) and **x** (delete). The window has the usual minimise / maximise /
 close controls and is resizable. Prompts persist across sessions in
-`chat_prompts.json` in your config directory, the same way SQL snippets do.
+`assistant/chat_prompts.json` in your config directory, the same way SQL snippets do.
 
 ## Seeing what happens in the background
 
@@ -820,11 +828,11 @@ right now is refused at once.
 Turn on **Settings > Chat / Assistant > Tool-call audit log** (off by
 default) to record every tool the assistant runs - one JSON line per
 call (tool name, argument and result byte counts, duration, error flag,
-timestamp) appended to `chat_audit/<session>.jsonl` in the config
+timestamp) appended to `assistant/chat_audit/<session>.jsonl` in the config
 directory. It records that a tool ran and how big its input/output were,
 not the cell contents. Octa warns once at startup when these logs exceed
 a size limit (**Warn when logs exceed**, default 10 MB; can be turned
-off). Delete the files in `chat_audit/` to reset.
+off). Delete the files in `assistant/chat_audit/` to reset.
 
 ## Privacy
 
@@ -916,13 +924,16 @@ cloud storage. It answers the question you have after a load: did what I
 sent actually land?
 
 Rows are matched on the key columns you pick, the way a join would, and
-the result opens in a detached tab: a `status` column (only_in_a,
-only_in_b, changed_a, changed_b), a `changed_columns` column, then the
-data. "A" is your open tab, "B" is the other side.
+the result opens in a detached tab: a `status` column, a `changed_columns`
+column, then the data. The status names the sides: your tab by its name,
+the other as `schema.table @ connection` or the cloud address, so a row
+only in your file reads `only in` and the tab's name, and a changed pair is
+one row named after each side.
 
 Pick the source at the top of the dialog. For a cloud object, paste its
 URL (`s3://bucket/exports/day.parquet`, `az://container/blob`,
-`gs://bucket/key`, `sftp://user@host/path`, `davs://host/path`); it is
+`gs://bucket/key`, `sftp://user@host/path`, `davs://host/path`,
+`hf://datasets/owner/name/path`); it is
 downloaded and read like a local file, so every
 format Octa opens works. Credentials come from a saved cloud connection
 covering that URL, otherwise from your ambient cloud login.
@@ -958,16 +969,28 @@ file is, so `octa --diff local.parquet s3://bucket/day.parquet
 
 pub const DATABASES: &str = r#"# Database Connections
 
-Connect to twelve live database engines: PostgreSQL, MySQL/MariaDB,
-Microsoft SQL Server, Oracle, Amazon Redshift, ClickHouse, Exasol, Trino,
-Amazon Athena, Snowflake, Databricks, and Google BigQuery, plus DuckDB and
-SQLite files on this computer. Connections are
+Connect to twenty-two live database engines: PostgreSQL, MySQL/MariaDB,
+Microsoft SQL Server, Oracle, Amazon Redshift, CockroachDB, YugabyteDB, SAP
+HANA, ClickHouse, Exasol, Trino, Amazon Athena, Snowflake, Databricks,
+Google BigQuery, MongoDB, Apache Cassandra, Elasticsearch, OpenSearch,
+Amazon DynamoDB, Azure Cosmos DB and Google Firestore, plus DuckDB and SQLite files
+on this computer. Every driver is built in, so nothing has to be installed
+beside Octa. Connections are
 managed under **Settings > Databases**; each one stores engine, host, port,
-database, username, how to sign in and, for PostgreSQL, Redshift and MySQL,
-how to encrypt (see **Encryption (SSL mode)** below). The Database field does double duty
+database, username, how to sign in and, for PostgreSQL, Redshift,
+CockroachDB, YugabyteDB, MySQL, SAP HANA, MongoDB and Cassandra, how to
+encrypt (see **Encryption (SSL mode)** below). The Database field does double duty
 on several engines: the Oracle **service name**, the Trino **default
 catalog**, the Athena **Glue database**, the Databricks SQL warehouse id,
-or the BigQuery project id; the Snowflake account comes from the Host.
+the BigQuery project id (the project browsed; queries run in **Billing
+project** when that is set, see **Browsing**), the SAP HANA **tenant
+database**, the Cassandra
+**keyspace**, the MongoDB or Cosmos DB database to list, the DynamoDB
+**region** or the Firestore **project**; the Snowflake account comes
+from the Host. MongoDB and Cassandra take several servers in Host,
+separated by commas. A managed service such as Amazon RDS or MongoDB Atlas
+takes the engine whose protocol it speaks: see **Which engine for my
+service** below.
 
 ## DuckDB and SQLite files
 
@@ -1087,6 +1110,297 @@ service: Amazon RDS and Aurora, Azure Database for PostgreSQL / MySQL,
 and Google Cloud SQL - pick PostgreSQL or MySQL and point the host at the
 managed endpoint.
 
+## CockroachDB and YugabyteDB
+
+Both speak the PostgreSQL protocol and work like PostgreSQL in Octa. Default
+ports: 26257 for CockroachDB, 5433 for YugabyteDB's SQL side (YSQL). For
+CockroachDB Cloud, download the cluster's CA certificate from its Connect
+dialog, set SSL mode to verify-full and point the CA file at it.
+
+YugabyteDB is PostgreSQL throughout: Explain, libraries read live through
+DuckDB, the fast copy and the read-only session. Its Cassandra side (YCQL,
+port 9042) is reached with the Apache Cassandra engine.
+
+CockroachDB differs in three places: **Explain** is greyed (CockroachDB has
+no `EXPLAIN (FORMAT JSON)`), a **random sample** reads every row (no
+`TABLESAMPLE`), and a library fetches its tables one by one, since
+CockroachDB refuses the binary copy DuckDB reads with; a copy to another
+server streams through Octa for the same reason. When CockroachDB aborts a
+save because another transaction touched the same rows (error 40001,
+"restart transaction"), its message is shown and nothing is written; save
+again.
+
+## SAP HANA
+
+Octa speaks HANA's own protocol in pure Rust, so **no SAP HANA client is
+needed**. HANA Cloud listens on port 443, always encrypts, and its
+certificate is signed by an authority your system already trusts, so
+verify-full needs no CA file; leave Database empty there. On premise, HANA
+listens on `3<instance>13` for the system database and on `3<instance>15` or
+`3<instance>41` for a tenant (HANA Express, instance 90: 39013 and 39041). On a
+tenant's own port leave Database empty; on the system database's port put
+the tenant's name (HXE) there.
+
+**Names are upper case**, as on Oracle: a table created as `sales` is
+listed as `SALES`. A table Octa creates keeps the exact case of its columns.
+
+**Saving edits** runs in one transaction with the rows locked while Octa
+checks them against the server. DDL commits on HANA, so a save that adds a
+column checks again after the `ALTER TABLE`. Text and binary columns Octa
+creates are NVARCHAR(5000) and VARBINARY(5000), since HANA cannot compare a
+LOB and a save addresses rows by comparing values.
+
+Explain is greyed. **Cancel** runs `ALTER SYSTEM CANCEL SESSION`, which needs
+the SESSION ADMIN privilege; without it the query runs to its end. HANA has
+no read-only session, so a connection without Allow writes relies on Octa's
+check of the statement. Tested against HANA Express 2.0, not yet HANA Cloud.
+
+## MongoDB
+
+**The address.** MongoDB Atlas gives `mongodb+srv://cluster0.ab1cd.mongodb.net`:
+put the part after `//` in Host and tick **DNS seed list (mongodb+srv)**.
+Octa looks the servers up in DNS and encrypts, as Atlas requires. For a
+self-run server leave it unticked and give host and port (27017); a replica
+set takes its members in Host, separated by commas. With one host, Octa talks
+to that server alone, so a member behind a jump host or a mapped port works.
+**Auth database** is where the user was created (empty means admin). Leave
+the username empty for a server without sign-in.
+
+**What you see.** A database is a schema and a collection a table (admin,
+local, config and system collections are left out). A collection opens in
+the **JSON view** with its documents as they are; **View > Table** shows one
+column per top-level field, a nested object or array as JSON text, an
+ObjectId as its 24 hex digits, a Decimal128 as an exact decimal. A tab holds
+the first **Live database page size** documents (Settings > Performance,
+100,000 by default) sorted by `_id`, and **Load all rows** is greyed: a later
+page can hold fields the tab has no column for. A library, **Export
+tables...** and a copy read the whole collection; they first ask the server
+for every top-level field it holds, so every row has the same columns, and a
+field holding different types becomes text.
+
+**Queries.** MongoDB has no SQL, so the SQL editor takes its own language
+on it, written as in mongosh:
+
+```
+db.orders.find({ status: "A", total: { $gt: 100 } }, { _id: 0, customer: 1, total: 1 })
+  .sort({ total: -1 }).limit(20)
+```
+
+Octa runs find, findOne, aggregate, countDocuments, estimatedDocumentCount
+and distinct, with sort, skip, limit and projection after a find. Values
+are the shell's: keys with or without quotes, ObjectId("..."),
+ISODate("..."), NumberDecimal("..."), NumberLong(...), UUID("...") and
+/regular expressions/i. db.getSiblingDB("shop") names another database and
+db.getCollection("2026 orders") a collection with an awkward name; a
+connection whose Database field is empty needs the first. Octa only reads:
+a write method, or a pipeline with $out or $merge, is refused before
+anything is sent. The result stops at the rows-loaded setting like any
+other query. Everything else in the editor works as for SQL, in
+MongoDB's language: Format lays the query out, Ask writes a MongoDB query
+from a question, Explain shows MongoDB's own plan (nothing runs), marks
+show where Octa stops reading the query, and Toggle comment writes //. To
+join collections with files or other
+databases, map them in a library and query on Local DuckDB. Tabs are
+read-only; sorting, filtering and analyses work on the loaded documents.
+
+**Writing.** Save to database, a copy and the MCP write tool write a
+collection: Create (it must not exist yet), Append, or Replace (dropped
+first). Each row becomes a document; a nested value read from MongoDB goes
+back as the object or array it was, and an `_id` of 24 hex digits as an
+ObjectId. MongoDB has no read-only session: without Allow writes, Octa
+refuses the write itself. To be certain, sign in as a user with the read
+role.
+
+## Apache Cassandra
+
+**The address.** Host takes one node or several, separated by commas, port
+9042; the driver learns the rest of the cluster from them. With one host,
+Octa sends everything to that node, so a cluster behind a jump host or a
+mapped port works. Database is the keyspace (empty lists them all). Leave
+the username empty for a cluster without sign-in.
+
+**What you see.** A keyspace is a schema (system keyspaces are left out),
+and a table opens in the Table view, read-only. Collections (list, set,
+map), tuples and user-defined types read as their CQL text, decimal and
+varint as exact numbers.
+
+**CQL.** The SQL editor runs CQL on the server. CQL has no joins and filters
+or groups only on key columns, so a tab's sorting, filtering and analyses
+work on its loaded rows. For joins, map the keyspace in a library.
+
+**Writing.** Append and Update matching rows, into a table that exists: CQL
+creates a table only with a primary key, which Octa cannot choose for you, so Create and Replace
+are greyed in Save to database and the copy dialog, with that reason. An
+insert whose key exists already **replaces that row**, and there are no
+transactions, so a write that stops part way leaves the rows before it
+written. Cassandra has no read-only session either.
+
+## Elasticsearch and OpenSearch
+
+**The address.** Host and port (9200). A bare host name speaks HTTPS on
+ports 443 and 9243 (Elastic Cloud) and plain HTTP on any other; for TLS on
+another port, type the whole `https://` address with its port in Host, which
+is then used as it is (Port and the jump host are not used). Database is not
+used.
+
+**Signing in.** Password signs in with the username and password; leave the
+username empty for a server without security. Elasticsearch also takes an
+API key as Personal access token, encoded as Kibana shows it or as id and
+key joined by a colon. Amazon OpenSearch Service takes AWS IAM: every
+request is signed, the region taken from the AWS IAM region field or the
+endpoint's name. OpenSearch Serverless is not supported.
+
+**What you see.** One schema, `main`, holding the indices, aliases and data
+streams (hidden ones, starting with a dot, are left out). An index opens in
+the **JSON view**, `_id` first; **View > Table** shows one column per
+top-level field, and **Load all rows** is greyed, as for MongoDB. **Show
+metadata...** lists the mapping's fields and types.
+
+**Queries: the Query DSL or SQL.** The SQL editor takes a search written as
+in Kibana's Dev Tools, the method and path on the first line and the JSON
+body under it:
+
+```
+GET orders/_search
+{ "query": { "match": { "status": "A" } }, "size": 20 }
+```
+
+`_search` answers one row per hit, `_id` first; with "size": 0 and
+aggregations, one row per bucket (the key under the aggregation's name,
+doc_count and the sub-aggregations beside it). `_count` answers one count
+cell. The path takes an index, a pattern or a list, and a query string.
+Without a size a search answers 10 hits, as in Dev Tools. Any other request
+(PUT, DELETE, _bulk, _delete_by_query) is refused unsent. Format indents the
+body. Anything else is Elasticsearch SQL (OpenSearch SQL), reads only. For
+joins, map the indices in a library.
+
+**Writing.** Save to database, a copy and the MCP write tool write an index:
+Create (it must not exist), Append, or Replace (deleted and written again),
+in bulk requests of 1,000 rows. An `_id` column becomes the document id. The
+server maps one type per field, so a field holding numbers and text is
+refused. Without Allow writes, Octa refuses the write itself.
+
+## Amazon DynamoDB
+
+**The address.** Leave Host empty and put the AWS region in Database (the
+AWS IAM region field works too). For DynamoDB Local, give its host and port
+(8000); no region is needed then.
+
+**Signing in.** AWS IAM signs every request with the credentials of IAM
+Identity Center, the AWS environment variables or the aws CLI. Password
+takes an access key: the access key id as username, the secret access key as
+password. DynamoDB Local accepts any key.
+
+**What you see.** One schema, `main`, holding the tables. A table opens in
+the **JSON view** with its key first; **View > Table** shows one column per
+top-level attribute. Numbers keep every digit, sets read as arrays, binary
+as base64 text. **Load all rows** is greyed. DynamoDB bills a Scan by what
+it reads, and counting a table's items scans all of it. **Show metadata...**
+lists the attributes, their types and the key.
+
+**SQL.** The SQL editor runs PartiQL on the server: reads, and with Allow
+writes on, INSERT, UPDATE and DELETE. For joins, map the tables in a
+library.
+
+**Writing.** Create makes an on-demand table keyed on the column `id`, else
+the first column, and waits until it is ready. Append writes into a table as
+it is keyed. Replace deletes the table and makes it again, with its old key
+when the data has those columns. An item whose key exists **is replaced**, a
+key that comes twice keeps its last row, an empty cell leaves the attribute
+out, and a row without its key is refused before anything is sent. Items go
+25 to a request without a transaction.
+
+## Azure Cosmos DB
+
+Cosmos DB for NoSQL, the core API. An account for MongoDB or Apache
+Cassandra takes the MongoDB or Cassandra engine instead (see **Which engine
+for my service** below).
+
+**The address.** Host is the account address,
+`myaccount.documents.azure.com`, port 443. Database is optional; empty lists
+every database.
+
+**Signing in.** Password takes the account key from **Keys** in the Azure
+portal; the username is not used. Microsoft Entra signs in with the az CLI
+or the browser; your user then needs a Cosmos DB data role (Built-in Data
+Reader to read, Data Contributor to write), given with
+`az cosmosdb sql role assignment create`. Entra has not been tried against a
+real account yet.
+
+**What you see.** A database is a schema, a container a table. A container
+opens in the **JSON view**; the fields Cosmos DB adds (`_rid`, `_self`,
+`_etag`, `_attachments`) are left out, `_ts` stays. **Load all rows** is
+greyed. Every read is billed in request units. **Show metadata...** lists
+the partition key, the default time to live, the indexing mode and the
+unique keys.
+
+**SQL.** The SQL editor runs Cosmos DB's query language on the server,
+reads only, on the container named after FROM (`SELECT * FROM orders o`);
+`FROM c` works when the database has one container. For joins, map the
+database in a library.
+
+**Writing.** Create makes the container with partition key `/id` (and the
+database when it is missing). Replace deletes the container and makes it
+again, keeping its partition key when the data has that field. Append writes
+into it as it is. Each row is one request that creates the document or
+replaces the one with the same id; the id is stored as text, and a row
+without one gets a random id. There are no transactions across documents.
+
+## Google Firestore
+
+**The address.** Database is the Google Cloud project id. Leave Host empty;
+for the Firestore emulator give its host and port (8080). Sign-in works as
+for BigQuery, the emulator needs none. Datastore mode is not supported.
+
+**What you see.** The project's databases are the schemas (`(default)` is
+the usual one), their top-level collections the tables; subcollections are
+not listed. A collection opens in the **JSON view** in the order of the
+document ids, the id as `_id` first. Timestamps read as text, references as
+their path, geo points as latitude and longitude, bytes as base64 text.
+**Load all rows** is greyed. Firestore bills by documents read.
+
+**No SQL.** Firestore greys in the SQL editor's **Run on** list. Map the
+collection in a library and query it on Local DuckDB.
+
+**Writing.** An `_id` column becomes the document id, and a row without one
+gets a random id. Create is refused when the collection holds a document.
+Append writes each document whole, replacing one with the same id. Replace
+deletes the collection's documents first (their subcollections stay).
+Writes go 500 documents at a time, each batch on its own. A date and time
+without a zone is stored as UTC.
+
+## Which engine for my service
+
+Many managed services speak an engine's protocol; pick that engine and give
+the service's address. Tried means run against the server's own Docker
+image; the managed services have not been tried yet.
+
+- **PostgreSQL**: Amazon RDS and Aurora for PostgreSQL (Password or AWS
+  IAM), Azure Database for PostgreSQL (Password or Microsoft Entra), Google
+  Cloud SQL for PostgreSQL (public IP or the Cloud SQL Auth Proxy on
+  127.0.0.1; Password or Cloud SQL IAM), Google AlloyDB (private addresses
+  only: a jump host or the AlloyDB Auth Proxy), Azure Cosmos DB for
+  PostgreSQL (the coordinator address, username and database `citus`).
+- **MySQL / MariaDB**: MariaDB (tried, MariaDB 11), Amazon RDS and Aurora
+  for MySQL, Azure Database for MySQL, Google Cloud SQL for MySQL.
+- **MongoDB**: MongoDB Atlas and Azure Cosmos DB for MongoDB vCore (DNS seed
+  list ticked), Azure Cosmos DB for MongoDB RU (`<account>.mongo.cosmos.azure.com`,
+  port 10255, SSL mode require, the account name and primary key), Amazon
+  DocumentDB (port 27017 through a jump host, SSL mode verify-full with
+  Amazon's `global-bundle.pem` as CA file). The last two refuse a retried
+  write, so Octa never asks for one.
+- **Apache Cassandra**: Azure Cosmos DB for Apache Cassandra
+  (`<account>.cassandra.cosmos.azure.com`, port 10350, SSL mode require, the
+  account name and primary key), Amazon Keyspaces
+  (`cassandra.<region>.amazonaws.com`, port 9142, SSL mode require,
+  service-specific credentials), ScyllaDB.
+- **Elasticsearch / OpenSearch**: self-run servers (tried, Elasticsearch 9
+  and OpenSearch 3), Elastic Cloud (port 443, an API key or the elastic
+  user), Amazon OpenSearch Service (port 443, AWS IAM or a master user).
+
+DynamoDB, Cosmos DB for NoSQL and Firestore were tried against their local
+emulators, not yet against the cloud services.
+
 ## Authentication
 
 A password is only one option; several engines never use one (they take a
@@ -1102,7 +1416,7 @@ picker gates which methods are offered:
   Octa - it runs the Identity Center device flow and mints role
   credentials for you (the aws CLI is still used for the final signing).
 - **Microsoft Entra (Azure AD)** (SQL Server / PostgreSQL / MySQL /
-  Databricks) - no password. Press **Sign in with browser** and Octa runs
+  Databricks / Cosmos DB) - no password. Press **Sign in with browser** and Octa runs
   the Azure sign-in for you, then mints a token per connection with the
   right audience for the engine. Nothing to fill in.
 - **Google Cloud SQL IAM** (PostgreSQL / MySQL) - no password. Press
@@ -1117,9 +1431,15 @@ picker gates which methods are offered:
 - **OAuth (client credentials)** (Snowflake / Databricks) - a
   machine-to-machine grant with a client id and secret.
 - **Personal access token** (Databricks) - a Databricks PAT.
-- **Application Default Credentials** (BigQuery) - gcloud ADC; sign in
-  with `gcloud auth application-default login`.
-- **Service-account key** (BigQuery) - a service-account JSON key file.
+- **Application Default Credentials** (BigQuery, Firestore) - gcloud ADC;
+  sign in with `gcloud auth application-default login`.
+- **Service-account key** (BigQuery, Firestore) - a service-account JSON
+  key file.
+
+Elasticsearch takes an API key as Personal access token; OpenSearch and
+DynamoDB sign every request with AWS IAM; DynamoDB's Password is an access
+key, Cosmos DB's the account key, and Cosmos DB also takes Microsoft
+Entra.
 
 The **Test connection** button in the form connects with the current
 values and runs `SELECT 1`, so a wrong host, password, or database name
@@ -1219,8 +1539,9 @@ either rebuilt or is being impersonated, and Octa will not guess which.
 
 ### Encryption (SSL mode)
 
-PostgreSQL, Redshift and MySQL / MariaDB connections have an **SSL mode**,
-named the way psql and the mysql client name it:
+PostgreSQL, Redshift, CockroachDB, YugabyteDB, MySQL / MariaDB, SAP HANA,
+MongoDB and Cassandra connections have an **SSL mode**, named the way psql
+and the mysql client name it (all but MySQL use psql's words):
 
 | PostgreSQL | MySQL | Encrypted | Certificate checked |
 |---|---|---|---|
@@ -1269,7 +1590,14 @@ always travels encrypted: disable and prefer act as require there.
 
 MySQL has no verify_ca in Octa because its driver cannot check who signed a
 certificate without also checking the name; verify_identity with Connect
-via covers the same cases.
+via covers the same cases. SAP HANA and MongoDB have no verify-ca for the
+same reason.
+
+**MongoDB reads prefer its own way**: it cannot fall back from TLS to plain
+text, so prefer means TLS for a DNS seed list (Atlas requires it) and plain
+text for a host name, as mongosh does; pick require for a self-run server
+that encrypts. **SAP HANA and Cassandra** try TLS first and connect again in
+plain text when the server does not answer it, as prefer does on MySQL.
 
 **"The server's certificate was not accepted"** means a verify mode refused
 it, and the end of the message says why. *UnknownIssuer*: the authority that
@@ -1350,9 +1678,33 @@ Snowflake, Databricks and BigQuery add a **catalog > schema > table**
 level (a Snowflake database, a Databricks catalog, a BigQuery project),
 loaded lazily as you expand it. Browsing every BigQuery project needs
 the cloud-platform token scope. The other engines stay two-level:
-MySQL/MariaDB, ClickHouse and Exasol are genuinely two-level, and a
-PostgreSQL / Redshift / SQL Server connection browses its one connected
-database.
+MySQL/MariaDB, ClickHouse and Exasol are genuinely two-level, a
+PostgreSQL / Redshift / CockroachDB / YugabyteDB / SQL Server / SAP HANA
+connection browses its one connected database, MongoDB lists databases and
+their collections, Cassandra keyspaces and their tables, Cosmos DB databases
+and their containers, Firestore the project's databases and their
+collections; Elasticsearch, OpenSearch and DynamoDB keep everything under
+one schema, `main`.
+
+**BigQuery public datasets.** BigQuery runs every query, a plain `SELECT`
+too, as a job, and a job runs in a project that pays for it: **Billing
+project** in the connection form, or the Database project while that is
+empty. Anyone may read `bigquery-public-data`, but nobody except Google may
+run a job there, so a connection with only that in Database fails with "User
+does not have bigquery.jobs.create permission". Put `bigquery-public-data` in
+Database and a project of your own in Billing project: the tree lists the
+public project beside yours (Google's own project list leaves it out), with
+every dataset, and queries run and are billed in your project. From the
+command line, `--add-connection` takes `billing_project=`.
+
+**Hide a connection** you rarely open: right-click it and choose **Hide**.
+It leaves the tree, and a greyed **Hidden (n)** line at the bottom counts
+what is hidden. Click that line to see them, then **Show** beside one (or
+**Show** on its right-click menu) puts it back. Hiding only tidies the tree:
+the connection stays in Settings, in **Run on** and every other picker, in the
+command line and the MCP server, and libraries built on it keep working.
+**Search all** leaves hidden connections out. The Cloud sidebar and the SQL
+panel's list of libraries hide the same way.
 
 ## Saving an open table as a new database table
 
@@ -1371,7 +1723,8 @@ table of that name first, and **Append** adds the rows to an existing
 table whose column names match. The case does not have to: a header id
 fills a column the server stores as ID (Oracle and Snowflake store unquoted
 names in upper case), and the table name is found the same way. When both
-spellings exist, the exact one wins.
+spellings exist, the exact one wins. **Update matching rows** changes the
+rows that are there already and adds the others, see below.
 
 The table name is pre-filled from the file name. Column names are written
 exactly as they appear in Octa, capitals included, so a CSV with an
@@ -1388,6 +1741,37 @@ A tab that holds only part of its source, a file stopped at the row cap or a
 database table with more rows to come, is written as it stands. A banner on the
 tab then says how many rows were written, and **Load whole table...** gets the
 rest.
+
+## Updating matching rows
+
+A file often holds a newer state of rows a database already has: this week's
+price list, orders with their new status. Append would add every row again,
+and Replace would throw away what only the database knows. **Update matching
+rows**, a mode of Save to database, Write result to DB and Copy to another
+connection, changes the rows that are there and adds the others.
+
+Tick the columns to match on: what names a single row, such as an order
+number. A table's primary key is ticked for you. **Write** then compares your
+rows with the table and shows how many are changed, new and unchanged; a
+second **Write** writes the changed and the new ones. Unchanged rows are never
+written, and columns that only the table has keep their values. A copy shows
+the counts when it is done.
+
+Octa writes nothing, and says why, when a key is empty, comes twice in the
+data or matches more than one row of the table, or when the table lacks one of
+your columns. Most engines write everything in one transaction (Exasol has
+none). Snowflake,
+Databricks, BigQuery, Trino and Athena (Iceberg tables) take it as MERGE, 500
+rows at a time; after an error, write again, since what is already there then
+counts as unchanged. ClickHouse cannot change single rows, so the mode is
+greyed.
+
+The document stores and Cassandra match on their own id, so there is nothing
+to tick: `_id` on MongoDB, Elasticsearch, OpenSearch and Firestore, the key
+columns on DynamoDB, `id` and the partition key on Cosmos DB, the primary key
+on Cassandra. Octa shows how many of your rows are there already and how many
+are new, and writes all of them. A document keeps the fields your data does
+not have.
 
 ## Editing and write-back
 
@@ -1413,8 +1797,8 @@ Notes:
   The narrowest such constraint wins, so the key is the same at save as
   at load. A nullable unique column is not enough - WHERE col = NULL
   matches nothing, so the save would quietly touch no rows.
-- **With no key at all**, on Postgres, MySQL, SQL Server, Redshift and
-  Exasol, the table is still editable: the save matches each row on all
+- **With no key at all**, on Postgres, MySQL, SQL Server, Redshift,
+  CockroachDB, YugabyteDB, SAP HANA and Exasol, the table is still editable: the save matches each row on all
   its baseline values (IS NULL where the original was NULL), and a
   message says so when the tab opens (like every other status message,
   it fades after the time set in Settings > Appearance). What makes that safe is that **every such
@@ -1468,10 +1852,12 @@ dialog and keeps your edits in the tab, unsaved. Applying the choices clears
 the tab's undo history, because the rows now start from the server's
 version.
 
-Postgres, MySQL, Oracle and SQL Server lock the rows they read again until
-the save commits, so nobody can change them between the check and the
-write. Redshift and Exasol read without a lock, which leaves a gap of
-milliseconds. MySQL, MariaDB and Oracle commit an ALTER TABLE on their own:
+Postgres, CockroachDB, YugabyteDB, MySQL, Oracle, SAP HANA and SQL Server
+lock the rows they read again until the save commits, so nobody can change
+them between the check and the write. Redshift and Exasol read without a
+lock, which leaves a gap of milliseconds. MySQL, MariaDB, Oracle,
+CockroachDB and SAP HANA commit an ALTER TABLE on their own, and YugabyteDB
+ends the transaction at one, so Octa checks the rows again after it:
 when a save adds a column and the conflict only turns up after the column
 was added, the column stays on the server and the dialog says so.
 
@@ -1545,15 +1931,20 @@ tool, which takes an explicit `name` per sheet.
 
 Right-click a table in the sidebar tree and pick **Copy to another
 connection...**: choose a target connection, schema, table, and a mode
-(Create new / Append / Replace). Copy works between any two of the nine
-engines, either direction, via two lanes (the dialog says which):
+(Create new / Append / Replace / Update matching rows). Copy works between
+any two of the twenty-two engines, either direction, via two lanes (the dialog says which):
 
-- **Fast** - both sides DuckDB-attachable (PostgreSQL / MySQL / Redshift):
+- **Fast** - both sides DuckDB-attachable (PostgreSQL / MySQL / Redshift /
+  YugabyteDB):
   streams server-to-server through DuckDB, no row cap, no memory
   blow-up; Postgres writes use the binary COPY protocol.
 - **Universal** - any other pair (a warehouse, ClickHouse, Exasol, SQL
-  Server): Octa pulls the source in batches and writes them to the
-  target. Slower, but works for every combination.
+  Server, Oracle, CockroachDB, SAP HANA, the document stores): Octa pulls the
+  source in batches and writes them to the target. Slower, but works for
+  every combination, and Update matching rows always takes it. A Cassandra
+  target takes Append and Update matching rows, into a table that exists; a MongoDB or Firestore target is a collection, an
+  Elasticsearch or OpenSearch target an index, a Cosmos DB target a
+  container.
 
 The target connection needs **Allow writes**. Agents can do the same via
 the `copy_db_table` tool.
@@ -1589,15 +1980,20 @@ The SQL panel has a **Run on** picker on every tab: a connection name
 runs the query on that server, in the engine's own SQL dialect, with
 every table there queryable by its real name and no library needed;
 **local DuckDB** queries the loaded snapshot as usual. A database tab
-starts on its own connection. Server
-queries run in the background with a Cancel button that works on every
-engine (see "Cancelling a running query" below).
+starts on its own connection. Every server takes its own language:
+Cassandra runs CQL, Elasticsearch and OpenSearch their Query DSL as Dev
+Tools writes it (GET orders/_search and a JSON body) or their own SQL,
+DynamoDB PartiQL, Cosmos DB its query language, and MongoDB its own, as mongosh
+writes it (see **MongoDB**). Firestore has no query language, so it is
+greyed in the list. Server
+queries run in the background with a Cancel button (see "Cancelling a
+running query" below).
 
 To join a server's tables with local files, make the connection (or a
 catalog, schema or table of it) a **library**: **Add as library...** in
 the Databases sidebar, or Settings > Libraries. With the SQL panel's
 **Libraries** button on, every editor knows it by that name, read-only.
-PostgreSQL, MySQL and Redshift are read
+PostgreSQL, MySQL, Redshift and YugabyteDB are read
 live through DuckDB add-ons; the other engines' tables are fetched the
 first time a query names them, with only the columns and conditions the
 query needs, and reused while the server says nothing changed. A library
@@ -1620,9 +2016,14 @@ command line.
 
 ## Cancelling a running query
 
-The SQL panel's Cancel button stops a running statement on every engine:
+The SQL panel's Cancel button stops a running statement on every engine
+but Oracle and the document stores (MongoDB, Cassandra, Elasticsearch,
+OpenSearch, DynamoDB, Cosmos DB, Firestore), where it runs to its end:
 
-- **PostgreSQL, Redshift**: protocol-level cancel request.
+- **PostgreSQL, Redshift, CockroachDB, YugabyteDB**: protocol-level cancel
+  request.
+- **SAP HANA**: `ALTER SYSTEM CANCEL SESSION`, which needs the SESSION ADMIN
+  privilege.
 - **Snowflake, Databricks, BigQuery**: the vendor's cancel API, so the
   warehouse stops billing for the statement.
 - **ClickHouse**: `KILL QUERY` by query id.
@@ -1701,6 +2102,7 @@ is refused by the server:
 | Engine | How the server keeps it read-only |
 |---|---|
 | PostgreSQL | a read-only session, set again before every statement |
+| CockroachDB, YugabyteDB | the same as PostgreSQL |
 | MySQL / MariaDB | a read-only session |
 | ClickHouse | the `readonly` setting on every request |
 | SQL Server | each batch runs in a transaction that is then rolled back |
@@ -1828,6 +2230,9 @@ their own table that they cover the loaded rows.
 | SQL Server | server | server (sums) | loaded rows | loaded rows | block sampling |
 | Oracle | server | server (CORR) | server | server | block sampling |
 | Amazon Redshift | server | server (sums) | server | server | exact only |
+| CockroachDB | server | server (CORR) | server | server | exact only |
+| YugabyteDB | server | server (CORR) | server | server | exact only |
+| SAP HANA | server | server (CORR) | server | server | block sampling |
 | ClickHouse | server | server (CORR) | server | server | exact only |
 | Exasol | server | server (CORR) | server | server | exact only |
 | Trino | server (approximate) | server (CORR) | server | server | block sampling |
@@ -1841,6 +2246,12 @@ A SQLite connection is not in the table because nothing runs on it: SQLite
 has no square root, standard deviation, percentile, md5 or regex, so a
 SQLite tab sorts, filters and analyses the rows it loaded, like a file tab
 (**Load all rows** brings in the rest).
+
+MongoDB, Cassandra, Elasticsearch, OpenSearch, DynamoDB, Cosmos DB and
+Firestore are not in the table either. MongoDB has no SQL and Firestore no
+query language, Cassandra's CQL filters and groups only on a table's key columns and joins
+nothing, and the SQL of the others reads one table or index at a time, so
+their tabs work on the rows they loaded in the same way.
 
 ## Keys and relationships
 
@@ -2083,13 +2494,102 @@ Octa shows its message and offers **Run on loaded rows**. It never falls
 back on its own.
 "#;
 
+pub const DB_OVERVIEW: &str = r#"# Database Overview
+
+Every table and every column of the databases you pick, in two tabs: what kind
+each table is, how many rows and bytes it holds, how many columns it has and
+when it last changed; and for every column its position, type and whether it
+may be empty. Octa reads this from each database's own catalogue, never from
+the tables, so a warehouse with ten thousand tables answers in a few
+statements.
+
+Open it from **Analyse -> Database overview...**, or right-click a connection,
+catalog or schema in the Databases sidebar and choose **Overview as table...**.
+
+## Where to look
+
+The window lists your saved database connections. Tick a whole connection, or
+expand it and tick single schemas (on Trino, Snowflake, Databricks and BigQuery,
+tick a catalog or schemas inside one: the whole connection can mean every
+project an account sees, so its box is greyed). A tick on a connection
+or catalog includes everything inside it. Expanding a connection lists it the
+way the sidebar does, and nothing connects before you expand or press
+**Next**.
+
+## Before running
+
+**Next** lists what the run will touch: how many schemas and tables on how
+many connections, any connection that could not be reached, and how each
+service there bills:
+
+- BigQuery and Athena bill by the data a query reads. For BigQuery, Octa asks
+  the service for a dry run first and shows the figure it gives.
+- Snowflake and Databricks bill by the time the warehouse runs, and the run
+  may start a stopped warehouse.
+- DynamoDB, Cosmos DB and Firestore bill per request.
+
+Nothing runs until you press **Start**, every time. **Back** returns to the
+ticks, **Cancel** closes the window. While it runs, **Stop** ends it after the
+statement in flight, and you still get what was read so far.
+
+## The two tabs
+
+**Overview tables** has one row per table or view: `connection`, `catalog`,
+`schema`, `table`, `kind`, `rows`, `rows_exact`, `size_bytes`, `columns`,
+`last_changed`. **Overview columns** has one row per column: `connection`,
+`catalog`, `schema`, `table`, `column`, `position`, `type`, `nullable`. Both
+are ordinary tabs: sort, filter, chart or save them like any table.
+
+A place that could not be read in full is named above both tabs with the
+database's reason; the others are still listed.
+
+## What each database gives
+
+Where a database keeps no figure, the cell is empty. Octa never counts rows
+itself, because that would read every table.
+
+| Database                                | Rows                                     | Size                    | Last change                      |
+|-----------------------------------------|------------------------------------------|-------------------------|----------------------------------|
+| PostgreSQL                              | estimate, after the table was analysed   | data and indexes        | -                                |
+| YugabyteDB                              | estimate, after the table was analysed   | -                       | -                                |
+| CockroachDB                             | -                                        | -                       | -                                |
+| Redshift                                | estimate                                 | in whole megabytes      | -                                |
+| MySQL / MariaDB                         | estimate on InnoDB                       | data and indexes        | last update, where it is kept    |
+| SQL Server                              | from the partitions                      | allocated pages         | last change to its definition    |
+| Oracle                                  | as of the last statistics run            | -                       | last change to its definition    |
+| Snowflake                               | exact                                    | yes                     | last change                      |
+| BigQuery                                | yes                                      | yes                     | last change                      |
+| ClickHouse                              | exact on MergeTree tables                | yes                     | last change to its definition    |
+| Exasol                                  | exact                                    | raw size                | last commit                      |
+| SAP HANA                                | exact                                    | yes                     | -                                |
+| DuckDB                                  | estimate                                 | -                       | -                                |
+| SQLite                                  | -                                        | -                       | -                                |
+| Trino, Athena, Databricks               | -                                        | -                       | -                                |
+| MongoDB                                 | documents                                | storage size            | -                                |
+| Elasticsearch, OpenSearch               | documents                                | primary shards          | -                                |
+| DynamoDB                                | items, refreshed about every six hours   | yes                     | -                                |
+| Cassandra, Cosmos DB, Firestore         | -                                        | -                       | -                                |
+
+`rows_exact` is true where the figure is exact (Snowflake, ClickHouse, Exasol,
+SAP HANA). Cassandra keeps no nullability, so its `nullable` is empty.
+
+A catalogue answer longer than the initial-load row cap (Settings) is cut,
+and the tabs say so; raise the cap to see everything.
+
+## Elsewhere
+
+The same listing is the `--db-overview` flag on the command line and the
+`database_overview` tool over MCP and in the Assistant, which asks you in a
+window before every run. See **Command Line** and **MCP Server**.
+"#;
+
 pub const CLOUD_STORAGE: &str = r#"# Cloud Storage
 
 Browse and open files directly from Amazon S3 (and S3-compatible providers
 such as IONOS, MinIO, and Cloudflare R2), Azure Blob Storage, Google Cloud
-Storage, and your own SFTP and WebDAV servers (Nextcloud, ownCloud, NAS
-boxes). Saving back to the cloud is **off by default** and must be turned
-on.
+Storage, your own SFTP and WebDAV servers (Nextcloud, ownCloud, NAS
+boxes), and Hugging Face datasets (read-only). Saving back to the cloud is
+**off by default** and must be turned on.
 
 ## Add a connection
 
@@ -2101,8 +2601,9 @@ connections yet.
 The form fields:
 
 - **Name** - a label shown in the sidebar.
-- **Provider** - S3, Azure Blob, GCS, SFTP, or WebDAV / Nextcloud (the last
-  two have their own fields, see "SFTP and WebDAV servers" below).
+- **Provider** - S3, Azure Blob, GCS, SFTP, WebDAV / Nextcloud or Hugging
+  Face dataset (the last three have their own fields, see "SFTP and WebDAV
+  servers" and "Hugging Face datasets" below).
 - **Scope** - **Whole bucket** (target one bucket/container), **Path prefix**
   (confine to a folder inside the bucket, e.g. `team-a/`; the browser roots
   there and cannot go above it), or **Account level** (list every
@@ -2215,6 +2716,30 @@ Security**. Synology, QNAP and other NAS boxes show their WebDAV address in
 their own settings. Plain `http://` is refused unless you tick **Allow
 HTTP**.
 
+## Hugging Face datasets
+
+**Hugging Face dataset** reads a dataset from the Hugging Face Hub. Its files
+show up in the sidebar like a bucket's: open them, use them in SQL or a
+library, union them, list them as a table, or copy them to your own storage.
+
+- **Hugging Face dataset**: `owner/name`, for example `nyu-mll/glue`.
+  Pasting its address from the website works too.
+- **Revision**: the branch, tag or commit. Empty means `main`.
+- **Mirror**: only for a mirror or a private Hub. Empty means
+  `huggingface.co` (or `HF_ENDPOINT`).
+- **Access token**: only for private and gated datasets. Without one in
+  the connection, Octa uses `HF_TOKEN` when it is set. Accept a gated
+  dataset's terms on its page first.
+
+A dataset is **read-only**: Move, Delete, Save here and Allow writes are
+greyed. Copying its files to another connection works. Large CSV and JSON
+datasets usually have a Parquet copy too: set **Revision** to
+`refs/convert/parquet` (or write `@~parquet` in an address). Without a
+saved connection, an address such as
+`hf://datasets/owner/name/path/file.parquet` works in the command line, the
+SQL panel's cloud paths and for agents. Only datasets are read, not models
+or spaces.
+
 ## Signing in: CLI or browser
 
 There are two ways to sign a connection in (static keys, a SAS token, a
@@ -2231,6 +2756,10 @@ for you:
 The CLI path needs no setup and rarely re-prompts, but the CLI must be
 installed and signed in; when it is missing the connection shows a "Sign in
 needs CLI" note instead.
+
+Octa keeps what `az` and `aws` hand it until shortly before it runs out, so it
+does not ask again on every click. After switching to another account in a
+terminal, use **Refresh** on the connection.
 
 **With your browser, no CLI (the fallback).** For **Azure Blob** and **GCS**,
 you can also sign in through your browser with
@@ -2257,6 +2786,14 @@ signing in or after the bucket changed).
 Use the **Sort** menu next to the Connections header to order files by name,
 last-modified date (newest / oldest), or size (largest / smallest). Folders
 always sort by name and stay at the top.
+
+**Hide a connection** you rarely open: right-click it and choose **Hide**.
+It leaves the tree, and a greyed **Hidden (n)** line at the bottom counts what
+is hidden. Click that line to see them, then **Show** beside one (or **Show** on
+its right-click menu) puts it back. Hiding only tidies the tree: the connection
+stays in Settings, in every picker, in the command line and the MCP server, and
+libraries built on it keep working. **Search all** leaves hidden connections
+out.
 
 ## Union several objects
 
@@ -2388,6 +2925,13 @@ a result to a cloud URL (e.g. `s3://bucket/out.parquet`) and its write tools
 upload it to a bucket you have saved as a connection. The headless MCP server
 (`octa --mcp`) writes to cloud URLs too, using ambient credentials; run it with
 `--mcp-read-only` to remove every write tool.
+
+## Earlier versions of a file
+
+With versioning turned on for a bucket, right-click a file and pick
+**Earlier versions...** (or use **File > Earlier versions...** on its tab) to
+open, compare or restore a version the bucket keeps. See the **Earlier
+Versions** section.
 
 ## Save an open table to the cloud or SFTP
 
@@ -2544,11 +3088,12 @@ The sections, in the order the dialog shows them:
   **Explain large-file mode before opening**.
 - **Saving files**: **Auto-save** (on/off + interval in minutes), the two
   **Save as** questions (which rows while a filter is on, open the new
-  file: each with **Ask every time** and the answer to use), the recipe
+  file: each with **Ask every time** and the answer to use), **Time zones a
+  file cannot hold** with the **Ending of the zone column**, the recipe
   folder and **Save recipes automatically**, **Keep earlier versions**
   with where to keep them and its two limits, and the **Write options**
   group (one expander per format: Parquet, CSV / TSV with separator,
-  quoting, decimal mark and byte order mark, Excel). See the **Saving**
+  quoting, decimal mark and character set, Excel). See the **Saving**
   and **Earlier Versions** sections.
 - **Table view**: row numbers, sequential numbers while filtered,
   alternating row colours, **Sort text** (letter by letter or natural),
@@ -2576,8 +3121,11 @@ The sections, in the order the dialog shows them:
     on by default), **Ask before deleting a snippet** (on by default; off
     deletes a saved snippet at once), panel position (Bottom / Top / Left /
     Right).
-  - **Editor**: autocomplete, editor font (JetBrains Mono / Match UI /
-    System Monospace), default row limit of the template query.
+  - **Editor**: autocomplete, **Mark problems** (on by default: two commas
+    in a row and the like are marked once you stop typing, by DuckDB's own
+    parser for a local run, by a few dialect-free checks for a server),
+    editor font (JetBrains Mono / Match UI / System Monospace), default row
+    limit of the template query.
   - **Results**: result rows per page, mutation-change highlight (on/off +
     duration).
   - **Other open tabs**: query other open tabs, and the row limit above
@@ -2639,8 +3187,10 @@ The sections, in the order the dialog shows them:
 - **Databases**: your saved database connections and DuckDB / SQLite
   files: engine, host, port, database, user, sign-in, the jump host,
   **Allow writes**, **Ask before the Assistant uses this connection**, the
-  query timeout and, for PostgreSQL, Redshift and
-  MySQL, **SSL mode**, **CA file** and **Connect via**. **Confirm
+  query timeout, for MongoDB **DNS seed list (mongodb+srv)** and **Auth
+  database**, and, for PostgreSQL, Redshift, CockroachDB, YugabyteDB, MySQL,
+  SAP HANA, MongoDB and Cassandra, **SSL mode**, **CA file** and **Connect
+  via**. **Confirm
   database write-back**, **Run analyses on the database** and **Refuse
   column changes in database files** are there too (the last one, on by
   default, refuses a save that adds or removes columns in a SQLite,
@@ -2769,6 +3319,19 @@ Settings persist to:
 - Linux: `~/.config/octa/settings.toml`
 - macOS: `~/Library/Application Support/Octa/settings.toml`
 - Windows: `%APPDATA%\Octa\settings.toml`
+
+Everything else Octa keeps lies in the same folder: `models.toml`,
+`assistant/` (conversations, tool-call log, prompts), `sql/` (history,
+snippets, questions you asked), `state/` (recent files, last session, search
+history), `recipes/`, `versions/`, `cache/` (fetched library tables, reference
+data, text recognition models), `logs/` and `backups/` (copies of a
+settings.toml that could not be read, the newest five). Up to version 0.23.0
+most of these lay side by side; Octa moves them at the next start and
+overwrites and deletes nothing. Folders you chose yourself stay where they are.
+
+An older Octa on the same folder does not find what was moved. To go back to
+one, close Octa and move what is inside `state/`, `sql/` and `assistant/` into
+the settings folder itself, replacing files the older Octa has made there since.
 "#;
 
 pub const EARLIER_VERSIONS: &str = r#"# Earlier Versions
@@ -2807,9 +3370,50 @@ off.
 **What gets a version.** Every Save and Save as that writes over an existing
 file. Auto-save keeps a file's version only the first time it saves that file
 after Octa starts, so the timer cannot push your useful versions out. A cloud
-object keeps nothing here (its storage has its own versioning); a `.gz` or
+object keeps nothing here (its storage has its own versioning, see below); a `.gz` or
 `.zst` file keeps the compressed file. If keeping the version fails, the save
 stops with a message rather than overwriting without a way back.
+
+## Files in cloud storage
+
+Octa keeps no copies of a file in Amazon S3, Azure Blob Storage or Google
+Cloud Storage. The bucket keeps its own when **versioning** is turned on for
+it (on Azure, for the storage account): every change then keeps the version
+it replaces, and Octa lists those.
+
+Open them with **File > Earlier versions...** on a tab opened from the cloud
+sidebar, or right-click a file in the sidebar and pick **Earlier
+versions...**. The list shows each version's time and size, newest first,
+and marks the current one. Hovering a line shows the storage's own id for
+that version.
+
+- **Open** shows the version in a new tab. That tab belongs to no file:
+  saving it never writes to the bucket.
+- **Compare with current** downloads the version and the file as it is now
+  and opens the two in the Compare view. Double-clicking a version does the
+  same.
+- **Restore** makes the version the current file again: Octa downloads it and
+  uploads it as the file. The bucket keeps what the file held until then as a
+  version of its own, so a restore can be undone the same way, and tabs open
+  on the file read it again. Restore is greyed while the connection does not
+  allow writes, on the current version, and while a tab on the file has
+  unsaved changes.
+
+When the bucket holds only the current version, the dialog says that
+versioning is probably off. SFTP, WebDAV and Hugging Face datasets keep no
+versions, and the sidebar entry is greyed there with that reason. A deleted
+file is no longer in the sidebar, so its versions (S3 keeps them behind a
+delete marker) are out of reach from Octa.
+
+Listing versions needs a permission besides reading the file:
+`s3:ListBucketVersions` on S3 (and `s3:GetObjectVersion` to open one), the
+list permission for a SAS token on Azure, `storage.objects.list` on Google
+Cloud.
+
+From the command line, `octa --cloud-ls URL --versions` lists them and
+`--version-id ID` on `--cloud-get` or `--cloud-copy` reads one; copied onto
+its own address it restores it. The MCP tools are `list_objects` with
+`versions: true` and `copy_object` with `version`.
 
 ## Delta Lake and Apache Iceberg tables
 

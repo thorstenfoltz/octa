@@ -292,3 +292,139 @@ fn the_dialog_says_whether_write_adds_to_a_file_or_makes_one() {
     let shapes = painted(&mut app, &there);
     assert!(painted_at(&shapes, &existing).is_some());
 }
+
+/// Draw frames until `until` holds; what the workers answer comes in between.
+fn frames_until(
+    ctx: &egui::Context,
+    app: &mut OctaApp,
+    what: &str,
+    until: impl Fn(&OctaApp, &[egui::epaint::ClippedShape]) -> bool,
+) -> Vec<egui::epaint::ClippedShape> {
+    for _ in 0..400 {
+        let shapes = frame(ctx, app, vec![]);
+        if until(app, &shapes) {
+            return shapes;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let error = app.tabs[0].sql_write_back.as_ref().map(|s| s.error.clone());
+    panic!("{what} never came: {error:?}");
+}
+
+fn click_text(ctx: &egui::Context, app: &mut OctaApp, label: &str) {
+    frame(ctx, app, vec![]);
+    let shapes = frame(ctx, app, vec![]);
+    let pos = painted_at(&shapes, label).unwrap_or_else(|| panic!("no '{label}'"));
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(ctx, app, vec![egui::Event::PointerMoved(pos)]);
+    frame(ctx, app, vec![button(true)]);
+    frame(ctx, app, vec![button(false)]);
+}
+
+#[test]
+fn an_update_ticks_the_key_shows_the_counts_and_writes_on_the_second_click() {
+    let t = octa::i18n::t;
+    let (mut app, dir) = app();
+    let target = dir.path().join("shop.sqlite");
+    rusqlite::Connection::open(&target)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, note TEXT);
+             INSERT INTO items VALUES (1, 'pen', 'a'), (2, 'ink', 'b');",
+        )
+        .unwrap();
+    let row = |id: i64, name: &str| vec![CellValue::Int(id), CellValue::String(name.into())];
+    app.tabs[0].table.columns = [("id", "Int64"), ("name", "Utf8")]
+        .map(|(n, d)| ColumnInfo {
+            name: n.into(),
+            data_type: d.into(),
+        })
+        .to_vec();
+    app.tabs[0].table.rows = vec![row(1, "pen"), row(2, "quill"), row(3, "cap")];
+    app.open_table_to_db_dialog();
+    let st = app.tabs[0].sql_write_back.as_mut().unwrap();
+    st.kind = WriteBackKind::from_path(&target);
+    st.target_path = target.clone();
+    st.table = "items".into();
+
+    let ctx = egui::Context::default();
+    click_text(&ctx, &mut app, &t("dialog.swb_mode_update"));
+    let columns = ["id".to_string(), "name".to_string()];
+    let keys = |app: &OctaApp| {
+        let st = app.tabs[0].sql_write_back.as_ref();
+        st.map(|s| s.keys.names(&columns)).unwrap_or_default()
+    };
+    frames_until(&ctx, &mut app, "the key", |app, _| keys(app) == ["id"]);
+
+    let name_of_2 = || -> String {
+        rusqlite::Connection::open(&target)
+            .unwrap()
+            .query_row("SELECT name FROM items WHERE id = 2", [], |r| r.get(0))
+            .unwrap()
+    };
+    click_text(&ctx, &mut app, &t("dialog.swb_write"));
+    let asks = |_: &OctaApp, shapes: &[egui::epaint::ClippedShape]| {
+        painted_at(shapes, &t("dialog.swu_unchanged")).is_some()
+    };
+    frames_until(&ctx, &mut app, "the question", asks);
+    assert_eq!(name_of_2(), "ink", "the question writes nothing");
+
+    // Cancel goes back to the form, with the ticks as they were.
+    click_text(&ctx, &mut app, &t("common.cancel"));
+    assert_eq!(keys(&app), ["id"]);
+    click_text(&ctx, &mut app, &t("dialog.swb_write"));
+    frames_until(&ctx, &mut app, "the question", asks);
+    click_text(&ctx, &mut app, &t("dialog.swb_write"));
+    frames_until(&ctx, &mut app, "the end", |app, _| {
+        app.tabs[0].sql_write_back.is_none()
+    });
+
+    assert_eq!(name_of_2(), "quill");
+    let told = app.status_message.as_ref().unwrap().0.clone();
+    assert_eq!(
+        told,
+        "items @ shop.sqlite is updated. Changed: 1, New: 1, Unchanged: 1"
+    );
+    let notes: i64 = rusqlite::Connection::open(&target)
+        .unwrap()
+        .query_row("SELECT count(note) FROM items", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(notes, 2, "a column the tab lacks keeps its values");
+}
+
+#[test]
+fn a_refused_update_says_why_in_the_form() {
+    let t = octa::i18n::t;
+    let (mut app, dir) = app();
+    let target = dir.path().join("shop.duckdb");
+    duckdb::Connection::open(&target)
+        .unwrap()
+        .execute_batch("CREATE TABLE ops (operation VARCHAR PRIMARY KEY);")
+        .unwrap();
+    app.tabs[0].table = two_rows();
+    app.tabs[0].table.rows[1] = app.tabs[0].table.rows[0].clone();
+    app.open_table_to_db_dialog();
+    let st = app.tabs[0].sql_write_back.as_mut().unwrap();
+    st.kind = WriteBackKind::from_path(&target);
+    st.target_path = target;
+    st.table = "ops".into();
+    st.mode = WriteBackMode::Update;
+    let ctx = egui::Context::default();
+    let ready = |app: &OctaApp, _: &[egui::epaint::ClippedShape]| {
+        let st = app.tabs[0].sql_write_back.as_ref().unwrap();
+        st.keys.blocked(Some(DbEngine::DuckDb)).is_none()
+    };
+    frames_until(&ctx, &mut app, "the key", ready);
+    click_text(&ctx, &mut app, &t("dialog.swb_write"));
+    frames_until(&ctx, &mut app, "the reason", |app, _| {
+        let st = app.tabs[0].sql_write_back.as_ref().unwrap();
+        st.error
+            .as_ref()
+            .is_some_and(|e| e.contains("one key is in the data more than once"))
+    });
+}

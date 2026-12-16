@@ -47,7 +47,8 @@ fn takes_same_answer(queue: &VecDeque<DateAmbiguity>, choice: Choice) -> Vec<usi
 fn apply_to(app: &mut OctaApp, q: &DateAmbiguity, choice: Choice) {
     let promotion = match choice {
         Choice::Date(layout) => Promotion::Date(layout),
-        Choice::DateTime(layout) => Promotion::DateTime(layout),
+        // The layouts two readings fit carry no zone.
+        Choice::DateTime(layout) => Promotion::DateTime(layout, None),
         Choice::Skip => return,
     };
     app.start_column_cast(

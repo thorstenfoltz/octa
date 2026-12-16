@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use octa::data::ColumnInfo;
+use octa::db::QueryLanguage;
 use octa::db::relationships::{ColumnRow, ForeignKey};
 
 use super::ask::{Asker, column_lines};
@@ -125,10 +126,20 @@ pub const MAX_WORKSPACE_TABLES: usize = 12;
 /// tab that is *only* a server target has no `data` to refer to. Empty when the
 /// workspace holds nothing but the active tab, which restores the old prompt.
 pub fn workspace_block(tables: &[(String, Vec<(String, String)>)]) -> String {
+    listed_block("The SQL workspace can also query these tables:\n", tables)
+}
+
+/// The MongoDB collections a question names, each as the query spells it
+/// (`db.orders`) with its top-level fields; for [`AskSqlFacts::workspace`].
+pub fn collections_block(collections: &[(String, Vec<(String, String)>)]) -> String {
+    listed_block("These collections can be queried:\n", collections)
+}
+
+fn listed_block(heading: &str, tables: &[(String, Vec<(String, String)>)]) -> String {
     if tables.is_empty() {
         return String::new();
     }
-    let mut out = String::from("The SQL workspace can also query these tables:\n");
+    let mut out = String::from(heading);
     for (name, cols) in tables.iter().take(MAX_WORKSPACE_TABLES) {
         out.push_str(&format!("- {name}\n"));
         for (col, ty) in cols.iter().take(MAX_RELATED_COLUMNS) {
@@ -273,6 +284,9 @@ pub struct AskSqlFacts {
     /// The question asked before this one, when its answer is in the editor.
     pub previous: Option<String>,
     pub today: String,
+    /// What the query is written in: SQL, or MongoDB's shell language for a
+    /// MongoDB target.
+    pub language: QueryLanguage,
 }
 
 /// How much of the editor goes along. A query is short; a dump pasted into
@@ -291,6 +305,9 @@ impl AskSqlFacts {
 /// The instruction sent as the system prompt. Short on purpose: one job, one
 /// output shape. The question itself is the message that goes with it.
 pub fn build_prompt(facts: &AskSqlFacts) -> String {
+    if facts.language == QueryLanguage::MongoShell {
+        return mongo_prompt(facts);
+    }
     let AskSqlFacts {
         table_name,
         dialect,
@@ -302,6 +319,7 @@ pub fn build_prompt(facts: &AskSqlFacts) -> String {
         editor,
         previous,
         today,
+        language: _,
     } = facts;
 
     let table_block = if columns.is_empty() {
@@ -353,25 +371,10 @@ pub fn build_prompt(facts: &AskSqlFacts) -> String {
         )
     };
 
-    let mut editor_block = String::new();
-    if !editor.trim().is_empty() && editor.chars().count() <= MAX_EDITOR_CHARS {
-        editor_block = format!(
-            "\nThe SQL editor holds this now:\n```sql\n{}\n```\n\
-             When the request is about that query, write the whole changed query. \
-             Otherwise ignore it.\n",
-            editor.trim()
-        );
-        if let Some(q) = previous {
-            editor_block.push_str(&format!("It answered the question \"{q}\".\n"));
-        }
-    }
+    let editor_block = editor_block(editor, previous.as_deref(), "sql");
     let related = blank_or_block(related);
     let workspace = blank_or_block(workspace);
-    let today_line = if today.is_empty() {
-        String::new()
-    } else {
-        format!("Today is {today}.\n")
-    };
+    let today_line = today_line(today);
 
     format!(
         "You turn a request into one SQL query.\n\
@@ -389,6 +392,93 @@ pub fn build_prompt(facts: &AskSqlFacts) -> String {
          after the request and leave every table out.\n\
          {table_rules}"
     )
+}
+
+/// [`build_prompt`] for a MongoDB target: the same facts, asked for one read
+/// in the shell's language, which Octa reads itself and never runs as
+/// JavaScript.
+fn mongo_prompt(facts: &AskSqlFacts) -> String {
+    let AskSqlFacts {
+        table_name,
+        columns,
+        samples,
+        workspace,
+        editor,
+        previous,
+        today,
+        ..
+    } = facts;
+    let fields = if columns.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The collection is {table_name} and its documents have these top-level fields:\n{}\n",
+            column_lines(columns, samples)
+        )
+    };
+    let names = if facts.no_schema() {
+        "- No collection is open, so no names are known. When the request is about \
+         existing data, use short, clear placeholder names (db.orders, customer_id, \
+         amount) the user will replace.\n"
+            .to_string()
+    } else if columns.is_empty() {
+        "- Use only the collections listed above, spelled exactly as given, and only \
+         their listed fields. Do not invent collections or fields.\n"
+            .to_string()
+    } else {
+        format!(
+            "- Refer to the collection only as {table_name}, and use only the fields \
+             listed above, spelled exactly as given. Reach into nested documents with \
+             dotted paths.\n"
+        )
+    };
+    format!(
+        "You turn a request into one MongoDB query, written as in mongosh.\n\
+         \n\
+         {}{fields}{}{}\n\
+         Reply with the query alone, inside a ```javascript block. No explanation.\n\
+         \n\
+         Rules:\n\
+         - One query that reads: find, findOne, aggregate, countDocuments, \
+         estimatedDocumentCount or distinct on one collection, with sort, skip, limit \
+         and projection after find. Never a method that writes, and no $out or $merge \
+         stage.\n\
+         - The query alone, no JavaScript around it: no variables, functions, loops or \
+         second statement.\n\
+         - Group, count, join with $lookup and reshape with an aggregate pipeline.\n\
+         - Write values as mongosh does: ObjectId(\"...\"), ISODate(\"...\"), \
+         NumberDecimal(\"...\"), /pattern/i.\n\
+         {names}",
+        today_line(today),
+        blank_or_block(workspace),
+        editor_block(editor, previous.as_deref(), "javascript"),
+    )
+}
+
+/// What the editor holds, for a request about that query; nothing when it is
+/// empty or too long to be worth its tokens.
+fn editor_block(editor: &str, previous: Option<&str>, fence: &str) -> String {
+    if editor.trim().is_empty() || editor.chars().count() > MAX_EDITOR_CHARS {
+        return String::new();
+    }
+    let mut block = format!(
+        "\nThe editor holds this now:\n```{fence}\n{}\n```\n\
+         When the request is about that query, write the whole changed query. \
+         Otherwise ignore it.\n",
+        editor.trim()
+    );
+    if let Some(q) = previous {
+        block.push_str(&format!("It answered the question \"{q}\".\n"));
+    }
+    block
+}
+
+fn today_line(today: &str) -> String {
+    if today.is_empty() {
+        String::new()
+    } else {
+        format!("Today is {today}.\n")
+    }
 }
 
 fn blank_or_block(block: &str) -> String {
@@ -553,6 +643,27 @@ pub fn parse_reply(reply: &str) -> Result<String, String> {
     if bare {
         return accept(reply);
     }
+    Err(no_query(reply))
+}
+
+/// The query in a reply about a MongoDB target: the first code block that is
+/// one, else the whole reply when it is one. Whether Octa can run it is the
+/// check's question, which goes back to the model.
+pub fn parse_mongo_reply(reply: &str) -> Result<String, String> {
+    let is_query = |t: &str| {
+        let t = t.trim_start();
+        t.starts_with("db.") || t.starts_with("db[")
+    };
+    fenced_blocks(reply)
+        .into_iter()
+        .find(|t| is_query(t))
+        .or_else(|| is_query(reply).then(|| reply.to_string()))
+        .map(|q| q.trim().to_string())
+        .ok_or_else(|| no_query(reply))
+}
+
+/// The error for a reply without a query, quoting what the model said.
+fn no_query(reply: &str) -> String {
     let said: String = reply
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -561,9 +672,9 @@ pub fn parse_reply(reply: &str) -> Result<String, String> {
         .take(300)
         .collect();
     if said.is_empty() {
-        return Err(octa::i18n::t("errs.ask_no_query"));
+        return octa::i18n::t("errs.ask_no_query");
     }
-    Err(octa::i18n::t("errs.ask_no_query_said").replace("{reply}", &said))
+    octa::i18n::t("errs.ask_no_query_said").replace("{reply}", &said)
 }
 
 /// Insert `insert` into `text` at `byte_idx`, clamped to the end and to the
@@ -603,9 +714,14 @@ pub fn ask(
     asker: &Asker,
     system: &str,
     question: &str,
+    language: QueryLanguage,
     check: &dyn Fn(&str) -> Result<(), String>,
     usage: &mut (u32, u32),
 ) -> Result<Answer, String> {
+    let parse_reply = match language {
+        QueryLanguage::Sql => parse_reply,
+        QueryLanguage::MongoShell => parse_mongo_reply,
+    };
     let mut messages = vec![Message::user_text(question)];
     let reply = asker.send(system, &messages, usage)?;
     let sql = parse_reply(&reply)?;

@@ -13,6 +13,7 @@ use egui::RichText;
 
 use octa::ui::settings::{DialogSize, dialog_header, remember_dialog_rect, size_dialog_window};
 
+use super::zone_save::{zone_block, zone_warning, zoned_names};
 use crate::app::state::{OctaApp, PartitionState};
 
 pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
@@ -47,6 +48,16 @@ pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
         st.col = Some(0);
     }
     let running = st.running.load(Ordering::Acquire);
+    let zoned = {
+        let table = &app.tabs[app.active_tab].table;
+        let target = format!("x.{}", preview_ext(table, &st.format));
+        if writes_one_workbook(table, &st) || app.loses_zones(std::path::Path::new(&target)) {
+            zoned_names(table)
+        } else {
+            Vec::new()
+        }
+    };
+    let zone_why = zone_block(&st.zones, &zoned);
 
     let mut size = st.size;
     let minimized = size == DialogSize::Minimized;
@@ -80,7 +91,8 @@ pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
         egui::Panel::bottom("partition_footer")
             .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(0, 8)))
             .show(ui, |ui| {
-                let can_apply = st.out_dir.is_some() && st.spec(st.layout).is_ok();
+                let can_apply =
+                    st.out_dir.is_some() && st.spec(st.layout).is_ok() && zone_why.is_none();
                 octa::ui::control_row::control_line(ui, |ui| {
                     if running {
                         ui.label(octa::i18n::t("partition.running").replace(
@@ -100,7 +112,11 @@ pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                                 can_apply,
                                 egui::Button::new(octa::i18n::t("partition.apply")),
                             )
-                            .on_disabled_hover_text(octa::i18n::t("partition.apply_disabled_hint"))
+                            .on_disabled_hover_text(
+                                zone_why.unwrap_or_else(|| {
+                                    octa::i18n::t("partition.apply_disabled_hint")
+                                }),
+                            )
                             .clicked()
                         {
                             apply = true;
@@ -119,6 +135,7 @@ pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                 let tab = &app.tabs[app.active_tab];
                 let col_names: Vec<String> =
                     tab.table.columns.iter().map(|c| c.name.clone()).collect();
+                let whole = writes_one_workbook(&tab.table, &st);
 
                 // --- Column picker ---
                 ui.label(RichText::new(octa::i18n::t("partition.column_label")).strong());
@@ -154,12 +171,14 @@ pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                     .on_hover_text(octa::i18n::t("partition.max_rows_hint"));
                     ui.end_row();
                     ui.label(octa::i18n::t("partition.max_mb_label"));
-                    ui.add(
+                    ui.add_enabled(
+                        !whole,
                         egui::TextEdit::singleline(&mut st.max_mb_buf)
                             .desired_width(120.0)
                             .hint_text("25"),
                     )
-                    .on_hover_text(octa::i18n::t("partition.max_mb_hint"));
+                    .on_hover_text(octa::i18n::t("partition.max_mb_hint"))
+                    .on_disabled_hover_text(octa::i18n::t("partwb.size_off"));
                     ui.end_row();
                 });
 
@@ -195,18 +214,27 @@ pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                 // live preview underneath: the surest description of a naming
                 // scheme is the names themselves, on this user's own values.
                 let ext = preview_ext(&tab.table, &st.format);
-                ui.add_enabled_ui(st.col.is_some(), |ui| {
+                ui.add_enabled_ui(st.col.is_some() && !whole, |ui| {
                     for layout in octa::data::partition::PartitionLayout::ALL {
                         ui.radio_value(&mut st.layout, *layout, octa::i18n::t(layout.i18n_key()))
                             .on_hover_text(octa::i18n::t(layout.hint_key()))
-                            .on_disabled_hover_text(octa::i18n::t(
-                                "partition.layout_disabled_hint",
-                            ));
+                            .on_disabled_hover_text(octa::i18n::t(if whole {
+                                "partwb.layout_off"
+                            } else {
+                                "partition.layout_disabled_hint"
+                            }));
                     }
                 });
 
                 ui.add_space(6.0);
                 let examples = preview_lines(&tab.table, &st, &ext);
+                let root = st
+                    .out_dir
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| octa::i18n::t("partition.preview_root"));
+                let workbook = whole.then(|| workbook_preview(&tab.table, &mut st));
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.set_min_width(360.0);
                     ui.label(
@@ -214,7 +242,14 @@ pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                             .size(11.0)
                             .color(ui.visuals().weak_text_color()),
                     );
-                    if examples.is_empty() {
+                    if let Some((file, sheets)) = &workbook {
+                        ui.label(
+                            RichText::new(format!("{root}/{file}"))
+                                .monospace()
+                                .size(11.0),
+                        );
+                        ui.label(RichText::new(sheets).size(11.0));
+                    } else if examples.is_empty() {
                         ui.label(
                             RichText::new(octa::i18n::t("partition.preview_empty"))
                                 .size(11.0)
@@ -222,12 +257,6 @@ pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                                 .color(ui.visuals().weak_text_color()),
                         );
                     } else {
-                        let root = st
-                            .out_dir
-                            .as_ref()
-                            .and_then(|p| p.file_name())
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| octa::i18n::t("partition.preview_root"));
                         for line in &examples {
                             ui.label(
                                 RichText::new(format!("{root}/{line}"))
@@ -249,8 +278,38 @@ pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
 
                 // --- Format override ---
                 ui.label(RichText::new(octa::i18n::t("partition.format_label")).strong());
-                ui.text_edit_singleline(&mut st.format)
-                    .on_hover_text(octa::i18n::t("partition.format_hint"));
+                let choices = octa::formats::FormatRegistry::new().save_choices();
+                octa::ui::format_combo_hinted(
+                    ui,
+                    "partition_format",
+                    &mut st.format,
+                    &choices,
+                    Some((
+                        &octa::i18n::t("fmtlist.same_as_source"),
+                        &octa::i18n::t("fmtlist.same_as_source_hint"),
+                    )),
+                    Some(&octa::i18n::t("partition.format_hint")),
+                );
+                ui.add_space(4.0);
+                let block = one_workbook_block(&tab.table, &st);
+                let mut ticked = st.one_workbook && block.is_none();
+                let why = block.map(octa::i18n::t).unwrap_or_default();
+                let changed = ui
+                    .add_enabled(
+                        block.is_none(),
+                        egui::Checkbox::new(&mut ticked, octa::i18n::t("partwb.one_workbook")),
+                    )
+                    .on_hover_text(octa::i18n::t("partwb.one_workbook_hint"))
+                    .on_disabled_hover_text(why)
+                    .changed();
+                if changed {
+                    st.one_workbook = ticked;
+                    // One file has no size per file; a number left in the
+                    // greyed field would only block Apply.
+                    if ticked {
+                        st.max_mb_buf.clear();
+                    }
+                }
 
                 // --- Partial data ---
                 if let Some((loaded, total)) = tab.partial_note() {
@@ -275,6 +334,7 @@ pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                 }
 
                 // --- Inline error ---
+                zone_warning(ui, "partition_zones", &mut st.zones, &zoned);
                 if let Some(err) = &st.error {
                     ui.add_space(6.0);
                     octa::ui::message::selectable_message_sized(
@@ -338,12 +398,10 @@ fn start_split(app: &mut OctaApp, st: &PartitionState, ctx: &egui::Context) -> R
     {
         return Err(octa::i18n::t("gui.no_writer_ext").replace("{ext}", &ext));
     }
-    let stem = snap
-        .source_path
-        .as_deref()
-        .and_then(|p| std::path::Path::new(p).file_stem())
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "data".to_string());
+    let stem = source_stem(&snap);
+    let whole = writes_one_workbook(&snap, st);
+    let keeps = !whole && !app.loses_zones(&check);
+    octa::data::zone_save::settle(&mut snap, keeps, &st.zones);
 
     st.cancel.store(false, Ordering::Relaxed);
     st.progress.store(0, Ordering::Relaxed);
@@ -360,6 +418,21 @@ fn start_split(app: &mut OctaApp, st: &PartitionState, ctx: &egui::Context) -> R
         let _task = task;
         let _running = crate::app::flag_guard::FlagOnDrop::new(running, false);
         let outcome = (|| {
+            if let (true, Some(col)) = (whole, spec.column) {
+                let col_name = snap
+                    .columns
+                    .get(col)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default();
+                let out = out_dir.join(octa::data::partition::workbook_name(&stem, &col_name));
+                return octa::data::partition::write_sheets(
+                    &snap,
+                    col,
+                    spec.max_rows,
+                    &out,
+                    &cancel,
+                );
+            }
             let registry = octa::formats::FormatRegistry::new();
             let writer = registry
                 .reader_for_path(&std::path::PathBuf::from(format!("_check_.{ext}")))
@@ -404,17 +477,25 @@ impl OctaApp {
         };
         match done {
             Ok((outcome, dir)) => {
-                let key = if outcome.cancelled {
-                    "partition.cancelled"
+                // A cancelled workbook split returns no sheets, so it reads
+                // "cancelled" through the file branch.
+                let text = if let Some(book) = outcome.parts.first()
+                    && !outcome.sheets.is_empty()
+                {
+                    octa::i18n::t("partwb.done")
+                        .replace("{n}", &outcome.sheets.len().to_string())
+                        .replace("{file}", &book.path.display().to_string())
                 } else {
-                    "partition.done"
-                };
-                self.status_message = Some((
+                    let key = if outcome.cancelled {
+                        "partition.cancelled"
+                    } else {
+                        "partition.done"
+                    };
                     octa::i18n::t(key)
                         .replace("{n}", &outcome.parts.len().to_string())
-                        .replace("{dir}", &dir.display().to_string()),
-                    std::time::Instant::now(),
-                ));
+                        .replace("{dir}", &dir.display().to_string())
+                };
+                self.status_message = Some((text, std::time::Instant::now()));
                 self.partition_dialog = None;
             }
             Err(e) => {
@@ -473,13 +554,7 @@ fn preview_lines(table: &octa::data::DataTable, st: &PartitionState, ext: &str) 
         .col
         .map(|c| sample_values(table, c, 3))
         .unwrap_or_default();
-    let stem = table
-        .source_path
-        .as_deref()
-        .and_then(|p| std::path::Path::new(p).file_stem())
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "data".to_string());
-    octa::data::partition::preview_paths(&spec, &col_name, &values, &stem, ext)
+    octa::data::partition::preview_paths(&spec, &col_name, &values, &source_stem(table), ext)
 }
 
 /// The extension the outputs would get: the override if set, else the source
@@ -499,6 +574,76 @@ fn preview_ext(table: &octa::data::DataTable, format_override: &str) -> String {
                 .map(|s| s.to_string())
         })
         .unwrap_or_else(|| "csv".to_string())
+}
+
+/// The source file's name without its ending, `data` without one.
+fn source_stem(table: &octa::data::DataTable) -> String {
+    table
+        .source_path
+        .as_deref()
+        .and_then(|p| std::path::Path::new(p).file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "data".to_string())
+}
+
+/// Why "All in one Excel workbook" is greyed, or `None` when it can be ticked.
+pub(crate) fn one_workbook_block(
+    table: &octa::data::DataTable,
+    st: &PartitionState,
+) -> Option<&'static str> {
+    if st.col.is_none() {
+        Some("partwb.need_column")
+    } else if !preview_ext(table, &st.format).eq_ignore_ascii_case("xlsx") {
+        Some("partwb.need_xlsx")
+    } else {
+        None
+    }
+}
+
+/// Ticked and allowed: the split writes one workbook.
+pub(crate) fn writes_one_workbook(table: &octa::data::DataTable, st: &PartitionState) -> bool {
+    st.one_workbook && one_workbook_block(table, st).is_none()
+}
+
+/// The preview of a split into one workbook: the file's name, and a line
+/// naming its first sheets and how many more there are.
+pub(crate) fn workbook_preview(
+    table: &octa::data::DataTable,
+    st: &mut PartitionState,
+) -> (String, String) {
+    let col = st.col.unwrap_or(0);
+    let col_name = table
+        .columns
+        .get(col)
+        .map(|c| c.name.clone())
+        .unwrap_or_default();
+    let file = octa::data::partition::workbook_name(&source_stem(table), &col_name);
+    let mut taken = Vec::new();
+    let names: Vec<String> = sample_values(table, col, 3)
+        .iter()
+        .map(|v| octa::data::partition::sheet_name(v, &mut taken))
+        .collect();
+    let rows = table.row_count();
+    let total = match st.distinct {
+        Some((c, r, n)) if c == col && r == rows => n,
+        _ => {
+            // ponytail: counted once per column on the window thread, about a
+            // second on many millions of rows; a worker if that ever shows.
+            let n = octa::data::partition::distinct_count(table, col);
+            st.distinct = Some((col, rows, n));
+            n
+        }
+    };
+    let more = total.saturating_sub(names.len());
+    let list = names.join(", ");
+    let line = if more == 0 {
+        octa::i18n::t("partwb.sheets_all").replace("{names}", &list)
+    } else {
+        octa::i18n::t("partwb.sheets")
+            .replace("{names}", &list)
+            .replace("{n}", &octa::ui::status_bar::format_number(more))
+    };
+    (file, line)
 }
 
 #[cfg(test)]

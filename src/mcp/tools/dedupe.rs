@@ -22,8 +22,11 @@ pub const DESCRIPTION: &str = "Remove duplicate rows from a tabular file or open
      names whose combined value forms the duplicate key; omit it (or pass an empty \
      list) to deduplicate on all columns (whole-row equality). `keep` controls which \
      occurrence to retain: `first` (default) keeps the earliest, `last` keeps the \
-     latest. Surviving rows are returned in original order. Returns the same \
-     `{schema, rows, row_count, truncated, ...}` shape as `read_table`.";
+     latest. Surviving rows are returned in original order. `merge: true` merges each \
+     group into one row instead, column by column by `merge_rules` (column name to \
+     first, last, newest, common, largest, smallest, sum, longest or all; default \
+     first filled value), `newest_by` naming the column the `newest` rule reads. \
+     Returns the same `{schema, rows, row_count, truncated, ...}` shape as `read_table`.";
 
 /// Parameters for `drop_duplicates`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -49,6 +52,20 @@ pub struct Params {
     /// Which occurrence to keep: `first` (default) or `last`.
     #[serde(default)]
     pub keep: Option<String>,
+
+    /// Merge each group into one row instead of dropping duplicates. Every
+    /// column takes its first filled value unless `merge_rules` names it.
+    #[serde(default)]
+    pub merge: bool,
+
+    /// Column name to rule: first, last, newest, common, largest, smallest,
+    /// sum, longest, all. Only with `merge`.
+    #[serde(default)]
+    pub merge_rules: Option<std::collections::BTreeMap<String, String>>,
+
+    /// The date or number column the `newest` rule reads. Only with `merge`.
+    #[serde(default)]
+    pub newest_by: Option<String>,
 
     /// Maximum rows to return in the response. Default is the server's
     /// configured limit. Pass `0` for unlimited.
@@ -94,12 +111,46 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         _ => vec![],
     };
 
-    let keep = parse_keep(p.keep.as_deref())?;
-    let out = dedupe_rows(&dt, &key_cols, keep);
+    let out = if p.merge {
+        anyhow::ensure!(
+            p.keep.is_none(),
+            "keep does not go with merge: a merge keeps the values its rules pick from every row"
+        );
+        let groups = octa::data::merge_duplicates::exact_groups(&dt, &key_cols);
+        merged(&dt, &groups, &p.merge_rules, &p.newest_by)?
+    } else {
+        anyhow::ensure!(
+            p.merge_rules.is_none() && p.newest_by.is_none(),
+            "merge_rules and newest_by need merge: true"
+        );
+        dedupe_rows(&dt, &key_cols, parse_keep(p.keep.as_deref())?)
+    };
 
     let row_cap = ctx.resolve_row_cap(p.limit);
     let cell_cap = ctx.cell_byte_cap;
     Ok(table_to_json(&out, row_cap, cell_cap))
+}
+
+/// `table` with `groups` merged by the parameters' rules (`fuzzy_duplicates`
+/// shares it).
+pub(super) fn merged(
+    table: &octa::data::DataTable,
+    groups: &[Vec<usize>],
+    rules: &Option<std::collections::BTreeMap<String, String>>,
+    newest_by: &Option<String>,
+) -> anyhow::Result<octa::data::DataTable> {
+    use octa::data::merge_duplicates as m;
+    let named = rules
+        .iter()
+        .flatten()
+        .map(|(c, r)| Ok((c.clone(), m::MergeRule::from_word(r)?)))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let (rules, newest) = m::rules_by_name(table, &named, newest_by.as_deref())?;
+    let p = m::plan(table, groups, &rules, newest)?;
+    let mut out = table.clone();
+    m::apply(&mut out, &p);
+    out.apply_edits();
+    Ok(out)
 }
 
 pub async fn handle(server: &OctaMcpServer, p: Params) -> Result<CallToolResult, McpError> {

@@ -114,11 +114,18 @@ get fixed once the file is open, never behind a gate before it.
   type and it converts on the spot, with no dialog to answer. If some
   values in the column would not convert, it opens the dialog below
   instead of half-converting a column you clicked through in one
-  gesture.
+  gesture. With several columns selected, right-clicking the header of
+  any one of them converts all of them, as one step.
 - **Columns -> Change type...** opens that dialog directly, for when you
   want to look before you leap.
 
 Both run exactly the same conversion, so they can never disagree.
+
+The dialog lists the columns as a tick list, opening on the ones you had
+selected, with one line per column saying how many values convert and
+how many will not. A column the conversion would leave alone is shown in
+red, with the reason when you hover it, and after **Convert** the dialog
+stays open on exactly those columns, naming each one and why.
 
 ## What happens to values that do not convert
 
@@ -138,6 +145,60 @@ values wins, and every value is then read that way. So a German column
 of `18.09.2026` converts and comes out as `2026-09-18`, instead of
 being refused for not already looking like ISO. An ambiguous column
 (`01/02/2020` reads as both DD/MM and MM/DD) is read as DD/MM.
+
+A date and time may carry its zone at the end: `Z`, `UTC` or `GMT`
+(`2020-07-01 07:35:48 UTC`, the way BigQuery writes its timestamps as
+text), or an offset such as `+02:00`, `+0200` or `+02`, with or without a
+space before it. The zone is kept (see Time zones below). Zone abbreviations such as
+`CET` or `CST` are not read, because the same letters name different
+zones in different places, and a wrong guess would move every value.
+
+**Time zones.** A date and time written with a zone (`UTC`, `GMT`, `Z`, `+02:00`,
+`+0200`, `+02`) keeps it:
+
+- **Every value has the same zone**: the column keeps that zone. The type
+  in the column header names it (`Timestamp(UTC)`)
+  and each cell shows the time as written, without the zone:
+  `2020-07-01 09:35:48 +02:00` shows `2020-07-01 09:35:48` in a `+02:00`
+  column.
+- **The zones differ**: every value is moved to UTC and the type says
+  UTC, since a column names one zone.
+- **No value has a zone**: the column has none either
+  (`Timestamp`).
+
+For Date and time the dialog shows, beside each column's type now, the
+type it will get, zone included.
+
+Parquet, Arrow, DuckDB and Lance files save the zone and the right moment.
+Excel, CSV, JSON and every other format have no place for a zone, so a save to
+one of them asks what should happen to it: lose it, keep the column as text
+with the zone, or put the zone in a column of its own (see **Saving**).
+Save to database stores the right moment, in UTC, on every database
+and in DuckDB and SQLite files.
+In the SQL panel the column is a plain timestamp holding the time
+its cells show.
+
+When a column mixes zones, or has values with a zone and values without,
+the dialog says so under the column, with the count per zone ("Mixes
+time zones (UTC 980, +02:00 15, no zone 5)"). Choosing a type from the
+column header opens the dialog for such a column instead of converting
+at once. Two choices settle it:
+
+- **Values without a zone**: **Keep as text** (the default, nothing is
+  guessed), **Read as UTC**, or **Read in a zone you pick**. In a picked
+  zone, a time inside a clock change (the hour that happens twice in
+  autumn or never in spring) keeps its text. Values read this way count
+  as having that zone: read as UTC beside `UTC` values, the column stays
+  UTC with every time as written; beside `+02:00` values, the zones
+  differ and the column becomes UTC. Values kept as text do not count.
+- **Keep each value's zone in a new column** adds `<column>_zone` right
+  after the column, holding the zone each value was written in, empty
+  where the value had none.
+
+Both choices are greyed until a ticked column mixes zones, and apply to
+every ticked column that does. One <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes
+the conversion together with its zone column. A recipe records the
+choices.
 
 The vote reads the first 10,000 values rather than the whole column,
 because it parses each one under all seven layouts: seven parses per
@@ -171,6 +232,18 @@ loader asks. A column where most but not all values are dates stays
 text, with a note naming the values that are not; **Change type**
 converts it anyway and keeps those values as text.
 
+A column whose values all carry one zone converts and keeps that zone,
+its cells showing the time as written. A column that mixes zones, or has values with
+a zone beside values without, stays text and is listed in the banner
+"Kept as text because the time zones differ in ...", with the count per
+zone and a **Change type...** button that opens the dialog on those
+columns with Date and time chosen, where you decide how to read the
+values without a zone. `2020-07-01 07:35:48 UTC` beside
+`2020-07-01 09:35:48` stays text and is listed, and so does `... UTC`
+beside `... +02:00`. With **Detect dates on load** on, **Use as header
+row** and **First row is header** check dates again and show the same
+banner.
+
 ## Strict or mixed
 
 By default the conversion is **mixed**: what parses is converted, what
@@ -179,10 +252,14 @@ where one `n/a` should not cost you the other 999 numbers.
 
 Sometimes that is the wrong outcome: a column of "mostly numbers" sorts
 and sums as a number column while quietly leaving the stragglers out.
-Tick **Only convert if every value converts** and the conversion is
-refused whenever anything would fail, changing nothing at all - not the
-values, not the type, nothing on the undo stack. The dialog says how
-many values blocked it so you can fix them or untick the box.
+Tick **Only convert if every value converts** and a column is refused
+whenever anything in it would fail, and that column is not changed at
+all, neither its values nor its type. The other ticked columns still
+convert. The dialog says which columns were refused and how many values
+blocked each, so you can fix them or untick the box.
+
+A column where not a single value converts is never changed, strict or
+not, and the dialog names it too.
 
 ## The types
 
@@ -190,9 +267,10 @@ Text, Whole number, Decimal number, Boolean, Date, Date and time.
 Converting to **Text** can never fail, so it is always available as a
 way out.
 
-The whole conversion is one entry on the undo stack: a single
-<kbd>Ctrl</kbd>+<kbd>Z</kbd> puts the column back exactly as it was,
-including the values that kept their text.
+The whole conversion is one entry on the undo stack, however many
+columns it changed: a single <kbd>Ctrl</kbd>+<kbd>Z</kbd> puts every one
+of them back exactly as it was, including the values that kept their
+text.
 
 On a partly loaded file the counts describe the rows that are loaded,
 and the dialog says so.
@@ -338,6 +416,52 @@ multi-column hash always creates a new column rather than overwriting.
 The same engine is available as octa --anonymize spec.json data.csv (a JSON
 spec file lists the rules, salt, and output mode) and as the anonymize MCP /
 assistant tool.
+"#;
+
+pub const PSEUDONYMISE: &str = r#"# Pseudonymise Columns
+
+**Data > Pseudonymise...** swaps the values of the ticked columns for codes
+such as `TDZAFJ-04817` and writes a **key file** that knows which code stands
+for which value. Send the table away, get it back with results in it, and
+**Data > Put real values back...** turns the codes into names again.
+Anonymise scrambles values for good, this keeps the way back.
+
+## Make the codes
+
+- Tick the columns. They share one key, so somebody who appears in two of them
+  gets one code. Empty cells stay empty.
+- Choose where the key file goes and type a passphrase twice. **Remember**
+  keeps it in this computer's keyring.
+- The code prefix is `TDZAFJ` unless you type another.
+
+The key file is written first, so there are never codes without a key. Ctrl+Z
+takes the whole step back. The codes are numbered in random order, and a column
+of numbers becomes a text column.
+
+The file on disk still holds the real values until you save. Use **Save as...**
+for the copy you send away, and keep the key file out of that mail.
+
+## The key file
+
+A zip protected with AES-256 that holds one table with the columns `code` and
+`value`. Octa, 7-Zip and Keka open it. Whoever has the file and its passphrase
+can read every real value. Whoever lost either one cannot get them back.
+
+**Add to an existing key** keeps the codes of values the key already knows and
+gives new values new codes, so next month's file uses the same ones. Without
+that tick Octa never writes over a key file that is already there.
+
+## Put the real values back
+
+Choose the key file, type its passphrase and press **Open key**. Octa ticks the
+columns that hold its codes. Cells without such a code stay as they are and are
+counted in the status bar. `01234` keeps its zero.
+
+## Command line and assistant
+
+octa --pseudonymize and octa --restore-values, and the pseudonymize and
+restore_values MCP / assistant tools. The passphrase comes from an environment
+variable, never from the command or the conversation.
 "#;
 
 pub const MARKING: &str = r#"# Colour Marking
@@ -613,6 +737,30 @@ their folder (`city=Berlin/part-0001.csv`). The numbers count per folder, so
 each folder starts at `part-0001`. The preview in the dialog uses the same
 naming code as the writer and shows the first file of the first few values.
 
+## All in one Excel workbook
+
+Tick **All in one Excel workbook, a sheet per value** (under the format) to
+get ONE file instead of a folder of files: `<file>_by_<column>.xlsx` in the
+folder you chose, with a sheet for every value of the column. Splitting
+`sales.csv` by `region` writes `sales_by_region.xlsx` with the sheets `North`,
+`South` and so on. Every sheet keeps all the columns, the split column
+included.
+
+- The box is greyed until a **Column** is chosen and the format is **Excel
+  workbook** (or "same as the source" on an `.xlsx` file). Hover it to see
+  which is missing. OpenDocument spreadsheets (`.ods`) are not offered.
+- While it is ticked, **Layout** and **Max size per file** are greyed: the
+  sheets are named after the values and there is only one file.
+- **Max rows per file** counts per sheet. A value with more rows, or more than
+  Excel's 1,048,575 rows on one sheet, continues on a sheet named like the
+  first plus `(2)`, then `(3)`.
+- Sheet names follow Excel's rules: the characters `[`, `]`, `:`, `*`, `?`,
+  `/` and backslash become `_`, names are cut to 31 characters, names that
+  differ only in case are numbered (Excel treats `Berlin` and `BERLIN` as one
+  sheet), and an empty value is `(empty)`.
+
+The preview shows the file name, the first sheets and how many more there are.
+
 ## Big tabs
 
 If the tab holds only part of its source, the dialog says so and offers
@@ -627,6 +775,8 @@ stops after the file being written; files already written stay.
 
 The original table is not changed. Also available as `octa --partition-by`,
 `--split-rows`, `--split-size` and the `partition_table` assistant/MCP tool.
+One workbook is `octa --partition-by COL --partition-workbook OUT.xlsx` and
+`one_workbook: true` on the tool.
 
 ### Choosing how the pieces are named
 
@@ -648,8 +798,9 @@ identifier gets, so capitals fold to lower case and anything that is not a
 letter or digit becomes an underscore. `New York`, `new-york` and `NEW_YORK`
 all arrive as `new_york`, and the second and third become `new_york_2.csv` and
 `new_york_3.csv`. No rows are lost, but the name stops telling you which value
-is inside. An empty value becomes `table.csv`, one starting with a digit gains
-a `t_` prefix.
+is inside. Letters of every alphabet count as letters, so `Köln` and `Москва`
+become `köln.csv` and `москва.csv`. An empty value becomes `table.csv`, one
+starting with a digit gains a `t_` prefix.
 
 **The three folder layouts keep the value intact**, replacing only characters
 that cannot appear in a path. **Hive** (`column=value`) is what Spark, Athena,
@@ -775,9 +926,42 @@ A column is listed when its best guess is at least 50%. The **Basis** column
 tells you which clue drove it: `column name`, `values (N%)`, or both.
 
 **Send to Anonymise** opens the Anonymise dialog pre-filled with one hashing
-rule per detected column. Also available as `octa --detect-pii` and the
+rule per detected column. **Send to Pseudonymise** opens that dialog with the
+same columns ticked. Also available as `octa --detect-pii` and the
 `detect_pii` assistant/MCP tool, which return the same `confidence`,
 `by_name` and `value_match` fields.
+"#;
+
+pub const PII_MAP: &str = r#"# Personal data map
+
+Which columns hold personal data, across every database, bucket and
+folder you pick. Open it via **Analyse > Personal data map...**; no
+table needs to be open.
+
+## Where and how much
+
+Tick saved database connections, cloud folders and folders on this
+computer, as for Multi-search with Chosen places. Octa reads the first
+1,000 rows of every table and file (Settings > Performance > Personal
+data map: rows per table, Unlimited for every row). First rows, not a
+spread: a spread reads the whole table on most databases.
+
+**Next** lists what will be read and how billed services charge.
+Nothing runs until you press **Start**, every time.
+
+## The result
+
+**Personal data**: one row per column that looks like personal data,
+with where it is, the kind, how many sampled values matched, the
+confidence and whether the name, the values or both gave it away.
+
+**Checked places**: every table and file, checked, failed or skipped, with
+the reason.
+
+Emails, phone numbers, IP addresses, card numbers, IBANs, social
+security numbers, birth dates, postcodes and gender are found by their
+name or their values. Names, countries and addresses are found by their
+column name only.
 "#;
 
 pub const HASH_COLUMNS: &str = r#"# Hash Columns
@@ -1141,6 +1325,36 @@ empty, and the status line says how many.
 Also on the command line as `--bands` and through MCP as `number_bands`.
 "#;
 
+pub const CONVERT_UNITS: &str = r#"# Convert units
+
+**Columns > Convert units...** turns a column of measurements into another
+unit, such as kilograms into pounds, as a new column right after it
+(`weight_lb`). One Undo takes it away again.
+
+Where the unit of each value comes from:
+
+- **One unit**: every value is in the unit you pick under **From**, for a
+  column of bare numbers.
+- **From a column**: another column names the unit of each row, such as
+  `kg` or `lb`.
+- **Written in the cells**: each cell names its own, such as `12 kg` or
+  `500g`. The dialog starts here when the column looks like that.
+
+A cell that names its own unit is always read in that unit. Units are read by
+symbol or by name, in English or the language Octa is set to (`kg`, `kilos`,
+`degC`, `km/h`, `sq ft`). Lengths, areas, volumes (US and imperial), weights,
+temperatures, speeds, data sizes (powers of 1000 and of 1024) and energy are
+covered. A plain pint or gallon is the imperial one; `Cal` with a capital C
+is a kilocalorie.
+
+A value without a readable number or unit, or in a unit of another kind,
+stays empty, and the status line counts both. Results keep twelve
+significant digits.
+
+Recorded in the recipe as `convert_units`. Also on the command line as
+`--convert-units` and through MCP as `convert_units`.
+"#;
+
 pub const REFERENCE_DATA: &str = r#"# Reference data
 
 **Data > Reference data...** adds columns that need public data from outside
@@ -1335,7 +1549,7 @@ Coordinates mark the area of a postcode, not a street or a house.
 
 ## Where the data lives
 
-In the `reference` folder next to Octa's settings file, as Parquet files:
+In the `cache/reference` folder next to Octa's settings file, as Parquet files:
 
 | File                               | Holds                                              | About           |
 |------------------------------------|----------------------------------------------------|-----------------|

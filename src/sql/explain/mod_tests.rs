@@ -121,10 +121,12 @@ fn only_the_engines_with_a_parser_can_explain() {
         let expected = matches!(
             engine,
             DbEngine::Postgres
+                | DbEngine::YugabyteDb
                 | DbEngine::MySql
                 | DbEngine::BigQuery
                 | DbEngine::Databricks
                 | DbEngine::DuckDb
+                | DbEngine::MongoDb
         );
         assert_eq!(can_explain(engine), expected, "{engine:?}");
     }

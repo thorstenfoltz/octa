@@ -11,6 +11,8 @@ pub mod named;
 pub mod secrets;
 pub mod write_options_ui;
 pub use write_options_ui::render_write_options;
+mod zone_rows;
+pub use zone_rows::zone_rows;
 
 mod app_settings;
 mod enums;

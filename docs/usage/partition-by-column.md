@@ -32,6 +32,31 @@ numbers count per folder, so each folder starts at `part-0001`. The dialog
 previews the first file of the first few values with the same naming code the
 writer uses.
 
+## All in one Excel workbook
+
+Tick **All in one Excel workbook, a sheet per value** (under the format) to
+get ONE file instead of a folder of files: `<file>_by_<column>.xlsx` in the
+folder you chose, with a sheet for every value of the column. Splitting
+`sales.csv` by `region` writes `sales_by_region.xlsx` with the sheets
+`North`, `South` and so on. Every sheet keeps all the columns, the split
+column included.
+
+- The box is greyed until a **Column** is chosen and the format is **Excel
+  workbook** (or "same as the source" on an `.xlsx` file). Hover it to see
+  which is missing. OpenDocument spreadsheets (`.ods`) are not offered.
+- While it is ticked, **Layout** and **Max size per file** are greyed: the
+  sheets are named after the values and there is only one file.
+- **Max rows per file** counts per sheet. A value with more rows, or more
+  than Excel's 1,048,575 rows on one sheet, continues on a sheet named like
+  the first plus `(2)`, then `(3)`.
+- Sheet names follow Excel's rules: the characters `[`, `]`, `:`, `*`, `?`,
+  `/` and backslash become `_`, names are cut to 31 characters, names that
+  differ only in case are numbered (Excel treats `Berlin` and `BERLIN` as one
+  sheet), and an empty value is `(empty)`.
+
+The preview shows the file name, the first sheets and how many more there
+are.
+
 ## Big tabs
 
 If the tab holds only part of its source, the dialog says so and offers
@@ -50,6 +75,8 @@ table is not changed.
 Also available as `octa --partition-by`, `--split-rows` and `--split-size`
 (see the [`--partition-by`](../cli/partition.md) reference) and as the
 [`partition_table`](../mcp/tools/partition_table.md) MCP / assistant tool.
+One workbook is `octa --partition-by COL --partition-workbook OUT.xlsx` and
+`one_workbook: true` on the tool.
 
 ### Choosing how the pieces are named
 
@@ -73,8 +100,9 @@ the names are not merely cosmetic:
   letter or digit becomes an underscore. So `New York`, `new-york` and
   `NEW_YORK` all arrive as `new_york`, and the second and third become
   `new_york_2.csv` and `new_york_3.csv`. No rows are lost, but the name no
-  longer tells you which value is inside. An empty value becomes `table.csv`
-  and one starting with a digit gains a `t_` prefix.
+  longer tells you which value is inside. Letters of every alphabet count as
+  letters, so `Köln` and `Москва` become `köln.csv` and `москва.csv`. An empty
+  value becomes `table.csv` and one starting with a digit gains a `t_` prefix.
 - **The three folder layouts keep the value intact**, replacing only
   characters that cannot appear in a path at all.
 - **Hive** (`column=value`) is what Spark, Athena, DuckDB and pandas expect

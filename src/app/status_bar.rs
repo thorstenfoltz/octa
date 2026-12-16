@@ -36,13 +36,15 @@ impl OctaApp {
             Some(octa::i18n::t("search.ask_running"))
         } else if self.reference_jobs.busy() {
             Some(octa::i18n::t("online.busy"))
+        } else if self.ocr_work.busy() {
+            Some(octa::formats::ocr::work::describe(&self.ocr_work.step()))
         } else if update_busy {
             Some(octa::i18n::t("msg.busy_updating"))
         } else if update_checking {
             Some(octa::i18n::t("dialog.ud_checking"))
         } else if self.db_write_back_job.is_some() {
             Some(octa::i18n::t("db.writing_back"))
-        } else if self.pending_load.is_some() {
+        } else if !self.pending_loads.is_empty() {
             Some(octa::i18n::t("msg.busy_loading_file"))
         } else if let Some(job) = &self.large_open_job {
             Some(octa::i18n::t("largefile.converting").replace("{name}", &job.name))

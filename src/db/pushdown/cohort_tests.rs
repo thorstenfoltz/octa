@@ -129,4 +129,36 @@ fn duckdb_agrees_with_the_local_engine() {
             );
         }
     }
+
+    // The people behind every cell, on the server as in the loaded rows.
+    for period in Period::ALL {
+        let local = CohortSpec {
+            who: 0,
+            when: 1,
+            period,
+            show: Show::Count,
+            sum_col: None,
+        };
+        let cells = collect(&t, &local).unwrap();
+        for &cohort in cells.sizes.keys() {
+            for k in 0..=period.between(cohort, cells.last) {
+                let at = period.offset(cohort, k);
+                let sql = people_sql(
+                    DbEngine::DuckDb,
+                    &source().from_sql(),
+                    &spec(None, period, Show::Count),
+                    cohort,
+                    at,
+                );
+                let got = DuckConn::new(t.clone()).query(&sql).unwrap();
+                let got: std::collections::HashSet<String> =
+                    got.rows.iter().map(|r| r[0].to_string()).collect();
+                assert_eq!(
+                    got,
+                    crate::data::cohort::people(&t, &local, cohort, at),
+                    "{period:?} {cohort} {at}"
+                );
+            }
+        }
+    }
 }

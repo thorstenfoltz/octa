@@ -176,11 +176,11 @@ impl OctaApp {
             ));
         }
 
-        if let Some((col_idx, target)) = interaction.change_col_type {
+        if let Some((cols, target)) = interaction.change_col_type {
             // Converts on the spot when every value converts, and raises the
             // Change type dialog when one will not, rather than refusing the
             // whole column the way `convert_column` used to.
-            self.retype_or_prompt(col_idx, target);
+            self.retype_or_prompt(cols, target);
         }
 
         let tab = &mut self.tabs[self.active_tab];
@@ -330,6 +330,11 @@ impl OctaApp {
         // --- Cell history (cell right-click "Cell history...") ---
         if let Some((row, col)) = interaction.ctx_cell_history {
             self.open_cell_history(row, col);
+        }
+
+        // --- Show rows behind this number (cell right-click) ---
+        if let Some((row, col)) = interaction.ctx_rows_behind {
+            self.show_rows_behind(row, col);
         }
 
         // --- Compare these files (folder comparison row menu) ---
@@ -632,6 +637,7 @@ impl OctaApp {
                 // holds now: a header row or a hand deletion changes the latter.
                 let skip_rows = tab.file_rows_read;
                 let csv_resume = tab.csv_resume.clone();
+                let charset = tab.table.source_charset;
 
                 if format_name == "Parquet" {
                     std::thread::spawn(move || {
@@ -667,6 +673,7 @@ impl OctaApp {
                                 skip_rows,
                                 max_rows: max_chunk,
                                 num_cols,
+                                charset,
                             },
                             formats::csv_reader::ChunkSink {
                                 buffer,

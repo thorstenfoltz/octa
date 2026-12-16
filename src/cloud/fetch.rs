@@ -71,7 +71,9 @@ pub fn provider_for_url(
     settings: &AppSettings,
 ) -> Result<(Box<dyn CloudProvider>, CloudLocation)> {
     let loc = parse_cloud_url(url).with_context(|| {
-        format!("not a cloud URL: {url} (expected s3://, az://, gs://, sftp:// or davs://)")
+        format!(
+            "not a cloud URL: {url} (expected s3://, az://, gs://, sftp://, davs:// or hf://datasets/)"
+        )
     })?;
     let (conn, creds) = match conn_for_url(url, settings)? {
         Some(conn) => {
@@ -102,6 +104,7 @@ connection (an az:// URL cannot carry the account name)"
             CloudConnection::ephemeral_azure(account, &loc.bucket)
         }
         CloudKind::Sftp => CloudConnection::ephemeral_sftp(&loc.bucket, loc.user.clone()),
+        CloudKind::HuggingFace => CloudConnection::ephemeral_huggingface(&loc.bucket),
         CloudKind::WebDav => anyhow::bail!(
             "no saved WebDAV connection covers {}; add one in Settings > Cloud storage or with \
 --add-connection kind=webdav",

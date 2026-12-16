@@ -86,7 +86,8 @@ impl OctaApp {
             taken.insert(name.clone());
             // The copy reads cells through `DataTable::get`, edits included.
             let rows = crate::app::slice_feed::slice_rows(tab.table.col_count());
-            let (feed, rx) = crate::app::slice_feed::SliceFeed::new(&tab.table, None, None, rows);
+            let (feed, rx) =
+                crate::app::slice_feed::SliceFeed::new(&tab.table, None, Default::default(), rows);
             feeds.push((
                 name.clone(),
                 octa::sql::DataFeed {

@@ -116,16 +116,51 @@ pub fn validate_against_schema(actual: &[ColumnInfo], expected: &[ColumnInfo]) -
     compare_schemas(actual, expected)
 }
 
+/// The type JSON Schema keeps of `data_type`: it says only integer, number,
+/// boolean or string plus a format, so `Int32` reads back as `Int64` and
+/// `Decimal128(5, 2)` as `Float64`. Validation compares at this resolution,
+/// or a file would fail the schema exported from it.
+fn as_json_schema_sees(data_type: &str) -> String {
+    property_to_arrow(&crate::data::schema_export::json_schema::property_for(
+        data_type,
+    ))
+    .0
+}
+
 /// Build a `ValidationReport` from raw inputs: a `ColumnInfo` slice
 /// (the actual file's schema) and a JSON Schema string (the expected
 /// shape). Combines parsing + validation in one call so the binary
-/// layer doesn't need to know about either step.
+/// layer doesn't need to know about either step. Types are compared as
+/// JSON Schema sees them; the report names the file's own types.
 pub fn validate_against_json_schema(
     actual: &[ColumnInfo],
     json_schema: &str,
 ) -> anyhow::Result<ValidationReport> {
     let (expected, unparsed_types) = parse_json_schema(json_schema)?;
-    let diff = validate_against_schema(actual, &expected);
+    let seen: Vec<ColumnInfo> = actual
+        .iter()
+        .map(|c| ColumnInfo {
+            name: c.name.clone(),
+            data_type: as_json_schema_sees(&c.data_type),
+        })
+        .collect();
+    let mut diff = validate_against_schema(&seen, &expected);
+    let own = |name: &str| {
+        actual
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| c.data_type.clone())
+    };
+    for col in diff.common.iter_mut().chain(diff.only_in_a.iter_mut()) {
+        if let Some(t) = own(&col.name) {
+            col.data_type = t;
+        }
+    }
+    for m in &mut diff.type_mismatches {
+        if let Some(t) = own(&m.name) {
+            m.type_a = t;
+        }
+    }
     Ok(ValidationReport {
         matches: diff.identical,
         diff,

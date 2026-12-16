@@ -14,6 +14,7 @@ use egui::RichText;
 use octa::data::batch_convert::{plan_batch, run_batch};
 use octa::ui::settings::{
     DialogSize, dialog_header, remember_dialog_rect, render_write_options, size_dialog_window,
+    zone_rows,
 };
 
 use crate::app::state::{BatchConvertState, OctaApp};
@@ -23,23 +24,10 @@ use std::sync::atomic::Ordering;
 /// How many input paths the dialog lists before summarising the rest.
 const SHOWN_INPUTS: usize = 6;
 
-/// Extensions offered as conversion targets: every registry format that can
-/// actually write, so the picker can never propose an impossible target.
-fn writable_targets() -> Vec<String> {
-    let registry = octa::formats::FormatRegistry::new();
-    let mut out: Vec<String> = registry
-        .all_extensions()
-        .into_iter()
-        .filter(|ext| {
-            registry
-                .reader_for_path(std::path::Path::new(&format!("_check_.{ext}")))
-                .map(|r| r.supports_write())
-                .unwrap_or(false)
-        })
-        .collect();
-    out.sort();
-    out.dedup();
-    out
+/// Conversion targets: every writable format by name, in the save picker's
+/// order, so the list can never propose an impossible target.
+pub(crate) fn writable_targets() -> Vec<octa::formats::SaveChoice> {
+    octa::formats::FormatRegistry::new().save_choices()
 }
 
 pub(crate) fn render_batch_convert_dialog(app: &mut OctaApp, ctx: &egui::Context) {
@@ -55,6 +43,7 @@ pub(crate) fn render_batch_convert_dialog(app: &mut OctaApp, ctx: &egui::Context
     let running = st.running.load(Ordering::Relaxed);
     let done = st.progress.load(Ordering::Relaxed);
     let targets = writable_targets();
+    let keeps_zones = !app.loses_zones(std::path::Path::new(&format!("x.{}", st.target_ext)));
 
     let mut size = st.size;
     let minimized = size == DialogSize::Minimized;
@@ -160,13 +149,7 @@ pub(crate) fn render_batch_convert_dialog(app: &mut OctaApp, ctx: &egui::Context
                 .show(ui, |ui| {
                     octa::ui::control_row::pin_control_height(ui);
                     ui.label(octa::i18n::t("batch.target"));
-                    egui::ComboBox::from_id_salt("batch_target")
-                        .selected_text(&st.target_ext)
-                        .show_ui(ui, |ui| {
-                            for ext in &targets {
-                                ui.selectable_value(&mut st.target_ext, ext.clone(), ext);
-                            }
-                        });
+                    octa::ui::format_combo(ui, "batch_target", &mut st.target_ext, &targets, None);
                     ui.end_row();
 
                     ui.label(octa::i18n::t("batch.out_dir"));
@@ -179,6 +162,16 @@ pub(crate) fn render_batch_convert_dialog(app: &mut OctaApp, ctx: &egui::Context
                         }
                     });
                     ui.end_row();
+
+                    zone_rows(
+                        ui,
+                        "batch_time_zones",
+                        &mut st.write_options.zones,
+                        false,
+                        keeps_zones
+                            .then(|| octa::i18n::t("zonesave.kept"))
+                            .as_deref(),
+                    );
                 });
 
             ui.add_space(4.0);

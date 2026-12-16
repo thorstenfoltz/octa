@@ -16,6 +16,9 @@ fn conn(name: &str, engine: octa::db::DbEngine, allow_writes: bool) -> octa::db:
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
+        billing_project: None,
+        srv: false,
+        auth_database: None,
         ssh: None,
         query_timeout_secs: octa::db::DEFAULT_QUERY_TIMEOUT_SECS,
         tls: Default::default(),
@@ -32,6 +35,7 @@ fn params() -> Params {
         target_schema: None,
         target_table: None,
         mode: None,
+        key: Vec::new(),
         source_catalog: None,
         target_catalog: None,
     }

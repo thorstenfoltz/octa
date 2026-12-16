@@ -260,11 +260,86 @@ fn the_column_listing_can_ask_for_one_table_in_any_case() {
                 !a.contains("o'rders") && !a.contains("UPPER("),
                 "{engine:?}: {a}"
             );
+            // CQL has no UPPER: Cassandra keeps a name as written.
+            if engine == DbEngine::Cassandra {
+                assert!(o.contains("table_name = 'o''rders'"), "{o}");
+                continue;
+            }
             let want = format!(
                 "UPPER({})",
                 crate::db::pushdown::dialect::str_lit(engine, "o'rders")
             );
             assert!(o.contains(&want), "{engine:?}: {o}");
         }
+    }
+}
+
+/// Each catalogue spells "may hold NULL" its own way.
+#[test]
+fn nullable_reads_every_catalogues_spelling() {
+    for yes in ["YES", "yes", "Y", "TRUE", "true", "1"] {
+        assert_eq!(nullable_from(yes), Some(true), "{yes}");
+    }
+    for no in ["NO", "N", "FALSE", "false", "0"] {
+        assert_eq!(nullable_from(no), Some(false), "{no}");
+    }
+    assert_eq!(nullable_from(""), None);
+    assert_eq!(nullable_from("maybe"), None);
+}
+
+/// Every engine with a column listing asks for nullability, except Cassandra,
+/// whose catalogue does not keep it.
+#[test]
+fn every_column_listing_asks_whether_a_column_may_be_empty() {
+    let schemas = vec!["app".to_string()];
+    for &engine in DbEngine::ALL {
+        for sql in schema_columns_sql(engine, None, &schemas, None) {
+            if engine == DbEngine::Cassandra {
+                assert!(!sql.to_lowercase().contains("is_nullable"), "{sql}");
+            } else {
+                assert!(
+                    sql.to_lowercase().contains("is_nullable"),
+                    "{engine:?} does not ask: {sql}"
+                );
+            }
+        }
+    }
+}
+
+fn file_db(dir: &std::path::Path, engine: DbEngine, setup: &str) -> Box<dyn DbConnector> {
+    let path = dir.join(if engine == DbEngine::Sqlite {
+        "s.sqlite"
+    } else {
+        "s.duckdb"
+    });
+    match engine {
+        DbEngine::Sqlite => rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(setup)
+            .unwrap(),
+        _ => duckdb::Connection::open(&path)
+            .unwrap()
+            .execute_batch(setup)
+            .unwrap(),
+    }
+    let conn =
+        crate::db::DbConnection::file("id".into(), "shop", engine, &path.to_string_lossy(), false);
+    crate::db::connect(&conn, None, None).unwrap()
+}
+
+#[test]
+fn a_real_file_database_reports_which_columns_may_be_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    for engine in [DbEngine::Sqlite, DbEngine::DuckDb] {
+        let sub = dir.path().join(format!("{engine:?}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        let mut c = file_db(&sub, engine, "CREATE TABLE t (a INTEGER NOT NULL, b TEXT);");
+        let cols = scan_described(c.as_mut(), None, &["main".to_string()], None).unwrap();
+        let a = cols.iter().find(|f| f.column == "a").expect("a");
+        let b = cols.iter().find(|f| f.column == "b").expect("b");
+        assert_eq!(a.nullable, Some(false), "{engine:?} {cols:?}");
+        assert_eq!(b.nullable, Some(true), "{engine:?} {cols:?}");
+        assert_eq!(a.table, "t");
+        assert!(!a.type_name.is_empty());
     }
 }

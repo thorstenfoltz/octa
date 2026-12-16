@@ -48,9 +48,18 @@ impl Server {
     /// `settings.toml` (which would change the row caps and inject saved
     /// database connections).
     fn start(config_dir: &std::path::Path, extra_args: &[&str]) -> Self {
+        Self::start_with_env(config_dir, extra_args, &[])
+    }
+
+    fn start_with_env(
+        config_dir: &std::path::Path,
+        extra_args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_octa"))
             .arg("--mcp")
             .args(extra_args)
+            .envs(env.iter().copied())
             .env("OCTA_CONFIG_DIR", config_dir)
             // Never let a test run send data to TypeSafe because the
             // developer's shell switched Classify with Jev on.
@@ -337,6 +346,7 @@ fn handshake_advertises_a_wellformed_tool_surface() {
         "sync_sql",
         "write_workbook",
         "db_relationships",
+        "database_overview",
         "compare_folders",
     ] {
         assert!(
@@ -546,6 +556,8 @@ fn read_only_server_hides_the_write_tools() {
         "convert",
         "transform_columns",
         "anonymize",
+        "pseudonymize",
+        "restore_values",
         "hash_columns",
         "calculate_column",
         "classify_rows",
@@ -559,6 +571,7 @@ fn read_only_server_hides_the_write_tools() {
         "move_object",
         "delete_object",
         "create_report",
+        "sepa_transfer",
     ] {
         assert!(
             !names.contains(&write_tool),
@@ -571,6 +584,8 @@ fn read_only_server_hides_the_write_tools() {
         "run_sql",
         "pivot",
         "grep_files",
+        "search_sources",
+        "personal_data_map",
         "resample_timeseries",
         "rolling_window",
         "data_drift",
@@ -610,6 +625,52 @@ fn read_only_server_hides_the_write_tools() {
 
 /// `describe_file` with `deep` carries the file's physical layout, so an
 /// agent asked "why is this file slow" has something to answer with.
+/// Codes out, real values back, over the wire. The password is named by its
+/// variable and appears in no answer.
+#[test]
+fn pseudonymize_and_restore_values_over_the_wire() {
+    let dir = fixture_dir();
+    let mut server = Server::start_with_env(
+        &dir.path().join("config"),
+        &[],
+        &[("OCTA_TEST_PW", "s3cret")],
+    );
+    server.handshake();
+    let coded = dir.path().join("coded.csv");
+    let back = dir.path().join("back.csv");
+    let key = dir.path().join("key.zip");
+    let result = server.ok_request(
+        2,
+        "tools/call",
+        json!({"name": "pseudonymize", "arguments": {
+            "path": dir.path().join("a.csv"), "columns": ["city"], "key_file": key,
+            "password_env": "OCTA_TEST_PW", "output_path": coded}}),
+    );
+    let payload = call_payload(&result);
+    assert_eq!(payload["new_codes"], 2, "{payload}");
+    assert!(!payload.to_string().contains("s3cret"));
+    let text = std::fs::read_to_string(&coded).unwrap();
+    assert!(
+        text.contains("TDZAFJ-") && !text.contains("Tokyo"),
+        "{text}"
+    );
+
+    let result = server.ok_request(
+        3,
+        "tools/call",
+        json!({"name": "restore_values", "arguments": {
+            "path": coded, "columns": ["city"], "key_file": key,
+            "password_env": "OCTA_TEST_PW", "output_path": back}}),
+    );
+    let payload = call_payload(&result);
+    assert_eq!(payload["cells_restored"], 3, "{payload}");
+    assert!(!payload.to_string().contains("Tokyo"), "{payload}");
+    assert_eq!(
+        std::fs::read_to_string(&back).unwrap(),
+        std::fs::read_to_string(dir.path().join("a.csv")).unwrap()
+    );
+}
+
 #[test]
 fn describe_file_deep_returns_internals() {
     let dir = fixture_dir();
@@ -647,6 +708,138 @@ fn describe_file_deep_returns_internals() {
         json!({ "name": "describe_file", "arguments": { "path": parquet } }),
     ));
     assert!(plain["internals"].is_null(), "{plain}");
+}
+
+/// `convert` writes the character set `encoding` names.
+#[test]
+fn convert_takes_an_encoding() {
+    let dir = fixture_dir();
+    let src = dir.path().join("de.csv");
+    std::fs::write(&src, "name\nM\u{fc}ller\n").unwrap();
+    let out = dir.path().join("w.csv");
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    call_payload(&server.ok_request(
+        2,
+        "tools/call",
+        json!({ "name": "convert", "arguments": {
+            "input": src, "output": out, "encoding": "windows-1252"
+        } }),
+    ));
+    let bytes = std::fs::read(&out).unwrap();
+    assert!(bytes.contains(&0xFC) && !bytes.contains(&0xC3), "{bytes:?}");
+
+    // A letter the set cannot store is refused, or replaced on request.
+    let hu = dir.path().join("hu.csv");
+    std::fs::write(&hu, "name\n\u{150}rs\n").unwrap();
+    let x = dir.path().join("x.csv");
+    let refused = server.request(
+        3,
+        "tools/call",
+        json!({ "name": "convert", "arguments": {
+            "input": hu, "output": x, "encoding": "windows-1252"
+        } }),
+    );
+    assert_call_failed(&refused, "a letter windows-1252 cannot store");
+    assert!(!x.exists());
+    call_payload(&server.ok_request(
+        4,
+        "tools/call",
+        json!({ "name": "convert", "arguments": {
+            "input": hu, "output": x, "encoding": "windows-1252",
+            "replace_unstorable": true
+        } }),
+    ));
+    let text = std::fs::read(&x).unwrap();
+    assert!(text.windows(3).any(|w| w == b"Ors"), "{text:?}");
+
+    // JSON has no character set to pick: the parameter is refused, not dropped.
+    let json_out = dir.path().join("w.json");
+    let refused = server.request(
+        5,
+        "tools/call",
+        json!({ "name": "convert", "arguments": {
+            "input": src, "output": json_out, "encoding": "windows-1252"
+        } }),
+    );
+    assert_call_failed(&refused, "an encoding for a JSON output");
+    assert!(!json_out.exists());
+}
+
+/// `convert` to `.fwf` takes the widths, header and gap switches.
+#[test]
+fn convert_takes_fixed_width_widths() {
+    let dir = fixture_dir();
+    let src = dir.path().join("t.csv");
+    std::fs::write(&src, "name,n\nxy,1\n").unwrap();
+    let out = dir.path().join("t.fwf");
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    call_payload(&server.ok_request(
+        2,
+        "tools/call",
+        json!({ "name": "convert", "arguments": {
+            "input": src, "output": out,
+            "fwf_widths": [4, 3], "fwf_header": false, "fwf_gap": false
+        } }),
+    ));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "xy    1\n");
+}
+
+/// `drop_duplicates` and `fuzzy_duplicates` merge groups by named rules.
+#[test]
+fn drop_duplicates_and_fuzzy_duplicates_can_merge() {
+    let dir = fixture_dir();
+    let src = dir.path().join("m.csv");
+    std::fs::write(
+        &src,
+        "name,amount\nAnn Lee,1\nAnn Lee,2\nBob,5\nAnn  Lee,4\n",
+    )
+    .unwrap();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let exact = call_payload(&server.ok_request(
+        2,
+        "tools/call",
+        json!({ "name": "drop_duplicates", "arguments": {
+            "path": src, "on": ["name"], "merge": true, "merge_rules": { "amount": "sum" }
+        } }),
+    ));
+    assert_eq!(exact["row_count"], 3, "{exact}");
+    assert_eq!(exact["rows"][0][1], 3, "{exact}");
+    let near = call_payload(&server.ok_request(
+        3,
+        "tools/call",
+        json!({ "name": "fuzzy_duplicates", "arguments": {
+            "path": src, "key_columns": ["name"], "merge": true, "merge_rules": { "amount": "sum" }
+        } }),
+    ));
+    assert_eq!(near["merged"]["row_count"], 2, "{near}");
+    assert_eq!(near["merged"]["rows"][0][1], 7, "{near}");
+}
+
+/// `drop_duplicates` reads the `newest` rule's date from `newest_by`.
+#[test]
+fn drop_duplicates_merge_takes_the_newest_value() {
+    let dir = fixture_dir();
+    let src = dir.path().join("n.csv");
+    std::fs::write(
+        &src,
+        "city,seen,phone\nTokyo,2024-01-01,111\nTokyo,2025-06-01,222\n",
+    )
+    .unwrap();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let payload = call_payload(&server.ok_request(
+        2,
+        "tools/call",
+        json!({ "name": "drop_duplicates", "arguments": {
+            "path": src, "on": ["city"], "merge": true,
+            "merge_rules": { "phone": "newest" }, "newest_by": "seen"
+        } }),
+    ));
+    assert_eq!(payload["row_count"], 1, "{payload}");
+    assert_eq!(payload["rows"][0][2], 222, "{payload}");
 }
 
 /// `diff_tables` with a tolerance counts near numbers as the same.
@@ -1933,6 +2126,41 @@ fn partition_table_splits_by_rows_without_a_column() {
     assert_call_failed(&refused, "a split with nothing to split by");
 }
 
+#[test]
+fn partition_table_writes_one_workbook() {
+    let dir = fixture_dir();
+    let csv = dir.path().join("a.csv").to_string_lossy().into_owned();
+    let out = dir.path().join("wb").to_string_lossy().into_owned();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let payload = call_payload(&server.ok_request(
+        2,
+        "tools/call",
+        json!({ "name": "partition_table", "arguments": {
+            "path": csv, "out_dir": out, "column": "city", "one_workbook": true
+        } }),
+    ));
+    assert_eq!(payload["count"], 2, "{payload}");
+    assert!(
+        payload["workbook"]
+            .as_str()
+            .unwrap()
+            .ends_with("a_by_city.xlsx"),
+        "{payload}"
+    );
+    assert_eq!(payload["sheets"][1]["sheet"], "Tokyo", "{payload}");
+    assert_eq!(payload["sheets"][1]["rows"], 2, "{payload}");
+
+    let refused = server.request(
+        3,
+        "tools/call",
+        json!({ "name": "partition_table", "arguments": {
+            "path": csv, "out_dir": out, "one_workbook": true
+        } }),
+    );
+    assert_call_failed(&refused, "one workbook without a column");
+}
+
 /// A saved DuckDB file over the wire: listed by its path, queried like a
 /// server.
 #[test]
@@ -2144,6 +2372,66 @@ fn number_bands_returns_the_two_columns() {
     assert_eq!(payload["unread"], 0, "{payload}");
 }
 
+/// `convert_units` over the wire: units from the cells, the two columns back.
+#[test]
+fn convert_units_returns_the_two_columns() {
+    let dir = fixture_dir();
+    let f = dir.path().join("w.csv");
+    std::fs::write(&f, "item,weight\nbox,12 kg\nbag,500g\nrock,heavy\n").unwrap();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let payload = call_payload(&server.ok_request(
+        2,
+        "tools/call",
+        json!({ "name": "convert_units", "arguments": {
+            "path": f, "column": "weight", "to": "lb"
+        } }),
+    ));
+    assert_eq!(payload["column"], "weight_lb", "{payload}");
+    assert_eq!(payload["converted"], 2, "{payload}");
+    assert_eq!(payload["unreadable"], 1, "{payload}");
+    assert_eq!(payload["table"]["rows"][0][1], 26.4554714622, "{payload}");
+}
+
+/// `sepa_transfer` writes a pain.001 file, or returns every problem with its
+/// row and writes nothing.
+#[test]
+fn sepa_transfer_writes_the_file_or_lists_the_problems() {
+    let dir = fixture_dir();
+    let f = dir.path().join("pay.csv");
+    std::fs::write(
+        &f,
+        "payee,iban,amount\nAnn,NL91ABNA0417164300,12.50\nBob,AT611904300234573201,7\n",
+    )
+    .unwrap();
+    let out = dir.path().join("pay.xml");
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let call = |server: &mut Server, id: i64, debtor_iban: &str| {
+        call_payload(&server.ok_request(
+            id,
+            "tools/call",
+            json!({ "name": "sepa_transfer", "arguments": {
+                "path": f, "out_path": out, "name": "payee", "iban": "iban",
+                "amount": "amount", "debtor_name": "Octa e.V.",
+                "debtor_iban": debtor_iban, "reference_text": "Invoice 17"
+            } }),
+        ))
+    };
+    let payload = call(&mut server, 2, "DE89370400440532013000");
+    assert_eq!(payload["written"], true, "{payload}");
+    assert_eq!(payload["payments"], 2, "{payload}");
+    assert_eq!(payload["total_eur"], "19.50", "{payload}");
+    let xml = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(xml.matches("<Ustrd>Invoice 17</Ustrd>").count(), 2, "{xml}");
+
+    std::fs::remove_file(&out).unwrap();
+    let payload = call(&mut server, 3, "DE00");
+    assert_eq!(payload["written"], false, "{payload}");
+    assert_eq!(payload["problems"][0]["row"], Value::Null, "{payload}");
+    assert!(!out.exists(), "nothing is written");
+}
+
 /// `reference_data` refuses while its download is switched off, naming the key.
 #[test]
 fn reference_data_refuses_while_switched_off() {
@@ -2332,4 +2620,478 @@ fn saved_libraries_are_listed_and_queried_and_stay_sealed() {
         &refused,
         "a file outside the libraries on a read-only server",
     );
+}
+
+/// A folder of data files is one table to a tool too.
+#[test]
+fn a_folder_of_parts_reads_as_one_table() {
+    let dir = fixture_dir();
+    let parts = dir.path().join("parts");
+    std::fs::create_dir(&parts).unwrap();
+    std::fs::write(parts.join("part-00.csv"), "id,city\n1,Oslo\n").unwrap();
+    std::fs::write(parts.join("part-01.csv"), "id,city\n2,Bern\n").unwrap();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let count = call_payload(&server.ok_request(
+        2,
+        "tools/call",
+        json!({ "name": "count_rows", "arguments": { "path": parts } }),
+    ));
+    assert_eq!(count["row_count"], json!(2), "{count}");
+    assert!(count.get("files_left_out").is_none(), "{count}");
+
+    // A file of another format is left out, and the answer says which.
+    std::fs::write(parts.join("stray.jsonl"), "{\"x\": 1}\n").unwrap();
+    let read = call_payload(&server.ok_request(
+        3,
+        "tools/call",
+        json!({ "name": "read_table", "arguments": { "path": parts } }),
+    ));
+    let left = read["files_left_out"].as_array().expect("files_left_out");
+    assert_eq!(left.len(), 1, "{read}");
+    assert!(left[0].as_str().unwrap().ends_with("stray.jsonl"), "{read}");
+    assert!(read["files_left_out_note"].is_string(), "{read}");
+}
+
+/// `database_overview` answers with the plan, then with both tables once
+/// confirmed.
+#[test]
+fn database_overview_plans_then_runs_when_confirmed() {
+    let dir = fixture_dir();
+    let db = dir.path().join("shop.duckdb");
+    duckdb::Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE items (id INTEGER, name VARCHAR);")
+        .unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("settings.toml"),
+        format!(
+            "[[db_connections]]\nid = \"db-file\"\nname = \"shop\"\nengine = \"DuckDb\"\n\
+             host = \"\"\nport = 0\ndatabase = {:?}\nusername = \"\"\n",
+            db.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let mut server = Server::start(&config, &[]);
+    server.handshake();
+    let args = |confirm: bool| {
+        json!({
+            "name": "database_overview",
+            "arguments": { "databases": [{ "connection": "shop" }], "confirm": confirm }
+        })
+    };
+    let plan = call_payload(&server.ok_request(2, "tools/call", args(false)));
+    assert_eq!(plan["ran"], false);
+    assert_eq!(plan["plan"]["tables"], 1);
+    let ran = call_payload(&server.ok_request(3, "tools/call", args(true)));
+    assert_eq!(ran["ran"], true);
+    assert_eq!(ran["tables"]["row_count"], 1);
+}
+
+/// Both run tools answer with the plan, then run once confirmed.
+#[test]
+fn search_sources_and_personal_data_map_plan_then_run() {
+    let dir = fixture_dir();
+    let files = dir.path().join("places");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("people.csv"), "email\nada@b.de\n").unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let folder = files.to_string_lossy().to_string();
+    let mut server = Server::start(&config, &[]);
+    server.handshake();
+    let search = |confirm: bool| {
+        json!({
+            "name": "search_sources",
+            "arguments": { "query": "ada", "folders": [folder], "confirm": confirm }
+        })
+    };
+    let plan = call_payload(&server.ok_request(2, "tools/call", search(false)));
+    assert_eq!(plan["ran"], false);
+    assert_eq!(plan["plan"]["folders"][0]["files"], 1);
+    let hits = call_payload(&server.ok_request(3, "tools/call", search(true)));
+    assert_eq!(hits["hit_count"], 1);
+    let map = call_payload(&server.ok_request(
+        4,
+        "tools/call",
+        json!({
+            "name": "personal_data_map",
+            "arguments": { "folders": [folder], "confirm": true }
+        }),
+    ));
+    assert_eq!(map["findings"]["row_count"], 1);
+}
+
+#[test]
+fn read_table_on_a_picture_without_the_models_says_how_to_get_them() {
+    let dir = fixture_dir();
+    let picture = dir.path().join("p.png");
+    let blank = image::GrayImage::from_pixel(32, 16, image::Luma([255]));
+    std::fs::write(&picture, octa::formats::ocr::testing::png(&blank)).unwrap();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let resp = server.request(
+        2,
+        "tools/call",
+        json!({ "name": "read_table", "arguments": { "path": picture } }),
+    );
+    assert_call_failed(&resp, "read_table on a picture without the models");
+    let text = serde_json::to_string(&resp).unwrap();
+    assert!(text.contains("--download-ocr-models"), "{text}");
+}
+
+/// The read-only analysis tools no other case calls, one call each over the
+/// wire with the answer checked, so a renamed parameter or a changed response
+/// shape fails here before an agent meets it.
+#[test]
+fn every_analysis_tool_answers_over_the_wire() {
+    let dir = fixture_dir();
+    let a = dir.path().join("a.csv").to_string_lossy().into_owned();
+    let cities = dir.path().join("cities.csv").to_string_lossy().into_owned();
+    let dec = dir.path().join("dec.csv");
+    std::fs::write(&dec, "price,day\n120.50,2026-01-03\n80.25,2026-01-05\n").unwrap();
+    let dec = dec.to_string_lossy().into_owned();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let mut id = 100;
+    let mut call = |name: &str, arguments: Value| {
+        id += 1;
+        call_payload(&server.ok_request(
+            id,
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        ))
+    };
+    let rows = |v: &Value| {
+        v["rows"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no rows: {v}"))
+            .clone()
+    };
+    let names = |v: &Value| {
+        v["schema"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no schema: {v}"))
+            .iter()
+            .map(|c| c["name"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+
+    let profile = call("profile", json!({ "path": a }));
+    assert_eq!(profile["column_count"], json!(3), "{profile}");
+    assert_eq!(profile["columns"][2]["max"], json!("30"), "{profile}");
+
+    assert_eq!(
+        rows(&call("sample", json!({ "path": a, "limit": 2, "seed": 1 }))).len(),
+        2
+    );
+    assert_eq!(
+        rows(&call("tail", json!({ "path": a, "limit": 1 }))),
+        [json!([3, "Tokyo", 30])]
+    );
+
+    let search = call("search", json!({ "path": a, "query": "tok" }));
+    assert_eq!(search["hit_count"], json!(2), "{search}");
+
+    // A self-join: every name but the key comes back once per side.
+    let join = call(
+        "join_tables",
+        json!({ "sources": [{ "path": a }, { "path": a }], "on": ["id"], "how": "inner" }),
+    );
+    assert_eq!(names(&join), ["id", "city", "amount", "city_2", "amount_2"]);
+    assert_eq!(rows(&join).len(), 3);
+
+    let union = call(
+        "union_tables",
+        json!({ "sources": [{ "path": a }, { "path": a }] }),
+    );
+    assert_eq!(union["row_count"], json!(6), "{union}");
+
+    let dupes = call(
+        "find_duplicates",
+        json!({ "path": a, "key_columns": ["city"] }),
+    );
+    assert_eq!(dupes["duplicate_row_count"], json!(2), "{dupes}");
+
+    // `a.csv` has no gap in `amount`, so the fill keeps every value.
+    let filled = call(
+        "fill_missing",
+        json!({ "path": a, "column": "amount", "strategy": "mean" }),
+    );
+    assert_eq!(rows(&filled)[1], json!([2, "Helsinki", 20]));
+
+    let outliers = call(
+        "detect_outliers",
+        json!({ "path": a, "columns": ["amount"] }),
+    );
+    assert_eq!(outliers["count"], json!(0), "{outliers}");
+
+    let corr = call("correlation", json!({ "path": a }));
+    assert_eq!(corr["columns"], json!(["id", "amount"]), "{corr}");
+    assert!(corr["matrix"][0][1].as_f64().unwrap() > 0.99, "{corr}");
+
+    let freq = call("value_frequency", json!({ "path": a, "column": "city" }));
+    assert_eq!(
+        freq["rows"][0],
+        json!({ "label": "Tokyo", "count": 2 }),
+        "{freq}"
+    );
+
+    let unique = call("unique_columns", json!({ "path": a }));
+    assert_eq!(unique["single"][0]["is_unique"], json!(true), "{unique}");
+
+    let cmp = call("compare_schemas", json!({ "path_a": a, "path_b": cities }));
+    assert_eq!(cmp["identical"], json!(false), "{cmp}");
+    assert_eq!(cmp["only_in_b"][0]["name"], json!("city_id"), "{cmp}");
+
+    // What export_schema writes, validate_against_schema accepts: a decimal
+    // column was once refused against its own schema.
+    let exported = call(
+        "export_schema",
+        json!({ "path": dec, "target": "json-schema" }),
+    );
+    let schema = exported["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{exported}"));
+    let check = call(
+        "validate_against_schema",
+        json!({ "path": dec, "schema_inline": schema }),
+    );
+    assert_eq!(check["matches"], json!(true), "{check}");
+}
+
+/// A cast to a date and time reads the text the way Change type does,
+/// counts the zones of a mixed column and keeps them in a column when asked.
+#[test]
+fn transform_columns_reads_dates_and_reports_mixed_zones() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("trips.csv");
+    std::fs::write(
+        &csv,
+        "pickup\n2020-07-01 07:35:48 UTC\n2020-07-01 09:35:48 +02:00\nabc\n",
+    )
+    .unwrap();
+    let csv = csv.to_string_lossy().into_owned();
+    let out = dir.path().join("out.csv");
+    let out_s = out.to_string_lossy().into_owned();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let answer = call_payload(&server.ok_request(
+        2,
+        "tools/call",
+        json!({ "name": "transform_columns", "arguments": {
+            "path": csv, "output_path": out_s, "keep_zone": true,
+            "cast": [{ "column": "pickup", "type": "Timestamp(Microsecond, None)" }]
+        } }),
+    ));
+    let cast = &answer["date_casts"][0];
+    assert_eq!(cast["converted"], 2, "{answer}");
+    assert_eq!(cast["kept_as_text"], 1, "abc is no date: {answer}");
+    assert_eq!(cast["zones"]["UTC"], 1, "{answer}");
+    assert_eq!(cast["zones"]["+02:00"], 1, "{answer}");
+    assert_eq!(cast["zone_column"], "pickup_zone", "{answer}");
+    assert_eq!(
+        cast["zone"], "UTC",
+        "two zones make the column UTC: {answer}"
+    );
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(written.contains("2020-07-01 07:35:48,UTC"), "{written}");
+    assert!(written.contains("2020-07-01 07:35:48,+02:00"), "{written}");
+
+    // One zone throughout: the column names it and keeps the clock.
+    let one = dir.path().join("one.csv");
+    std::fs::write(&one, "pickup\n2020-07-01 09:35:48 +02:00\n").unwrap();
+    let one = one.to_string_lossy().into_owned();
+    let out_one = dir
+        .path()
+        .join("one_out.csv")
+        .to_string_lossy()
+        .into_owned();
+    let answer = call_payload(&server.ok_request(
+        3,
+        "tools/call",
+        json!({ "name": "transform_columns", "arguments": {
+            "path": one, "output_path": out_one,
+            "cast": [{ "column": "pickup", "type": "Timestamp(Microsecond, None)" }]
+        } }),
+    ));
+    assert_eq!(answer["date_casts"][0]["zone"], "+02:00", "{answer}");
+    assert!(
+        answer["columns"]
+            .to_string()
+            .contains(r#"Some(\"+02:00\")"#),
+        "the column's type names the zone: {answer}"
+    );
+    let written = std::fs::read_to_string(&out_one).unwrap();
+    assert!(written.contains("2020-07-01 09:35:48"), "{written}");
+}
+
+/// A Timestamp cast of zoned plus zone-less values without `zoneless_as`
+/// would empty the zone-less ones: refused, and nothing is written.
+#[test]
+fn transform_columns_refuses_zoned_and_plain_values_without_zoneless_as() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("trips.csv");
+    std::fs::write(
+        &csv,
+        "pickup\n2020-07-01 07:35:48 UTC\n2020-07-01 09:35:48\n",
+    )
+    .unwrap();
+    let csv = csv.to_string_lossy().into_owned();
+    let out = dir.path().join("out.csv");
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let msg = server.request(
+        2,
+        "tools/call",
+        json!({ "name": "transform_columns", "arguments": {
+            "path": csv, "output_path": out.to_string_lossy(),
+            "cast": [{ "column": "pickup", "type": "Timestamp(Microsecond, None)" }]
+        } }),
+    );
+    assert_call_failed(&msg, "a cast that would empty values");
+    assert!(msg.to_string().contains("zoneless_as"), "{msg}");
+    assert!(!out.exists(), "nothing may be written");
+}
+
+/// `write_db_table` and `copy_db_table` with `mode: "update"`: the counts in
+/// the answer, and a refusal that names the reason.
+#[test]
+fn update_matching_rows_over_the_wire() {
+    let dir = fixture_dir();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let mut settings = String::new();
+    for name in ["shop", "branch"] {
+        let db = dir.path().join(format!("{name}.duckdb"));
+        duckdb::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY, name VARCHAR, note VARCHAR);
+                 INSERT INTO items VALUES (1, 'pen', 'a'), (2, 'ink', 'b');",
+            )
+            .unwrap();
+        settings += &format!(
+            "[[db_connections]]\nid = \"db-{name}\"\nname = \"{name}\"\nengine = \"DuckDb\"\n\
+             host = \"\"\nport = 0\ndatabase = {:?}\nusername = \"\"\nallow_writes = true\n",
+            db.to_string_lossy()
+        );
+    }
+    std::fs::write(config.join("settings.toml"), settings).unwrap();
+    let csv = dir.path().join("items.csv");
+    std::fs::write(&csv, "id,name\n1,pen\n2,quill\n3,cap\n").unwrap();
+    let mut server = Server::start(&config, &[]);
+    server.handshake();
+
+    let write = |key: serde_json::Value| {
+        json!({ "name": "write_db_table", "arguments": {
+            "connection": "shop", "schema": "main", "table": "items",
+            "mode": "update", "key": key, "path": csv,
+        } })
+    };
+    let done = call_payload(&server.ok_request(2, "tools/call", write(json!([]))));
+    assert_eq!(done["updated"], 1, "{done}");
+    assert_eq!(done["inserted"], 1, "{done}");
+    assert_eq!(done["unchanged"], 1, "{done}");
+    assert_eq!(done["created"], false, "{done}");
+
+    let copied = call_payload(&server.ok_request(
+        3,
+        "tools/call",
+        json!({ "name": "copy_db_table", "arguments": {
+            "source_connection": "shop", "source_schema": "main", "source_table": "items",
+            "target_connection": "branch", "target_schema": "main",
+            "mode": "update", "key": ["id"],
+        } }),
+    ));
+    assert_eq!(copied["updated"], 1, "{copied}");
+    assert_eq!(copied["inserted"], 1, "{copied}");
+    assert_eq!(copied["unchanged"], 1, "{copied}");
+
+    let refused = server.request(4, "tools/call", write(json!(["colour"])));
+    let said = refused.to_string();
+    assert!(refused.get("error").is_some(), "{said}");
+    assert!(said.contains("colour"), "{said}");
+}
+
+/// The server is an entry point too: it sorts an older config folder before it
+/// reads it.
+#[test]
+fn a_server_start_sorts_the_config_folder() {
+    let dir = fixture_dir();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(config.join("reference")).unwrap();
+    std::fs::write(config.join("reference/x.parquet"), "x").unwrap();
+    let mut server = Server::start(&config, &[]);
+    server.handshake();
+    assert!(config.join("cache/reference/x.parquet").exists());
+    assert!(!config.join("reference").exists());
+}
+
+/// `convert` and `batch_convert` name the columns whose time zone a file
+/// lost, and `time_zones` keeps it.
+#[test]
+fn conversions_report_lost_time_zones() {
+    use octa::formats::FormatReader;
+
+    let dir = fixture_dir();
+    let table = octa::data::DataTable {
+        columns: vec![octa::data::ColumnInfo {
+            name: "pickup".into(),
+            data_type: octa::data::date_infer::datetime_type(Some("UTC")),
+        }],
+        rows: vec![vec![octa::data::CellValue::DateTime(
+            "2020-07-01 07:35:48".into(),
+        )]],
+        ..octa::data::DataTable::empty()
+    };
+    let zoned = dir.path().join("z.parquet");
+    octa::formats::parquet_reader::ParquetReader
+        .write_file(&zoned, &table)
+        .unwrap();
+    let csv = dir.path().join("z.csv");
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+
+    let lost = call_payload(&server.ok_request(
+        2,
+        "tools/call",
+        json!({ "name": "convert", "arguments": { "input": zoned, "output": csv } }),
+    ));
+    assert_eq!(lost["time_zones_lost"], json!(["pickup"]), "{lost}");
+    let kept = call_payload(&server.ok_request(
+        3,
+        "tools/call",
+        json!({ "name": "convert", "arguments": {
+            "input": zoned, "output": csv, "time_zones": "column"
+        } }),
+    ));
+    assert!(kept.get("time_zones_lost").is_none(), "{kept}");
+    assert_eq!(
+        std::fs::read_to_string(&csv).unwrap(),
+        "pickup,pickup_zone\n2020-07-01 07:35:48.000,UTC\n"
+    );
+
+    let batch = call_payload(&server.ok_request(
+        4,
+        "tools/call",
+        json!({ "name": "batch_convert", "arguments": {
+            "inputs": [zoned], "out_dir": dir.path().join("out"), "to": "csv"
+        } }),
+    ));
+    assert_eq!(
+        batch["items"][0]["time_zones_lost"],
+        json!(["pickup"]),
+        "{batch}"
+    );
+    let wrong = server.request(
+        5,
+        "tools/call",
+        json!({ "name": "convert", "arguments": {
+            "input": zoned, "output": csv, "time_zones": "drop"
+        } }),
+    );
+    assert_call_failed(&wrong, "an unknown time_zones word");
 }

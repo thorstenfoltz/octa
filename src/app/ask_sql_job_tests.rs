@@ -569,3 +569,72 @@ fn egui_panel_right(ctx: &eframe::egui::Context) -> f32 {
         .outer_rect
         .right()
 }
+
+/// A MongoDB tab, its collection `shop.orders` on a connection whose own
+/// database is `shop`. Nothing connects: MongoDB has no keys to read.
+fn mongo_tab(app: &mut OctaApp) {
+    let mut conn = octa::db::DbConnection::file(
+        "octa-test-mongo".into(),
+        "Store",
+        octa::db::DbEngine::DuckDb,
+        "unused",
+        false,
+    );
+    conn.engine = octa::db::DbEngine::MongoDb;
+    conn.database = "shop".into();
+    app.settings.db_connections.push(conn);
+    give_table(app);
+    app.tabs[0].db_origin = Some(crate::app::state::DbOrigin {
+        conn_id: "octa-test-mongo".into(),
+        catalog: None,
+        schema: "shop".into(),
+        table: "orders".into(),
+        identity: None,
+    });
+    app.tabs[0].sql_target = Some("octa-test-mongo".into());
+}
+
+#[test]
+fn on_a_mongodb_tab_ask_writes_mongodb_s_own_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(program(
+        dir.path(),
+        r#"cat > "$0.prompt"; printf '```javascript\ndb.orders.aggregate([{ $group: { _id: "$country", n: { $sum: 1 } } }])\n```\n'"#,
+    ));
+    mongo_tab(&mut app);
+    ask(&mut app, "orders per country");
+    assert_eq!(
+        app.tabs[0].sql.query,
+        r#"db.orders.aggregate([{ $group: { _id: "$country", n: { $sum: 1 } } }])"#,
+        "{:?}",
+        app.tabs[0].sql_ask_note.as_ref().map(|n| &n.text)
+    );
+    assert!(!note(&app).failed, "{}", note(&app).text);
+    let prompt = prompt_of(dir.path());
+    assert!(prompt.contains("one MongoDB query"), "{prompt}");
+    assert!(prompt.contains("The collection is db.orders"), "{prompt}");
+    assert!(prompt.contains("- country"), "{prompt}");
+    assert!(!prompt.contains("SELECT"), "no SQL is asked for: {prompt}");
+}
+
+#[test]
+fn a_mongodb_answer_octa_cannot_run_goes_back_once_then_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(program(
+        dir.path(),
+        r#"cat >> "$0.prompt"; echo '```js'; echo 'db.orders.deleteMany({})'; echo '```'"#,
+    ));
+    mongo_tab(&mut app);
+    ask(&mut app, "remove the orders");
+    assert_eq!(app.tabs[0].sql.query, "db.orders.deleteMany({})");
+    let said = note(&app);
+    assert!(said.failed, "{}", said.text);
+    let lead = octa::i18n::t("sql.ask_check_failed_shell").replace("{error}", "");
+    assert!(said.text.contains(lead.trim()), "{}", said.text);
+    assert!(said.text.contains("deleteMany"), "{}", said.text);
+    let prompt = prompt_of(dir.path());
+    assert!(
+        prompt.contains("changes data"),
+        "the refusal went back: {prompt}"
+    );
+}

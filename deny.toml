@@ -50,21 +50,22 @@ ignore = [
   # RUSTSEC-2023-0071 (Marvin Attack): `rsa` 0.9 leaks private-key information
   # through a non-constant-time implementation. `rsa` 0.10.0 is out and is the
   # patched release (the advisory now says `>= 0.10.0`), but `sqlx-exasol-impl`
-  # 0.9.2, the newest, still pins 0.9 transitively, so bumping octa's direct
-  # dep would add a second copy rather than clear the advisory (rechecked
-  # 2026-11-18).
+  # 0.9.2, the newest, still pins 0.9 transitively. octa's own `rsa` moved to
+  # 0.10 on 2026-12-01 (russh and ssh-key already carried 0.10, so it added
+  # no copy); only sqlx-exasol's 0.9 keeps this advisory alive.
   #
-  # Not exploitable in octa's usage. Marvin is a chosen-ciphertext timing oracle
-  # against private-key operations an attacker can reach over a network. octa
-  # uses `rsa` in exactly one place, `src/db/auth.rs`: parsing the user's own
-  # Snowflake PEM, signing an auth JWT with it, and fingerprinting the public
-  # key. All local, on a key the user supplies, with no attacker-submitted
-  # ciphertext and no timing channel to observe.
+  # Not exploitable in octa's usage. Marvin is a timing attack on private-key
+  # operations an attacker can reach over a network. The Exasol driver uses 0.9
+  # with a PUBLIC key only: it encrypts the password with the key the server
+  # sends. Its one private key (a throwaway TLS key for bulk transfers) sits
+  # behind the `etl` feature, which octa does not enable. Keep it off while
+  # this ignore stands. Checked in the source of sqlx-exasol-impl 0.9.2,
+  # 2026-12-15. octa's own private-key use (the Snowflake JWT in
+  # `src/db/auth.rs`) is on the patched 0.10.
   #
-  # REMOVE THIS when `sqlx-exasol` moves to `rsa` 0.10; bump octa's own `rsa`
-  # to 0.10 in the same change, so one copy remains.
+  # REMOVE THIS when `sqlx-exasol` moves to `rsa` 0.10.
   # Recheck with: cargo deny --all-features check advisories
-  { id = "RUSTSEC-2023-0071", reason = "patched in rsa 0.10, held on 0.9 by sqlx-exasol; octa only signs its own Snowflake JWT locally, which is not a network-observable timing oracle" },
+  { id = "RUSTSEC-2023-0071", reason = "patched in rsa 0.10, held on 0.9 by sqlx-exasol, which only encrypts with the server's public key; the attack needs private-key operations" },
   # RUSTSEC-2026-0543 / RUSTSEC-2026-0555: `chrono` and `chrono-tz` declared
   # unmaintained (chronotope/chrono#1768), all versions, no fix. Not a
   # vulnerability. Dropping our direct dep would not drop the crate: arrow,

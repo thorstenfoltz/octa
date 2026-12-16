@@ -25,8 +25,9 @@ octa path/to/file.parquet other.csv
 
 Multiple files open into separate tabs.
 
-Right-click an entry in **File > Recent files** for **Remove from list**, or
-**Clear all** to empty the list. The files themselves are not touched.
+In **File > Recent files** the cross at the right of an entry takes it off the
+list, and **Clear list** at the bottom empties it. The files themselves are not
+touched.
 
 ## Other programs some features use
 
@@ -64,7 +65,8 @@ to open files.
 ## Read + write formats
 
 - Tabular columnar / data-science: Parquet, Avro, Arrow IPC, ORC
-- Plain text / interchange: CSV, TSV, JSON, JSONL, XML, TOML, YAML
+- Plain text / interchange: CSV, TSV, fixed width (`.fwf`, `.prn`), JSON,
+  JSONL, XML, TOML, YAML
 - Office: Excel (`.xlsx`), OpenDocument Spreadsheet (`.ods`)
 - Databases (diff-on-save row edits, no schema changes): SQLite (`.sqlite`,
   `.sqlite3`, `.db`), DuckDB (`.duckdb`, `.ddb`), GeoPackage (`.gpkg`)
@@ -90,8 +92,15 @@ beyond that survives only where reader and writer were built as a pair:
 - Excel keeps cell formatting and formulas (both opt-in under
   **Settings > Saving files > Write options**), notebooks keep their cell
   outputs, Markdown / source / plain text are written back line for
-  line, and SQLite / DuckDB / GeoPackage are edited in place so
+  line (a table of several columns saved as text becomes one row per line,
+  its values separated by tabs, under a line of the column names, and saved
+  as Markdown a Markdown table), and
+  SQLite / DuckDB / GeoPackage are edited in place so
   untouched tables, views and indexes stay as they were.
+- A date and time written with a zone (`Z`, `UTC`, `+01:00`) is stored as
+  its moment in UTC when you save it to Parquet or Arrow IPC. A column
+  converted from such text keeps its zone there: the file holds the right
+  moment and names the zone.
 - JSON, JSONL, XML, TOML and YAML are nested documents, and a table is
   not nested. Reading flattens nested objects into dotted column names
   (`address.city`); saving from the Table view writes a flat array of
@@ -152,6 +161,8 @@ beyond that survives only where reader and writer were built as a pair:
 - GeoJSON (`.geojson`)
 - Shapefile (`.shp`)
 - GPX (`.gpx`): one row per waypoint, track point or route point
+- E-invoices: XRechnung (`.xml`), ZUGFeRD 2 and Factur-X (`.pdf`), as the
+  Invoice and Invoice lines tables. See **E-invoices**.
 - KML and KMZ (`.kml`, `.kmz`): one row per placemark
 - Delta Lake / Apache Iceberg (table directory; **File -> Open table folder...**)
 - Lance (dataset directory, read and written; see **Datasets**)
@@ -170,9 +181,41 @@ to auto-open**) open all sheets at once, each in its own tab. With more
 than N sheets, a picker lets you choose which to open (you can pick more
 than N, or all).
 
+Excel stores every number as a floating-point number. A column opens as
+whole numbers when every value in it is whole, else as decimals, so a column
+of 1, 2, 3 shows `1`, `2`, `3` and not `1.0`. An error cell opens as the text
+Excel shows, such as `#DIV/0!` or `#N/A`. ODS files are read the same way.
+
 Each tab is labelled `workbook.xlsx - Sheet name` so sheets of one file can be
 told apart; a table picked out of a SQLite or DuckDB file is labelled the same
 way. Renaming the tab still overrides the label.
+
+**Several tables on one sheet.** When a sheet holds two or more tables,
+side by side or one under another with empty rows or columns between them,
+a banner offers **Open as N tables**: each opens in a tab of its own
+(`Report, table 1`, ...), named by its own header row, and the sheet's tab
+closes unless you changed it. A table is at least two rows whose first row
+is all text; a title or a note on its own is no table, and rows cut off by
+an empty row join the table above them. **Dismiss** keeps the sheet whole.
+The command line (`--describe --table`) and the MCP tools take the same
+names.
+
+**Hidden rows and merged cells.** A sheet opens as Excel shows it. Rows
+and columns Excel hides stay hidden: the status bar's **Hidden rows** chip
+or **Edit > Show hidden rows**, and **Columns > Show hidden columns**,
+bring them back (when Excel hides every column, all of them show). A merged cell that covers
+more than one row repeats its value in every cell it covers below the
+header row, so a region merged over three rows reads as that region in
+each of them. A merge on a single row (a title, a subtitle or a section
+band) is left alone, as it belongs to no row's data. A merge in the
+header row is left alone too, so no column is renamed. Hidden sheets open as
+tabs too, and hovering one says **Hidden in Excel** or **Very hidden in
+Excel**. A banner says what Excel hides until nothing is hidden any more
+or you click **Dismiss**. **Save** writes your changes into the workbook
+and keeps its hidden rows, hidden columns and merges as they were. The
+repeated merge values are never written back. `.xls` and `.xlsb` files
+give merges and hidden sheets only. The command line and the MCP tools
+read every row, hidden or not, and say what Excel hides in a note.
 
 ## Excel formulas
 
@@ -180,13 +223,14 @@ A cell computed by a formula shows the value Excel last calculated, and the
 formula behind it comes along: **hover the cell** to see it, or open the
 **Record** view (F4), which lists it beside the field.
 
-Saving writes values, not formulas. Turn on **Settings > Saving files > Write
-options > Excel > Keep Excel formulas when saving** to write the formula back
-instead. It is off by default for a reason worth knowing: Excel recalculates a
-formula when it opens the file, so the number in the saved workbook can end up
-different from the one Octa showed you.
+**Save** writes your changes into the workbook and leaves its formulas alone.
+A new file (**Save as**) holds values, not formulas. Turn on **Settings >
+Saving files > Write options > Excel > Keep Excel formulas when saving** to
+write them there too. It is off by default for a reason worth knowing: Excel
+recalculates a formula when it opens the file, so the number in the saved
+workbook can end up different from the one Octa showed you.
 
-Two things retract a formula, whatever the setting says, because keeping them
+Two things retract a formula in a new file, whatever the setting says, because keeping them
 would put a wrong answer in the file:
 
 - **A cell you edited.** Your value is what you meant; a formula that would
@@ -199,16 +243,79 @@ would put a wrong answer in the file:
 ## Repairing a malformed CSV / TSV
 
 Turn on **Settings > Opening files > Offer repair on malformed files** and,
-when a CSV/TSV reads but looks malformed (bad encoding, stray control
-characters, a delimiter that disagrees with the extension, or rows with
-uneven column counts), Octa offers to clean it up on open. A UTF-8 byte
-order mark at the start is fine and never asks for a repair. It lists
+when a CSV/TSV reads but looks malformed (stray control characters, a
+delimiter that disagrees with the extension, or rows with uneven column
+counts), Octa offers to clean it up on open. A UTF-8 byte order mark at
+the start is fine and never asks for a repair, and neither is a character
+set other than UTF-8: the file is read in it either way. It lists
 what it found, shows a preview, and lets you **Repair and open**, **Open
 without repair**, or **Cancel**. When some rows have *more* fields than the
 header, a **Keep extra values (add columns)** option widens the table so the
 extra fields keep their own columns (named `column_4`, `column_5`, ...) instead
 of being dropped; short rows pad with empty cells. The file on disk is never
 changed.
+
+## Character sets
+
+CSV, TSV, fixed-width, text, Markdown, JSON, YAML, TOML, XML, HTML, notebook,
+GeoJSON, vCard and calendar files do not have to be UTF-8. Octa finds the character set a file
+was written in (a German Excel CSV is often Windows-1252, Excel's "Unicode
+text" and Windows PowerShell's output are UTF-16, with or without the marker
+at the start) and shows its letters correctly, in the table and in the Raw
+view. An XML or HTML file that names its character set is read in that one.
+A UTF-8 file with a few damaged bytes opens as UTF-8, with only those bytes
+shown as a question mark in a diamond. UTF-32 is not read: save such a file
+as UTF-8 or UTF-16 first. JSON, YAML, TOML, Markdown, notebook and GeoJSON
+files are saved as UTF-8, and so is a table saved as XML or HTML. XML or HTML
+edited in the Raw view is saved in the character
+set its declaration names, so the declaration stays true; a letter that set
+cannot store stops the save like any other.
+
+The files you write by hand for Octa (a JSON Schema for `--validate-schema`, a
+rules file, a recipe, an anonymise spec) are read the same way, so one saved by
+Notepad with a byte order mark, or redirected from Windows PowerShell (UTF-16),
+works. An e-invoice is read in the character set its declaration names, and
+the HTML body of an Outlook `.msg` in the item's own code page.
+
+DBF files, and the attributes of a shapefile, name their character set in
+their header: Windows, DOS (437, 850, 852 and others) and East Asian code pages
+are all read. A `.cpg` file beside it (the shapefile convention) wins over the
+header. A header that names none is told from the records: valid UTF-8 is
+UTF-8, anything else is guessed. Octa writes DBF files in UTF-8.
+
+When the letters still look wrong, **View > Reopen as > Character set** reads
+the file again in the one you pick: UTF-8, UTF-16, Western European
+(Windows-1252 or ISO-8859-15), Central European, Cyrillic, Greek, Turkish,
+Baltic, Japanese (Shift_JIS), Chinese simplified (GB18030), Chinese
+traditional (Big5) or Korean (EUC-KR). The entries are greyed for other
+formats. The file on disk is never changed by opening it.
+
+DuckDB reads files in place in UTF-8 only, so wherever it does, a CSV, TSV or
+JSON Lines file in another character set is first copied into a temporary
+UTF-8 file: in large-file mode, for the parts of a folder opened as one table,
+for a file or folder library in the SQL panel, for `--sql --stream` and for the
+MCP tools on a large file. Only the first megabyte decides the character set
+there. A packed part (`.csv.gz`) is handed to DuckDB as it is, so it has to be
+UTF-8.
+
+A file in an older character set does not say which one it is (unless it
+is an XML or HTML file that declares it), so Octa
+guesses from its bytes. ISO-8859-15 cannot be told from its neighbours (its
+euro sign reads as another sign), and a short Baltic file can read as Central
+European: open those through **Reopen as**. A SQL query that names such a file
+itself, in `read_csv(...)`, reads it through DuckDB, which needs the set named:
+`read_csv('file.csv', encoding = 'utf-16')`. For sets other than UTF-8,
+UTF-16 and Latin-1, DuckDB downloads its encodings extension (about 290 MB)
+the first time.
+
+Saving keeps the character set: a plain **Save** writes the file back in its
+own, and **Save as** to a CSV, TSV, text or fixed-width file asks, starting
+at the file's own. **UTF-8 for Excel (with BOM)** is UTF-8 with the
+invisible marker Excel on Windows needs to show accents correctly. Files
+written without that window (the command line, batch convert, the SQL panel's
+export) take the one under **Settings > Saving files > Write options > CSV /
+TSV**. When a value holds a character the chosen set cannot store, nothing is
+written, see **Saving a CSV** in the Saving section.
 "#;
 
 pub const ONLINE_DOCS: &str = r#"# Online Documentation
@@ -487,14 +594,18 @@ file. A `.tsv` is always written tab-separated whatever the setting says,
 since that is what the format means; set a different delimiter and save
 as `.csv` if you want it.
 
-Save as uses these settings, since it is the operating system's file
-picker and has nowhere to put controls; the Batch convert dialog shows
-the same controls in a **Write options** expander that applies to that
+Save as uses these settings, apart from what its own window asks for a text
+file (separator, decimal mark, character set); the Batch convert dialog
+shows the same controls in a **Write options** expander that applies to that
 run only. On the command line the two Parquet knobs are `--compression`
 and `--row-group-size`, and leaving them off uses these same settings, so
 a conversion in the terminal writes the same file the app would. That
 covers the CSV knobs too: a `--convert` in the terminal picks up the
-delimiter, quoting, line endings and header row saved here.
+delimiter, quoting, line endings, header row and character set saved here.
+`--encoding` picks another character set for one run (for a CSV, TSV, text or
+fixed-width target; any other is refused), and
+`--replace-unstorable` writes the closest plain letter for what it cannot
+store.
 
 The File internals tab is the other half of this: it shows how an
 existing file was written, including whether it is compressed at all.
@@ -517,12 +628,20 @@ then nothing looks for dates on its own, not even **Use as header**.
 When it is on, the check runs in the background with the read, so the
 window keeps responding. A column is ruled out on its first thousand
 values, so only columns that look like dates are read in full: at five
-million rows about three seconds per date column. Ticking it asks first
+million rows three to four seconds per date column. Ticking it asks first
 and says so.
 
 With it off, **Columns > Detect dates** runs the same check on the open
 table, in the background, and one Ctrl+Z undoes it. **Change type**
 converts a single column.
+
+A date and time column whose values all carry one zone keeps that zone:
+its type names it and its cells show the time as written. A date and time
+column that mixes time zones, or has values with a zone
+beside values without, stays text and is listed in a banner with a
+**Change type...** button, where you decide how to read it. With
+**Detect dates on load** on, **Use as header row** and **First row is
+header** check dates again and show the same banner.
 
 ## Times and durations on load
 
@@ -641,6 +760,17 @@ sort by department ascending, then by salary descending).
 
 Use the **^** / **v** buttons to reorder the keys, **Add column** for
 another key, and **x** to remove one. **Apply** sorts the table in place.
+
+**Sort by your own order.** For values with an order of their own
+(Low, Medium, High, weekdays, month names), click **Custom order** beside
+a key. A list of the column's values opens under the keys: drag a value
+by its handle, or use the arrows, to put it where its rows should go.
+**Weekdays** and **Months** put day and month names in calendar order,
+short or long, in your language and in English; **Usual order** drops the
+list. Case does not matter. Values not in the list come after it, in the
+usual order, and **Descending** turns the list around. A recipe records
+the order. Greyed out on a database tab sorted by the server and in
+large-file mode, which know only the usual order.
 
 On a database tab that holds only part of its table, the database sorts
 the whole table, and the rows are fetched again in that order.
@@ -959,7 +1089,8 @@ Saving).
 **Settings > Opening files > Reopen last session** (off by default) opens the files
 again that were open when you closed Octa, like a browser restoring its tabs.
 Moved or deleted files are skipped, and tabs without a file behind them
-(results, charts) are not reopened. Unsaved changes are not kept.
+(results, charts) are not reopened. Unsaved changes are not kept. When you
+start Octa by opening a file, that file is the one in front.
 
 SQL editors come back too, with their text whether it was saved or not and
 their `.sql` file, on the tab they were on, or on a blank tab when that tab
@@ -975,7 +1106,7 @@ tabs** queries each server again at every start, which can wake a warehouse
 and cost money, or ask you to sign in again. Fetched library tables are kept
 by a switch of their own, **Keep fetched tables when Octa closes** under
 **Settings > SQL > Libraries**, which needs no Reopen last session. The list
-and the editors' text are kept in `session.toml` in the settings folder,
+and the editors' text are kept in `state/session.toml` in the settings folder,
 readable only by your user; turning the setting off deletes it.
 "#;
 
@@ -1052,6 +1183,66 @@ A tab that holds only part of its source prints those rows, and a banner on the 
 says how many. **Load whole table...** gets the rest.
 "#;
 
+pub const SEPA_TRANSFER: &str = r#"# SEPA Transfer File
+
+**File > SEPA transfer file...** writes the rows of the table as payments
+into a SEPA credit transfer file (ISO 20022 pain.001), the XML file online
+banking imports to send a batch of euro bank transfers at once. One row is
+one payment. The table is never changed.
+
+## The dialog
+
+The upper half is the account the money leaves: **Account holder**,
+**IBAN**, **BIC** (leave it empty unless your bank asks for one), the
+**Execution date** (today to start with) and the **Format**:
+pain.001.001.09 is the current one, pain.001.001.03 is for banks that do not
+take the newer one yet.
+
+The lower half says where each part of a payment comes from: **Payee**,
+**Payee IBAN** and **Amount in EUR** are needed, **Payee BIC**,
+**Reference** and **End-to-end ID** are not. Each is a column, or **Same for
+every row** with a value typed beside it, so invoices to one supplier can
+all go to one name and IBAN. The dialog starts on the columns whose names
+say what they hold, such as iban, amount or payee.
+
+It pays the rows the table shows, top to bottom, so a filter or a search
+leaves rows out. A row with no payee, IBAN and amount at all is skipped.
+
+## Checks first, then the file
+
+**Save file...** checks every row before anything is written: each IBAN by
+its check digits, each BIC by its shape, amounts above zero with at most two
+decimals, names up to 70 characters, references up to 140, end-to-end IDs up
+to 35, and a date not in the past. Text amounts such as 1.234,50 or
+EUR 12,00 are read, with the decimal comma or point settled over the whole
+column.
+
+With any problem nothing is written, and every problem is listed with its
+row number, so one pass fixes them all. Only then does the save dialog ask
+where the file goes.
+
+## The SEPA character set
+
+Banks take only the letters a to z, digits, the space and / - ? : ( ) . , ' +.
+Names and references are written in that set: German umlauts as two letters
+(ae, oe, ue, ss), other accents dropped, & as +, the euro sign as EUR, and
+anything else as a space.
+
+## Kept for next time
+
+The paying account and the format are kept once a file is written, so the
+next file starts with them. Nothing else about the payments is kept.
+
+## Limits
+
+Euro credit transfers only, one execution date per file. Octa checks that an
+IBAN is valid, not that its country is part of SEPA. A database tab or a file
+still loading pays the rows loaded so far, and the dialog says so.
+
+The same file comes from the command line with --sepa and from the MCP tool
+sepa_transfer.
+"#;
+
 pub const SAVING: &str = r#"# Saving
 
 - **File > Save** writes back to the original file (preserves format and
@@ -1064,6 +1255,11 @@ pub const SAVING: &str = r#"# Saving
   Octa opens it (File > Open); so do 7-Zip (Windows) and Keka (Mac). The zip
   tools built into Windows and Mac cannot, so a double-click will not work.
   See **Password-Protected Files**.
+- **Format names:** the save picker names each format with a few words of
+  purpose and lists the everyday formats first; hover a name for one sentence
+  on it. Batch convert and Split into files use the same names. An opened
+  `.xls` or `.xlsb` is saved as `.xlsx`; an `.xlsm` is saved into itself and
+  keeps its macros.
 - Closing a tab or quitting with unsaved changes prompts a confirmation
   dialog (**Save / Don't Save / Cancel**). Quitting asks about every modified
   tab in turn and shows each one while it asks; **Cancel** keeps Octa open.
@@ -1117,8 +1313,58 @@ pub const SAVING: &str = r#"# Saving
 - If a tab has a per-column **rounding format**, Save asks whether to write
   the rounded values or full precision. The in-memory table keeps full
   precision either way.
-- Saving to `.xlsx` writes the active tab as one sheet. To put several open
-  tabs into one workbook, one sheet each, use **File > Export workbook...**.
+- **A time zone needs a file that can hold it.** Parquet, Arrow, DuckDB and
+  Lance files can; Excel, CSV and every other format cannot, and a save to one
+  of those asks first (see **Time zones** below).
+- **Saving an Excel sheet writes into the workbook.** Only the cells you
+  changed are written, into the cells they came from, and they keep their
+  style. New rows at the end go below the table and take the style of the row
+  above, new columns after the last one go beside it. A column whose type you
+  changed is written in its new type: text turned into numbers becomes real
+  numbers Excel can sum, text turned into dates becomes real dates. The other sheets, formulas, charts, pivot tables and macros stay, and
+  Excel recalculates when it opens the file. LibreOffice shows the old results
+  until you press Ctrl+Shift+F9 there, and Octa until one of the two has saved
+  the file. Octa's own colours, number
+  formats and rounding are not written there. The write runs in the
+  background whatever the size: the status bar says which file is being
+  saved, and the tab is read-only until it is done.
+- **When cells are not enough, that save asks.** Deleting rows, inserting rows
+  or columns between others, or removing columns changes the shape of the
+  sheet. So does a file that cannot take single cells (a password, Strict Open
+  XML, a sheet that is gone, a formula other cells share, a filled cell below
+  or beside the table). **Save as a new file** keeps the workbook, **Replace the whole
+  workbook with this table** makes the table its only sheet (not for an
+  `.xlsm`), **Cancel** writes nothing. Auto-save never asks: it leaves the tab
+  unsaved and the status bar says why.
+- **Save as** to an `.xlsx` writes the active tab as its only sheet. To put
+  several open tabs into one workbook, one sheet each, use **File > Export
+  workbook...**. An `.ods` with several sheets asks before a Save, since Octa
+  writes one.
+
+**Time zones.** A date and time column can name a time zone, such as
+`Timestamp(UTC)`. A save to a format that has no place for it asks what should
+happen to the time zone of these columns:
+
+- **Keep the date and time, lose the time zone** writes the date and time as
+  you see it.
+- **Keep as text with the time zone** writes text such as
+  `2020-07-01 07:35:48 UTC`. Nothing is lost, but other programs read it as
+  text. The column in your tab stays a date and time.
+- **Put the time zone in a column of its own** writes the date and time and
+  adds a text column with the time zone after the last column. You type its
+  name; Octa suggests the date column's name with `_zone` at the end.
+
+Nothing is chosen for you, and **Cancel** writes nothing. Octa remembers the
+answer for this tab and this file. The first and the third choice change the
+tab as well, which Ctrl+Z takes back. **Do not ask again** makes the answer
+permanent; so does **Settings > Saving files > Time zones a file cannot hold**,
+where you also set the ending of the zone column's name. Save with password,
+Export workbook, Split into files and the SQL panel's export ask too. A sheet
+whose zoned column you did not touch keeps what it has. Auto-save never asks:
+it leaves the tab unsaved until you have answered once. Batch convert has the
+choice in its dialog, the command line has `--time-zones lose|text|column`, and
+both name the columns that lost their zone. A large-file tab writes the offset
+behind every date and time of a CSV.
 
 **Save as: the questions.** After the file picker, Save as asks only what
 applies, all in one small window:
@@ -1149,18 +1395,65 @@ as to a `.csv` lets you pick it in plain words:
 - **Vertical bar**: used by some databases and data tools.
 
 Below it you pick how decimal numbers look (**1234.56** or **1234,56**) and
-whether spreadsheet programs should show accents correctly (an invisible
-marker at the start of the file, the byte order mark). A preview shows the
+the **Character set** (see Character sets in Getting Started). **UTF-8 (recommended)**
+suits almost every program; **UTF-8 for Excel (with BOM)** adds the invisible
+marker Excel on Windows needs to show accents correctly. A TSV, text or
+fixed-width file is asked for its character set too. A preview shows the
 first lines exactly as they will be written. If a spreadsheet later shows
 everything in one column, the separator was the wrong one: save again with the
 other. A CSV that was opened from a file starts at that file's own choices;
 anything else starts at what is usual for your language.
 
 A plain **Save** writes a CSV back the way it came: its separator, its decimal
-commas when Octa read its numbers the European way (`1.234,56`), and its byte
-order mark when it had one. The defaults for files written elsewhere (the
-command line, batch convert, the SQL panel's export) are under **Settings >
-Saving files > Write options > CSV**.
+commas when Octa read its numbers the European way (`1.234,56`), its character
+set, and its byte order mark when it had one. The defaults for files written
+elsewhere (the command line, batch convert, the SQL panel's export) are under
+**Settings > Saving files > Write options > CSV**.
+
+**Saving a fixed-width file.** A fixed-width file has no separator: every
+column takes the same number of characters on every line, padded with spaces.
+Banks, payroll offices and older systems often send a layout sheet that says
+how wide each column is. Save as to a `.fwf` or `.prn` asks for that layout
+under **Columns**, one line per column: the **width** in characters (it starts
+at the longest value or name, so nothing is cut), **Left** or **Right** for the
+edge the values sit on (numbers start on the right), and **Fill with zeros**
+for a right-aligned column whose free space should be zeros (`00042`, a minus
+sign stays in front). **Write a header line** puts the column names first and
+**One space between columns** keeps the columns apart; both are on so Octa and
+other programs can find the columns again, switch them off when a layout sheet
+gives every position. The **Preview** shows the first lines under a dotted line
+that counts the positions (`1...5....10`). A plain **Save** of a fixed-width
+tab uses the automatic widths with the header and the gaps.
+
+Opening one, Octa finds the columns by the positions blank on every line and
+reads the first line as the names. In a short file a space inside a value or a
+name can line up on every line, so two stretches one space apart stay one
+column when no name sits over the second (`2024-01-05 10:00`) or no value sits
+under one of them while the name's words touch the space (`Unit price`). An
+entirely empty column one space from its neighbour is joined to it the same
+way, as the file cannot tell the two apart.
+
+**Characters that do not fit.** UTF-8 and UTF-16 store every character, the
+other character sets only their own. When a value holds one the chosen set
+cannot store (an o with two accents in Windows-1252, a Chinese name in
+Western European), **nothing is written** and your file stays as it was. A
+window lists those characters with their row and column, or the column name
+they are in, up to 50 and how many more. The lines can be selected, and
+**Copy list** copies them. **Cancel** writes nothing; **Save with the closest
+plain letter** saves again with every answer you gave before, writing `o` for
+the o with accents, a straight quote for a curly one, `EUR` for the euro sign
+where it does not fit and `?` for anything without a plain letter.
+
+**Values longer than their column.** In a fixed-width file a value longer than
+its column would push every column after it out of place, so **nothing is
+written** and your file stays as it was. A window lists the values (and column
+names, with the header on) with their row, column, length and the room there
+is, up to 50 and how many more; **Copy list** copies them. **Cancel** writes
+nothing; **Cut to fit** saves again with every answer you gave before, keeping
+the first characters of every value that is too long. On the command line the
+layout is `--fwf-widths`, `--fwf-no-header`, `--fwf-no-gap` and `--fwf-cut`;
+over MCP `fwf_widths`, `fwf_header`, `fwf_gap` and `fwf_cut` on `convert` and
+`write_table`.
 
 **Timestamps that carry a timezone.** Parquet, Arrow IPC and ORC put the
 timezone on the column *type*, not in the value, and Octa keeps it. A column
@@ -1185,8 +1478,9 @@ plain `TIMESTAMP` has no zone and is never shifted. This covers DuckDB files,
 Delta, Iceberg and Lance tables, large-file mode and the SQL panel's results, which
 all read through DuckDB.
 
-**What every Excel save carries.** Four things go into every `.xlsx` Octa
-writes, whatever the formatting switch below says. **Dates** are written as
+**What every new Excel file carries.** Four things go into every `.xlsx` Octa
+writes as a whole (Save as, Export workbook, conversions), whatever the
+formatting switch below says. **Dates** are written as
 real Excel dates, so they sort and filter as dates rather than as text; a value
 that will not parse falls back to text instead of failing the save. **Column
 widths** come across as you set them on screen (a save with no view behind it,
@@ -1215,7 +1509,7 @@ a conditional-format colour carried over from Octa.
 frozen columns and per-column number formats are display-only everywhere else,
 but `.xlsx` can hold all four. Carrying them across is off by default; the
 switch is **Settings > Saving files > Write options > Excel > Include formatting in
-Excel files**. Saving a tab that carries any of the four to `.xlsx` asks once
+Excel files**. Saving a tab that carries any of the four to a new `.xlsx` asks once
 anyway: **Include formatting**, or **Plain data** for the values alone. Tick **Do not
 ask again** to store the answer as the Settings default. No other format,
 `.ods` included, is affected. This travels one way: opening the saved workbook
@@ -1238,8 +1532,10 @@ in Octa.
 minutes (minimum 1). Every interval, Octa writes each open tab that has unsaved
 changes and already lives as a file on disk. It is off by default. It never
 interrupts you: tabs never saved to disk, cloud tabs whose connection does not allow writes,
-and saves that would normally ask a question (a rounding format, an `.xlsx` tab
-carrying formatting, or a database schema change) are skipped quietly. When it writes something, the status bar
+and saves that would normally ask a question (a rounding format, a new `.xlsx`
+carrying formatting, a time zone the file cannot hold, or a database schema
+change) are skipped quietly. For an Excel sheet
+whose rows or columns the workbook's cells cannot take, the status bar says why. When it writes something, the status bar
 shows a brief "Auto-saved N files" note.
 "#;
 

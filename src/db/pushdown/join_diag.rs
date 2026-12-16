@@ -66,7 +66,10 @@ fn only_in(engine: DbEngine, a: KeySide, b: KeySide) -> String {
     // Byte order, as in memory. Postgres sorts by the database locale
     // otherwise; Redshift has no `COLLATE` clause and sorts case-sensitively
     // by default, so it needs none.
-    let collate = if engine == DbEngine::Postgres {
+    let collate = if matches!(
+        engine,
+        DbEngine::Postgres | DbEngine::CockroachDb | DbEngine::YugabyteDb
+    ) {
         " COLLATE \"C\""
     } else {
         ""

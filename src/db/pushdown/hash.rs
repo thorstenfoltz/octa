@@ -99,14 +99,37 @@ pub fn hash_sql(e: DbEngine, h: &ServerHash) -> String {
         Sha512 => (false, 512),
     };
     match e {
-        DbEngine::Postgres => match md {
+        DbEngine::Postgres | DbEngine::YugabyteDb => match md {
             true => format!("md5({x})"),
             false => format!("encode(sha{sha}(convert_to({x}, 'UTF8')), 'hex')"),
         },
+        // CockroachDB's sha256/sha512 take text and answer in hex already
+        // (checked against v26.4).
+        DbEngine::CockroachDb => match md {
+            true => format!("md5({x})"),
+            false => format!("sha{sha}({x})"),
+        },
+        // HANA has MD5 and SHA-256 only, so a SHA-512 hash column fails
+        // with HANA's own message (documented). ponytail: TO_BINARY gives
+        // HANA's CESU-8, which differs from UTF-8 only outside the Basic
+        // Multilingual Plane (emoji); hash those locally if it matters.
+        DbEngine::Hana => match md {
+            true => format!("LOWER(BINTOHEX(HASH_MD5(TO_BINARY({x}))))"),
+            false => format!("LOWER(BINTOHEX(HASH_SHA{sha}(TO_BINARY({x}))))"),
+        },
         // DuckDB has md5 and sha256 but no sha512, so a SHA-512 hash column
         // fails with DuckDB's own message (documented). SQLite shares the arm
-        // only to keep the match exhaustive: it never pushes down.
-        DbEngine::DuckDb | DbEngine::Sqlite => match md {
+        // only to keep the match exhaustive: it never pushes down, nor do
+        // MongoDB and Cassandra.
+        DbEngine::DuckDb
+        | DbEngine::Sqlite
+        | DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore
+        | DbEngine::Cassandra => match md {
             true => format!("md5({x})"),
             false => format!("sha{sha}({x})"),
         },

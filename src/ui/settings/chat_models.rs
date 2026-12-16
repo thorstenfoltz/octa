@@ -19,7 +19,7 @@ use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 
-use super::{AppSettings, ChatProviderKind};
+use super::ChatProviderKind;
 
 /// Per-provider model list: the default (free-text) model plus the quick-pick
 /// presets shown in the dropdown.
@@ -42,9 +42,7 @@ pub struct ChatModelsConfig {
 static CACHE: RwLock<Option<ChatModelsConfig>> = RwLock::new(None);
 
 fn models_toml_path() -> PathBuf {
-    AppSettings::config_dir()
-        .map(|d| d.join("models.toml"))
-        .unwrap_or_else(|| PathBuf::from("models.toml"))
+    crate::config_paths::models_file().unwrap_or_else(|| PathBuf::from("models.toml"))
 }
 
 /// The user-visible path to `models.toml` (for the Settings dialog hint).
@@ -146,7 +144,7 @@ fn merge_and_order_presets(cfg: &mut ChatModelsConfig) -> bool {
 
 /// Best-effort write of the config to `models.toml`.
 fn write_config(cfg: &ChatModelsConfig) {
-    if let Some(dir) = AppSettings::config_dir() {
+    if let Some(dir) = crate::config_paths::root() {
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(text) = toml::to_string_pretty(cfg) {
             let _ = std::fs::write(models_toml_path(), text);

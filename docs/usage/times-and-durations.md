@@ -101,19 +101,24 @@ unit are cut on save.
 
 Octa reads these server types as Time and Duration:
 
-| Database             | Time                                   | Duration                               |
-|----------------------|----------------------------------------|----------------------------------------|
-| Postgres, Redshift   | `time`                                 | `interval` without months (see above)  |
-| MySQL, MariaDB       | (none)                                 | `TIME`, from -838:59:59 to 838:59:59   |
-| SQL Server           | `time` (100 ns precision kept)         | (no interval type)                     |
-| Oracle               | (no TIME type)                         | intervals stay text                    |
-| Snowflake            | `TIME`                                 | (no interval type)                     |
-| BigQuery             | `TIME`                                 | `INTERVAL` without months              |
-| Databricks           | (no TIME type)                         | `INTERVAL DAY TO SECOND` and its parts |
-| Trino, Athena        | `time`, `time(p)`                      | `interval day to second`               |
-| Exasol               | (no TIME type)                         | `INTERVAL DAY TO SECOND`               |
-| ClickHouse           | `Time`, `Time64`                       | (no interval type)                     |
-| DuckDB, SQLite files | `TIME`; SQLite: a column declared TIME | `INTERVAL` without months              |
+| Database                                                  | Time                                   | Duration                               |
+|-----------------------------------------------------------|----------------------------------------|----------------------------------------|
+| Postgres, Redshift                                        | `time`                                 | `interval` without months (see above)  |
+| CockroachDB, YugabyteDB                                   | `time`                                 | `interval` without months (see above)  |
+| SAP HANA                                                  | `TIME` (whole seconds)                 | (no interval type)                     |
+| Cassandra                                                 | `time`                                 | `duration` without months              |
+| MongoDB                                                   | (no TIME type)                         | (no interval type)                     |
+| Elasticsearch, OpenSearch, DynamoDB, Cosmos DB, Firestore | (no TIME type)                         | (no interval type)                     |
+| MySQL, MariaDB                                            | (none)                                 | `TIME`, from -838:59:59 to 838:59:59   |
+| SQL Server                                                | `time` (100 ns precision kept)         | (no interval type)                     |
+| Oracle                                                    | (no TIME type)                         | intervals stay text                    |
+| Snowflake                                                 | `TIME`                                 | (no interval type)                     |
+| BigQuery                                                  | `TIME`                                 | `INTERVAL` without months              |
+| Databricks                                                | (no TIME type)                         | `INTERVAL DAY TO SECOND` and its parts |
+| Trino, Athena                                             | `time`, `time(p)`                      | `interval day to second`               |
+| Exasol                                                    | (no TIME type)                         | `INTERVAL DAY TO SECOND`               |
+| ClickHouse                                                | `Time`, `Time64`                       | (no interval type)                     |
+| DuckDB, SQLite files                                      | `TIME`; SQLite: a column declared TIME | `INTERVAL` without months              |
 
 MySQL's `TIME` is a duration (MySQL's own definition: it reaches 838
 hours), so it reads as one.
@@ -121,19 +126,25 @@ hours), so it reads as one.
 When Octa creates a table (**Save to database**, a copy between servers,
 the CLI and MCP write tools) it uses these column types:
 
-| Database           | Time           | Duration                       |
-|--------------------|----------------|--------------------------------|
-| Postgres, BigQuery | `TIME`         | `INTERVAL`                     |
-| Redshift           | `TIME`         | `VARCHAR(64)`                  |
-| MySQL, MariaDB     | `TIME(6)`      | `TIME(6)`                      |
-| SQL Server         | `TIME(7)`      | `NVARCHAR(64)`                 |
-| Oracle             | `VARCHAR2(32)` | `INTERVAL DAY(9) TO SECOND(9)` |
-| Snowflake          | `TIME(9)`      | `VARCHAR`                      |
-| Databricks         | `STRING`       | `INTERVAL DAY TO SECOND`       |
-| Trino, Athena      | `TIME(6)`      | `VARCHAR`                      |
-| Exasol             | `VARCHAR(32)`  | `INTERVAL DAY(9) TO SECOND(9)` |
-| ClickHouse         | `String`       | `String`                       |
-| SQLite             | `TEXT`         | `TEXT`                         |
+| Database                | Time           | Duration                       |
+|-------------------------|----------------|--------------------------------|
+| Postgres, BigQuery      | `TIME`         | `INTERVAL`                     |
+| CockroachDB, YugabyteDB | `TIME`         | `INTERVAL`                     |
+| SAP HANA                | `NVARCHAR(32)` | `NVARCHAR(64)`                 |
+| Redshift                | `TIME`         | `VARCHAR(64)`                  |
+| MySQL, MariaDB          | `TIME(6)`      | `TIME(6)`                      |
+| SQL Server              | `TIME(7)`      | `NVARCHAR(64)`                 |
+| Oracle                  | `VARCHAR2(32)` | `INTERVAL DAY(9) TO SECOND(9)` |
+| Snowflake               | `TIME(9)`      | `VARCHAR`                      |
+| Databricks              | `STRING`       | `INTERVAL DAY TO SECOND`       |
+| Trino, Athena           | `TIME(6)`      | `VARCHAR`                      |
+| Exasol                  | `VARCHAR(32)`  | `INTERVAL DAY(9) TO SECOND(9)` |
+| ClickHouse              | `String`       | `String`                       |
+| SQLite                  | `TEXT`         | `TEXT`                         |
+
+MongoDB, Elasticsearch, OpenSearch, DynamoDB, Cosmos DB and Firestore store
+a time or a duration as text.
+Cassandra writes into a table that exists, so its own column types apply.
 
 A text column gets the value in the clock spelling (`14:30:00`,
 `30:15:00`), whatever the display setting, because the server has to read

@@ -21,7 +21,7 @@ impl FormatReader for JsonReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = std::fs::read_to_string(path)?;
+        let content = crate::data::encoding::read_to_string_detected(path)?;
         let value: Value = serde_json::from_str(&protect_long_numbers(&content))?;
         json_to_table(value, path, "JSON")
     }
@@ -50,7 +50,7 @@ impl FormatReader for JsonlReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = std::fs::read_to_string(path)?;
+        let content = crate::data::encoding::read_to_string_detected(path)?;
         let values: Vec<Value> = content
             .lines()
             .filter(|l| !l.trim().is_empty())

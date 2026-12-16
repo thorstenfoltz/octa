@@ -57,6 +57,10 @@ impl FormatReader for LanceReader {
         write_dataset(path, table)
     }
 
+    fn keeps_time_zones(&self) -> bool {
+        true
+    }
+
     fn supports_write(&self) -> bool {
         true
     }
@@ -228,7 +232,15 @@ pub(super) fn stage_type(data_type: &str) -> String {
 fn copy_item(column: &ColumnInfo) -> String {
     let name = quote_ident(&column.name);
     match super::parquet_reader::timestamp_tz_from_type_name(&column.data_type) {
-        Some(zone) => format!("timezone('{}', {name}) AS {name}", zone.replace('\'', "''")),
+        // DuckDB knows zones by name only; a fixed offset (a column converted
+        // from `... +02:00` text) is taken off by hand.
+        Some(zone) => match zone.parse::<chrono::FixedOffset>() {
+            Ok(offset) => format!(
+                "timezone('UTC', {name} - INTERVAL '{} seconds') AS {name}",
+                offset.local_minus_utc()
+            ),
+            Err(_) => format!("timezone('{}', {name}) AS {name}", zone.replace('\'', "''")),
+        },
         None => name,
     }
 }

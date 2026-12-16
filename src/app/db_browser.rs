@@ -16,6 +16,7 @@ use octa::ui::settings::db_secrets::{get_db_secret, get_ssh_secret};
 use octa::ui::tree_filter::{self, SearchSlot, TreeSearch};
 
 use super::cloud_browser::SignInState;
+use super::file_io::open_order::Open;
 use super::state::{DbOrigin, OctaApp};
 
 /// (connection id, path) key into the listings cache. The path is a
@@ -113,12 +114,16 @@ pub(crate) enum DbOpenResult {
         table_name: String,
         /// Primary-key column names (ordinal order); empty = none found.
         identity: Option<octa::db::write_back::RowIdentity>,
+        /// The documents the rows came from (MongoDB), shown in the JSON view.
+        documents: Option<serde_json::Value>,
+        open: Open,
     },
     /// A finished table-metadata load ("Show metadata..."): opened as a plain
     /// read-only detached tab (no db_origin, no PK, not editable).
     MetadataReady {
         table: Box<octa::data::DataTable>,
         label: String,
+        open: Open,
     },
     Failed(String),
 }
@@ -377,6 +382,11 @@ impl OctaApp {
                 self.db_browser
                     .expanded
                     .contains(&(c.id.clone(), String::new()))
+                    // Not drawn, so not searched either.
+                    && !self.settings.hidden_in_sidebar.contains(&super::sidebar_hidden::key(
+                        super::sidebar_hidden::Kind::Db,
+                        &c.id,
+                    ))
             })
             .cloned()
             .collect();
@@ -597,11 +607,18 @@ impl OctaApp {
         let cache = self.db_conn_cache.clone();
         let (finished, cancel_slot, cancelled) =
             self.begin_db_load(format!("{} {label}", octa::i18n::t("db.loading")));
+        let open = self.begin_open(&super::refresh::db_source(
+            &conn_id,
+            catalog.as_deref(),
+            &schema,
+            &table_name,
+        ));
         std::thread::spawn(move || {
             let _finished = crate::app::flag_guard::FlagOnDrop::new(finished, true);
             let result = (|| -> anyhow::Result<(
                 octa::data::DataTable,
                 Option<octa::db::write_back::RowIdentity>,
+                Option<serde_json::Value>,
             )> {
                 let secret = get_db_secret(&conn.id, &settings);
                 let ssh_secret = get_ssh_secret(&conn.id, &settings);
@@ -613,7 +630,7 @@ impl OctaApp {
                     &table_name,
                     page_rows,
                 );
-                let (mut table, identity) = cache.with_conn(&conn, secret.as_deref(), ssh_secret.as_deref(), |c| {
+                let (mut table, identity, documents) = cache.with_conn(&conn, secret.as_deref(), ssh_secret.as_deref(), |c| {
                     // `with_conn` retries a cached connector once to heal a
                     // dead socket. After a Cancel that retry would silently
                     // re-run the statement the user just stopped, so refuse
@@ -624,37 +641,9 @@ impl OctaApp {
                     if let Ok(mut slot) = cancel_slot.lock() {
                         *slot = c.cancel_handle();
                     }
-                    let table = c.query(&sql)?;
-                    // Catalog engines expose no discoverable PK: skip the lookup
-                    // so the tab opens read-only and no unqualified
-                    // information_schema query runs. Otherwise best effort: a
-                    // failed PK lookup just means read-only.
-                    let pk_cols = if conn.engine.has_catalogs() {
-                        Vec::new()
-                    } else {
-                        let key_sql =
-                            db::row_key_sql(conn.engine, catalog.as_deref(), &schema, &table_name);
-                        c.query(&key_sql)
-                            .map(|t| {
-                                let rows: Vec<db::RowKeyCandidate> = t
-                                    .rows
-                                    .iter()
-                                    .filter_map(|r| {
-                                        Some(db::RowKeyCandidate {
-                                            constraint_type: r.first()?.to_string(),
-                                            constraint_name: r.get(1)?.to_string(),
-                                            column_name: r.get(2)?.to_string(),
-                                            nullable: r
-                                                .get(3)
-                                                .map(|v| v.to_string().eq_ignore_ascii_case("YES"))
-                                                .unwrap_or(true),
-                                        })
-                                    })
-                                    .collect();
-                                db::choose_row_key(&rows)
-                            })
-                            .unwrap_or_default()
-                    };
+                    let (table, documents) = c.query_with_documents(&sql)?;
+                    // Best effort: without one the tab opens read-only.
+                    let pk_cols = db::row_key(c, catalog.as_deref(), &schema, &table_name);
                     // A key when the server guarantees one. Failing that,
                     // and only on engines whose plain UPDATE edits one row,
                     // fall back to matching every column of the baseline row -
@@ -669,7 +658,7 @@ impl OctaApp {
                     } else {
                         None
                     };
-                    Ok((table, identity))
+                    Ok((table, identity, documents))
                 })?;
                 // A page that came back exactly full may have more behind
                 // it. `total_rows` is read only as a "more may exist" flag
@@ -685,10 +674,10 @@ impl OctaApp {
                 if conn.allow_writes && identity.is_some() {
                     baseline_db_meta(&mut table, &table_name, &schema);
                 }
-                Ok((table, identity))
+                Ok((table, identity, documents))
             })();
             let item = match result {
-                Ok((table, identity)) => DbOpenResult::Ready {
+                Ok((table, identity, documents)) => DbOpenResult::Ready {
                     table: Box::new(table),
                     label,
                     conn_id,
@@ -696,6 +685,8 @@ impl OctaApp {
                     schema,
                     table_name,
                     identity,
+                    documents,
+                    open,
                 },
                 Err(e) => DbOpenResult::Failed(format!(
                     "{} {label}: {e:#}",
@@ -739,18 +730,19 @@ impl OctaApp {
         let task = self
             .long_tasks
             .start(octa::i18n::t("notify.task_db_metadata"));
+        let open = self.begin_open("");
         std::thread::spawn(move || {
             let _task = task;
             let secret = get_db_secret(&conn.id, &settings);
             let ssh_secret = get_ssh_secret(&conn.id, &settings);
-            let sql = db::table_metadata_sql(conn.engine, catalog.as_deref(), &schema, &table_name);
             let result = cache.with_conn(&conn, secret.as_deref(), ssh_secret.as_deref(), |c| {
-                c.query(&sql)
+                c.describe_table(catalog.as_deref(), &schema, &table_name)
             });
             let item = match result {
                 Ok(table) => DbOpenResult::MetadataReady {
                     table: Box::new(table),
                     label,
+                    open,
                 },
                 Err(e) => DbOpenResult::Failed(format!(
                     "{} {label}: {e:#}",
@@ -777,107 +769,151 @@ impl OctaApp {
             std::mem::take(&mut *p)
         };
         for item in drained {
-            match item {
-                DbOpenResult::Ready {
-                    table,
-                    label,
+            match &item {
+                DbOpenResult::Ready { open, .. } | DbOpenResult::MetadataReady { open, .. } => {
+                    self.place_open(*open, |app| app.place_db_result(item))
+                }
+                DbOpenResult::Failed(_) => self.place_db_result(item),
+            }
+        }
+    }
+
+    fn place_db_result(&mut self, item: DbOpenResult) {
+        match item {
+            DbOpenResult::Ready {
+                table,
+                label,
+                conn_id,
+                catalog,
+                schema,
+                table_name,
+                identity,
+                documents,
+                open: _,
+            } => {
+                let mut new_tab = super::state::TabState::new(self.settings.default_search_mode);
+                new_tab.table = *table;
+                let engine = self.find_db_conn(&conn_id).map(|c| c.engine);
+                new_tab.variant_columns = new_tab
+                    .table
+                    .columns
+                    .iter()
+                    .filter(|c| octa::data::is_variant_type(&c.data_type))
+                    .map(|c| c.name.clone())
+                    .collect();
+                new_tab.custom_tab_label = Some(label);
+                // Queries on this tab go to the server by default, in its
+                // own language, except where it has none: Firestore's tab
+                // is queried locally, as the table it shows.
+                new_tab.sql_target = engine
+                    .is_none_or(|e| e.query_language().is_some())
+                    .then(|| conn_id.clone());
+                // Documents open in the JSON view, as a `.json` file does;
+                // View switches to the table.
+                if let Some(docs) = documents {
+                    new_tab.show_documents(docs);
+                }
+                let origin = DbOrigin {
                     conn_id,
                     catalog,
                     schema,
-                    table_name,
+                    table: table_name,
                     identity,
-                } => {
-                    let mut new_tab =
-                        super::state::TabState::new(self.settings.default_search_mode);
-                    new_tab.table = *table;
-                    new_tab.variant_columns = new_tab
-                        .table
-                        .columns
-                        .iter()
-                        .filter(|c| octa::data::is_variant_type(&c.data_type))
-                        .map(|c| c.name.clone())
-                        .collect();
-                    new_tab.custom_tab_label = Some(label);
-                    // SQL on this tab targets the server by default.
-                    new_tab.sql_target = Some(conn_id.clone());
-                    let origin = DbOrigin {
-                        conn_id,
-                        catalog,
-                        schema,
-                        table: table_name,
-                        identity,
-                    };
-                    // Note explaining the tab's editability: writable by a
-                    // key -> none; writable only by matching whole rows ->
-                    // say so, because that has a ceiling the user has to know
-                    // about; connection read-only or no way to address a row
-                    // -> why it stays locked.
-                    //
-                    // A status message, not the tab's banner. It reports what
-                    // just happened when a tab opened, which is what every
-                    // other such report in the app is, so it gets that look,
-                    // that dismiss button, that hover pause and the one
-                    // lifetime in Settings > Appearance rather than a second
-                    // style that sits there until clicked.
-                    let writable = self.db_origin_writable(&origin);
-                    let full_row = matches!(
-                        origin.identity,
-                        Some(octa::db::write_back::RowIdentity::FullRow(_))
-                    );
-                    let conn_allows = self
-                        .settings
-                        .db_connections
-                        .iter()
-                        .any(|c| c.id == origin.conn_id && c.allow_writes);
-                    let note = if writable && full_row {
-                        Some(octa::i18n::t("db.tab_full_row_note"))
-                    } else if writable {
-                        None
-                    } else if conn_allows {
-                        Some(octa::i18n::t("db.tab_no_pk_note"))
-                    } else {
-                        Some(octa::i18n::t("db.tab_readonly_note"))
-                    };
-                    if let Some(note) = note {
-                        self.status_message = Some((note, std::time::Instant::now()));
-                    }
-                    if self.take_reload_slot(&super::refresh::db_source(
-                        &origin.conn_id,
-                        origin.catalog.as_deref(),
-                        &origin.schema,
-                        &origin.table,
-                    )) == super::refresh::ReloadSlot::Dropped
-                    {
-                        continue;
-                    }
-                    new_tab.db_origin = Some(origin);
-                    // Arm the scroll-to-load-more path, the same four fields
-                    // the file open sets (`file_io::mod`). `total_rows` is
-                    // what the worker set above, so a table that fitted in one
-                    // page leaves this off.
-                    if new_tab.table.total_rows.is_some() {
-                        new_tab.bg_can_load_more = true;
-                        new_tab.bg_row_buffer = None;
-                        new_tab
-                            .bg_loading_done
-                            .store(true, std::sync::atomic::Ordering::Relaxed);
-                        new_tab
-                            .bg_file_exhausted
-                            .store(false, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    self.open_db_result_tab(new_tab);
+                };
+                // Note explaining the tab's editability: writable by a
+                // key -> none; writable only by matching whole rows ->
+                // say so, because that has a ceiling the user has to know
+                // about; connection read-only or no way to address a row
+                // -> why it stays locked.
+                //
+                // A status message, not the tab's banner. It reports what
+                // just happened when a tab opened, which is what every
+                // other such report in the app is, so it gets that look,
+                // that dismiss button, that hover pause and the one
+                // lifetime in Settings > Appearance rather than a second
+                // style that sits there until clicked.
+                let writable = self.db_origin_writable(&origin);
+                let full_row = matches!(
+                    origin.identity,
+                    Some(octa::db::write_back::RowIdentity::FullRow(_))
+                );
+                let conn_allows = self
+                    .settings
+                    .db_connections
+                    .iter()
+                    .any(|c| c.id == origin.conn_id && c.allow_writes);
+                let note = if writable && full_row {
+                    Some(octa::i18n::t("db.tab_full_row_note"))
+                } else if writable {
+                    None
+                } else if engine.is_some_and(|e| !e.edits_rows()) {
+                    Some(
+                        octa::i18n::t("db.tab_engine_readonly_note")
+                            .replace("{engine}", engine.map_or("", |e| e.label())),
+                    )
+                } else if conn_allows {
+                    Some(octa::i18n::t("db.tab_no_pk_note"))
+                } else {
+                    Some(octa::i18n::t("db.tab_readonly_note"))
+                };
+                if let Some(note) = note {
+                    self.status_message = Some((note, std::time::Instant::now()));
                 }
-                DbOpenResult::MetadataReady { table, label } => {
-                    let mut new_tab =
-                        super::state::TabState::new(self.settings.default_search_mode);
-                    new_tab.table = *table;
-                    new_tab.custom_tab_label = Some(label);
-                    self.open_db_result_tab(new_tab);
+                if self.take_reload_slot(&super::refresh::db_source(
+                    &origin.conn_id,
+                    origin.catalog.as_deref(),
+                    &origin.schema,
+                    &origin.table,
+                )) == super::refresh::ReloadSlot::Dropped
+                {
+                    return;
                 }
-                DbOpenResult::Failed(msg) => {
-                    self.fail_reload("db:");
-                    self.status_message = Some((msg, std::time::Instant::now()));
+                new_tab.db_origin = Some(origin);
+                let here =
+                    new_tab
+                        .db_origin
+                        .as_ref()
+                        .map(|o| octa::data::multi_search::HitOrigin::Db {
+                            conn_id: o.conn_id.clone(),
+                            catalog: o.catalog.clone(),
+                            schema: o.schema.clone(),
+                            table: o.table.clone(),
+                        });
+                if let Some((_, find)) = self
+                    .pending_db_search
+                    .take_if(|(wanted, _)| Some(&*wanted) == here.as_ref())
+                {
+                    new_tab.search_text = find.text;
+                    new_tab.search_mode = find.mode;
+                    new_tab.filter_dirty = true;
                 }
+                // Arm the scroll-to-load-more path, the same four fields
+                // the file open sets (`file_io::mod`). `total_rows` is
+                // what the worker set above, so a table that fitted in one
+                // page leaves this off.
+                if new_tab.table.total_rows.is_some()
+                    && !engine.is_some_and(|e| e.stores_documents())
+                {
+                    new_tab.bg_can_load_more = true;
+                    new_tab.bg_row_buffer = None;
+                    new_tab
+                        .bg_loading_done
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    new_tab
+                        .bg_file_exhausted
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                }
+                self.open_db_result_tab(new_tab);
+            }
+            DbOpenResult::MetadataReady { table, label, .. } => {
+                let mut new_tab = super::state::TabState::new(self.settings.default_search_mode);
+                new_tab.table = *table;
+                new_tab.custom_tab_label = Some(label);
+                self.open_db_result_tab(new_tab);
+            }
+            DbOpenResult::Failed(msg) => {
+                self.fail_reload("db:");
+                self.status_message = Some((msg, std::time::Instant::now()));
             }
         }
     }

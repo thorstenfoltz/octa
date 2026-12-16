@@ -160,7 +160,8 @@ fn a_folder_library_reads_csv_and_parquet_in_place_and_copies_a_workbook() {
     let e = env(vec![lib], vec![]);
     let sql = "SELECT (SELECT sum(amount) FROM raw.sales_2024) || '/' || \
                (SELECT sum(x) FROM raw.p) || '/' || (SELECT sum(x) FROM raw.book)";
-    assert_eq!(one(&query(&mut ws, e, sql)), "6.0/9/9.0");
+    // The workbook's whole numbers read as whole numbers, as the Parquet's do.
+    assert_eq!(one(&query(&mut ws, e, sql)), "6.0/9/9");
     let held: Vec<String> = ws.libraries()["raw"]
         .copies()
         .map(|(v, _)| v.clone())
@@ -169,6 +170,34 @@ fn a_folder_library_reads_csv_and_parquet_in_place_and_copies_a_workbook() {
         held,
         ["\"raw\".main.\"book\""],
         "only the workbook is copied"
+    );
+}
+
+/// DuckDB scans UTF-8 only: a Windows-1252 or UTF-16 file is queried
+/// through a UTF-8 copy, a folder member and a bare file alike.
+#[test]
+fn a_library_reads_a_legacy_or_utf16_csv_through_a_utf8_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "name\nM\u{fc}ller\nK\u{f6}ln\n";
+    std::fs::write(
+        dir.path().join("west.csv"),
+        encoding_rs::WINDOWS_1252.encode(text).0,
+    )
+    .unwrap();
+    let utf16 = dir.path().join("east.csv");
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    std::fs::write(&utf16, bytes).unwrap();
+    let mut ws = SqlWorkspace::new().unwrap();
+    let e = env(
+        vec![local("raw", dir.path(), None), local("east", &utf16, None)],
+        vec![],
+    );
+    let sql = "SELECT (SELECT string_agg(name, '/' ORDER BY name) FROM raw.west) || '|' || \
+               (SELECT string_agg(name, '/' ORDER BY name) FROM east)";
+    assert_eq!(
+        one(&query(&mut ws, e, sql)),
+        "K\u{f6}ln/M\u{fc}ller|K\u{f6}ln/M\u{fc}ller"
     );
 }
 
@@ -389,7 +418,8 @@ fn server_with(tables: &str) -> Server {
             "CREATE SCHEMA sales; {tables} \
              CREATE SCHEMA sys; CREATE VIEW sys.exa_all_columns AS SELECT \
              table_schema AS column_schema, table_name AS column_table, column_name, \
-             ordinal_position AS column_ordinal_position, data_type AS column_type \
+             ordinal_position AS column_ordinal_position, data_type AS column_type, \
+             is_nullable = 'YES' AS column_is_nullable \
              FROM information_schema.columns;"
         ))?;
         Ok(Box::new(Fake {
@@ -1180,6 +1210,6 @@ fn a_library_of_tables_named_alone_says_to_name_one_of_them() {
             env(vec![local("test", &path, None)], vec![]),
             "SELECT a FROM test.sheet2"
         )),
-        "1.0"
+        "1"
     );
 }

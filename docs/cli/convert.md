@@ -172,6 +172,88 @@ apply (`zstd`, writer-default row groups). The same flags work on
 [`--batch-convert`](batch-convert.md), and the GUI equivalents live under
 Settings and in the Batch convert dialog.
 
+### Character set
+
+A CSV, TSV, text or fixed-width target is written in UTF-8 unless you
+name another character set:
+
+```bash
+octa --convert data.parquet export.csv --encoding windows-1252
+octa --convert data.parquet export.csv --encoding windows-1252 --replace-unstorable
+```
+
+- `--encoding NAME`: `utf-8` (the default), `utf-8-bom` (UTF-8 for
+  Excel, with the byte order mark), `utf-16le`, `utf-16be` (big-endian),
+  `windows-1252`, `iso-8859-15`, `windows-1250`, `windows-1251`,
+  `windows-1253`, `windows-1254`, `windows-1257`, `shift_jis`,
+  `gb18030`, `big5`, `euc-kr`, or any other WHATWG label. An unknown name fails the write.
+  Any other target (JSON, Excel, Parquet, ...) has no character set to
+  pick, so naming one for it is refused.
+- `--replace-unstorable`: a character the set cannot store is written as
+  the closest plain letter (o for ő, a straight quote for a curly one,
+  `EUR` for the euro sign where it does not fit, `?` for the rest).
+
+Without `--replace-unstorable`, a value the set cannot store stops the
+write before the target is touched: Octa exits 1 and lists up to 50 of
+those characters with their row and column, plus the total count. Without
+`--encoding` the character set saved in Settings applies. Tables printed
+to standard output by other actions stay UTF-8.
+
+### Time zones
+
+Parquet, Arrow, DuckDB and Lance targets keep the time zone of a date and
+time column. Every other target has no place for it, and `--time-zones`
+says what to do:
+
+```bash
+octa --convert trips.parquet trips.xlsx --time-zones text
+octa --convert trips.parquet trips.csv --time-zones column
+```
+
+- `lose`: write the date and time alone.
+- `text`: write text with the zone in it, `2020-07-01 07:35:48 UTC`.
+- `column`: write the date and time and add a text column with the zone after
+  the last one. It is named after the date column, `pickup_zone`; the ending
+  comes from Settings.
+
+Without the flag the answer saved in
+[Settings](../usage/saving.md#time-zones) applies. While that is to ask, the
+date and time is written alone and a note on standard error names the columns:
+
+```text
+note: trips.csv does not hold the time zone of pickup; --time-zones text or column keeps it
+```
+
+### Fixed width
+
+A `.fwf` or `.prn` target is written as fixed-width text: every value
+padded to its column's width, one row per line. Without flags each column
+is as wide as its longest value or name, with one space between columns
+and the column names on the first line, so Octa reads the file back as it
+was. A layout sheet from a bank or a payroll office usually gives exact
+widths and no gaps:
+
+```bash
+octa --convert staff.csv staff.fwf
+octa --convert staff.csv payroll.prn --fwf-widths 6,30,10 --fwf-no-header --fwf-no-gap
+```
+
+- `--fwf-widths LIST`: the width of every column in characters, one per
+  column in order. Numbers sit at the right edge of their column,
+  everything else at the left. A list of the wrong length stops the
+  write and names both counts.
+- `--fwf-no-header`: leave out the line of column names.
+- `--fwf-no-gap`: no space between columns. Without the gap Octa cannot
+  find the columns again when it reads the file back.
+- `--fwf-cut`: cut a value longer than its column to fit instead of
+  stopping.
+
+A value longer than its column stops the write before the target is
+touched: Octa exits 1 and lists up to 50 of them with their row and
+column, plus the total count. `--encoding` sets the character set here as
+for a CSV; widths count characters, not bytes. Zero filling is in the
+app's Save as window only.
+
 ## See also
 
 - [Supported formats](../getting-started/supported-formats.md) for

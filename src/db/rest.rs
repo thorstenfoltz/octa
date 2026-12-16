@@ -137,6 +137,32 @@ impl RestClient {
 /// callers cannot drift apart on the arithmetic.
 pub const POLL_DELAY: Duration = Duration::from_millis(500);
 
+/// The address an engine that speaks HTTP (a search engine, an emulator)
+/// sends to. A Host typed with `http://` or `https://` is taken as it is; a
+/// bare host name speaks HTTPS on 443 and 9243 (Elastic Cloud's), plain HTTP
+/// on any other port, and goes through the jump host
+/// when there is one. A scheme's own port is left out, so the `Host` header
+/// is the authority a signature covers.
+pub(crate) fn base_url(conn: &super::DbConnection) -> String {
+    let host = conn.host.trim().trim_end_matches('/');
+    for scheme in ["https://", "http://"] {
+        if let Some(rest) = host.strip_prefix(scheme) {
+            let authority = rest.split('/').next().unwrap_or(rest);
+            return format!("{scheme}{authority}");
+        }
+    }
+    let scheme = if matches!(conn.port, 443 | 9243) {
+        "https"
+    } else {
+        "http"
+    };
+    let (dial_host, dial_port) = conn.dial_target();
+    match (scheme, dial_port) {
+        ("https", 443) | ("http", 80) => format!("{scheme}://{dial_host}"),
+        _ => format!("{scheme}://{dial_host}:{dial_port}"),
+    }
+}
+
 /// Poll attempts that fit a `timeout_secs` budget, after subtracting the
 /// `server_wait_secs` the server already spent holding the submit request
 /// open before it answered.
@@ -305,8 +331,9 @@ pub fn decimal_cell(v: &Value) -> CellValue {
     }
 }
 
-/// Best-effort human message out of a warehouse error body: `.message`,
-/// `.error.message`, `.status.error.message`, `.error`, else the value
+/// Best-effort human message out of a warehouse error body: `.message` (or
+/// DynamoDB's `.Message`), `.error.message`, `.status.error.message`,
+/// Elasticsearch's and OpenSearch's `.error.reason`, `.error`, else the value
 /// stringified.
 ///
 /// The `status.error.message` arm exists because a Databricks statement that
@@ -315,13 +342,20 @@ pub fn decimal_cell(v: &Value) -> CellValue {
 /// bar. `poll` reports a failed state through this function, so every
 /// Databricks failure read as a JSON blob, not just the one that was reported.
 pub fn rest_error_message(v: &Value) -> String {
-    if let Some(s) = v.get("message").and_then(Value::as_str) {
+    if let Some(s) = v
+        .get("message")
+        .or_else(|| v.get("Message"))
+        .and_then(Value::as_str)
+    {
         return s.to_string();
     }
     if let Some(s) = v.pointer("/error/message").and_then(Value::as_str) {
         return s.to_string();
     }
     if let Some(s) = v.pointer("/status/error/message").and_then(Value::as_str) {
+        return s.to_string();
+    }
+    if let Some(s) = v.pointer("/error/reason").and_then(Value::as_str) {
         return s.to_string();
     }
     if let Some(err) = v.get("error") {

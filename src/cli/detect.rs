@@ -5,16 +5,32 @@
 //! clap surface, the action enum, the detection pass and the dispatcher in one
 //! file. Code moved unchanged.
 
+use super::action::PlaceArgs;
+use super::args::SearchModeArg;
 use super::dispatch::split_cols;
 use super::*;
 
 impl Cli {
+    /// The places of `--search` and `--pii-map`: at least one.
+    fn place_args(&self) -> Result<PlaceArgs, &'static str> {
+        if self.in_db.is_empty() && self.in_cloud.is_empty() && self.in_folder.is_empty() {
+            return Err("name at least one place with --in-db, --in-cloud or --in-folder");
+        }
+        Ok(PlaceArgs {
+            db: self.in_db.clone(),
+            cloud: self.in_cloud.clone(),
+            folders: self.in_folder.clone(),
+            recursive: self.recursive,
+            yes: self.yes,
+        })
+    }
+
     /// Resolve the action flag set into a strongly-typed [`Action`].
     /// Returns `None` when none of the action flags were given.
     /// `Err(...)` when an action's required companion is missing (e.g.
     /// `--sql` without `-q`).
     /// Build the writer options from the `--compression` / `--row-group-size`
-    /// flags on top of the saved settings, so the command line and the GUI
+    /// / `--time-zones` / `--encoding` / `--replace-unstorable` flags on top of the saved settings, so the command line and the GUI
     /// write the same files. Precedence is flag > `settings.toml` > built-in
     /// default; with no readable config directory (a container, CI) the load
     /// yields the built-in defaults rather than failing.
@@ -26,7 +42,58 @@ impl Cli {
         if let Some(n) = self.row_group_size {
             opts.parquet.row_group_size = Some(n);
         }
+        if let Some(way) = self.time_zones {
+            opts.zones.save = way;
+        }
+        if let Some(name) = &self.encoding {
+            let (encoding, bom) =
+                octa::formats::charset::from_choice(&name.trim().to_ascii_lowercase());
+            opts.csv.encoding = encoding;
+            opts.csv.bom = bom;
+        }
+        opts.csv.replace_unstorable = self.replace_unstorable;
+        opts.fwf = octa::formats::fwf_writer::FwfOptions::from_flags(
+            self.fwf_widths.as_deref(),
+            !self.fwf_no_header,
+            !self.fwf_no_gap,
+            self.fwf_cut,
+        );
         opts
+    }
+
+    /// `--encoding` sets the character set of a text file. JSON, Excel or
+    /// Parquet have none to set, so naming one for them is refused rather
+    /// than dropped without a word. `target` is a file name or `x.<ext>`.
+    fn encoding_fits(&self, target: &std::path::Path) -> Result<(), &'static str> {
+        let text = octa::formats::FormatRegistry::new()
+            .reader_for_path(target)
+            .is_some_and(|r| octa::formats::charset::reopens_in_charset(r.name()));
+        if self.encoding.is_some() && !text {
+            return Err("--encoding works with a CSV, TSV, text or fixed-width target");
+        }
+        Ok(())
+    }
+
+    /// `COLS FILE` of `--pseudonymize` / `--restore-values` with the two flags
+    /// both need.
+    fn key_args(&self, cols_and_file: &[String]) -> Result<pseudonymize::KeyArgs, &'static str> {
+        let [columns, file] = cols_and_file else {
+            return Err(
+                "--pseudonymize and --restore-values need columns and a file: COL,COL FILE",
+            );
+        };
+        Ok(pseudonymize::KeyArgs {
+            columns: columns.clone(),
+            file: file.into(),
+            key_file: self
+                .key_file
+                .clone()
+                .ok_or("--pseudonymize and --restore-values need --key-file PATH")?,
+            password_env: self
+                .password_env
+                .clone()
+                .ok_or("--pseudonymize and --restore-values need --password-env VAR")?,
+        })
     }
 
     fn sort_args(&self) -> SortArgs {
@@ -61,9 +128,72 @@ impl Cli {
     fn stray_modifier(&self) -> Option<&'static str> {
         [
             (
+                self.key_file.is_some(),
+                !self.pseudonymize.is_empty() || !self.restore_values.is_empty(),
+                "--key-file works with --pseudonymize and --restore-values",
+            ),
+            (
+                self.extend_key,
+                !self.pseudonymize.is_empty(),
+                "--extend-key works with --pseudonymize",
+            ),
+            (
+                self.password_env.is_some(),
+                !self.convert.is_empty()
+                    || self.batch_convert
+                    || !self.pseudonymize.is_empty()
+                    || !self.restore_values.is_empty(),
+                "--password-env works with --convert, --batch-convert, --pseudonymize and --restore-values",
+            ),
+            (
+                self.time_zones.is_some(),
+                !self.convert.is_empty() || self.batch_convert,
+                "--time-zones works with --convert and --batch-convert",
+            ),
+            (
+                self.prefix.is_some(),
+                !self.pseudonymize.is_empty(),
+                "--prefix works with --pseudonymize",
+            ),
+            (
+                !self.db_key.is_empty(),
+                self.db_write_mode == super::args::DbWriteModeArg::Update,
+                "--db-key works with --db-write-mode update",
+            ),
+            (
                 self.hmac_env.is_some(),
                 self.add_connection.is_some(),
                 "--hmac-env works with --add-connection",
+            ),
+            (
+                !self.in_db.is_empty(),
+                self.db_overview || self.search.is_some() || self.pii_map,
+                "--in-db works with --db-overview, --search and --pii-map",
+            ),
+            (
+                self.yes,
+                self.db_overview || self.search.is_some() || self.pii_map,
+                "--yes works with --db-overview, --search and --pii-map",
+            ),
+            (
+                !self.in_cloud.is_empty(),
+                self.search.is_some() || self.pii_map,
+                "--in-cloud works with --search and --pii-map",
+            ),
+            (
+                !self.in_folder.is_empty(),
+                self.search.is_some() || self.pii_map,
+                "--in-folder works with --search and --pii-map",
+            ),
+            (
+                self.search_mode.is_some(),
+                self.search.is_some(),
+                "--search-mode works with --search",
+            ),
+            (
+                self.overview_columns,
+                self.db_overview,
+                "--overview-columns works with --db-overview",
             ),
             (
                 self.calc_column.is_some(),
@@ -94,6 +224,36 @@ impl Cli {
                 self.calc_gap.is_some(),
                 self.calculate.is_some(),
                 "--calc-gap works with --calculate",
+            ),
+            (
+                self.pivot_on.is_some(),
+                self.to_workbook.is_some(),
+                "--pivot-on works with --to-workbook",
+            ),
+            (
+                self.versions,
+                self.cloud_ls.is_some(),
+                "--versions works with --cloud-ls",
+            ),
+            (
+                self.version_id.is_some(),
+                self.cloud_get.is_some() || self.cloud_copy.is_some(),
+                "--version-id works with --cloud-get or --cloud-copy",
+            ),
+            (
+                self.pivot_value.is_some(),
+                self.to_workbook.is_some(),
+                "--pivot-value works with --to-workbook",
+            ),
+            (
+                self.pivot_agg.is_some(),
+                self.to_workbook.is_some(),
+                "--pivot-agg works with --to-workbook",
+            ),
+            (
+                self.pivot_group.is_some(),
+                self.to_workbook.is_some(),
+                "--pivot-group works with --to-workbook",
             ),
             (
                 self.abc_a.is_some(),
@@ -184,6 +344,91 @@ impl Cli {
                 self.bands_back.is_some(),
                 self.bands.is_some(),
                 "--bands-back works with --bands",
+            ),
+            (
+                self.convert_column.is_some(),
+                self.convert_units.is_some(),
+                "--convert-column works with --convert-units",
+            ),
+            (
+                self.to_unit.is_some(),
+                self.convert_units.is_some(),
+                "--to-unit works with --convert-units",
+            ),
+            (
+                self.from_unit.is_some(),
+                self.convert_units.is_some(),
+                "--from-unit works with --convert-units",
+            ),
+            (
+                self.from_unit_column.is_some(),
+                self.convert_units.is_some(),
+                "--from-unit-column works with --convert-units",
+            ),
+            (
+                self.sepa_out.is_some(),
+                self.sepa.is_some(),
+                "--sepa-out works with --sepa",
+            ),
+            (
+                self.sepa_name.is_some(),
+                self.sepa.is_some(),
+                "--sepa-name works with --sepa",
+            ),
+            (
+                self.sepa_iban.is_some(),
+                self.sepa.is_some(),
+                "--sepa-iban works with --sepa",
+            ),
+            (
+                self.sepa_amount.is_some(),
+                self.sepa.is_some(),
+                "--sepa-amount works with --sepa",
+            ),
+            (
+                self.sepa_bic.is_some(),
+                self.sepa.is_some(),
+                "--sepa-bic works with --sepa",
+            ),
+            (
+                self.sepa_reference.is_some(),
+                self.sepa.is_some(),
+                "--sepa-reference works with --sepa",
+            ),
+            (
+                self.sepa_reference_text.is_some(),
+                self.sepa.is_some(),
+                "--sepa-reference-text works with --sepa",
+            ),
+            (
+                self.sepa_end_to_end.is_some(),
+                self.sepa.is_some(),
+                "--sepa-end-to-end works with --sepa",
+            ),
+            (
+                self.debtor_name.is_some(),
+                self.sepa.is_some(),
+                "--debtor-name works with --sepa",
+            ),
+            (
+                self.debtor_iban.is_some(),
+                self.sepa.is_some(),
+                "--debtor-iban works with --sepa",
+            ),
+            (
+                self.debtor_bic.is_some(),
+                self.sepa.is_some(),
+                "--debtor-bic works with --sepa",
+            ),
+            (
+                self.sepa_date.is_some(),
+                self.sepa.is_some(),
+                "--sepa-date works with --sepa",
+            ),
+            (
+                self.sepa_version.is_some(),
+                self.sepa.is_some(),
+                "--sepa-version works with --sepa",
             ),
             (
                 self.ref_mode.is_some(),
@@ -326,6 +571,21 @@ impl Cli {
                 "--rules works with --check",
             ),
             (
+                self.dedupe_merge,
+                self.dedupe.is_some(),
+                "--dedupe-merge works with --dedupe",
+            ),
+            (
+                !self.dedupe_rule.is_empty(),
+                self.dedupe.is_some(),
+                "--dedupe-rule works with --dedupe",
+            ),
+            (
+                self.dedupe_newest_by.is_some(),
+                self.dedupe.is_some(),
+                "--dedupe-newest-by works with --dedupe",
+            ),
+            (
                 self.mcp_read_only,
                 self.mcp,
                 "--mcp-read-only works with --mcp",
@@ -376,6 +636,11 @@ impl Cli {
                 "--partition-layout works with --partition-by",
             ),
             (
+                self.partition_workbook.is_some(),
+                self.partition_by.is_some(),
+                "--partition-workbook works with --partition-by",
+            ),
+            (
                 self.no_recursive,
                 self.compare_folders,
                 "--no-recursive works with --compare-folders",
@@ -389,6 +654,44 @@ impl Cli {
         .into_iter()
         .find(|(given, owner, _)| *given && !*owner)
         .map(|(_, _, msg)| msg)
+    }
+
+    /// The `--pivot-*` flags as one pivot, or none when `--pivot-on` and
+    /// `--pivot-value` are both absent. Either alone, or an aggregate or
+    /// grouping without them, is refused rather than ignored.
+    fn excel_pivot(&self) -> Result<Option<octa::formats::xlsx_pivot::ExcelPivot>, &'static str> {
+        let (on, value) = match (&self.pivot_on, &self.pivot_value) {
+            (Some(on), Some(value)) => (on.trim().to_string(), value.trim().to_string()),
+            (None, None) => {
+                if self.pivot_agg.is_some() || self.pivot_group.is_some() {
+                    return Err("--pivot-agg and --pivot-group need --pivot-on and --pivot-value");
+                }
+                return Ok(None);
+            }
+            _ => return Err("a pivot needs both --pivot-on and --pivot-value"),
+        };
+        let agg = match &self.pivot_agg {
+            None => octa::data::pivot::PivotAgg::Sum,
+            Some(a) => octa::data::pivot::PivotAgg::parse(a)
+                .ok_or("--pivot-agg must be sum, count, avg, min or max")?,
+        };
+        let group = self
+            .pivot_group
+            .as_deref()
+            .map(|g| {
+                g.split(',')
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Some(octa::formats::xlsx_pivot::ExcelPivot {
+            on,
+            value,
+            agg,
+            group,
+        }))
     }
 
     fn pick_action(&self) -> Result<Option<Action>, &'static str> {
@@ -432,6 +735,11 @@ impl Cli {
             // defensively for forward-compatibility.
             if self.convert.len() != 2 {
                 return Err("--convert needs exactly two paths: --convert IN OUT");
+            }
+            match (self.convert[1].as_os_str() == "-", &self.to) {
+                (true, Some(ext)) => self.encoding_fits(&ext_path(ext))?,
+                (true, None) => {}
+                (false, _) => self.encoding_fits(&self.convert[1])?,
             }
             return Ok(Some(Action::Convert {
                 input: self.convert[0].clone(),
@@ -657,6 +965,70 @@ impl Cli {
                 column,
                 spec,
             }))));
+        }
+        if let Some(path) = &self.sepa {
+            let (Some(out), Some(name), Some(iban), Some(amount)) = (
+                &self.sepa_out,
+                &self.sepa_name,
+                &self.sepa_iban,
+                &self.sepa_amount,
+            ) else {
+                return Err("--sepa needs --sepa-out, --sepa-name, --sepa-iban and --sepa-amount");
+            };
+            let (Some(debtor_name), Some(debtor_iban)) = (&self.debtor_name, &self.debtor_iban)
+            else {
+                return Err("--sepa needs --debtor-name and --debtor-iban");
+            };
+            let date = match self.sepa_date.as_deref() {
+                None => None,
+                Some(d) => Some(
+                    chrono::NaiveDate::parse_from_str(d.trim(), "%Y-%m-%d")
+                        .map_err(|_| "--sepa-date takes a date as YYYY-MM-DD")?,
+                ),
+            };
+            let version = match self.sepa_version.as_deref() {
+                None => octa::data::sepa::Version::default(),
+                Some(v) => {
+                    octa::data::sepa::Version::parse(v).ok_or("--sepa-version takes 09 or 03")?
+                }
+            };
+            return Ok(Some(Action::Sepa(Box::new(super::sepa::Args {
+                path: path.clone(),
+                out: out.clone(),
+                name: name.clone(),
+                iban: iban.clone(),
+                amount: amount.clone(),
+                bic: self.sepa_bic.clone(),
+                reference: self.sepa_reference.clone(),
+                reference_text: self.sepa_reference_text.clone(),
+                end_to_end: self.sepa_end_to_end.clone(),
+                debtor: octa::data::sepa::Debtor {
+                    name: debtor_name.clone(),
+                    iban: debtor_iban.clone(),
+                    bic: self.debtor_bic.clone().unwrap_or_default(),
+                },
+                date,
+                version,
+            }))));
+        }
+        if let Some(path) = &self.convert_units {
+            let (Some(column), Some(to)) = (&self.convert_column, &self.to_unit) else {
+                return Err("--convert-units needs --convert-column and --to-unit");
+            };
+            if self.from_unit.is_some() && self.from_unit_column.is_some() {
+                return Err(
+                    "--from-unit and --from-unit-column both name the source unit, give one",
+                );
+            }
+            return Ok(Some(Action::ConvertUnits(Box::new(
+                super::convert_units::Args {
+                    path: path.clone(),
+                    column: column.clone(),
+                    to: to.clone(),
+                    from: self.from_unit.clone(),
+                    unit_column: self.from_unit_column.clone(),
+                },
+            ))));
         }
         if let Some(path) = &self.rfm {
             let (Some(customer), Some(date), Some(amount)) = (
@@ -944,10 +1316,15 @@ impl Cli {
             // per-file mode produces a folder, so it takes --out-dir.
             let out_dir = if self.combine {
                 match self.out.clone() {
-                    Some(p) => p,
+                    Some(p) => {
+                        self.encoding_fits(&p)?;
+                        p
+                    }
                     None => return Err("--harmonise-schema --combine requires --out FILE"),
                 }
             } else {
+                // Each file keeps its own format: --encoding applies to the
+                // text ones among them.
                 match self.out_dir.clone() {
                     Some(p) => p,
                     None => return Err("--harmonise-schema requires --out-dir DIR"),
@@ -988,6 +1365,18 @@ impl Cli {
                 file: self.anonymize[1].clone(),
             }));
         }
+        if !self.pseudonymize.is_empty() {
+            return Ok(Some(Action::Pseudonymize {
+                args: self.key_args(&self.pseudonymize)?,
+                prefix: self.prefix.clone(),
+                extend: self.extend_key,
+            }));
+        }
+        if !self.restore_values.is_empty() {
+            return Ok(Some(Action::RestoreValues(
+                self.key_args(&self.restore_values)?,
+            )));
+        }
         if self.union {
             return Ok(Some(Action::Union {
                 files: self.files.clone(),
@@ -1021,6 +1410,9 @@ impl Cli {
                 path: p.clone(),
                 dedupe_on: self.dedupe_on.clone(),
                 dedupe_keep: self.dedupe_keep.clone(),
+                merge: self.dedupe_merge,
+                merge_rules: self.dedupe_rule.clone(),
+                merge_newest_by: self.dedupe_newest_by.clone(),
             }));
         }
         if let Some(columns) = &self.hash_columns {
@@ -1167,6 +1559,7 @@ impl Cli {
                 .clone()
                 .ok_or("--batch-convert requires --out-dir DIR")?;
             let target_ext = self.to.clone().ok_or("--batch-convert requires --to EXT")?;
+            self.encoding_fits(&ext_path(&target_ext))?;
             return Ok(Some(Action::BatchConvert {
                 inputs: self.files.clone(),
                 out_dir,
@@ -1242,6 +1635,43 @@ impl Cli {
             let path = self.files.first().cloned().ok_or(
                 "--partition-by / --split-rows / --split-size require a positional FILE argument",
             )?;
+            if let Some(out) = &self.partition_workbook {
+                if self.split_size.is_some() {
+                    return Err(
+                        "--split-size does not apply to --partition-workbook, which writes one file",
+                    );
+                }
+                if self.out_dir.is_some()
+                    || self.partition_format.is_some()
+                    || self.partition_layout.is_some()
+                {
+                    return Err(
+                        "--partition-workbook names its one .xlsx file itself, so leave out \
+                                --out-dir, --partition-format and --partition-layout",
+                    );
+                }
+                if !out
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
+                {
+                    return Err(
+                        "--partition-workbook writes an Excel workbook, so give it a name ending in .xlsx",
+                    );
+                }
+                if self.split_rows == Some(0) {
+                    return Err("--split-rows must be at least 1");
+                }
+                return Ok(Some(Action::Partition {
+                    path,
+                    col: self.partition_by.clone(),
+                    out_dir: std::path::PathBuf::new(),
+                    format: None,
+                    layout: Default::default(),
+                    max_rows: self.split_rows,
+                    max_bytes: None,
+                    workbook: Some(out.clone()),
+                }));
+            }
             let out_dir = self
                 .out_dir
                 .clone()
@@ -1269,12 +1699,14 @@ impl Cli {
                 layout,
                 max_rows: self.split_rows,
                 max_bytes,
+                workbook: None,
             }));
         }
         if let Some(out) = &self.to_workbook {
             return Ok(Some(Action::ToWorkbook {
                 out: out.clone(),
                 inputs: self.files.clone(),
+                pivot: self.excel_pivot()?,
             }));
         }
         if let Some(path) = &self.sync_sql {
@@ -1316,6 +1748,33 @@ impl Cli {
                 explain: self.explain,
             }));
         }
+        if let Some(text) = &self.search {
+            return Ok(Some(Action::SearchSources {
+                find: octa::data::sources::Find {
+                    text: text.clone(),
+                    mode: self
+                        .search_mode
+                        .map_or(octa::data::SearchMode::Plain, SearchModeArg::to_search_mode),
+                },
+                places: self.place_args()?,
+            }));
+        }
+        if self.pii_map {
+            return Ok(Some(Action::PiiMap {
+                sample: self.pii_sample,
+                places: self.place_args()?,
+            }));
+        }
+        if self.db_overview {
+            if self.in_db.is_empty() {
+                return Err("--db-overview needs at least one --in-db CONNECTION[/SCHEMA]");
+            }
+            return Ok(Some(Action::DbOverview {
+                places: self.in_db.clone(),
+                yes: self.yes,
+                columns: self.overview_columns,
+            }));
+        }
         if self.db_tables {
             let conn = self
                 .db
@@ -1340,7 +1799,7 @@ impl Cli {
                 conn,
                 catalog: self.db_catalog.clone(),
                 target: target.clone(),
-                mode: self.db_write_mode.to_db_write_mode(),
+                mode: self.db_write_mode.to_db_write_mode(&self.db_key),
                 file,
             }));
         }
@@ -1358,6 +1817,7 @@ impl Cli {
                 Some(ext) => octa::db::export::ExportFormat::parse(ext)
                     .ok_or("--db-export --to takes parquet, csv, tsv or jsonl")?,
             };
+            self.encoding_fits(&ext_path(self.to.as_deref().unwrap_or("parquet")))?;
             return Ok(Some(Action::DbExport {
                 conn,
                 catalog: self.db_catalog.clone(),
@@ -1385,13 +1845,19 @@ impl Cli {
                 target_conn,
                 target: self.db_copy_target.clone(),
                 target_catalog: self.db_copy_target_catalog.clone(),
-                mode: self.db_write_mode.to_db_write_mode(),
+                mode: self.db_write_mode.to_db_write_mode(&self.db_key),
             }));
         }
         if let Some(url) = &self.cloud_ls {
+            if self.versions && self.recursive {
+                return Err(
+                    "--versions lists the versions of one file, so it does not take --recursive",
+                );
+            }
             return Ok(Some(Action::CloudLs {
                 url: url.clone(),
                 recursive: self.recursive,
+                versions: self.versions,
             }));
         }
         if let Some(url) = &self.cloud_get {
@@ -1399,6 +1865,7 @@ impl Cli {
             return Ok(Some(Action::CloudGet {
                 url: url.clone(),
                 out,
+                version: self.version_id.clone(),
             }));
         }
         if let Some(file) = &self.cloud_put {
@@ -1414,6 +1881,7 @@ impl Cli {
                 from: from.clone(),
                 to,
                 move_it: false,
+                version: self.version_id.clone(),
             }));
         }
         if let Some(from) = &self.cloud_move {
@@ -1422,6 +1890,7 @@ impl Cli {
                 from: from.clone(),
                 to,
                 move_it: true,
+                version: None,
             }));
         }
         if let Some(url) = &self.cloud_delete {
@@ -1446,6 +1915,9 @@ impl Cli {
         if self.list_libraries {
             return Ok(Some(Action::ListLibraries));
         }
+        if self.download_ocr_models {
+            return Ok(Some(Action::DownloadOcrModels));
+        }
         if let Some(spec) = &self.add_library {
             return Ok(Some(Action::AddLibrary(spec.clone())));
         }
@@ -1463,6 +1935,11 @@ impl Cli {
         }
         Ok(None)
     }
+}
+
+/// `x.<ext>`, for asking the registry which format an extension names.
+fn ext_path(ext: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("x.{}", ext.trim_start_matches('.')))
 }
 
 #[cfg(test)]

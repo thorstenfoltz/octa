@@ -7,9 +7,9 @@ use std::io::Read as _;
 
 /// Largest side a picture may declare: the cell is untrusted, so a tiny file
 /// cannot ask for a huge canvas.
-const MAX_IMAGE_SIDE: u32 = 16_384;
+pub(crate) const MAX_IMAGE_SIDE: u32 = 16_384;
 /// Largest decode buffer a picture may need, in bytes.
-const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryKind {
@@ -201,16 +201,29 @@ pub fn pdf_text(bytes: &[u8]) -> anyhow::Result<(usize, String)> {
 /// is cut short fails here, and the viewer falls back to the hex dump.
 /// The cell is untrusted, so the canvas and the decode buffer are capped.
 pub fn decode_image(bytes: &[u8]) -> anyhow::Result<image::RgbaImage> {
+    use image::ImageDecoder as _;
     if is_svg(bytes) {
         return render_svg(bytes);
     }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(image_limits());
+    let mut decoder = reader.into_decoder()?;
+    // `ImageReader::decode` makes this check, `from_decoder` does not.
+    image_limits().reserve(decoder.total_bytes())?;
+    // A phone stores a page held upright lying on its side, with a note.
+    let turn = decoder.orientation()?;
+    let mut img = image::DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(turn);
+    Ok(img.into_rgba8())
+}
+
+/// The caps every untrusted picture is decoded under.
+pub(crate) fn image_limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_SIDE);
     limits.max_image_height = Some(MAX_IMAGE_SIDE);
     limits.max_alloc = Some(MAX_IMAGE_BYTES);
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
-    reader.limits(limits);
-    Ok(reader.decode()?.to_rgba8())
+    limits
 }
 
 /// An SVG drawn at its own size, shrunk to the same caps as any picture.

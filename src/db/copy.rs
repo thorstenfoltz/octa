@@ -16,7 +16,9 @@ use anyhow::{Context, bail};
 
 use crate::sql::duckdb_attach;
 
-use super::{DbConnection, DbConnector, DbEngine, DbWriteMode, auth, ensure_write_allowed};
+use super::{
+    DbConnection, DbConnector, DbEngine, DbWriteMode, DbWriteReport, auth, ensure_write_allowed,
+};
 
 /// Which copy strategy a source->target pair uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,11 +45,16 @@ pub fn choose_lane(src: DbEngine, tgt: DbEngine) -> CopyLane {
 }
 
 /// Outcome of a [`copy_table`] run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DbCopyReport {
+    /// Rows written: on an update the changed and the new ones.
     pub rows_copied: usize,
     /// Whether the target table was created by this copy.
     pub created: bool,
+    /// How an update split the rows, see [`super::DbWriteReport`].
+    pub updated: usize,
+    pub inserted: usize,
+    pub unchanged: usize,
 }
 
 /// One side of the copy.
@@ -75,7 +82,7 @@ fn qualified(alias: &str, schema: &str, table: &str) -> String {
 /// Create/Replace build the target's schema from the source via a LIMIT 0
 /// CTAS, then a separate INSERT..SELECT carries the rows (its execute()
 /// return is the row count, which a plain CTAS would not report).
-pub(crate) fn copy_statements(mode: DbWriteMode, src: &str, tgt: &str) -> Vec<String> {
+pub(crate) fn copy_statements(mode: &DbWriteMode, src: &str, tgt: &str) -> Vec<String> {
     let mut out = Vec::new();
     if matches!(mode, DbWriteMode::Replace) {
         out.push(format!("DROP TABLE IF EXISTS {tgt}"));
@@ -108,7 +115,12 @@ pub fn copy_table(
     {
         bail!("source and target are the same table");
     }
-    match choose_lane(source.conn.engine, target.conn.engine) {
+    let lane = match mode {
+        // DuckDB writes into an attached server only by INSERT.
+        DbWriteMode::Update(_) => CopyLane::Universal,
+        _ => choose_lane(source.conn.engine, target.conn.engine),
+    };
+    match lane {
         // The fast lane is a single SQL statement inside DuckDB, so there is
         // nothing to report between "started" and "done": `progress` is only
         // called by the universal lane, which moves the rows itself.
@@ -135,7 +147,7 @@ fn copy_fast(
     let duck = duckdb::Connection::open_in_memory().context("opening in-memory DuckDB")?;
     for engine in [source.conn.engine, target.conn.engine] {
         let ext = match engine {
-            DbEngine::Postgres | DbEngine::Redshift => "postgres",
+            DbEngine::Postgres | DbEngine::Redshift | DbEngine::YugabyteDb => "postgres",
             DbEngine::MySql => "mysql",
             _ => unreachable!("choose_lane routes non-attachable engines to the universal lane"),
         };
@@ -158,14 +170,16 @@ fn copy_fast(
     let src_ref = qualified("src", &source.schema, &source.table);
     let tgt_ref = qualified("tgt", &target.schema, &target.table);
     let mut rows = 0usize;
-    for stmt in copy_statements(mode, &src_ref, &tgt_ref) {
+    let created = matches!(mode, DbWriteMode::Create | DbWriteMode::Replace);
+    for stmt in copy_statements(&mode, &src_ref, &tgt_ref) {
         rows = duck
             .execute(&stmt, [])
             .with_context(|| format!("running: {stmt}"))?;
     }
     Ok(DbCopyReport {
         rows_copied: rows,
-        created: matches!(mode, DbWriteMode::Create | DbWriteMode::Replace),
+        created,
+        ..Default::default()
     })
 }
 
@@ -196,7 +210,8 @@ pub(crate) fn copy_universal(
         None => format!("{}.{}", q(&source.schema), q(&source.table)),
     };
     let select = format!("SELECT * FROM {src_name}");
-    let rows = copy_batches(
+    let created = matches!(mode, DbWriteMode::Create | DbWriteMode::Replace);
+    let total = copy_batches(
         src.as_mut(),
         tgt.as_mut(),
         &select,
@@ -206,14 +221,22 @@ pub(crate) fn copy_universal(
         progress,
     )?;
     Ok(DbCopyReport {
-        rows_copied: rows,
-        created: matches!(mode, DbWriteMode::Create | DbWriteMode::Replace),
+        rows_copied: total.rows_written,
+        created,
+        updated: total.updated,
+        inserted: total.inserted,
+        unchanged: total.unchanged,
     })
 }
 
 /// Pull `select_sql` from `source` in batches and write each to `target`. The
-/// first batch uses `mode` (Create/Replace/Append); every later batch forces
-/// Append so a multi-batch copy builds one table. Returns rows written.
+/// first batch uses `mode`; every later batch forces Append so a multi-batch
+/// copy builds one table, except an update, which looks every batch's keys up.
+/// Returns what all batches wrote together.
+///
+/// ponytail: a key the source holds twice is refused within a batch only, not
+/// across two, where the later row wins. Keep the keys of all batches if a
+/// source without a unique key ever matters.
 ///
 /// `progress` is called with the running row count after each batch. There is
 /// no total to report against: knowing it would cost a `COUNT(*)`, a second
@@ -226,21 +249,24 @@ pub(crate) fn copy_batches(
     tgt_table: &str,
     mode: DbWriteMode,
     progress: &dyn Fn(usize),
-) -> anyhow::Result<usize> {
-    let mut written = 0usize;
-    let mut first = true;
+) -> anyhow::Result<DbWriteReport> {
+    let mut total = DbWriteReport::default();
+    let mut mode = mode;
     source.fetch_batches(select_sql, COPY_BATCH_ROWS, &mut |batch| {
-        let m = if std::mem::replace(&mut first, false) {
-            mode
-        } else {
-            DbWriteMode::Append
+        let next = match &mode {
+            DbWriteMode::Update(_) => mode.clone(),
+            _ => DbWriteMode::Append,
         };
-        let report = target.write_table(None, tgt_schema, tgt_table, m, &batch)?;
-        written += report.rows_written;
-        progress(written);
+        let this = std::mem::replace(&mut mode, next);
+        let report = target.write_table(None, tgt_schema, tgt_table, this, &batch)?;
+        total.rows_written += report.rows_written;
+        total.updated += report.updated;
+        total.inserted += report.inserted;
+        total.unchanged += report.unchanged;
+        progress(total.rows_written);
         Ok(())
     })?;
-    Ok(written)
+    Ok(total)
 }
 
 #[cfg(test)]

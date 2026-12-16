@@ -7,6 +7,8 @@
 //! rejects.
 //!
 //! SQLite never reaches these (`DbEngine::pushes_down`); where a match must name it, it gets an honest spelling or `None` where SQLite has the function, else it shares DuckDB's arm only to keep the match exhaustive.
+//! MongoDB and Cassandra never reach them either; they share `None` where
+//! there is one, else DuckDB's arm, for the same reason.
 
 use crate::data::DataTable;
 use crate::data::timeseries::Interval;
@@ -21,7 +23,9 @@ pub fn text(engine: DbEngine, expr: &str) -> String {
 
 fn float_type(engine: DbEngine) -> &'static str {
     match engine {
-        DbEngine::Postgres | DbEngine::Redshift => "DOUBLE PRECISION",
+        DbEngine::Postgres | DbEngine::Redshift | DbEngine::CockroachDb | DbEngine::YugabyteDb => {
+            "DOUBLE PRECISION"
+        }
         DbEngine::Sqlite => "REAL",
         DbEngine::Mssql => "FLOAT",
         // Not BINARY_DOUBLE: oracle-rs cannot decode one (see `oracle.rs`), and every
@@ -36,6 +40,14 @@ fn float_type(engine: DbEngine) -> &'static str {
         | DbEngine::Athena
         | DbEngine::Snowflake
         | DbEngine::Databricks
+        | DbEngine::Hana
+        | DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore
+        | DbEngine::Cassandra
         | DbEngine::DuckDb => "DOUBLE",
     }
 }
@@ -68,6 +80,10 @@ pub fn sum_operand(engine: DbEngine, col: &str, data_type: &str) -> String {
 pub fn as_number(engine: DbEngine, col: &str, data_type: &str) -> String {
     if data_type != "Boolean" || matches!(engine, DbEngine::Mssql | DbEngine::MySql) {
         return as_float(engine, col);
+    }
+    // A HANA boolean column is no predicate on its own.
+    if engine == DbEngine::Hana {
+        return format!("CASE WHEN {col} = TRUE THEN 1.0 WHEN {col} = FALSE THEN 0.0 END");
     }
     format!("CASE WHEN {col} THEN 1.0 WHEN NOT {col} THEN 0.0 END")
 }
@@ -146,6 +162,9 @@ pub fn quartiles_sql(engine: DbEngine, from: &str, col: &str) -> Option<String> 
     Some(match engine {
         DbEngine::Postgres
         | DbEngine::Redshift
+        | DbEngine::CockroachDb
+        | DbEngine::YugabyteDb
+        | DbEngine::Hana
         | DbEngine::Oracle
         | DbEngine::Snowflake
         | DbEngine::Exasol
@@ -170,7 +189,17 @@ pub fn quartiles_sql(engine: DbEngine, from: &str, col: &str) -> Option<String> 
             "SELECT {} FROM {from}",
             each(&|p| format!("approx_percentile({x}, {p})"))
         ),
-        DbEngine::MySql | DbEngine::Sqlite => return None,
+        DbEngine::MySql
+        | DbEngine::Sqlite
+        | DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore
+        | DbEngine::Cassandra => {
+            return None;
+        }
     })
 }
 
@@ -289,7 +318,14 @@ pub fn lower(engine: DbEngine, t: &str) -> String {
 /// 2022 and nothing older spells it, so `None` there.
 pub fn strip_leading_zeros(engine: DbEngine, t: &str) -> Option<String> {
     match engine {
-        DbEngine::Mssql => None,
+        DbEngine::Mssql
+        | DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore
+        | DbEngine::Cassandra => None,
         DbEngine::MySql
         | DbEngine::Databricks
         | DbEngine::Trino
@@ -297,6 +333,9 @@ pub fn strip_leading_zeros(engine: DbEngine, t: &str) -> Option<String> {
         | DbEngine::ClickHouse => Some(format!("TRIM(LEADING '0' FROM {t})")),
         DbEngine::Postgres
         | DbEngine::Redshift
+        | DbEngine::CockroachDb
+        | DbEngine::YugabyteDb
+        | DbEngine::Hana
         | DbEngine::Oracle
         | DbEngine::Snowflake
         | DbEngine::BigQuery
@@ -341,10 +380,21 @@ pub fn distinct_key(engine: DbEngine, q: &str, data_type: &str) -> String {
 /// SQL Server has no regex function (before 2025): `None`.
 fn replace_class(engine: DbEngine, t: &str, posix: &str, java: &str) -> Option<String> {
     match engine {
-        DbEngine::Mssql | DbEngine::Sqlite => None,
-        DbEngine::Postgres | DbEngine::DuckDb => {
+        DbEngine::Mssql
+        | DbEngine::Sqlite
+        | DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore
+        | DbEngine::Cassandra => None,
+        DbEngine::Postgres | DbEngine::CockroachDb | DbEngine::YugabyteDb | DbEngine::DuckDb => {
             Some(format!("REGEXP_REPLACE({t}, '{posix}', ' ', 'g')"))
         }
+        DbEngine::Hana => Some(format!(
+            "REPLACE_REGEXPR('{posix}' IN {t} WITH ' ' OCCURRENCE ALL)"
+        )),
         DbEngine::Redshift
         | DbEngine::Oracle
         | DbEngine::MySql
@@ -378,9 +428,12 @@ pub fn collapse_ws(engine: DbEngine, t: &str) -> Option<String> {
 /// includes, so those engines name them explicitly.
 pub fn strip_punct(engine: DbEngine, t: &str) -> Option<String> {
     let (posix, java) = match engine {
-        DbEngine::MySql | DbEngine::Postgres | DbEngine::Trino | DbEngine::Athena => {
-            ("[[:punct:]]|[$+<=>^`|~]", "\\p{Punct}|[$+<=>^`|~]")
-        }
+        DbEngine::MySql
+        | DbEngine::Postgres
+        | DbEngine::CockroachDb
+        | DbEngine::YugabyteDb
+        | DbEngine::Trino
+        | DbEngine::Athena => ("[[:punct:]]|[$+<=>^`|~]", "\\p{Punct}|[$+<=>^`|~]"),
         _ => ("[[:punct:]]", "\\p{Punct}"),
     };
     replace_class(engine, t, posix, java).and_then(|r| collapse_ws(engine, &r))
@@ -464,11 +517,41 @@ pub fn date_bucket(engine: DbEngine, col: &str, interval: Interval) -> String {
     match engine {
         DbEngine::Postgres
         | DbEngine::Redshift
+        | DbEngine::CockroachDb
+        | DbEngine::YugabyteDb
         | DbEngine::Trino
         | DbEngine::Athena
         | DbEngine::Databricks
         | DbEngine::DuckDb
-        | DbEngine::Sqlite => format!("DATE_TRUNC('{unit}', {col})"),
+        | DbEngine::Sqlite
+        | DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore
+        | DbEngine::Cassandra => format!("DATE_TRUNC('{unit}', {col})"),
+        // HANA has no DATE_TRUNC: the start is rebuilt from the parts it
+        // keeps. `WEEKDAY` counts Monday as 0.
+        DbEngine::Hana => {
+            let from_text = |fmt: &str, tail: &str| {
+                format!(
+                    "TO_TIMESTAMP(TO_VARCHAR({col}, '{fmt}') || '{tail}', 'YYYY-MM-DD HH24:MI:SS')"
+                )
+            };
+            match interval {
+                Minute => from_text("YYYY-MM-DD HH24:MI", ":00"),
+                Hour => from_text("YYYY-MM-DD HH24", ":00:00"),
+                Day => from_text("YYYY-MM-DD", " 00:00:00"),
+                Week => format!("TO_TIMESTAMP(ADD_DAYS(TO_DATE({col}), -WEEKDAY({col})))"),
+                Month => from_text("YYYY-MM", "-01 00:00:00"),
+                Quarter => format!(
+                    "TO_TIMESTAMP(ADD_MONTHS(TO_DATE(TO_VARCHAR({col}, 'YYYY') || '-01-01', 'YYYY-MM-DD'), \
+                     3 * FLOOR((MONTH({col}) - 1) / 3)))"
+                ),
+                Year => from_text("YYYY", "-01-01 00:00:00"),
+            }
+        }
         DbEngine::Snowflake => match interval {
             Week => format!("DATEADD(day, 1 - DAYOFWEEKISO({col}), DATE_TRUNC('day', {col}))"),
             _ => format!("DATE_TRUNC('{unit}', {col})"),
@@ -544,9 +627,22 @@ pub fn date_bucket(engine: DbEngine, col: &str, interval: Interval) -> String {
 /// a non-UTC session shifts the axis.
 pub fn epoch_seconds(engine: DbEngine, col: &str) -> String {
     let secs = match engine {
-        DbEngine::Postgres | DbEngine::Redshift | DbEngine::DuckDb => {
-            format!("EXTRACT(EPOCH FROM {col})")
-        }
+        DbEngine::Postgres
+        | DbEngine::Redshift
+        | DbEngine::CockroachDb
+        | DbEngine::YugabyteDb
+        | DbEngine::DuckDb
+        | DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore
+        | DbEngine::Cassandra => format!("EXTRACT(EPOCH FROM {col})"),
+        // In 100-nanosecond steps, so the fraction of a second survives.
+        DbEngine::Hana => format!(
+            "NANO100_BETWEEN(TO_TIMESTAMP('1970-01-01 00:00:00', 'YYYY-MM-DD HH24:MI:SS'), {col}) / 10000000.0"
+        ),
         DbEngine::Sqlite => format!("(julianday({col}) - 2440587.5) * 86400.0"),
         DbEngine::MySql => {
             format!("TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', {col}) / 1000000")
@@ -576,18 +672,22 @@ pub fn epoch_seconds(engine: DbEngine, col: &str) -> String {
 /// TIMESTAMPTZ (the session time zone); the cast keeps it at midnight.
 pub fn epoch_days(engine: DbEngine, col: &str) -> String {
     let col = match engine {
-        DbEngine::Postgres | DbEngine::Redshift | DbEngine::DuckDb => {
-            format!("CAST({col} AS TIMESTAMP)")
-        }
+        DbEngine::Postgres
+        | DbEngine::Redshift
+        | DbEngine::CockroachDb
+        | DbEngine::YugabyteDb
+        | DbEngine::DuckDb => format!("CAST({col} AS TIMESTAMP)"),
         _ => col.to_string(),
     };
     format!("{} / 86400", epoch_seconds(engine, &col))
 }
 
-/// `a` modulo `b`. BigQuery, Oracle and Exasol have no `%` operator.
+/// `a` modulo `b`. BigQuery, Oracle, Exasol and HANA have no `%` operator.
 pub fn modulo(engine: DbEngine, a: &str, b: usize) -> String {
     match engine {
-        DbEngine::BigQuery | DbEngine::Oracle | DbEngine::Exasol => format!("MOD({a}, {b})"),
+        DbEngine::BigQuery | DbEngine::Oracle | DbEngine::Exasol | DbEngine::Hana => {
+            format!("MOD({a}, {b})")
+        }
         _ => format!("({a}) % {b}"),
     }
 }

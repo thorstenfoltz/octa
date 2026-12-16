@@ -169,6 +169,16 @@ impl SettingsDialog {
                 .on_hover_text(crate::i18n::t("settings_hint.excel_auto_open"));
                 ui.end_row();
 
+                ui.label(crate::i18n::t("doctables.auto_open"))
+                    .on_hover_text(crate::i18n::t("doctables.auto_open_hint"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.doc_max_auto_tables_buf)
+                        .desired_width(120.0)
+                        .hint_text("5"),
+                )
+                .on_hover_text(crate::i18n::t("doctables.auto_open_hint"));
+                ui.end_row();
+
                 ui.label(crate::i18n::t("settings.tables_in_picker"))
                     .on_hover_text(crate::i18n::t("settings_hint.tables_in_picker"));
                 ui.add(

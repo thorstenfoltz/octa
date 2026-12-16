@@ -125,8 +125,8 @@ impl OctaApp {
     }
 
     /// Resolve a pending repair prompt. `apply_repair = true` applies the
-    /// suggested fixes; `false` opens the file without repair (lossy decode
-    /// only, so a bad-encoding file still loads). Clears the pending state.
+    /// suggested fixes; `false` opens the file without repair (decoded in its
+    /// character set, nothing else changed). Clears the pending state.
     pub(crate) fn resolve_file_repair(&mut self, apply_repair: bool) {
         let Some(repair) = self.pending_file_repair.take() else {
             return;
@@ -135,7 +135,6 @@ impl OctaApp {
             repair.options.clone()
         } else {
             formats::csv_reader::ReadOptions {
-                lossy_utf8: true,
                 delimiter: Some(repair.default_delimiter),
                 strip_bom_controls: false,
                 preserve_ragged: false,

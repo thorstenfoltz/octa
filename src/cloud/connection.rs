@@ -165,6 +165,19 @@ impl CloudConnection {
         }
     }
 
+    /// Ephemeral connection for an `hf://datasets/` address no saved
+    /// connection covers: the Hub, anonymous unless `HF_TOKEN` is set.
+    pub fn ephemeral_huggingface(dataset: impl Into<String>) -> Self {
+        let dataset = dataset.into();
+        Self {
+            id: format!("ephemeral-hf-{dataset}"),
+            name: dataset.clone(),
+            kind: CloudKind::HuggingFace,
+            bucket: dataset,
+            ..Default::default()
+        }
+    }
+
     /// Host and port of an SFTP connection, read from `bucket`.
     pub fn sftp_host_port(&self) -> (String, u16) {
         crate::cloud::split_host_port(&self.bucket, 22)

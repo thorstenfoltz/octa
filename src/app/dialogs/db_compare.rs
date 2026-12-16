@@ -79,9 +79,15 @@ pub(crate) struct DbCompareState {
 /// `public`, while a MySQL "schema" is the database itself.
 fn default_schema(engine: DbEngine, database: &str) -> String {
     match engine {
-        DbEngine::Postgres | DbEngine::Redshift => "public".to_string(),
+        DbEngine::Postgres | DbEngine::Redshift | DbEngine::CockroachDb | DbEngine::YugabyteDb => {
+            "public".to_string()
+        }
         // A file's Database field is its path.
         DbEngine::DuckDb | DbEngine::Sqlite => "main".to_string(),
+        // Elasticsearch, OpenSearch and DynamoDB have one level of tables, listed
+        // under `main` as a SQLite file's are; Firestore's usual database.
+        DbEngine::Elasticsearch | DbEngine::OpenSearch | DbEngine::DynamoDb => "main".to_string(),
+        DbEngine::Firestore => "(default)".to_string(),
         _ => database.to_string(),
     }
 }
@@ -185,6 +191,8 @@ impl OctaApp {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
+        // The status column names the rows by the tab and the remote table.
+        let labels = octa::data::compare::CompareLabels::named(&tab.name(), &db_label);
         // Snapshot with edits applied: the comparison must reflect what the
         // user sees, not what was last saved.
         let mut left = tab.table.clone();
@@ -244,7 +252,9 @@ impl OctaApp {
                 let result =
                     octa::data::compare::compare_join(&left, &right, &key_names, &options)?;
                 Ok(CompareOutcome {
-                    table: octa::data::compare::build_compare_table(&left, &right, &result),
+                    table: octa::data::compare::build_compare_table(
+                        &left, &right, &result, &labels,
+                    ),
                     capped,
                     db_label,
                     within_tolerance: result.within_tolerance,
@@ -261,12 +271,6 @@ impl OctaApp {
     /// Open a finished comparison in a detached tab, the same way Summary and
     /// File internals do.
     fn open_compare_result_tab(&mut self, outcome: CompareOutcome) {
-        let default_search_mode = self.settings.default_search_mode;
-        let mut new_tab = super::super::state::TabState::new(default_search_mode);
-        new_tab.table = outcome.table;
-        new_tab.table.source_path = None;
-        new_tab.table.format_name = None;
-        new_tab.custom_tab_label = Some(format!("{} - {}", t("dbcmp.tab_label"), outcome.db_label));
         let mut notes = Vec::new();
         if outcome.capped {
             notes.push(t("dbcmp.capped_note"));
@@ -274,6 +278,19 @@ impl OctaApp {
         if outcome.within_tolerance > 0 {
             notes.push(t("cmptol.within").replace("{n}", &outcome.within_tolerance.to_string()));
         }
+        self.open_compare_table(outcome.table, &outcome.db_label, notes);
+    }
+
+    /// A comparison's table in a detached tab named "Compare - `what`", its
+    /// notes as the tab's banner. Shared by this dialog and the Compare
+    /// view's **Open as table**.
+    pub(crate) fn open_compare_table(&mut self, table: DataTable, what: &str, notes: Vec<String>) {
+        let default_search_mode = self.settings.default_search_mode;
+        let mut new_tab = super::super::state::TabState::new(default_search_mode);
+        new_tab.table = table;
+        new_tab.table.source_path = None;
+        new_tab.table.format_name = None;
+        new_tab.custom_tab_label = Some(format!("{} - {what}", t("dbcmp.tab_label")));
         if !notes.is_empty() {
             new_tab.parse_error_banner = Some(notes.join(" "));
         }

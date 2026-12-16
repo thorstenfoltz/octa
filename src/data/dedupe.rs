@@ -7,7 +7,7 @@ pub enum KeepWhich {
     Last,
 }
 
-fn row_key(table: &DataTable, row: usize, key_cols: &[usize]) -> String {
+pub(crate) fn row_key(table: &DataTable, row: usize, key_cols: &[usize]) -> String {
     let cols: Vec<usize> = if key_cols.is_empty() {
         (0..table.col_count()).collect()
     } else {

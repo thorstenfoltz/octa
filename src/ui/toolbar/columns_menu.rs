@@ -89,6 +89,13 @@ pub(super) fn columns_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut Toolbar
                 action.open_bands = true;
                 ui.close();
             }
+            let why_units = no_table
+                .clone()
+                .or_else(|| edits_blocked.then(|| t("calc.readonly_hint")));
+            if entry(ui, "unitconv.menu", "unitconv.menu_hint", why_units) {
+                action.open_convert_units = true;
+                ui.close();
+            }
             let why_classify = no_table
                 .clone()
                 .or_else(|| edits_blocked.then(|| t("classify.readonly_hint")))

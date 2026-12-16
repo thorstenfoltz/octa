@@ -16,6 +16,7 @@ use octa::ui::settings::{DialogSize, dialog_header, remember_dialog_rect, size_d
 use super::widgets::{
     PREVIEW_RESULT_ROWS, PREVIEW_SOURCE_ROWS, col_combo, multi_col_picker, render_preview_grid,
 };
+use crate::app::rows_behind::DrillSpec;
 use crate::app::state::{OctaApp, PivotAgg, PivotKind, PivotState};
 
 pub(crate) fn render_pivot_dialog(app: &mut OctaApp, ctx: &egui::Context) {
@@ -28,6 +29,10 @@ pub(crate) fn render_pivot_dialog(app: &mut OctaApp, ctx: &egui::Context) {
 
     let mut close = false;
     let mut run = false;
+    let mut save_excel = false;
+    // An Excel pivot is built from the rows in the file, so a tab that holds
+    // only some of them would give a pivot over a slice.
+    let partial = app.tabs[app.active_tab].source_has_more();
     // Work on a clone so the closure doesn't borrow `app` twice; written back
     // after the window closes.
     let mut st = app.pivot_dialog.take().unwrap();
@@ -37,8 +42,22 @@ pub(crate) fn render_pivot_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     let key = preview_key(&st);
     if st.preview_key != key {
         st.preview = compute_preview(app, &st);
+        st.excel_problem = excel_pivot(&st, &col_names)
+            .and_then(|p| p.problem(&app.tabs[app.active_tab].table, octa::i18n::t));
+        // A failed save was about the inputs it had.
+        st.excel_error = None;
         st.preview_key = key;
     }
+    let can_run = match st.kind {
+        PivotKind::Pivot => st.on_col.is_some() && st.value_col.is_some(),
+        PivotKind::Unpivot => st.unpivot_cols.len() >= 2,
+    };
+    let excel_why = match (st.kind, can_run) {
+        (PivotKind::Unpivot, _) => Some(octa::i18n::t("dialog.pv_excel_pivot_only")),
+        (_, false) => Some(octa::i18n::t("dialog.pv_need")),
+        _ if partial => Some(octa::i18n::t("dialog.pv_excel_partial")),
+        _ => st.excel_problem.clone(),
+    };
 
     let mut size = st.size;
     let minimized = size == DialogSize::Minimized;
@@ -82,11 +101,27 @@ pub(crate) fn render_pivot_dialog(app: &mut OctaApp, ctx: &egui::Context) {
         egui::Panel::bottom("pivot_footer")
             .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(0, 8)))
             .show(ui, |ui| {
+                // Beside the button, at full size: why Excel cannot take these
+                // inputs, or why the last save failed. It used to be a 10 pt
+                // line between the pickers, seen only after a file was picked.
+                if let Some(e) = &st.excel_error {
+                    let red = ui.visuals().error_fg_color;
+                    ui.label(
+                        RichText::new(octa::i18n::t("dialog.pv_excel_failed"))
+                            .strong()
+                            .color(red),
+                    );
+                    octa::ui::message::selectable_message(ui, red, e);
+                    ui.add_space(4.0);
+                } else if let Some(p) = st
+                    .excel_problem
+                    .as_ref()
+                    .filter(|p| excel_why.as_ref() == Some(*p))
+                {
+                    octa::ui::message::selectable_message(ui, ui.visuals().warn_fg_color, p);
+                    ui.add_space(4.0);
+                }
                 octa::ui::control_row::control_line(ui, |ui| {
-                    let can_run = match st.kind {
-                        PivotKind::Pivot => st.on_col.is_some() && st.value_col.is_some(),
-                        PivotKind::Unpivot => st.unpivot_cols.len() >= 2,
-                    };
                     let b = ui
                         .add_enabled(can_run, egui::Button::new(octa::i18n::t("dialog.pv_run")))
                         .on_hover_text(octa::i18n::t("dialog.pv_run_hint"))
@@ -96,6 +131,19 @@ pub(crate) fn render_pivot_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                         ));
                     if b.clicked() {
                         run = true;
+                    }
+                    let excel = ui
+                        .add_enabled(
+                            excel_why.is_none(),
+                            egui::Button::new(octa::i18n::t("dialog.pv_excel")),
+                        )
+                        .on_hover_text(octa::i18n::t("dialog.pv_excel_hint"))
+                        .on_disabled_hover_text(octa::ui::menu_entry::disabled_tip(
+                            &octa::i18n::t("dialog.pv_excel_hint"),
+                            excel_why.as_deref().unwrap_or_default(),
+                        ));
+                    if excel.clicked() {
+                        save_excel = true;
                     }
                     if !can_run {
                         ui.label(
@@ -145,7 +193,6 @@ pub(crate) fn render_pivot_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                 }
                 PivotKind::Unpivot => unpivot_body(ui, &mut st, &col_names),
             }
-
             // Plain-language explanation + bounded live preview, so the user
             // can see what the reshape does without already knowing the concept.
             ui.add_space(6.0);
@@ -194,6 +241,9 @@ pub(crate) fn render_pivot_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     if run {
         execute_pivot(app, ctx, &st, &col_names);
         return; // dialog dropped (st not written back)
+    }
+    if save_excel {
+        save_excel_pivot(app, &mut st, &col_names);
     }
     if !close {
         // Keep the dialog open with the edited state.
@@ -377,6 +427,85 @@ fn compute_preview(
     }
 }
 
+/// The Excel pivot the dialog's Pivot inputs describe, `None` until the
+/// spread and value columns are picked.
+fn excel_pivot(st: &PivotState, cols: &[String]) -> Option<octa::formats::xlsx_pivot::ExcelPivot> {
+    let name = |i: Option<usize>| i.and_then(|i| cols.get(i)).cloned();
+    Some(octa::formats::xlsx_pivot::ExcelPivot {
+        on: name(st.on_col)?,
+        value: name(st.value_col)?,
+        agg: st.agg,
+        group: st
+            .group_cols
+            .iter()
+            .filter_map(|&i| cols.get(i).cloned())
+            .collect(),
+    })
+}
+
+/// **Save as Excel pivot...**: the tab's rows (edits applied) on a data sheet
+/// and a native Excel pivot over them, laid out as the dialog shows. Stays
+/// open either way; a failure is shown beside the button, a success in the
+/// status bar. Inputs Excel would refuse are refused before the file picker
+/// opens (the table may have changed since the button was last greyed).
+///
+/// ponytail: writes on the window thread like File > Export workbook does;
+/// move it to a worker if a pivot over a million rows is reported as a freeze.
+fn save_excel_pivot(app: &mut OctaApp, st: &mut PivotState, cols: &[String]) {
+    let Some(pivot) = excel_pivot(st, cols) else {
+        return;
+    };
+    let tab = &app.tabs[app.active_tab];
+    if let Some(why) = pivot.problem(&tab.table, octa::i18n::t) {
+        st.excel_error = Some(why);
+        return;
+    }
+    let stem = tab
+        .table
+        .source_path
+        .as_deref()
+        .and_then(|p| std::path::Path::new(p).file_stem())
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "pivot".to_string());
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Excel", &["xlsx"])
+        .set_file_name(format!("{stem}_pivot.xlsx"))
+        .save_file()
+    else {
+        return; // cancelled
+    };
+    let mut snap = tab.table.clone();
+    snap.apply_edits();
+    let opts = app.settings.write_options.xlsx;
+    match octa::formats::excel_reader::write_workbook_with_pivot(
+        &path,
+        &[("Data".to_string(), &snap, None)],
+        &opts,
+        &pivot,
+    ) {
+        Ok(()) => {
+            st.excel_error = None;
+            app.status_message = Some((
+                octa::i18n::t("dialog.pv_excel_done")
+                    .replace("{path}", &path.display().to_string()),
+                std::time::Instant::now(),
+            ));
+        }
+        Err(e) => st.excel_error = Some(format!("{e:#}")),
+    }
+}
+
+/// What a Pivot's result remembers of its settings.
+fn drill_spec(st: &PivotState, cols: &[String]) -> Option<DrillSpec> {
+    let group: Vec<String> = st
+        .group_cols
+        .iter()
+        .filter_map(|&i| cols.get(i).cloned())
+        .collect();
+    let (on, value) = (cols.get(st.on_col?)?, cols.get(st.value_col?)?);
+    Some(DrillSpec::pivot(cols, on, value, st.agg, &group))
+}
+
 /// Run the reshape. On a database tab that does not hold every row a Pivot
 /// goes to the server; Unpivot turns columns into rows, so it stays on the
 /// loaded rows and says why. A file tab runs as before.
@@ -389,6 +518,9 @@ fn execute_pivot(app: &mut OctaApp, ctx: &egui::Context, st: &PivotState, cols: 
         PivotKind::Unpivot => octa::i18n::t("dialog.pv_unpivot"),
     };
     let server = app.active_server_source();
+    let pivot = (st.kind == PivotKind::Pivot)
+        .then(|| drill_spec(st, cols))
+        .flatten();
     let value_type = st
         .value_col
         .and_then(|i| app.tabs[app.active_tab].table.columns.get(i))
@@ -409,7 +541,7 @@ fn execute_pivot(app: &mut OctaApp, ctx: &egui::Context, st: &PivotState, cols: 
             let reason = octa::i18n::t("pushdown.time_sum_loaded")
                 .replace("{loaded}", &loaded)
                 .replace("{column}", &column);
-            app.open_reshape_tab_local(&sql, &verb, "dialog.pv_failed", Some(reason));
+            app.open_reshape_tab_local(&sql, &verb, "dialog.pv_failed", Some(reason), pivot);
         }
         (PivotKind::Pivot, Some(src)) => {
             let name = |i: Option<usize>| i.and_then(|i| cols.get(i)).cloned().unwrap_or_default();
@@ -441,9 +573,9 @@ fn execute_pivot(app: &mut OctaApp, ctx: &egui::Context, st: &PivotState, cols: 
             let loaded =
                 octa::ui::status_bar::format_number(app.tabs[app.active_tab].table.rows.len());
             let reason = octa::i18n::t("pushdown.unpivot_loaded").replace("{loaded}", &loaded);
-            app.open_reshape_tab_local(&sql, &verb, "dialog.pv_failed", Some(reason));
+            app.open_reshape_tab_local(&sql, &verb, "dialog.pv_failed", Some(reason), None);
         }
-        (_, None) => app.open_reshape_tab_local(&sql, &verb, "dialog.pv_failed", None),
+        (_, None) => app.open_reshape_tab_local(&sql, &verb, "dialog.pv_failed", None, pivot),
     }
 }
 

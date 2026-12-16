@@ -107,6 +107,17 @@ fn a_zoned_timestamp_goes_back_to_the_instant_it_stands_for() {
         copy_item(&column),
         "timezone('Asia/Tokyo', \"at\") AS \"at\""
     );
+    // A column converted from `... +02:00` text names an offset, which
+    // DuckDB will not take as a zone.
+    let offset = ColumnInfo {
+        name: "at".to_string(),
+        data_type: crate::data::date_infer::datetime_type(Some("+02:00")),
+    };
+    assert_eq!(stage_type(&offset.data_type), "TIMESTAMP");
+    assert_eq!(
+        copy_item(&offset),
+        "timezone('UTC', \"at\" - INTERVAL '7200 seconds') AS \"at\""
+    );
 
     let plain = ColumnInfo {
         name: "at".to_string(),

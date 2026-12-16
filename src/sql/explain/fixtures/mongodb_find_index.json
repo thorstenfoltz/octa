@@ -1,0 +1,71 @@
+{
+  "explainVersion": "1",
+  "queryPlanner": {
+    "namespace": "shop.orders",
+    "parsedQuery": {
+      "$and": [
+        {
+          "status": {
+            "$eq": "A"
+          }
+        },
+        {
+          "total": {
+            "$gt": 100
+          }
+        }
+      ]
+    },
+    "indexFilterSet": false,
+    "queryHash": "F2DBCB2E",
+    "planCacheShapeHash": "F2DBCB2E",
+    "planCacheKey": "9E8B194D",
+    "optimizationTimeMillis": 0,
+    "maxIndexedOrSolutionsReached": false,
+    "maxIndexedAndSolutionsReached": false,
+    "maxScansToExplodeReached": false,
+    "prunedSimilarIndexes": false,
+    "winningPlan": {
+      "isCached": false,
+      "stage": "LIMIT",
+      "limitAmount": 20,
+      "inputStage": {
+        "stage": "PROJECTION_SIMPLE",
+        "transformBy": {
+          "_id": 0,
+          "customer": 1,
+          "total": 1
+        },
+        "inputStage": {
+          "stage": "FETCH",
+          "nss": "shop.orders",
+          "inputStage": {
+            "stage": "IXSCAN",
+            "nss": "shop.orders",
+            "keyPattern": {
+              "status": 1,
+              "total": -1
+            },
+            "indexName": "status_1_total_-1",
+            "isMultiKey": false,
+            "multiKeyPaths": {
+              "status": [],
+              "total": []
+            },
+            "isUnique": false,
+            "isSparse": false,
+            "isPartial": false,
+            "indexVersion": 2,
+            "direction": "forward",
+            "indexBounds": {
+              "status": ["[\"A\", \"A\"]"],
+              "total": ["[inf, 100)"]
+            }
+          }
+        }
+      }
+    },
+    "rejectedPlans": []
+  },
+  "ok": 1
+}

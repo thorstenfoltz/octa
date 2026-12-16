@@ -13,12 +13,13 @@ refused for a chat profile without **Allow writes**.
 
 ## Input schema
 
-| Parameter   | Type     | Required? | Default | Description                                                    |
-|-------------|----------|-----------|---------|----------------------------------------------------------------|
-| `inputs`    | string[] | yes       |         | Source file paths                                              |
-| `out_dir`   | string   | yes       |         | Directory the outputs go into. Created if absent               |
-| `to`        | string   | yes       |         | Target extension without a dot (`parquet`, `csv`, `json`, ...) |
-| `overwrite` | bool     | no        | `false` | Replace outputs that already exist. Default: skip them         |
+| Parameter    | Type     | Required? | Default | Description                                                                                                              |
+|--------------|----------|-----------|---------|--------------------------------------------------------------------------------------------------------------------------|
+| `inputs`     | string[] | yes       |         | Source file paths                                                                                                        |
+| `out_dir`    | string   | yes       |         | Directory the outputs go into. Created if absent                                                                         |
+| `to`         | string   | yes       |         | Target extension without a dot (`parquet`, `csv`, `json`, ...)                                                           |
+| `overwrite`  | bool     | no        | `false` | Replace outputs that already exist. Default: skip them                                                                   |
+| `time_zones` | string   | no        | `lose`  | What becomes of a time zone the target cannot hold: `lose`, `text` or `column`, as on [`convert`](convert.md#time-zones) |
 
 ## Response shape
 
@@ -33,18 +34,23 @@ refused for a chat profile without **Allow writes**.
       "output": "/out/a.parquet",
       "status": "done",
       "rows": 1200,
-      "error": null
+      "error": null,
+      "time_zones_lost": []
     },
     {
       "input": "/data/c.csv",
       "output": "/out/c.parquet",
       "status": "failed",
       "rows": null,
-      "error": "unsupported encoding"
+      "error": "unsupported encoding",
+      "time_zones_lost": []
     }
   ]
 }
 ```
+
+`time_zones_lost` names the columns whose time zone an output does not hold.
+It is empty when nothing was lost.
 
 One failed file does not stop the run: the rest still convert, and the item
 carries the reason.

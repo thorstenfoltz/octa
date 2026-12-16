@@ -37,6 +37,15 @@ impl OctaApp {
         if action.open_bands {
             self.open_bands();
         }
+        if action.open_pseudonymise {
+            self.open_pseudonymise();
+        }
+        if action.open_restore_values {
+            self.open_restore_values();
+        }
+        if action.open_convert_units {
+            self.open_convert_units();
+        }
         if action.open_reference_data {
             self.open_reference_data();
         }
@@ -85,7 +94,10 @@ impl OctaApp {
             && !self.tabs.is_empty()
             && self.tabs[self.active_tab].table.col_count() > 0
         {
-            self.partition_dialog = Some(crate::app::state::PartitionState::new());
+            self.partition_dialog = Some(crate::app::state::PartitionState {
+                zones: self.settings.write_options.zones.clone(),
+                ..crate::app::state::PartitionState::new()
+            });
         }
         // Union and Join both need a second open table. Surface a status
         // message instead of silently doing nothing when only one tab is open.

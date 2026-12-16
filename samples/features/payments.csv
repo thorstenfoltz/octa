@@ -1,0 +1,5 @@
+payee,iban,amount,reference,invoice
+Müller & Söhne GmbH,DE89 3704 0044 0532 0130 00,1234.50,Rechnung 2026-117,R-2026-117
+Café Ñandú,ES91 2100 0418 4502 0005 1332,89.90,Order 4471,
+Jörg Ærø,NL91ABNA0417164300,20,,R-2026-118
+Łódź Logistics,BE68539007547034,15000.00,"Freight, November",R-2026-119

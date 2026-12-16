@@ -69,15 +69,6 @@ fn opens_outside_private_folder(entry: &std::path::Path) -> bool {
             .is_some_and(|x| archive_exts.contains(&x))
 }
 
-/// Keyring id for a protected file's passphrase.
-///
-/// Namespaced so it cannot collide with a chat provider key, and keyed by
-/// the full path: two files with the same name in different folders are
-/// different secrets.
-pub(crate) fn keyring_id(path: &std::path::Path) -> String {
-    format!("octa-file-passphrase:{}", path.display())
-}
-
 /// State for one prompt.
 pub(crate) struct PassphraseState {
     /// The file being opened.
@@ -207,7 +198,7 @@ impl OctaApp {
     /// Remember and was silently not obeyed would find out only when the
     /// next open asked again.
     pub(crate) fn remember_passphrase(&mut self, path: &std::path::Path, passphrase: &str) {
-        let id = keyring_id(path);
+        let id = octa::formats::decrypt::keyring_id(path);
         if let Err(e) =
             octa::ui::settings::secrets::set_key_for(&id, passphrase, &mut self.settings)
         {
@@ -220,7 +211,11 @@ impl OctaApp {
 
     /// A passphrase already stored for this file, if any.
     pub(crate) fn remembered_passphrase(&self, path: &std::path::Path) -> Option<String> {
-        octa::ui::settings::secrets::get_key_for(&keyring_id(path), None, &self.settings)
+        octa::ui::settings::secrets::get_key_for(
+            &octa::formats::decrypt::keyring_id(path),
+            None,
+            &self.settings,
+        )
     }
 }
 
@@ -293,15 +288,18 @@ impl OctaApp {
         if self.pending_protected_origins.is_empty() {
             return;
         }
-        let in_flight = [
-            self.pending_load.as_ref().map(|p| p.path.as_path()),
+        let recognising = self.ocr_work.file();
+        let mut in_flight = vec![
             self.pending_table_picker.as_ref().map(|p| p.path.as_path()),
             self.pending_sheet_picker.as_ref().map(|p| p.path.as_path()),
             self.pending_large_file_notice
                 .as_ref()
                 .map(|p| p.path.as_path()),
             self.pending_file_repair.as_ref().map(|p| p.path.as_path()),
+            self.pending_ocr_prompt.as_ref().map(|p| p.path.as_path()),
+            recognising.as_deref(),
         ];
+        in_flight.extend(self.pending_loads.iter().map(|p| Some(p.path.as_path())));
         retain_in_flight(&mut self.pending_protected_origins, &in_flight);
     }
 

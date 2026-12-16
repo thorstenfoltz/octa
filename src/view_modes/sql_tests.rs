@@ -37,7 +37,7 @@ fn prefix_takes_non_ascii_letters() {
 #[test]
 fn suggestions_match_columns_and_keywords() {
     let cols = vec!["name".to_string(), "age".to_string()];
-    let out = collect_suggestions("n", &cols, 8);
+    let out = collect_suggestions("n", &cols, SQL_KEYWORDS, 8);
     assert!(out.contains(&"name".to_string()));
     assert!(out.contains(&"NOT".to_string()));
 }
@@ -52,7 +52,7 @@ fn suggestions_match_inside_a_name_after_the_ones_that_start_with_it() {
         "Session".to_string(),
         "age".to_string(),
     ];
-    let out = collect_suggestions("se", &cols, 50);
+    let out = collect_suggestions("se", &cols, SQL_KEYWORDS, 50);
     let at = |name: &str| out.iter().position(|s| s == name);
     assert_eq!(at("age"), None);
     let starts = [at("Session"), at("SELECT")].map(Option::unwrap);
@@ -66,14 +66,14 @@ fn suggestions_match_inside_a_name_after_the_ones_that_start_with_it() {
 #[test]
 fn suggestions_respect_limit() {
     let cols: Vec<String> = (0..20).map(|i| format!("col_{i}")).collect();
-    let out = collect_suggestions("col", &cols, 5);
+    let out = collect_suggestions("col", &cols, SQL_KEYWORDS, 5);
     assert_eq!(out.len(), 5);
 }
 
 #[test]
 fn empty_prefix_yields_no_suggestions() {
     let cols = vec!["name".to_string()];
-    let out = collect_suggestions("", &cols, 8);
+    let out = collect_suggestions("", &cols, SQL_KEYWORDS, 8);
     assert!(out.is_empty());
 }
 
@@ -325,6 +325,8 @@ fn run_sql_panel(
                         extra_identifiers: &[],
                         thousands_separators: true,
                         number_style: SeparatorStyle::English,
+                        highlight_max_bytes: 1024 * 1024,
+                        mark_problems: false,
                     },
                 );
             };
@@ -534,6 +536,8 @@ fn editor_frame_wide(
                         extra_identifiers: &[],
                         thousands_separators: true,
                         number_style: SeparatorStyle::English,
+                        highlight_max_bytes: 1024 * 1024,
+                        mark_problems: false,
                     },
                 );
             });
@@ -1127,6 +1131,7 @@ fn history_sources_resolve_to_names() {
         id: "c1".into(),
         name: "prod".into(),
         engine: octa::db::DbEngine::Postgres,
+        database: String::new(),
     }];
     let clouds = vec![("s3".to_string(), "bucket".to_string())];
     assert_eq!(history_source_label("db:c1", &dbs, &clouds).0, "prod");
@@ -1146,7 +1151,7 @@ fn toggle(marked: &str) -> String {
     let start = marked.find('[').unwrap();
     let end = marked.find(']').unwrap() - 1;
     let text = marked.replace(['[', ']'], "");
-    let (out, sel) = toggle_line_comments(&text, start..end);
+    let (out, sel) = toggle_line_comments(&text, start..end, "--");
     let mut shown = out.clone();
     shown.insert(sel.end, ']');
     shown.insert(sel.start, '[');
@@ -1243,6 +1248,8 @@ fn side_by_side_editors_each_take_their_own_input() {
                         extra_identifiers: &[],
                         thousands_separators: true,
                         number_style: SeparatorStyle::English,
+                        highlight_max_bytes: 1024 * 1024,
+                        mark_problems: false,
                     },
                 );
             });
@@ -1346,6 +1353,8 @@ fn nothing_in_the_header_hides_behind_restore() {
                         extra_identifiers: &[],
                         thousands_separators: true,
                         number_style: SeparatorStyle::English,
+                        highlight_max_bytes: 1024 * 1024,
+                        mark_problems: false,
                     },
                 );
             });
@@ -1580,4 +1589,161 @@ fn enter_in_the_replace_field_replaces_match_after_match() {
     editor_frame(&ctx, vec![key(egui::Key::Enter)], &mut tab);
     editor_frame(&ctx, Vec::new(), &mut tab);
     assert_eq!(tab.sql.query, "select qty, qty from data");
+}
+
+/// Run on a MongoDB connection: the empty editor shows a mongosh query on
+/// the tab's collection, and Format, which writes SQL, is greyed there,
+/// while the same click formats on a Postgres connection.
+#[test]
+fn a_mongodb_editor_offers_its_own_language_and_formats_it() {
+    use crate::app::state::{DbOrigin, TabState};
+    use octa::db::DbEngine;
+
+    let run = |engine: DbEngine| -> (Vec<String>, bool) {
+        let ctx = egui::Context::default();
+        let mut tab = TabState::new(octa::data::SearchMode::Plain);
+        tab.sql_target = Some("c1".into());
+        tab.db_origin = Some(DbOrigin {
+            conn_id: "c1".into(),
+            catalog: None,
+            schema: "shop".into(),
+            table: "orders".into(),
+            identity: None,
+        });
+        let frame = |events: Vec<egui::Event>, tab: &mut TabState| {
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1400.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let mut action = SqlAction::default();
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    action = render_sql_view(
+                        ui,
+                        tab,
+                        SqlViewContext {
+                            autocomplete_enabled: false,
+                            default_row_limit: 1000,
+                            partial_rows: None,
+                            editor_font: octa::ui::settings::SqlEditorFont::SystemMonospace,
+                            workspace_tables: &[],
+                            workspace_libraries: &[],
+                            inspector_selection: None,
+                            inspector_entry: None,
+                            history: &[],
+                            server_running: false,
+                            db_connections: vec![DbAttachEntry {
+                                id: "c1".into(),
+                                name: "store".into(),
+                                engine,
+                                database: "shop".into(),
+                            }],
+                            cloud_connections: Vec::new(),
+                            auto_registered: &[],
+                            show_auto_register_notice: false,
+                            chat_profile_available: false,
+                            ask_profiles: Vec::new(),
+                            ask_running: None,
+                            ask_history: &[],
+                            ask_sends_values: false,
+                            extra_identifiers: &[],
+                            thousands_separators: true,
+                            number_style: SeparatorStyle::English,
+                            highlight_max_bytes: 1024 * 1024,
+                            mark_problems: false,
+                        },
+                    );
+                });
+            });
+            out.textures_delta.clear();
+            (out.shapes, action)
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = frame(Vec::new(), &mut tab).0;
+        }
+        let texts: Vec<(String, egui::Pos2)> = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    t.galley.rect.center() + t.pos.to_vec2(),
+                )),
+                _ => None,
+            })
+            .collect();
+        let format = octa::i18n::t("sql.format");
+        let at = texts
+            .iter()
+            .find(|(t, _)| *t == format)
+            .map(|(_, p)| *p)
+            .expect("the Format button is drawn");
+        let click = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(at)], &mut tab);
+        frame(vec![click(true)], &mut tab);
+        let formats = frame(vec![click(false)], &mut tab).1.format;
+        (texts.into_iter().map(|(t, _)| t).collect(), formats)
+    };
+
+    let (texts, formats) = run(DbEngine::MongoDb);
+    assert!(
+        texts.iter().any(|t| t == "db.orders.find({}).limit(1000)"),
+        "the template is a mongosh query: {texts:?}"
+    );
+    assert!(formats, "Format lays out MongoDB's language too");
+    let (texts, formats) = run(DbEngine::Postgres);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "SELECT * FROM shop.orders LIMIT 1000")
+    );
+    assert!(formats, "the same click formats SQL");
+}
+
+/// The database is named only when the connection names another or none,
+/// and a collection name a dot cannot carry goes in quotes.
+#[test]
+fn the_mongodb_template_reads_like_mongosh() {
+    use super::editor::mongo_template;
+    assert_eq!(
+        mongo_template("shop", "orders", "shop", 50),
+        "db.orders.find({}).limit(50)"
+    );
+    assert_eq!(
+        mongo_template("shop", "2026 orders", "", 50),
+        r#"db.getSiblingDB("shop").getCollection("2026 orders").find({}).limit(50)"#
+    );
+    assert_eq!(
+        mongo_template("a\"b", "c", "other", 1),
+        r#"db.getSiblingDB("a\"b").c.find({}).limit(1)"#
+    );
+}
+
+#[test]
+fn a_mongodb_comment_is_two_slashes_and_toggles_back() {
+    let text = "db.a.find()\n  .limit(1)";
+    let (out, sel) = toggle_line_comments(text, 0..text.len(), "//");
+    assert_eq!(out, "//db.a.find()\n  //.limit(1)");
+    let (back, _) = toggle_line_comments(&out, sel, "//");
+    assert_eq!(back, text);
+}
+
+#[test]
+fn a_mongodb_editor_suggests_its_methods_and_dollar_operators() {
+    let s = "db.orders.aggregate([{ $ma";
+    let (start, typed) = current_prefix_at(s, s.len());
+    assert_eq!((typed, start), ("$ma", s.len() - 3));
+    let out = collect_suggestions(typed, &[], MONGO_WORDS, 8);
+    assert_eq!(out.first().map(String::as_str), Some("$match"));
+    let out = collect_suggestions("countD", &["country".into()], MONGO_WORDS, 8);
+    assert_eq!(out, ["countDocuments"]);
 }

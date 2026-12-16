@@ -9,18 +9,25 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use octa::db::DbWriteMode;
+use octa::db::upsert::UpsertCounts;
+
 use crate::mcp::OctaMcpServer;
 
 use super::ToolContext;
 
 pub const DESCRIPTION: &str = "Copy a table from one saved live-database connection to another \
-(see `list_db_connections`), any engine to any engine. Postgres/MySQL/Redshift pairs stream \
+(see `list_db_connections`), any engine to any engine. Postgres/MySQL/Redshift/YugabyteDB pairs stream \
 server-to-server through DuckDB (fast, no row cap); every other pair (the warehouses, SQL \
 Server) is streamed through Octa in batches. The target connection's \"Allow writes\" switch \
-must be on. `mode` is `create` (default, error if the target table exists), `append`, or \
-`replace` (DROP + CREATE). Target schema/table default to the source's. Returns \
-`{rows_copied, created}`. On Snowflake, Databricks and BigQuery pass `source_catalog` / \
-`target_catalog` for the top namespace level.";
+must be on. `mode` is `create` (default, error if the target table exists), `append`, \
+`replace` (DROP + CREATE), or `update` (change the rows whose `key` is in the target, add the \
+others, see `write_db_table`). Target schema/table default to the source's. Returns \
+`{rows_copied, created}`, for `update` also `{updated, inserted, unchanged}`. On Snowflake, Databricks and BigQuery pass `source_catalog` / \
+`target_catalog` for the top namespace level. A Cassandra target takes `append` and `update`, into a \
+table that exists; a document store source (MongoDB, Elasticsearch, OpenSearch, Amazon \
+DynamoDB, Azure Cosmos DB, Google Firestore) is read whole, its top-level fields becoming \
+columns.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct Params {
@@ -39,9 +46,13 @@ pub struct Params {
     /// Target table name; defaults to the source table name.
     #[serde(default)]
     pub target_table: Option<String>,
-    /// `create` (default) | `append` | `replace`.
+    /// `create` (default) | `append` | `replace` | `update`.
     #[serde(default)]
     pub mode: Option<String>,
+    /// The columns `update` matches rows on. Default: the target table's
+    /// primary key.
+    #[serde(default)]
+    pub key: Vec<String>,
     /// Source catalog on Snowflake, Databricks or BigQuery.
     #[serde(default)]
     pub source_catalog: Option<String>,
@@ -61,17 +72,21 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     let tgt_conn = ctx.find_db_connection(&p.target_connection)?;
     octa::db::reject_catalog(src_conn.engine, p.source_catalog.as_deref())?;
     octa::db::reject_catalog(tgt_conn.engine, p.target_catalog.as_deref())?;
-    let mode = match p.mode.as_deref() {
-        None | Some("create") => octa::db::DbWriteMode::Create,
-        Some("append") => octa::db::DbWriteMode::Append,
-        Some("replace") => octa::db::DbWriteMode::Replace,
-        Some(other) => anyhow::bail!("mode must be create, append, or replace (got '{other}')"),
-    };
+    let mode = DbWriteMode::parse(p.mode.as_deref(), &p.key)?;
+    let update = matches!(mode, DbWriteMode::Update(_));
     let target_schema = match &p.target_schema {
         Some(s) if !s.trim().is_empty() => s.trim().to_string(),
         _ => match tgt_conn.engine {
-            octa::db::DbEngine::Postgres | octa::db::DbEngine::Redshift => "public".to_string(),
+            octa::db::DbEngine::Postgres
+            | octa::db::DbEngine::Redshift
+            | octa::db::DbEngine::CockroachDb
+            | octa::db::DbEngine::YugabyteDb => "public".to_string(),
             octa::db::DbEngine::DuckDb | octa::db::DbEngine::Sqlite => "main".to_string(),
+            // One level of tables, listed under `main` as a SQLite file's are.
+            octa::db::DbEngine::Elasticsearch
+            | octa::db::DbEngine::OpenSearch
+            | octa::db::DbEngine::DynamoDb => "main".to_string(),
+            octa::db::DbEngine::Firestore => "(default)".to_string(),
             _ => tgt_conn.database.clone(),
         },
     };
@@ -105,12 +120,19 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         // No terminal to report into: the tool answers with the row count.
         &|_| {},
     )?;
-    Ok(json!({
+    let mut answer = json!({
         "source": format!("{}.{} @ {}", source.schema, source.table, source.conn.name),
         "target": format!("{target_schema}.{target_table} @ {}", target.conn.name),
         "rows_copied": report.rows_copied,
         "created": report.created,
-    }))
+    });
+    if update {
+        let (updated, added) = (report.updated, report.inserted);
+        let engine = target.conn.engine;
+        let counts = UpsertCounts::done(engine, updated, added, report.unchanged);
+        super::write_db_table::add_counts(&mut answer, &counts);
+    }
+    Ok(answer)
 }
 
 pub async fn handle(server: &OctaMcpServer, p: Params) -> Result<CallToolResult, McpError> {

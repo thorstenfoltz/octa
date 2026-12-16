@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
+use octa::db::{DbConnection, DbEngine, DbWriteMode};
 use octa::sql::{AttachKind, WriteMode, WriteTarget};
 use octa::ui::settings::{DialogSize, dialog_header, remember_dialog_rect, size_dialog_window};
 
+use super::db_update::{KeyPick, Outcome, Update, mode_blocked, mode_text};
 use crate::app::state::OctaApp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,14 +60,18 @@ pub enum WriteBackMode {
     Create,
     Replace,
     Append,
+    /// Change the rows whose key is there, add the others, see
+    /// `super::db_update`.
+    Update,
 }
 
 impl WriteBackMode {
-    fn to_write_mode(self) -> WriteMode {
+    fn for_db(self, key: Vec<String>) -> DbWriteMode {
         match self {
-            Self::Create => WriteMode::Create,
-            Self::Replace => WriteMode::Replace,
-            Self::Append => WriteMode::Append,
+            Self::Create => DbWriteMode::Create,
+            Self::Replace => DbWriteMode::Replace,
+            Self::Append => DbWriteMode::Append,
+            Self::Update => DbWriteMode::Update(key),
         }
     }
 }
@@ -82,6 +88,9 @@ pub struct SqlWriteBackState {
     pub mode: WriteBackMode,
     pub create_schema_if_missing: bool,
     pub error: Option<String>,
+    keys: KeyPick,
+    /// An update under way: the rows are compared, asked about, then written.
+    update: Option<Update>,
 }
 
 impl SqlWriteBackState {
@@ -118,6 +127,8 @@ impl SqlWriteBackState {
             mode: WriteBackMode::Create,
             create_schema_if_missing: true,
             error: None,
+            keys: KeyPick::default(),
+            update: None,
         }
     }
 }
@@ -230,6 +241,93 @@ impl OctaApp {
         }
     }
 
+    /// The names of the columns the dialog is about to write.
+    fn write_back_columns(&self, source: WriteBackSource) -> Vec<String> {
+        let tab = &self.tabs[self.active_tab];
+        let table = match source {
+            WriteBackSource::SqlResult => tab.sql.result.as_ref(),
+            WriteBackSource::ActiveTable => Some(&tab.table),
+        };
+        let columns = table.into_iter().flat_map(|t| &t.columns);
+        columns.map(|c| c.name.clone()).collect()
+    }
+
+    /// Where the dialog writes: a saved connection, or the file as one.
+    /// `None` when the connection is gone or no file is named yet.
+    fn write_back_conn(&self, state: &SqlWriteBackState) -> Option<DbConnection> {
+        if let Some(id) = &state.db_conn_id {
+            let saved = self.settings.db_connections.iter();
+            return saved.into_iter().find(|c| &c.id == id).cloned();
+        }
+        let path = state.target_path.to_string_lossy();
+        let name = state.target_path.file_name()?.to_string_lossy();
+        let engine = match state.kind {
+            WriteBackKind::DuckDb => DbEngine::DuckDb,
+            WriteBackKind::Sqlite => DbEngine::Sqlite,
+        };
+        let id = format!("file:{path}");
+        Some(DbConnection::file(id, &name, engine, &path, true))
+    }
+
+    /// Whether the dialog would write over the table the tab itself shows,
+    /// which is what Save is for.
+    fn writes_over_own_table(&self, state: &SqlWriteBackState) -> bool {
+        let table = &self.tabs[self.active_tab].table;
+        state.db_conn_id.is_none()
+            && state.mode != WriteBackMode::Create
+            && table.source_path.as_deref().map(Path::new) == Some(&state.target_path)
+            && table
+                .db_meta
+                .as_ref()
+                .is_some_and(|meta| meta.table_name == state.table)
+    }
+
+    /// Set an update going: its rows are compared first.
+    fn start_update(
+        &self,
+        ctx: &egui::Context,
+        state: &mut SqlWriteBackState,
+        columns: &[String],
+    ) -> Result<(), String> {
+        let conn = self
+            .write_back_conn(state)
+            .ok_or_else(|| octa::i18n::t("sql.server_conn_gone"))?;
+        octa::db::ensure_write_allowed(&conn, None).map_err(|e| format!("{e:#}"))?;
+        if self.writes_over_own_table(state) {
+            return Err(octa::i18n::t("dialog.swb_err_collide"));
+        }
+        let rows = self.write_back_rows(state)?;
+        let target = (
+            target_schema(&conn, &state.schema),
+            state.table.trim().to_string(),
+        );
+        let key = state.keys.names(columns);
+        state.update = Some(Update::start(self, ctx, conn, target, key, rows));
+        Ok(())
+    }
+
+    /// Say what a finished update did, and read the open file again when it
+    /// went into it.
+    fn finish_update(&mut self, state: &SqlWriteBackState, message: String, rows: usize) {
+        let warning = self.write_back_warning(state, rows, false);
+        self.status_message = Some((message, std::time::Instant::now()));
+        if state.db_conn_id.is_none() {
+            self.reload_written_file(&state.target_path);
+        }
+        if let Some(warning) = warning {
+            self.tabs[self.active_tab].parse_error_banner = Some(warning);
+        }
+    }
+
+    /// The active tab shows the file that was written: read it again, so the
+    /// table picker lists what is in it now.
+    fn reload_written_file(&mut self, written: &Path) {
+        let source = self.tabs[self.active_tab].table.source_path.clone();
+        if let Some(source) = source.map(PathBuf::from).filter(|s| s == written) {
+            self.load_file(source);
+        }
+    }
+
     /// Whether a file target gets the rows themselves (through a throwaway
     /// workspace) rather than a re-run of the query: the open table, and a
     /// result a server returned, whose tables exist only on that server. A
@@ -251,7 +349,34 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
     // Take the state out so we can hand `&mut OctaApp` to the helpers without
     // tripping the borrow checker.
     let mut state = app.tabs[app.active_tab].sql_write_back.take().unwrap();
-    let preview_sql = if state.db_conn_id.is_some() {
+    let columns = app.write_back_columns(state.source);
+    state.keys.drain(Some(&columns));
+    if let Some(update) = state.update.take() {
+        match update.advance(app, ctx) {
+            Outcome::Open(update) => {
+                let asks = !update.counting();
+                state.update = Some(*update);
+                if asks {
+                    // Its own window stands in for the form.
+                    app.tabs[app.active_tab].sql_write_back = Some(state);
+                    return;
+                }
+            }
+            Outcome::Back => {}
+            Outcome::Failed(e) => state.error = Some(e),
+            Outcome::Done { message, rows } => {
+                app.finish_update(&state, message, rows);
+                return;
+            }
+        }
+    }
+    let updating = state.mode == WriteBackMode::Update;
+    // A name still being typed is no table to ask about.
+    let mut typing = false;
+    let mut engine = None;
+    let preview_sql = if updating {
+        octa::i18n::t("dialog.swu_preview")
+    } else if state.db_conn_id.is_some() {
         // A live-DB write is batched INSERTs through the connector, not the
         // DuckDB SQL shown for file targets.
         octa::i18n::t("dialog.swb_db_preview")
@@ -339,6 +464,10 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
                                         .clicked()
                                     {
                                         state.db_conn_id = Some(c.id.clone());
+                                        let mode = state.mode.for_db(Vec::new());
+                                        if mode_blocked(Some(c.engine), &mode).is_some() {
+                                            state.mode = WriteBackMode::Append;
+                                        }
                                     }
                                 }
                             });
@@ -346,16 +475,17 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
                     }
 
                     let file_target = state.db_conn_id.is_none();
+                    engine = app.write_back_conn(&state).map(|c| c.engine);
                     ui.add_enabled_ui(file_target, |ui| {
                         ui.label(octa::i18n::t("dialog.swb_target_file"));
                     });
                     ui.add_enabled_ui(file_target, |ui| {
                         octa::ui::control_row::control_line(ui, |ui| {
                             let mut tmp = state.target_path.to_string_lossy().into_owned();
-                            if ui
-                                .add(egui::TextEdit::singleline(&mut tmp).desired_width(380.0))
-                                .changed()
-                            {
+                            let path =
+                                ui.add(egui::TextEdit::singleline(&mut tmp).desired_width(380.0));
+                            typing |= path.has_focus();
+                            if path.changed() {
                                 state.target_path = PathBuf::from(&tmp);
                                 state.kind = WriteBackKind::from_path(&state.target_path);
                             }
@@ -420,31 +550,38 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
 
                     ui.label(octa::i18n::t("dialog.swb_schema"));
                     ui.add_enabled_ui(!file_target || state.kind == WriteBackKind::DuckDb, |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut state.schema).desired_width(200.0));
+                        let field = egui::TextEdit::singleline(&mut state.schema);
+                        typing |= ui.add(field.desired_width(200.0)).has_focus();
                     });
                     ui.end_row();
 
                     ui.label(octa::i18n::t("dialog.swb_table"));
-                    ui.add(egui::TextEdit::singleline(&mut state.table).desired_width(200.0));
+                    let field = egui::TextEdit::singleline(&mut state.table);
+                    typing |= ui.add(field.desired_width(200.0)).has_focus();
                     ui.end_row();
 
                     ui.label(octa::i18n::t("dialog.swb_mode"));
-                    ui.horizontal(|ui| {
-                        ui.radio_value(
-                            &mut state.mode,
+                    octa::ui::control_row::control_line(ui, |ui| {
+                        for mode in [
                             WriteBackMode::Create,
-                            octa::i18n::t("dialog.swb_mode_create"),
-                        );
-                        ui.radio_value(
-                            &mut state.mode,
                             WriteBackMode::Replace,
-                            octa::i18n::t("dialog.swb_mode_replace"),
-                        );
-                        ui.radio_value(
-                            &mut state.mode,
                             WriteBackMode::Append,
-                            octa::i18n::t("dialog.swb_mode_append"),
-                        );
+                            WriteBackMode::Update,
+                        ] {
+                            let db_mode = mode.for_db(Vec::new());
+                            let why = mode_blocked(engine, &db_mode);
+                            let (label, hint) = mode_text(&db_mode);
+                            let entry = egui::RadioButton::new(state.mode == mode, label);
+                            let mut entry = ui.add_enabled(why.is_none(), entry);
+                            if let Some(why) = why {
+                                entry = entry.on_disabled_hover_text(why);
+                            } else if !hint.is_empty() {
+                                entry = entry.on_hover_text(hint);
+                            }
+                            if entry.clicked() {
+                                state.mode = mode;
+                            }
+                        }
                     });
                     ui.end_row();
 
@@ -458,6 +595,10 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
                     ui.end_row();
                 });
 
+            if updating {
+                ui.add_space(6.0);
+                state.keys.show(ui, "swb_key_columns", engine, &columns);
+            }
             ui.add_space(6.0);
             ui.label(egui::RichText::new(octa::i18n::t("dialog.swb_preview")).strong());
             ui.add_space(2.0);
@@ -484,16 +625,28 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
                 if ui.button(octa::i18n::t("common.cancel")).clicked() {
                     close = true;
                 }
+                let why = match updating {
+                    true => state.keys.blocked(engine),
+                    false => None,
+                };
                 let enabled = !state.table.trim().is_empty()
-                    && (state.db_conn_id.is_some() || !state.target_path.as_os_str().is_empty());
-                if ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::new(octa::i18n::t("dialog.swb_write")),
-                    )
-                    .clicked()
-                {
+                    && (state.db_conn_id.is_some() || !state.target_path.as_os_str().is_empty())
+                    && why.is_none()
+                    && state.update.is_none();
+                let write = ui.add_enabled(
+                    enabled,
+                    egui::Button::new(octa::i18n::t("dialog.swb_write")),
+                );
+                let write = match why {
+                    Some(why) => write.on_disabled_hover_text(why),
+                    None => write,
+                };
+                if write.clicked() {
                     do_write = true;
+                }
+                if state.update.is_some() {
+                    ui.spinner();
+                    ui.label(octa::i18n::t("dialog.swu_counting"));
                 }
             });
         });
@@ -514,6 +667,20 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
     });
 
     if close {
+        return;
+    }
+
+    if updating
+        && !typing
+        && let Some(conn) = app.write_back_conn(&state)
+    {
+        let schema = target_schema(&conn, &state.schema);
+        app.look_up_keys(ctx, &mut state.keys, &conn, &schema, state.table.trim());
+    }
+
+    if do_write && updating {
+        state.error = app.start_update(ctx, &mut state, &columns).err();
+        app.tabs[app.active_tab].sql_write_back = Some(state);
         return;
     }
 
@@ -541,35 +708,8 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
                 return;
             }
         };
-        let schema = if state.schema.trim().is_empty() || state.schema.trim() == "main" {
-            match conn.engine {
-                octa::db::DbEngine::Postgres | octa::db::DbEngine::Redshift => "public".to_string(),
-                octa::db::DbEngine::MySql
-                | octa::db::DbEngine::Exasol
-                | octa::db::DbEngine::BigQuery => conn.database.clone(),
-                octa::db::DbEngine::Mssql => "dbo".to_string(),
-                octa::db::DbEngine::DuckDb | octa::db::DbEngine::Sqlite => "main".to_string(),
-                // Oracle's default schema is the connecting user's own, and
-                // the catalog stores it folded to upper case.
-                octa::db::DbEngine::Oracle => conn.username.to_uppercase(),
-                octa::db::DbEngine::ClickHouse => "default".to_string(),
-                // Trino names no schema by default; its connectors differ, and
-                // the write-back dialog asks for one anyway.
-                octa::db::DbEngine::Trino => "default".to_string(),
-                // Athena's schema is a Glue database, and the connection names
-                // the one it opened.
-                octa::db::DbEngine::Athena => conn.database.clone(),
-                octa::db::DbEngine::Snowflake => "PUBLIC".to_string(),
-                octa::db::DbEngine::Databricks => "default".to_string(),
-            }
-        } else {
-            state.schema.trim().to_string()
-        };
-        let mode = match state.mode {
-            WriteBackMode::Create => octa::db::DbWriteMode::Create,
-            WriteBackMode::Replace => octa::db::DbWriteMode::Replace,
-            WriteBackMode::Append => octa::db::DbWriteMode::Append,
-        };
+        let schema = target_schema(&conn, &state.schema);
+        let mode = state.mode.for_db(Vec::new());
         let outcome = octa::db::ensure_write_allowed(&conn, None).and_then(|_| {
             let secret = octa::ui::settings::db_secrets::get_db_secret(&conn.id, &app.settings);
             let ssh_secret =
@@ -578,7 +718,7 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
             // because write_table runs in one rolled-back-on-error transaction.
             app.db_conn_cache
                 .with_conn(&conn, secret.as_deref(), ssh_secret.as_deref(), |c| {
-                    c.write_table(None, &schema, state.table.trim(), mode, &result)
+                    c.write_table(None, &schema, state.table.trim(), mode.clone(), &result)
                 })
         });
         match outcome {
@@ -621,30 +761,23 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
         };
         // Guard against the in-place footer: writing to the open file's
         // current `meta.table_name` would collide with the diff-save path.
-        let tab_source_path = app.tabs[app.active_tab]
-            .table
-            .source_path
-            .as_deref()
-            .map(PathBuf::from);
-        let collides = {
-            let tab = &app.tabs[app.active_tab];
-            tab.table.db_meta.as_ref().is_some_and(|meta| {
-                tab_source_path.as_ref() == Some(&state.target_path)
-                    && meta.table_name == state.table
-                    && matches!(state.mode, WriteBackMode::Append | WriteBackMode::Replace)
-            })
-        };
-        if collides {
+        if app.writes_over_own_table(&state) {
             state.error = Some(octa::i18n::t("dialog.swb_err_collide"));
             app.tabs[app.active_tab].sql_write_back = Some(state);
             return;
         }
+        let mode = match state.mode {
+            WriteBackMode::Create => WriteMode::Create,
+            WriteBackMode::Replace => WriteMode::Replace,
+            WriteBackMode::Append => WriteMode::Append,
+            WriteBackMode::Update => unreachable!("updates left above"),
+        };
         let target = WriteTarget {
             path: state.target_path.clone(),
             kind: state.kind.to_attach(),
             schema: schema.clone(),
             table: state.table.trim().to_string(),
-            mode: state.mode.to_write_mode(),
+            mode,
             // The file writer persists the result of a SELECT. Writing rows
             // (the open table, a server's result) is that same write with a
             // trivial query over a workspace holding just them, so there is
@@ -660,7 +793,7 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
         // run: the tab may never have opened the SQL panel, and a long-lived
         // one could be holding a `data` snapshot older than the current edits.
         let result = if app.writes_rows(&state) {
-            let rows = match app.write_back_rows(&state) {
+            let mut rows = match app.write_back_rows(&state) {
                 Ok(rows) => rows,
                 Err(e) => {
                     state.error = Some(e);
@@ -668,6 +801,9 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
                     return;
                 }
             };
+            // The workspace holds a zoned column's clock; the file gets the
+            // moment, in UTC.
+            octa::data::date_infer::zones_to_utc(&mut rows);
             octa::sql::SqlWorkspace::new().and_then(|mut ws| {
                 ws.set_active_table(&rows)?;
                 ws.write_result_to_db(&target)
@@ -696,14 +832,7 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
                     ),
                     std::time::Instant::now(),
                 ));
-                // Auto-reload the active tab if its source is the same file we
-                // just wrote into so the picker reflects the new entry.
-                if let Some(src) = app.tabs[app.active_tab].table.source_path.clone() {
-                    let src_path = PathBuf::from(&src);
-                    if src_path == state.target_path {
-                        app.load_file(src_path);
-                    }
-                }
+                app.reload_written_file(&state.target_path);
                 if let Some(warning) = warning {
                     app.tabs[app.active_tab].parse_error_banner = Some(warning);
                 }
@@ -723,6 +852,51 @@ pub(crate) fn render_sql_write_back_dialog(app: &mut OctaApp, ctx: &egui::Contex
     app.tabs[app.active_tab].sql_write_back = Some(state);
 }
 
+/// The schema a write goes to when the field is empty or still says `main`:
+/// the one the engine itself uses by default.
+fn target_schema(conn: &octa::db::DbConnection, typed: &str) -> String {
+    if typed.trim().is_empty() || typed.trim() == "main" {
+        match conn.engine {
+            octa::db::DbEngine::Postgres
+            | octa::db::DbEngine::Redshift
+            | octa::db::DbEngine::CockroachDb
+            | octa::db::DbEngine::YugabyteDb => "public".to_string(),
+            // A MongoDB or Cosmos DB database and a Cassandra keyspace are
+            // the schema.
+            octa::db::DbEngine::MySql
+            | octa::db::DbEngine::Exasol
+            | octa::db::DbEngine::BigQuery
+            | octa::db::DbEngine::MongoDb
+            | octa::db::DbEngine::Cassandra
+            | octa::db::DbEngine::CosmosDb => conn.database.clone(),
+            // One level of tables, listed under `main` as a SQLite file's are.
+            octa::db::DbEngine::Elasticsearch
+            | octa::db::DbEngine::OpenSearch
+            | octa::db::DbEngine::DynamoDb => "main".to_string(),
+            // The Database field names the Google Cloud project; the
+            // Firestore database most projects have is `(default)`.
+            octa::db::DbEngine::Firestore => "(default)".to_string(),
+            octa::db::DbEngine::Mssql => "dbo".to_string(),
+            octa::db::DbEngine::DuckDb | octa::db::DbEngine::Sqlite => "main".to_string(),
+            // Oracle's default schema is the connecting user's own, and
+            // the catalog stores it folded to upper case.
+            // HANA's too, and it folds unquoted names to upper case as well.
+            octa::db::DbEngine::Oracle | octa::db::DbEngine::Hana => conn.username.to_uppercase(),
+            octa::db::DbEngine::ClickHouse => "default".to_string(),
+            // Trino names no schema by default; its connectors differ, and
+            // the write-back dialog asks for one anyway.
+            octa::db::DbEngine::Trino => "default".to_string(),
+            // Athena's schema is a Glue database, and the connection names
+            // the one it opened.
+            octa::db::DbEngine::Athena => conn.database.clone(),
+            octa::db::DbEngine::Snowflake => "PUBLIC".to_string(),
+            octa::db::DbEngine::Databricks => "default".to_string(),
+        }
+    } else {
+        typed.trim().to_string()
+    }
+}
+
 fn compose_preview(state: &SqlWriteBackState, last_query: &str) -> String {
     let body = last_query.trim().trim_end_matches(';');
     let qualified = match state.kind {
@@ -740,6 +914,7 @@ fn compose_preview(state: &SqlWriteBackState, last_query: &str) -> String {
         WriteBackMode::Create => format!("CREATE TABLE {qualified} AS\n{body}"),
         WriteBackMode::Replace => format!("CREATE OR REPLACE TABLE {qualified} AS\n{body}"),
         WriteBackMode::Append => format!("INSERT INTO {qualified}\n{body}"),
+        WriteBackMode::Update => octa::i18n::t("dialog.swu_preview"),
     }
 }
 

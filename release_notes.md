@@ -1,305 +1,265 @@
-The big one is **Libraries**: give a database, a schema, a table, a folder,
-a file or a cloud folder a name once, and every SQL query can use it by that
-name, next to your open tabs. Seven more AI providers have an entry of their
-own, the assistant now asks before it uses a saved connection, and Octa's
-SQL engine is now DuckDB 2.0. There are many fixes too: Ask works on
-database tabs and keeps your question, a copy takes only the rows on screen,
-codes such as `01067` keep their leading zero, comparing by key puts every
-value under the right column, Finder on macOS opens files in Octa, and the
-first SQL query no longer downloads anything.
+Octa now talks to **ten more databases**, MongoDB, Cassandra, SAP HANA,
+Elasticsearch and DynamoDB among them, and can update the rows a database
+already has without touching the rest. **Save on an Excel workbook** writes
+only the cells you changed and keeps the other sheets, formulas and charts.
+Octa reads tables from **scans, pictures, Word and Writer documents and
+e-invoices**, searches whole databases and buckets for a value, and swaps
+names for codes you can turn back later.
+
+One fix matters for files you already have. Up to 0.22.2, converting or
+saving to Parquet or Arrow could leave date and time columns empty. The
+first entry under **Fixes** says which files to convert again.
 
 ## What's new
 
-### Libraries
+### Ten more databases
 
-A library gives a name to something you query often: a whole database
-connection, a catalog, a schema or one table of it, a folder or a file on
-this computer, or a folder or object in a cloud connection. Make one under
-**Settings > Libraries**, or with **+ New library...** at the bottom of the
-SQL panel's workspace list. Switch on the panel's **Libraries** button
-beside **Run on**, and a query names it like any table, in joins, UNIONs,
-subqueries and CTEs.
+**CockroachDB**, **YugabyteDB**, **SAP HANA**, **MongoDB**, **Apache
+Cassandra**, **Elasticsearch**, **OpenSearch**, **Amazon DynamoDB**, **Azure
+Cosmos DB** and **Google Firestore** join the list under **Settings >
+Databases**, which makes twenty-two engines. Every driver is built in, so
+there is no client to install.
 
-- **How a query names it.** A single table or file goes by the library's
-  name alone, a schema or a folder as `library.table`, a whole database as
-  `library.schema.table`. The form shows how to write it before you save.
-  A name one or two letters off a library's says which library it probably
-  meant, and a library of several tables named as if it were one says to
-  name one of its tables, with an example.
-- **Nothing connects until a query uses it.** Starting Octa, reopening the
-  last session and opening the SQL panel reach nothing. A library connects
-  when a query that uses it runs, when you press **Test connection**, or
-  when you open it in the workspace tree to browse its tables. Test
-  connection asks the source one quick question, so it answers fast even
-  on a bucket with millions of objects.
-- **Read live where it can be.** PostgreSQL, Redshift and MySQL
-  connections, DuckDB and SQLite files, and Parquet, CSV and JSON files on
-  this computer are read in place, so a query always sees what is there
-  now. Every other server, cloud objects and formats DuckDB cannot read are
-  fetched the first time a query names a table, and only what the query
-  needs travels: the columns it uses, its conditions on that table and its
-  LIMIT.
-- **Counting and grouping run on the server.** A SELECT that counts, sums,
-  averages or takes the minimum or maximum of one fetched table, with GROUP
-  BY, runs on that table's own server, and only the result comes back.
-  Where a server could answer differently, for example when sorting text,
-  the table is fetched instead. That is slower, never different.
-- **Fetched tables are reused** while their source says it has not
-  changed. They are kept as Parquet files in Octa's settings folder or a
-  folder of your choice, up to 1 GB by default, and deleted when Octa
-  closes unless you switch on **Keep fetched tables when Octa closes**. A
-  fetched table holds at most as many rows as the **Initial-load row cap**,
-  says so when it was cut, and **Fetch all rows** on the library lifts the
-  limit.
-- **Folders below the folder.** A folder library chooses what its
-  subfolders become: left out, each file a table, each folder a table
-  (folder names such as `year=2026` become columns), files of one name one
-  table, or the whole folder one table. On this computer, on SFTP and
-  WebDAV servers and in S3, Azure and Google Cloud.
-- **Delta, Iceberg and Lance tables** inside a folder library read as
-  tables, on this computer and in the cloud. A Google Cloud connection can
-  hold an HMAC key for its Delta and Iceberg tables.
-- **Packed files.** `orders.csv.gz` and other `.gz` and `.zst` files are
-  tables like their plain twins, named `orders`.
-- **Two libraries, one source.** When a query uses two or more libraries
-  that read from one database, cloud connection or folder, Octa asks first,
-  since running the query on that source itself is usually faster. The
-  question can be switched off.
-- **On the command line and over MCP.** `octa --sql` and the MCP tool
-  `run_sql` know every library, and a query of libraries alone needs no
-  file. `--add-library`, `--remove-library`, `--list-libraries` and
-  `--test-library` manage them, and the new MCP tool `list_libraries` lists
-  them without connecting to anything. The assistant uses them too.
+- **Each in its own language.** With **Run on** set to MongoDB, the SQL
+  editor takes `db.orders.find({ status: "A" })` as `mongosh` does, and
+  Format, Ask, Explain and autocomplete work on it. Elasticsearch and
+  OpenSearch take requests as Kibana's Dev Tools writes them, or their SQL.
+  Cassandra takes CQL, DynamoDB PartiQL, Cosmos DB its own query language.
+  Firestore has none, so query it through a library.
+- **Documents open as documents.** A MongoDB collection or an index opens in
+  the JSON view, and **View > Table** shows one column per field.
+- **Reading and writing.** CockroachDB, YugabyteDB and SAP HANA tables are
+  edited like PostgreSQL's. Tabs of the other seven are read-only, and
+  **Save to database** writes into them.
+- A new page, **Which engine for my service**, lists managed services such as
+  Aurora, MongoDB Atlas and Amazon Keyspaces with what to fill in, and says
+  which have been tried. SAP HANA was tested on HANA Express, and DynamoDB,
+  Cosmos DB and Firestore on their local emulators, not yet in the cloud.
 
-Libraries replace the SQL panel's **+ Add table...**, **Attach
-database...**, **Attach connection** and **Attach cloud**. A library does
-what each of them did and stays saved for the next query and the next
-editor. Other open tabs are still there by their names.
+### Update matching rows in a database
 
-### Ask remembers and checks
+**Save to database**, **Write result to DB** and **Copy to another
+connection** have a fourth mode, **Update matching rows**. Tick the columns
+that name a row, and Octa changes the rows that are there, adds the others
+and leaves everything else alone. Before it writes, it shows how many rows are
+changed, new and unchanged. It writes nothing when a key is empty or not
+unique. ClickHouse cannot change single rows, so the mode is greyed there.
 
-- **Questions** beside the Ask box lists what you asked before, the latest
-  first. Picking one puts it back into the box and sends nothing.
-- **The next answer replaces the query Ask wrote before**, as long as you
-  have not changed it, and Ask sees the question before, so *now only 2024*
-  works. **Undo** in the line under the box puts the editor back to how it
-  was before the answer.
-- **Checked before you see it.** A query on your local tables is checked by
-  DuckDB without running it, and a filter in the search bar that names a
-  column that does not exist goes back to the assistant. Either way the
-  assistant gets one chance to correct itself.
-- **Ask sends example values** (off by default) sends up to five different
-  values of each column along, so that *Germany* can become `DE`. Without
-  it, only column names and types go.
+### Excel
 
-### Seven more AI providers
+- **Save writes into the workbook.** Only the cells you changed are written,
+  into the sheet they came from. Other sheets, formulas, charts, formats and
+  macros stay, in `.xlsx` and `.xlsm`. Before, Save replaced the file with the
+  open sheet alone. When you deleted rows or added columns, Octa asks whether
+  to save a new file or replace the whole workbook. Auto-save never replaces
+  one. An `.ods` with several sheets asks too.
+- **Hidden rows, columns and sheets** open as Excel shows them, with a note
+  saying what is hidden. A merged cell over several rows repeats its value in
+  each of them.
+- **Several tables on one sheet.** Octa finds them and offers to open each in
+  a tab of its own.
+- **Real Excel pivot tables.** **Save as Excel pivot...** in the Pivot dialog
+  writes your data with a pivot table on top that can be rearranged in Excel.
+- **Split into one workbook.** Split into files can write a single workbook
+  with a sheet per value.
 
-**xAI (Grok)**, **Mistral**, **DeepSeek**, **OpenRouter**, **Groq**,
-**Moonshot AI (Kimi)** and **Z.ai (GLM)** each have an entry of their own
-under **Settings > Chat / Assistant**. The address is filled in, so a key is
-all it takes, and an EU or other address the vendor offers can be typed
-instead.
+### Scans, pictures, documents and invoices
 
-### The assistant asks before it uses a saved connection
+- **Text recognition** reads tables from scanned PDF pages and from PNG, JPEG,
+  WebP and TIFF pictures. It runs on your computer. Octa asks once before it
+  downloads the two models, about 12 MB. They know the English alphabet only,
+  so `ä` comes out as `a`, and figures need a check afterwards.
+- **Word and Writer.** Every table in a `.docx`, `.docm` or `.odt` file opens
+  as a table, named after its caption.
+- **E-invoices.** XRechnung, ZUGFeRD 2 and Factur-X open as an **Invoice**
+  table and an **Invoice lines** table, with exact amounts.
 
-Before the assistant uses a saved database connection, cloud connection or
-API endpoint, Octa holds the call and asks you in a window that names the
-connection and shows what the assistant wants to do with it. **Allow in
-this chat** lets it use that connection until you start a new chat. Each
-connection and endpoint has a box **Ask before the Assistant uses this
-connection**, on for new and existing ones, to untick where you trust it.
-The MCP server and the command line never ask, since whoever runs them has
-already picked the connection.
+### Looking across many places
 
-### Copy on code blocks
+Tick databases, buckets and folders, see what a run will read and how each
+service bills for it, and press **Start**. Nothing runs before that.
 
-A code block in an assistant reply has a **Copy** button at its top right,
-which copies the code exactly as written. The Markdown preview, the Help and
-the book reader have it too.
+- **Multi-search > Chosen places...** finds a value in every table and file
+  there. Databases do the searching on their own server where they can.
+- **Analyse > Personal data map...** lists every column that looks like
+  emails, phone numbers, IBANs, names and the like, from a sample of each
+  table.
+- **Analyse > Database overview...** lists every table with its rows, size and
+  last change, and every column with its type, read from the catalogue and
+  never from the tables.
 
-### File paths in cells
+### Pseudonymise, and back again
 
-Right-click a cell whose text is the path of a file or folder and the new
-**File** menu opens it in the app your system uses, shows it in your file
-manager, reads it into a new tab or copies its full path. A bare file name
-is looked for next to the file the table came from. Each of the four has a
-shortcut, unbound by default.
+**Data > Pseudonymise...** swaps the values of the columns you tick for codes
+such as `TDZAFJ-04817` and writes a key file, encrypted with your passphrase.
+Send the table away, and when it comes back, **Data > Put real values
+back...** restores them. Next month's file can use the same key.
 
-### Open several tables at once
+### Rows behind a number
 
-The table picker that a workbook or database file raises has a tick box on
-every table, with **All** and **None**, and **Open ticked tables** opens them
-together. A double-click on a name still opens that table alone.
+Right-click a figure in a pivot, summary, cohort, funnel or RFM result and
+choose **Show rows behind this number**. Octa goes back to the table and
+filters it to exactly those rows.
 
-### Change the order of saved lists
+### Working with a table
 
-Database and cloud connections, API endpoints, libraries and model profiles
-in Settings have a `::` handle and arrows in front of each entry. The
-sidebars, **Run on** and every picker follow the order. The order never
-decides which connection a name or an address finds.
+- **Merge duplicates.** Find duplicates and Find near-duplicates can turn each
+  group into one row, with a rule per column such as first filled, newest,
+  sum or all values.
+- **Convert units.** **Columns > Convert units...** turns kilograms into
+  pounds or Fahrenheit into Celsius, also when each cell names its own unit.
+- **Sort by your own order**, such as Low, Medium, High, or weekdays and
+  months, with **Custom order** in **Sort by columns...**.
+- **Dates keep their time zone.** A column converted from text such as
+  `2026-07-01 09:35 +02:00` says so in its type. When zones are mixed, Octa
+  asks how to read the values without one and can keep each value's zone in a
+  column of its own.
+- **SEPA transfer file.** **File > SEPA transfer file...** turns rows into the
+  XML file online banking imports. Every IBAN, BIC and amount is checked
+  first.
 
-### Test a cloud connection
+### Saving text files
 
-The cloud connection form in Settings has **Test connection**, as the
-database form already had. It asks the service one question, so it answers
-in about a second. An SFTP server is always asked with the password you
-typed, never through an earlier session.
+- **Character sets.** A CSV, TSV, text or fixed-width file can be saved in
+  Windows-1252, UTF-16, Shift_JIS and others, and a file that came in one is
+  saved in it again. Letters that do not fit are listed before anything is
+  written. **View > Reopen as > Character set** corrects a wrong guess.
+- **Fixed-width files** can be written, with a width per column and a preview.
+- **Formats have names.** Save as says "Excel workbook" and "Parquet, for data
+  tools" instead of bare endings, with everyday formats first.
 
-### SQL engine: DuckDB 2.0
+### Cloud and connections
 
-Octa now runs DuckDB 2.0.1. Four things in a query behave differently from
-DuckDB 1.x:
+- **Hugging Face datasets** can be browsed and opened like a bucket, with a
+  saved connection or an address such as `hf://datasets/nyu-mll/glue`.
+- **Earlier versions in the cloud.** Where S3, Azure or Google Cloud keeps
+  versions of a file, **Earlier versions...** opens, compares or restores one.
+- **BigQuery billing project.** Public datasets such as
+  `bigquery-public-data` can be queried, with your own project paying.
+- **Hide** on a connection or library takes it out of the side list, and
+  nowhere else.
 
-- `x -> x + 1` in a function such as `list_transform` is an error. Write
-  `lambda x: x + 1`.
-- `a // b` and `a % b` where `b` is 0 are an error instead of NULL.
-  `TRY(a // b)` gives NULL again.
-- `text ~ 'pattern'` matches anywhere in the text. `regexp_full_match`
-  asks for the whole text.
-- `X'41'` is bytes, not text.
+### SQL editor and Compare
 
-A DuckDB `VARIANT` column, where every value has a type of its own, shows
-as text and can only be read, so a save never changes it. DuckDB 2.0 and
-the add-ons now built in (see the fixes) make Octa about 28 MB larger
-installed.
+- **Colours and marked mistakes.** The editor colours your query and
+  underlines a mistake such as two commas in a row while you write.
+- **History** shows when each query ran.
+- **Compare names its sides.** Changed rows carry the names of the two tabs
+  instead of `changed_a` and `changed_b`, and **Open as table...** puts the
+  whole result into a tab.
 
 ### Smaller things
 
-- **SQL autocomplete** finds names that contain what you typed, not only
-  names that start with it: `se` finds `session`, `house` and `user_id`.
-  Names that start with it still come first.
-- **Settings has a Save button** beside **Apply**, which saves and keeps
-  the window open.
-- **Check a download.** Release files are now signed with a record of the
-  workflow that built them, and `gh attestation verify` proves a file came
-  from Octa's own release on GitHub. The installation guide shows how.
-- The Docker image is built on Debian 13.
+- **Add as library...** is on a tab's right-click menu.
+- A large JSON tree scrolls smoothly.
+- Typing a database's name into Find a command (Ctrl+K) leads to its form.
+- `samples/servers` starts a test server for every engine that runs in Docker.
+
+### Command line and MCP
+
+- **New on the command line:** `--search`, `--pii-map`, `--db-overview`,
+  `--pseudonymize`, `--restore-values`, `--convert-units`, `--sepa` and
+  `--download-ocr-models`. Existing actions gained `--db-write-mode update`,
+  `--dedupe-merge`, `--encoding`, `--fwf-widths`, `--pivot-on`,
+  `--partition-workbook` and `--versions`.
+- **Seven new MCP tools**, which the assistant has too: `search_sources`,
+  `personal_data_map`, `database_overview`, `pseudonymize`, `restore_values`,
+  `convert_units` and `sepa_transfer`.
 
 ### New settings
 
-- **Settings > Libraries**, the list of libraries.
-- Under **Settings > SQL > Libraries**: **Ask when libraries read from one
-  source** (on), **Keep a fetched table for minutes** for sources that
-  cannot tell whether they changed (0, fetch again every query), **Keep
-  fetched tables when Octa closes** (off), **Size limit for fetched
-  tables** (1 GB, or Unlimited), **Objects listed in a cloud folder at
-  most** (100,000, or Unlimited) and **Folder for fetched tables**.
-- **Ask sends example values** (off) and **Questions Ask remembers** (50)
-  under **Settings > Chat / Assistant > Global options**.
-- **Ask before the Assistant uses this connection** on every database
-  connection, cloud connection and API endpoint (on).
-- **HMAC access ID** and **HMAC secret** on a Google Cloud connection,
-  for Delta and Iceberg tables in a library. On the command line,
-  `--hmac-env` with `--add-connection`.
-- **Copy hidden columns** under **Settings > Table View > Cells** (on).
+- **Mark problems** under **Settings > SQL > Editor** (on).
+- **Personal data map: rows per table** under **Performance** (1,000).
+- **Word and Writer tables to auto-open** under **Opening files** (5).
+- **Text recognition (OCR)** under **Online data**, to download or delete the
+  models.
+- **Character set** under **Saving files > Write options**, in place of the
+  byte order mark box.
+
+## What behaves differently
+
+- **The settings folder is tidied.** Octa moves its files into subfolders the
+  first time it starts. Nothing is lost and you have nothing to do. Only an
+  older Octa on the same folder no longer finds the recent files, query
+  history and conversations. To go back to one, close Octa and move them from
+  `state`, `sql` and `assistant` into the settings folder itself.
+- **More columns open as numbers and dates.** Tables from web pages, PDFs, XML
+  and fixed-width files are typed like a CSV's instead of being all text.
+- **A date with a time zone shows the time as written.** It was shifted to UTC
+  before.
+- **Multi-search in a folder** is now part of **Chosen places...**, where it
+  can include subfolders.
+- **Saving into an opened workbook** no longer writes Octa's own colours and
+  number formats. A new Excel file still gets them.
+- Octa is about 20 MB larger installed.
 
 ## Fixes
 
-### Ask
+### Lost or changed data
 
-- **Ask on a database tab did nothing.** With a table of a database chosen,
-  Ask read the table's foreign keys on the busy connection, and every later
-  question was dropped without a word. Ask answers there now.
-- **Your question vanished** once the answer came, and switching the search
-  bar's Ask off and on lost it too. It stays now, to change and ask again,
-  until you clear it with the **x**.
-- **A slow answer could not be stopped, and an error showed only briefly**
-  in the status bar. A line under the box now shows who is asked and for
-  how long, with **Cancel**, and keeps an error there to read and copy.
-- **A longer query, such as one of several `UNION ALL` parts, came back
-  from Ask unreadable**, because its line breaks broke the reply apart.
-  Ask takes the query as a code block now.
-- **A reply starting with WITH could carry a write into the editor**, such
-  as a CTE that deletes, while a query starting with VALUES or DuckDB's
-  FROM was refused. Ask now takes any one statement that only reads and
-  refuses one that writes anywhere.
+- **Dates and times came out empty in Parquet and Arrow files.** A value
+  written with a `T` (`2026-01-15T14:30:00`) or with a zone (`Z`, `+02:00`)
+  was saved as an empty cell, by Save as, `octa --convert` and the MCP tools
+  alike, without a word. They are stored now. If you converted such a file
+  with 0.22.2 or earlier, convert it again from the original.
+- **Text and Markdown files got only the first column** of a table. Text now
+  holds every column, separated by tabs, and Markdown a proper table.
+- **The MCP tool `transform_columns` did not read dates.** A column cast to a
+  date kept its text, which a Parquet file then held as empty cells.
+- **Editing a web page's second table in the Raw view** put the first table in
+  its place.
 
-### Assistant and privacy
+### Opening files
 
-- **The first SQL query and the first DuckDB file downloaded a DuckDB
-  add-on**, although Octa is offline by default. DuckDB's `icu`, `json` and
-  `parquet` add-ons are built in now, so nothing is downloaded.
-- **The SQL the assistant and the MCP server run could use credentials**
-  stored with DuckDB's own `CREATE PERSISTENT SECRET`. They are kept out
-  now, and so are Octa's own reads of Delta, Iceberg and Lance tables. Your
-  own SQL in the SQL panel and with `octa --sql` can still use them.
-- **The Codex subscription program could use its own shell, apps and
-  browser** while answering. They are switched off now, and it runs
-  read-only.
+- **Files that are not UTF-8 did not open.** CSV, JSON and YAML files in
+  Windows-1252 or UTF-16 stopped with an error, and so did JSON with a byte
+  order mark. Web pages and DBF files showed broken letters. All of them read
+  correctly now, large files included.
+- **Decimals in DuckDB files were text**, so they could not be summed. They
+  are numbers now.
+- **Whole numbers in Excel and ODS files read as `1.0`.** They are whole
+  numbers now, and an error cell shows `#DIV/0!` instead of `#ERR: Div0`.
+- **The wrong file could end up in front** when several opened at once or a
+  download was slow. The one you opened last is in front now.
+- **A file that does not exist** is named in the error. Reading a missing
+  `.duckdb` file no longer creates an empty one.
+- **An address in a mail file was cut short** when it held a comment in
+  brackets. `bob@example.co(office).uk` was read as `bob@example.co`, and is
+  `bob@example.co.uk` now.
+- **Words ran together in mails that are only HTML.** Two lines `One` and `Two`
+  came out as `OneTwo`, and so did table cells. Lines and cells are kept apart
+  now.
 
-### Copying and pasting
+### Tables
 
-- **A copy took rows the filter hid.** A selected column copied every row,
-  a block of cells copied blank lines for the hidden rows between, and
-  **Cut** emptied them too. Every copy and **Copy as** format now takes the
-  rows on screen, and Ctrl+X empties exactly what it copied, undone with one
-  Ctrl+Z. Hidden columns still come along, as in a spreadsheet, unless you
-  switch off the new **Copy hidden columns**.
-- **A cell with a line break pasted back as several rows.** It is copied in
-  quotes now, as spreadsheets do, so it pastes back as one cell. The SQL
-  results and the compare view copy the same way.
+- **Change type with several columns selected converted only one.** It
+  converts all of them now, in one undo step.
+- **A join returned two columns of the same name.** The second one is
+  numbered now (`city`, `city_2`). Check scripts that read such a result.
+- **A file failed the check against its own JSON Schema** when it held
+  decimals or 32-bit numbers.
+- **Comparing the schema of a CSV with a typed file** reported a difference
+  for every decimal column of another width.
+- **Splitting by values such as `Москва`** gave files called `table.csv`. The
+  files keep the letters now.
 
-### Data
+### Databases and cloud
 
-- **Codes with a leading zero lost it.** A postcode such as `01067` or a
-  part number `0007` was read as a number, so a save or a conversion wrote
-  `1067`. Such a column stays text now. A lone `0` and `0.5` are still
-  numbers.
-- **Comparing by key put values under the wrong columns** when the second
-  table had its columns in another order. The keyed comparison in the
-  Compare view, `octa --diff --diff-mode join`, the MCP tool `diff_tables`
-  and the database comparison now match columns by name.
-- **Open duplicates in a new tab showed values from before your edits.** It
-  shows the table as it is now.
-- **In an exported chart, the category labels did not line up** with the
-  bars and points they belong to. They do now, in PNG, SVG and PDF.
-- **Excel workbooks were read twice**, once for the values and once for
-  the formulas. One pass does both now, about three times faster with
-  several sheets.
-
-### Connections
-
-- **Of two cloud connections covering the same address, the one saved
-  first was used**, so an account-level connection could win over the one
-  you made for that bucket. The most specific one wins now: a bucket over
-  an account, a longer path prefix over a shorter one. Two equally
-  specific ones are refused with both named.
-- **Two connections could share a name**, and the command line and the
-  assistant then took whichever came first. Names of database and cloud
-  connections and API endpoints are unique now, ignoring capitals, and a
-  name two older entries share is refused with both listed.
-- **A database tab with a hash or calculated column kept asking about write
-  conflicts**, because every answer in that dialog was skipped.
-- **Saving back over SFTP left a moment without the file**, since the old
-  file was removed before the new one took its name. On a server that
-  offers it, as OpenSSH does, the swap is one step now. The MCP tools keep
-  the user name in SFTP addresses and no longer report a copy on one SFTP
-  server as done by the server.
-
-### Windows and macOS
-
-- **On Windows, a sign-in page could open cut off** at the first `&` of its
-  address, Snowflake's included. Octa opens addresses and files through
-  Windows itself now.
-- **Finder on macOS could not open files in Octa.** Right-click a data file
-  and choose **Open With > Octa** now. Finder lists Octa for the formats it
-  reads without making it the default app, and **Change All...** in a
-  file's info window makes it one. A file dropped on Octa's Dock icon opens
-  too, in the Octa already open or a new one.
+- **Creating or replacing a table in another catalog** of Snowflake,
+  Databricks, BigQuery or Trino went to the session's own catalog, or failed.
+- **On Windows, the Azure command line tool was not found**, and a console
+  window flashed up with every click in the cloud list.
+- **Azure and AWS connections were slow**, because each click asked for a new
+  sign-in token. Octa keeps it until shortly before it expires.
+- **`octa --add-connection` could not add a BigQuery connection that works.**
+- **`octa --db-tables` stopped at the first schema the server refused.** It
+  names that schema and lists the rest.
 
 ### Smaller fixes
 
-- **Reset to defaults in Settings dropped your API endpoints** and their
-  keys. It keeps them now, and your libraries too.
-- **Testing a model profile said "Connection OK OK".**
-- **`octa --mcp` with `--mcp-tools` or `--mcp-without`** counted the
-  assistant's own tools among the hidden ones in its start-up line.
-
-### Documentation
-
-- **The pages of about 20 MCP tools left out `open_tab`**, and those of
-  `list_objects` and `partition_table` left out `recursive` and `layout`.
-  They list every parameter now.
-- **The tool counts and token figures** in the MCP and assistant pages were
-  out of date, and five settings had no TOML key on the settings page.
-  Both are corrected.
+- **Edit in a long list in Settings** opened the form out of sight.
+- **Recent files** could not be cleared, because the right-click menu closed
+  itself. Each entry has a cross now, with **Clear list** at the bottom.
+- **`octa ... | head`** ended in a "Broken pipe" error or a crash.
+- **The MCP pages** for `copy_db_table` and `list_tables` described what the
+  tools did long ago.

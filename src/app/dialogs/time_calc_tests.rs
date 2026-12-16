@@ -204,3 +204,31 @@ fn every_operation_has_a_hover_text() {
         assert_ne!(octa::i18n::t(key), key, "{key} has no text");
     }
 }
+
+/// Adding to a clock in `+02:00` gives a clock in `+02:00`: the new column
+/// keeps the zone, or a Parquet save would store it two hours off.
+#[test]
+fn adding_to_a_zoned_column_keeps_its_zone() {
+    let mut app = app();
+    let zoned = octa::data::date_infer::datetime_type(Some("+02:00"));
+    {
+        let table = &mut app.tabs[0].table;
+        table.columns[0].data_type = zoned.clone();
+        for row in &mut table.rows {
+            row[0] = CellValue::DateTime("2020-07-01 09:35:48".into());
+        }
+    }
+    app.open_time_calc_dialog();
+    {
+        let state = app.tabs[0].time_calc.as_mut().unwrap();
+        state.kind = TimeCalcKind::AddSubtract;
+        state.col_a = 0;
+        state.unit = TimeUnit::Hours;
+        state.amount_buf = "1".into();
+        state.new_name = "later".into();
+    }
+    apply_time_calc(&mut app);
+    let table = &app.tabs[0].table;
+    assert_eq!(table.columns[2].data_type, zoned);
+    assert_eq!(column(&app, 2)[0], "2020-07-01 10:35:48");
+}

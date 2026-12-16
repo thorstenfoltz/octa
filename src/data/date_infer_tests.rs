@@ -128,7 +128,7 @@ fn half_match_is_skip_not_failed() {
 fn datetime_iso_t() {
     let strings = vec![Some("2024-03-15T13:45:00"), Some("2024-04-01T08:00:00")];
     match infer_column(&strings) {
-        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashT) => {}
+        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashT, None) => {}
         other => panic!("expected YmdDashT, got {other:?}"),
     }
 }
@@ -149,9 +149,9 @@ fn apply_promotes_cells() {
 fn apply_datetime_promotes_cells() {
     let strings = vec![Some("2024-03-15T13:45:00"), Some("2024-04-01T08:00:00")];
     match infer_column(&strings) {
-        InferOutcome::PromotedDateTime(layout) => {
+        InferOutcome::PromotedDateTime(layout, zone) => {
             let mut t = table(vec!["2024-03-15T13:45:00", "2024-04-01T08:00:00"]);
-            apply_datetime(&mut t, 0, layout);
+            apply_datetime(&mut t, 0, layout, zone);
             assert_eq!(t.columns[0].data_type, "Timestamp(Microsecond, None)");
             match t.rows[0][0] {
                 CellValue::DateTime(ref s) => {
@@ -165,18 +165,24 @@ fn apply_datetime_promotes_cells() {
 }
 
 #[test]
-fn iso_utc_zulu_normalized_to_utc() {
+fn iso_utc_zulu_keeps_utc() {
     let strings = vec![
         Some("2024-03-15T13:45:00Z"),
         Some("2024-04-01T08:00:00z"), // lowercase z also accepted
     ];
-    match infer_column(&strings) {
-        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashTTz) => {}
+    let zone = match infer_column(&strings) {
+        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashTTz, zone) => zone,
         other => panic!("expected YmdDashTTz, got {other:?}"),
-    }
-    // Round-trip via apply: cells render as UTC, no tz suffix.
+    };
+    assert_eq!(zone.map(zone_name).as_deref(), Some("UTC"));
+    // Round-trip via apply: cells render as UTC, no tz suffix, and the
+    // column's type says UTC.
     let mut t = table(vec!["2024-03-15T13:45:00Z", "2024-04-01T08:00:00z"]);
-    apply_datetime(&mut t, 0, DateTimeLayout::YmdDashTTz);
+    apply_datetime(&mut t, 0, DateTimeLayout::YmdDashTTz, zone);
+    assert_eq!(
+        t.columns[0].data_type,
+        r#"Timestamp(Microsecond, Some("UTC"))"#
+    );
     match t.rows[0][0] {
         CellValue::DateTime(ref s) => assert_eq!(s, "2024-03-15 13:45:00"),
         ref other => panic!("expected DateTime, got {other:?}"),
@@ -194,15 +200,22 @@ fn iso_offset_shifted_to_utc() {
         Some("2024-03-15T14:30:00+02:00"),
         Some("2024-03-15T09:00:00-05:00"),
     ];
-    match infer_column(&strings) {
-        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashTTz) => {}
-        other => panic!("expected YmdDashTTz, got {other:?}"),
-    }
+    // Two zones: left as text and counted, never moved to UTC unasked.
+    assert!(matches!(
+        infer_column(&strings),
+        InferOutcome::MixedZones { .. }
+    ));
+    // Applied anyway (a layout picked without a zone), they all move to UTC
+    // and the type says so.
     let mut t = table(vec![
         "2024-03-15T14:30:00+02:00",
         "2024-03-15T09:00:00-05:00",
     ]);
-    apply_datetime(&mut t, 0, DateTimeLayout::YmdDashTTz);
+    apply_datetime(&mut t, 0, DateTimeLayout::YmdDashTTz, None);
+    assert_eq!(
+        t.columns[0].data_type,
+        r#"Timestamp(Microsecond, Some("UTC"))"#
+    );
     match t.rows[0][0] {
         CellValue::DateTime(ref s) => assert_eq!(s, "2024-03-15 12:30:00"),
         ref other => panic!("expected DateTime, got {other:?}"),
@@ -219,15 +232,16 @@ fn iso_offset_with_fractional_preserved() {
         Some("2024-03-15T14:30:00.123456+02:00"),
         Some("2024-04-01T08:00:00.5Z"),
     ];
-    match infer_column(&strings) {
-        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashTTz) => {}
-        other => panic!("expected YmdDashTTz, got {other:?}"),
-    }
+    // Two zones: left as text and counted, never moved to UTC unasked.
+    assert!(matches!(
+        infer_column(&strings),
+        InferOutcome::MixedZones { .. }
+    ));
     let mut t = table(vec![
         "2024-03-15T14:30:00.123456+02:00",
         "2024-04-01T08:00:00.5Z",
     ]);
-    apply_datetime(&mut t, 0, DateTimeLayout::YmdDashTTz);
+    apply_datetime(&mut t, 0, DateTimeLayout::YmdDashTTz, None);
     match t.rows[0][0] {
         CellValue::DateTime(ref s) => assert_eq!(s, "2024-03-15 12:30:00.123456"),
         ref other => panic!("expected DateTime, got {other:?}"),
@@ -245,18 +259,21 @@ fn iso_offset_compact_form_accepted() {
         Some("2024-03-15T14:30:00+0200"),
         Some("2024-04-01T08:00:00-0500"),
     ];
-    match infer_column(&strings) {
-        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashTTz) => {}
-        other => panic!("expected YmdDashTTz, got {other:?}"),
-    }
+    // Two zones: left as text and counted, never moved to UTC unasked.
+    assert!(matches!(
+        infer_column(&strings),
+        InferOutcome::MixedZones { .. }
+    ));
 }
 
 #[test]
 fn mixed_naive_and_tz_rejects() {
-    // A column with one tz-aware and one naive row is semantically
-    // inconsistent - neither layout matches every value.
+    // One zoned and one zone-less row: reported as a mix, not promoted.
     let strings = vec![Some("2024-03-15T14:30:00Z"), Some("2024-04-01T08:00:00")];
-    assert!(matches!(infer_column(&strings), InferOutcome::Skip));
+    assert!(matches!(
+        infer_column(&strings),
+        InferOutcome::MixedZones { .. }
+    ));
 }
 
 #[test]
@@ -270,7 +287,7 @@ fn fractional_seconds_preserved_after_promotion() {
         Some("2024-06-20 12:00:00"),
     ];
     match infer_column(&strings) {
-        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashSpace) => {}
+        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashSpace, None) => {}
         other => panic!("expected YmdDashSpace, got {other:?}"),
     }
     let mut t = table(vec![
@@ -279,7 +296,7 @@ fn fractional_seconds_preserved_after_promotion() {
         "2024-05-10 09:15:30.000000001",
         "2024-06-20 12:00:00",
     ]);
-    apply_datetime(&mut t, 0, DateTimeLayout::YmdDashSpace);
+    apply_datetime(&mut t, 0, DateTimeLayout::YmdDashSpace, None);
     let expect = |row: usize, want: &str| match t.rows[row][0] {
         CellValue::DateTime(ref s) => assert_eq!(s, want, "row {row}"),
         ref other => panic!("row {row} expected DateTime, got {other:?}"),
@@ -324,4 +341,346 @@ fn sampled_layouts_keep_promotions_and_near_misses() {
         infer_column(&values),
         InferOutcome::PromotedDate(DateLayout::YmdDash)
     ));
+}
+
+#[test]
+fn a_zone_written_as_utc_or_gmt_reads_as_utc() {
+    // BigQuery writes its timestamps as text this way (`... 07:35:48 UTC`),
+    // and spreadsheets built from its exports keep that text.
+    for (value, want) in [
+        ("2020-07-01 07:35:48 UTC", "2020-07-01 07:35:48"),
+        ("2020-07-01 07:35:48.25 UTC", "2020-07-01 07:35:48.250"),
+        ("2020-07-01 07:35:48 utc", "2020-07-01 07:35:48"),
+        ("2020-07-01 07:35:48 GMT", "2020-07-01 07:35:48"),
+        ("2020-07-01 07:35:48UTC", "2020-07-01 07:35:48"),
+        ("2020-07-01 07:35 UTC", "2020-07-01 07:35:00"),
+    ] {
+        assert_eq!(
+            DateTimeLayout::YmdDashSpaceTz.parse(value).as_deref(),
+            Some(want),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        DateTimeLayout::YmdDashTTz
+            .parse("2020-07-01T07:35:48 UTC")
+            .as_deref(),
+        Some("2020-07-01 07:35:48")
+    );
+    let strings = vec![
+        Some("2020-07-01 07:35:48 UTC"),
+        Some("2020-07-02 08:59:31 UTC"),
+    ];
+    match infer_column(&strings) {
+        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashSpaceTz, Some(z)) => {
+            assert_eq!(zone_name(z), "UTC");
+        }
+        other => panic!("expected YmdDashSpaceTz, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_offset_after_a_space_or_without_minutes_still_reads() {
+    // `+02` is how Postgres prints a whole-hour offset; a space before the
+    // offset is common in hand-written and exported text.
+    for (value, want) in [
+        ("2020-07-01 07:35:48 +02:00", "2020-07-01 05:35:48"),
+        ("2020-07-01 07:35:48+02", "2020-07-01 05:35:48"),
+        ("2020-07-01 07:35:48 -0500", "2020-07-01 12:35:48"),
+    ] {
+        assert_eq!(
+            DateTimeLayout::YmdDashSpaceTz.parse(value).as_deref(),
+            Some(want),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_word_that_is_not_a_zone_is_still_refused() {
+    for value in ["2020-07-01 07:35:48 CET", "2020-07-01 07:35:48 later"] {
+        assert_eq!(DateTimeLayout::YmdDashSpaceTz.parse(value), None, "{value}");
+    }
+}
+
+/// Spellings of one zone count once: `Z`/`UTC`/`GMT`/`+00:00`/`+0000` are
+/// UTC, `+02`/`+0200`/`+02:00` are `+02:00`. A value that is no date at all
+/// is not counted.
+#[test]
+fn zones_that_mean_the_same_count_as_one() {
+    let mix = zone_mix(
+        [
+            "2020-07-01 07:35:48Z",
+            "2020-07-01 07:35:48 UTC",
+            "2020-07-01 07:35:48 GMT",
+            "2020-07-01 07:35:48+00:00",
+            "2020-07-01 07:35:48 +0000",
+            "2020-07-01 07:35:48+02",
+            "2020-07-01 07:35:48 +0200",
+            "2020-07-01 07:35:48+02:00",
+            "2020-07-01 07:35:48 -0530",
+            "2020-07-01 07:35:48",
+            "not a date",
+        ],
+        DateTimeLayout::YmdDashSpace,
+    );
+    assert_eq!(
+        mix.zones,
+        vec![
+            ("UTC".to_string(), 5),
+            ("+02:00".to_string(), 3),
+            ("-05:30".to_string(), 1)
+        ]
+    );
+    assert_eq!(mix.none, 1);
+    assert_eq!(mix.zoned(), 9);
+    assert!(mix.is_mixed());
+    assert_eq!(
+        mix.summary("no zone"),
+        "UTC 5, +02:00 3, -05:30 1, no zone 1"
+    );
+}
+
+/// One zone, or none at all, is not mixed; nor is a layout with no zone form.
+#[test]
+fn one_zone_or_no_zone_is_not_mixed() {
+    let l = DateTimeLayout::YmdDashT;
+    assert!(!zone_mix(["2020-07-01T07:35:48Z", "2020-07-02T07:35:48 UTC"], l).is_mixed());
+    assert!(!zone_mix(["2020-07-01T07:35:48", "2020-07-02T07:35:48"], l).is_mixed());
+    assert!(!zone_mix(["01.07.2020 07:35:48"], DateTimeLayout::DmyDotSpace).is_mixed());
+}
+
+/// Either form of a pair reads both kinds of value: a zoned one as its
+/// moment in UTC plus the offset, a plain one as written.
+#[test]
+fn reading_a_pair_gives_the_moment_and_the_zone() {
+    let r = DateTimeLayout::YmdDashSpace
+        .read("2020-07-01 07:35:48 +02:00")
+        .unwrap();
+    assert_eq!(format_moment(r.moment), "2020-07-01 05:35:48");
+    assert_eq!(r.zone.map(zone_name).as_deref(), Some("+02:00"));
+    let r = DateTimeLayout::YmdDashSpaceTz
+        .read("2020-07-01 07:35:48")
+        .unwrap();
+    assert_eq!(format_moment(r.moment), "2020-07-01 07:35:48");
+    assert_eq!(r.zone, None);
+    assert!(
+        DateTimeLayout::DmyDotSpace
+            .read("01.07.2020 07:35 UTC")
+            .is_none()
+    );
+}
+
+/// Zoned and zone-less values, or two zones, in one column: read as one
+/// layout, reported with the zone count, never promoted.
+#[test]
+fn a_column_mixing_zones_is_not_promoted() {
+    let v = |s: &'static str| Some(s);
+    match infer_column(&[
+        v("2020-07-01 07:35:48 UTC"),
+        v("2020-07-01 09:35:48"),
+        v("2020-07-02 08:00:00 UTC"),
+    ]) {
+        InferOutcome::MixedZones { mix } => {
+            assert_eq!(mix.zones, vec![("UTC".to_string(), 2)]);
+            assert_eq!(mix.none, 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        infer_column(&[v("2020-07-01 07:35:48 UTC"), v("2020-07-01 07:35:48+02:00")]),
+        InferOutcome::MixedZones { .. }
+    ));
+}
+
+/// One zone keeps the zone-aware layout and the zone; no zone keeps the
+/// plain one. The pair never reads as ambiguous.
+#[test]
+fn one_zone_or_none_still_promotes_with_the_right_layout() {
+    let v = |s: &'static str| Some(s);
+    assert!(matches!(
+        infer_column(&[v("2020-07-01 07:35:48 UTC"), v("2020-07-02 08:00:00 UTC")]),
+        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashSpaceTz, Some(_))
+    ));
+    assert!(matches!(
+        infer_column(&[v("2020-07-01 07:35:48"), v("2020-07-02 08:00:00")]),
+        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashSpace, None)
+    ));
+}
+
+/// A column whose values all say `+02:00` keeps the clock as written and
+/// names `+02:00` in its type; a plain column stays zone-less.
+#[test]
+fn one_offset_keeps_its_clock_and_zone() {
+    let values = ["2020-07-01 09:35:48 +02:00", "2020-07-02 10:00:00+02:00"];
+    let strings: Vec<Option<&str>> = values.iter().map(|s| Some(*s)).collect();
+    let (layout, zone) = match infer_column(&strings) {
+        InferOutcome::PromotedDateTime(l, zone) => (l, zone),
+        other => panic!("expected a promotion, got {other:?}"),
+    };
+    let mut t = table(values.to_vec());
+    apply_datetime(&mut t, 0, layout, zone);
+    assert_eq!(
+        t.columns[0].data_type,
+        r#"Timestamp(Microsecond, Some("+02:00"))"#
+    );
+    assert_eq!(
+        t.rows[0][0],
+        CellValue::DateTime("2020-07-01 09:35:48".into())
+    );
+    assert_eq!(
+        t.rows[1][0],
+        CellValue::DateTime("2020-07-02 10:00:00".into())
+    );
+    assert_eq!(
+        crate::data::timestamp_timezone(&t.columns[0].data_type),
+        Some("+02:00")
+    );
+    // A later value in another zone is given as the clock in this one.
+    assert_eq!(
+        datetime_cell(
+            &CellValue::String("2020-07-03 07:00:00 UTC".into()),
+            layout,
+            zone
+        ),
+        Some(CellValue::DateTime("2020-07-03 09:00:00".into()))
+    );
+}
+
+fn text_column(cells: Vec<CellValue>) -> DataTable {
+    DataTable {
+        columns: vec![ColumnInfo {
+            name: "d".to_string(),
+            data_type: "Utf8".to_string(),
+        }],
+        rows: cells.into_iter().map(|c| vec![c]).collect(),
+        ..DataTable::empty()
+    }
+}
+
+/// The CSV reader types each cell alone, so one text column holds String
+/// (`UTC`), DateTime (`+02:00`, no zone) cells. They read as one column.
+#[test]
+fn a_text_column_holding_typed_date_cells_is_read_as_text() {
+    let table = text_column(vec![
+        CellValue::String("2020-07-01 07:35:48 UTC".into()),
+        CellValue::DateTime("2020-07-01 09:35:48 +02:00".into()),
+        CellValue::DateTime("2020-07-01 08:02:15".into()),
+    ]);
+    assert!(column_is_candidate(&table, 0));
+    assert!(column_looks_like_dates(&table, 0));
+    let strings = collect_column_strings(&table, 0);
+    assert_eq!(strings.len(), 3);
+    assert!(matches!(
+        infer_column(&strings),
+        InferOutcome::MixedZones { .. }
+    ));
+
+    let mut plain = text_column(vec![
+        CellValue::String("2020-07-01 07:35:48".into()),
+        CellValue::DateTime("2020-07-01 08:02:15".into()),
+    ]);
+    let strings = collect_column_strings(&plain, 0);
+    assert!(matches!(
+        infer_column(&strings),
+        InferOutcome::PromotedDateTime(DateTimeLayout::YmdDashSpace, None)
+    ));
+    apply_datetime(&mut plain, 0, DateTimeLayout::YmdDashSpace, None);
+    assert_eq!(plain.columns[0].data_type, DATETIME_TYPE);
+    assert!(
+        plain
+            .rows
+            .iter()
+            .all(|r| matches!(&r[0], CellValue::DateTime(s) if s.len() == 19 && s.contains(' ')))
+    );
+    assert_eq!(
+        datetime_cell(
+            &CellValue::DateTime("not a date".into()),
+            DateTimeLayout::YmdDashSpace,
+            None
+        ),
+        Some(CellValue::Null)
+    );
+}
+
+#[test]
+fn a_near_miss_lists_only_values_no_form_of_the_layout_reads() {
+    let mut values: Vec<String> = (0..600)
+        .map(|i| format!("2020-07-01 07:{:02}:00 UTC", i % 60))
+        .collect();
+    values.extend((0..390).map(|i| format!("2020-07-02 08:{:02}:00", i % 60)));
+    values.extend((0..10).map(|i| format!("garbage {i}")));
+    let refs: Vec<Option<&str>> = values.iter().map(|s| Some(s.as_str())).collect();
+    match infer_column(&refs) {
+        InferOutcome::Failed {
+            parsed, failures, ..
+        } => {
+            assert_eq!(parsed, 990);
+            assert!(
+                failures.iter().all(|f| f.starts_with("garbage")),
+                "{failures:?}"
+            );
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+/// A zoned column's cells are clocks in its zone. A writer that reads a
+/// bare clock as UTC (a server, a database file) gets the moment instead.
+#[test]
+fn a_zoned_cell_goes_out_as_its_clock_in_utc() {
+    let dt = |s: &str| CellValue::DateTime(s.into());
+    let at = |cell: &str, zone: &str| utc_cell(&dt(cell), &datetime_type(Some(zone)));
+    assert_eq!(
+        at("2020-07-01 09:35:48", "+02:00"),
+        Some(dt("2020-07-01 07:35:48"))
+    );
+    assert_eq!(
+        at("2020-07-01 02:35:48", "-05:00"),
+        Some(dt("2020-07-01 07:35:48"))
+    );
+    assert_eq!(
+        at("2020-01-15 10:00:00.25", "Europe/Berlin"),
+        Some(dt("2020-01-15 09:00:00.250")),
+        "winter time, fraction kept"
+    );
+    assert_eq!(at("2020-07-01 07:35:48", "UTC"), None, "already UTC");
+    assert_eq!(at("not a date", "+02:00"), None);
+    assert_eq!(utc_cell(&dt("2020-07-01 09:35:48"), DATETIME_TYPE), None);
+    assert_eq!(
+        utc_cell(
+            &CellValue::String("2020-07-01 09:35:48".into()),
+            &datetime_type(Some("+02:00"))
+        ),
+        None,
+        "text left as text is not a date"
+    );
+}
+
+#[test]
+fn zones_to_utc_moves_each_zoned_column_and_leaves_the_rest() {
+    let dt = |s: &str| CellValue::DateTime(s.into());
+    let mut t = DataTable {
+        columns: vec![
+            ColumnInfo {
+                name: "zoned".into(),
+                data_type: datetime_type(Some("+02:00")),
+            },
+            ColumnInfo {
+                name: "plain".into(),
+                data_type: DATETIME_TYPE.into(),
+            },
+        ],
+        rows: vec![
+            vec![dt("2020-07-01 09:35:48"), dt("2020-07-01 09:35:48")],
+            vec![CellValue::Null, CellValue::Null],
+        ],
+        ..DataTable::empty()
+    };
+    zones_to_utc(&mut t);
+    assert_eq!(t.columns[0].data_type, datetime_type(Some("UTC")));
+    assert_eq!(t.rows[0][0], dt("2020-07-01 07:35:48"));
+    assert_eq!(t.rows[1][0], CellValue::Null);
+    assert_eq!(t.columns[1].data_type, DATETIME_TYPE);
+    assert_eq!(t.rows[0][1], dt("2020-07-01 09:35:48"));
 }

@@ -191,9 +191,12 @@ Four sub-modes toggle in the Compare toolbar:
 
 The Ordered and Join modes share the exact logic used by the command-line
 `octa --diff` and the assistant's diff tool, so all three agree. Their
-result is shown as one table: a **status** column (`only_in_a`,
-`only_in_b`, `changed_a`, `changed_b`), a **changed_columns** column, and
-the data columns. Cross-format comparison works throughout because only the
+result is shown as one table: a **status** column, a **changed_columns**
+column, and the data columns. The status names the sides by their tab
+names: a changed pair is one row named after each tab, a one-sided row
+reads `only in` and the tab's name (the right one gets ` (2)` when both
+share a name). The command line and the assistant keep the fixed values
+`changed_a`, `changed_b`, `only_in_a`, `only_in_b`. Cross-format comparison works throughout because only the
 textual representation of each cell is compared.
 
 ## Tolerance
@@ -250,6 +253,10 @@ selection**. The right-click menu also offers **Copy left side**, **Copy
 right side**, and **Copy as unified diff** for the whole comparison. Long
 lines scroll sideways within each pane rather than wrapping, so the line
 numbers stay aligned.
+
+Ordered and Join also offer **Open as table...** (beside the summary, and in
+the result's right-click menu): the whole result, every row, opens in a tab
+of its own, where it sorts, filters and saves like any table.
 
 Row Hash Diff, Ordered, and Join offer **Copy table** (Ctrl+C or right-click)
 for the visible result.
@@ -637,9 +644,40 @@ connection as a table named `data`. Press **Ctrl+Enter** to run the
 query under the cursor. On a large-file tab, `data` is the whole file instead,
 scanned where it lies, not the page on screen (see **Large Files**).
 
+**Not only SQL.** The panel is called SQL, but it also queries databases
+that have no SQL. Set **Run on** to a saved connection and the editor takes
+that database's own language:
+
+- **MongoDB**: queries written as in mongosh, such as
+  `db.orders.find({ status: "A" })`.
+- **Elasticsearch and OpenSearch**: requests as Kibana's Dev Tools writes
+  them (`GET orders/_search` and a JSON body), or their SQL.
+- **Cassandra** CQL, **DynamoDB** PartiQL and **Cosmos DB** its own
+  SQL-like language.
+- **Firestore** has no query language, so query a collection through a
+  library.
+
+On MongoDB every part of the editor works in its language: Run, Format,
+Ask, Explain, problem marks, autocomplete, Toggle comment (`//`), History,
+Snippets, editor files (`.js`), Export, Write result to DB and Open as tab.
+The others speak a form of SQL, so the editor treats them as SQL. Hovering
+**Analyse > SQL** or **Run on** says this too.
+
 - **Mark part of the editor** and Ctrl+Enter (or Run) runs only the marked
   part, so one editor can hold several statements.
-- Everything after `--` on a line is a comment and is drawn faded.
+- **Colours**: keywords, strings, numbers and comments each get their own
+  colour, as in the Raw view, light or dark with the theme. A query longer
+  than **Settings > Performance > Syntax-highlight size cap** (1 MB) is
+  drawn plain, with everything after `--` faded.
+- **Problems are marked while you write**: once you stop typing for a
+  moment, a mistake such as two commas in a row is tinted and underlined in
+  red, and a line under the editor names it; hover the mark for the same
+  words. With **Run on** local DuckDB, DuckDB's own parser checks the text
+  (one problem at a time, nothing runs). On a server connection a few checks
+  that hold in every SQL dialect run instead (two commas in a row, a bracket
+  or quote or `/* */` comment never closed), so valid Databricks SQL or T-SQL
+  is never flagged. Switch it off in **Settings > SQL > Editor > Mark
+  problems** (on by default).
 - **F12** comments or uncomments the marked lines (or the caret's line):
   `--` goes in front of each line's first character, or, when every
   marked line already starts with `--`, that first `--` is removed.
@@ -894,9 +932,9 @@ there is just no `data` table then.
 
 The SQL toolbar offers two ways to reuse queries:
 
-- **History** lists the queries you have actually run, most recent first,
-  each with where it ran (connection, cloud object or file), how long it
-  took and how many rows came back. Hover one to see the whole query. Pick
+- **History** lists the queries you have actually run, newest first, each
+  with when it ran (date and time), where it ran (connection, cloud object
+  or file), how long it took and how many rows came back. Hover one to see the whole query. Pick
   one to add it below what the editor already holds; it comes in marked,
   so **Run** runs just that query. **Clear history** forgets the lot. It
   is one list for every SQL editor, kept between sessions.
@@ -912,7 +950,7 @@ The SQL toolbar offers two ways to reuse queries:
   text, marked so **Run** runs just that query, the same as History) and
   **x** (delete, after a question you can switch off with **Don't ask
   again** or in Settings > SQL). The window has minimise / maximise / close controls
-  and is resizable. Snippets live in `sql_snippets.json` in Octa's config
+  and is resizable. Snippets live in `sql/sql_snippets.json` in Octa's config
   directory.
 
 ## Saving and opening SQL files
@@ -920,7 +958,9 @@ The SQL toolbar offers two ways to reuse queries:
 The **File** button in the SQL toolbar reads and writes `.sql` files.
 **Open...** puts a file in an empty editor, or in a new editor after the
 others (appended at the right) when the active one holds text. A file
-bigger than **Settings > Performance > Raw view size cap** is refused. **Save** writes the editor back to its file (an editor
+bigger than **Settings > Performance > Raw view size cap** is refused, and so is
+a file that is not UTF-8 (a UTF-16 script from SQL Server Management Studio,
+say): save it as UTF-8 first. **Save** writes the editor back to its file (an editor
 without one asks where, like **Save as...**); **Ctrl+S** does the same
 while you type in the editor and saves the table everywhere else. The
 editor shows the file name above the text, with `*` while there are
@@ -997,11 +1037,12 @@ The plan comes in three views, and the choice is remembered per editor:
 - **Server's own**: the plan exactly as the server printed it, with every
   technical detail.
 
-Explain works on **local DuckDB**, DuckDB file connections, PostgreSQL, MySQL / MariaDB,
-Databricks and BigQuery. On other engines the button is greyed out and its
-hover text names the engine. On BigQuery the plan shows the bytes the query
-would read, never a price. Databricks plans carry no row estimates, so that
-column stays empty there. Databricks also filters while it reads, so the
+Explain works on **local DuckDB**, DuckDB file connections, PostgreSQL,
+YugabyteDB, MySQL / MariaDB, Databricks, BigQuery and MongoDB (a query
+in MongoDB's own language). On other engines the button is greyed out and
+its hover text names the engine. On BigQuery the plan shows the bytes the query
+would read, never a price. Databricks and MongoDB plans carry no row
+estimates, so that column stays empty there. Databricks also filters while it reads, so the
 condition shows on the table read, and it groups and sorts in two rounds
 (each part of the data first, then all of it together), so those steps can
 appear twice.
@@ -1049,7 +1090,17 @@ also says how many tables it maps.
 Quicker: **Add as library...** on a connection, catalog, schema or table in
 the Databases sidebar, a folder or object in the Cloud sidebar, or a folder or
 file in the file tree. A Delta, Iceberg or Lance folder starts at **The
-folder is one table**.
+folder is one table**. The same entry is on a tab's right-click menu, for
+the file, sheet, database table or cloud object the tab came from; it is
+greyed out, with the reason, on a result tab, a temporary copy and a file
+out of a password protected zip.
+
+**Hide a library** you rarely use: right-click its name in the SQL panel's
+workspace list and choose **Hide**. It leaves the list, and a greyed **Hidden
+(n)** line under the libraries counts what is hidden. Click that line to see
+them, then **Show** beside one (or **Show** on its right-click menu) puts it
+back. A hidden library still works in every query and its name still
+completes in the editor; it also stays in Settings > Libraries.
 
 **Change the order** of libraries with the `::` handle in front of each one:
 drag it up or down, or click the arrows to move it one place. The SQL
@@ -1162,8 +1213,8 @@ the question off (Settings > SQL > Libraries turns it back on).
 
 ## Read live, or fetched
 
-PostgreSQL, Redshift and MySQL connections, DuckDB and SQLite files, and local
-Parquet, CSV and JSON files are read live. Every other engine, cloud objects,
+PostgreSQL, Redshift, YugabyteDB and MySQL connections, DuckDB and SQLite
+files, and local Parquet, CSV and JSON files are read live. Every other engine, cloud objects,
 Delta, Iceberg and Lance tables and local formats DuckDB cannot read are
 **fetched** the first time a query
 names a table: only the columns the query uses travel, with the conditions its
@@ -1194,12 +1245,12 @@ gets the plain fetch instead.
 
 A fetched table is reused when it holds everything the next query needs and
 its source says it has not changed (a Delta, Iceberg or Lance table by its
-log). Where a source cannot tell (Oracle, Trino,
-Athena), **Settings > SQL > Libraries > Keep a fetched table for minutes**
+log). SAP HANA tells when the user may read `SYS.M_TABLE_STATISTICS`. Where a
+source cannot tell (Oracle, Trino, Athena, CockroachDB and the document stores), **Settings > SQL > Libraries > Keep a fetched table for minutes**
 decides, 0 by default. **Refresh** next to a fetched table drops its copy.
 
 Fetched tables are Parquet files in the **Folder for fetched tables**
-(default `library_cache` in the settings folder), limited to 1 GB by default.
+(default `cache/library` in the settings folder), limited to 1 GB by default.
 They are deleted when Octa closes unless **Keep fetched tables when Octa
 closes** (Settings > SQL > Libraries) is on, with or without **Reopen last
 session**. Octa deletes only files it wrote there.
@@ -1526,7 +1577,7 @@ opens a warning saying what follows.
 **Settings > Opening files > Detect dates on load.** Every text column is
 checked for dates before the file shows. A column is ruled out on its first
 thousand values, but every value of a column that looks like dates is read and
-converted: about three seconds per date column at five million rows, added to
+converted: three to four seconds per date column at five million rows, added to
 the opening time. The window keeps responding. Leave it off for large files and
 run **Columns > Detect dates** on the table that needs it; that runs in the
 background too, and one Ctrl+Z undoes it.

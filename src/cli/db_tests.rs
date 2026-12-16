@@ -194,3 +194,34 @@ fn db_copy_requires_a_target_connection() {
 fn db_copy_conflicts_with_other_actions() {
     assert!(Cli::try_parse_from(["octa", "--db-copy", "s.t", "--db-tables"]).is_err());
 }
+
+#[test]
+fn update_takes_its_key_and_the_key_takes_no_other_mode() {
+    let parse = |more: &[&str]| {
+        let mut args = vec!["octa", "--db-write-table", "s.t", "--db", "wh"];
+        args.extend(more);
+        args.push("f.csv");
+        Cli::try_parse_from(args).unwrap().detect_action()
+    };
+    let mode = |more: &[&str]| match parse(more).unwrap() {
+        Some(Action::DbWrite { mode, .. }) => mode,
+        other => panic!("unexpected action: {other:?}"),
+    };
+    assert_eq!(
+        mode(&["--db-write-mode", "update", "--db-key", "id,day"]),
+        octa::db::DbWriteMode::Update(vec!["id".into(), "day".into()])
+    );
+    assert_eq!(
+        mode(&["--db-write-mode", "update"]),
+        octa::db::DbWriteMode::Update(Vec::new()),
+        "no key is the table's own"
+    );
+    let refused = parse(&["--db-write-mode", "append", "--db-key", "id"]).unwrap_err();
+    assert!(
+        refused.contains("--db-key works with --db-write-mode update"),
+        "{refused}"
+    );
+    // The SQL workspace's file targets have no update.
+    let sql = ["octa", "--sql", "SELECT 1", "--sql-write-mode", "update"];
+    assert!(Cli::try_parse_from(sql).is_err());
+}

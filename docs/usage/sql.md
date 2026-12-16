@@ -5,6 +5,30 @@ table is exposed to an in-memory **DuckDB** connection as a table
 called `data`. Press **Ctrl+Enter** in the editor and your query runs
 against the loaded rows.
 
+## Not only SQL
+
+The panel is called SQL, but it also queries databases that have no SQL.
+Set **Run on** to a saved connection and the editor takes that database's
+own language:
+
+| Database                  | What the editor takes                                                                           |
+|---------------------------|-------------------------------------------------------------------------------------------------|
+| MongoDB                   | Queries written as in mongosh, such as `db.orders.find({ status: "A" })`                        |
+| Elasticsearch, OpenSearch | Requests as Kibana's Dev Tools writes them (`GET orders/_search` and a JSON body), or their SQL |
+| Cassandra                 | CQL                                                                                             |
+| DynamoDB                  | PartiQL                                                                                         |
+| Cosmos DB                 | Its own SQL-like query language                                                                 |
+| Firestore                 | Nothing: it has no query language, so query a collection through a [library](libraries.md)      |
+
+On MongoDB every part of the editor works in its language: Run, Format,
+Ask, Explain, problem marks, autocomplete, Toggle comment (`//`), History,
+Snippets, editor files (`.js`), Export, Write result to DB and Open as tab.
+CQL, PartiQL and the Cosmos DB and Elasticsearch SQL are forms of SQL, so
+the editor treats them as SQL; Format also lays out a Dev Tools request's
+JSON body. Which databases can show a plan is under
+[Explain a query](#explain-a-query). Hovering **Analyse → SQL** or **Run
+on** says this too.
+
 ![SQL panel](../assets/screenshots/sql-view.png){ .screenshot-placeholder }
 
 ## Opening the SQL panel
@@ -79,9 +103,32 @@ The editor is a multi-line `TextEdit` with:
   every line at once, like in VS Code.
   See [Typing on several lines at once](view-modes/raw-text.md#typing-on-several-lines-at-once).
   Autocomplete waits while there is more than one caret.
-- **Faded comments**: everything after `--` on a line is drawn faded,
-  so what runs stands out from what does not. A `--` inside a quoted
-  string is text, not a comment.
+- **Colours**: keywords, strings, numbers and comments each get their
+  own colour, the same colours the [Raw view](view-modes/raw-text.md)
+  gives a `.sql` file, with a light set for light themes and a dark set
+  for dark ones. A query longer than
+  [**Settings → Performance → Syntax-highlight size cap**](../reference/settings.md#performance)
+  (1 MB by default) is drawn plain, with everything after `--` faded.
+- **Problems marked while you write**: once you stop typing for a
+  moment, a mistake such as two commas in a row is tinted and underlined
+  in red, and a line under the editor names it (`Line 2: syntax error at
+  or near ","`); hover the mark for the same words. Who checks depends on
+  where the query runs:
+    - **Run on local DuckDB** (`data`, other tabs, libraries): DuckDB's
+      own parser, the one that will run the query, so anything it would
+      refuse is marked, exactly where it stops. It reports one problem at a
+      time. It only reads the text: nothing runs and no data is touched.
+    - **Run on a server** (Databricks, PostgreSQL, SQL Server and the
+      rest): a few checks that hold in every SQL dialect, since DuckDB's
+      grammar would flag valid T-SQL or Databricks SQL. They find two commas
+      in a row, a bracket that closes nothing or is never closed, and a
+      quote or `/* */` comment that is never closed. Text inside quotes,
+      `[...]` names and PostgreSQL `$$` bodies is not judged, and on
+      MySQL, Databricks, BigQuery, Snowflake and ClickHouse `\'` counts as a
+      quote inside a string.
+
+    Switch it off under
+    [**Settings → SQL → Editor → Mark problems**](../reference/settings.md#sql).
 - **Comment / uncomment with F12**: mark one or more lines (or just put
   the caret on one) and press <kbd>F12</kbd>. Each marked line gets `--`
   in front of its first character; if every marked line already starts
@@ -199,6 +246,18 @@ becomes real text, ready for **Ctrl+Enter**.
   an empty SQL editor. A tab opened from a database starts on its own
   connection. A [library](libraries.md) is there for the one thing
   direct mode cannot do: joining a server's tables with local files.
+  Every server takes its own language: Cassandra runs CQL, Elasticsearch
+  and OpenSearch their Query DSL as Kibana's Dev Tools writes it
+  (`GET orders/_search` and a JSON body, see
+  [Elasticsearch and OpenSearch](database-connections.md#elasticsearch-and-opensearch))
+  or their own SQL (reads only), DynamoDB PartiQL, Cosmos DB
+  its query language (reads only), and MongoDB its own, written as in
+  mongosh: `db.orders.find({ status: "A" })` (reads only, see
+  [MongoDB](database-connections.md#mongodb)). On MongoDB the whole editor
+  speaks that language: it colours the query as JavaScript, and Format,
+  Ask, Explain, problem marks, autocomplete and Toggle comment all work on
+  MongoDB queries. Firestore has no query language at all, so its connection is
+  greyed in the list; query a collection through a library instead.
 - **While a query runs**, the result area shows a spinner and how long
   it has been running, in place of the previous result. A query on a
   server, or on the local DuckDB, can be cancelled right there, and Run
@@ -305,16 +364,17 @@ there is simply no `data` table until you open a file.
 
 The SQL toolbar has two ways to reuse queries:
 
-- **History** is a dropdown listing the queries you have actually run, most
-  recent first, each with **where it ran** (the connection, the cloud object
-  or the file), how long it took and how many rows it returned. Hover an entry
-  to see the whole query with its line breaks and when it ran. Pick one to
+- **History** is a dropdown listing the queries you have actually run, newest
+  first, each with **when it ran** (date and time), **where it ran** (the
+  connection, the cloud object or the file), how long it took and how many
+  rows it returned. Hover an entry to see the whole query with its line
+  breaks. Pick one to
   add it below what the editor already holds; it comes in marked, so **Run**
   runs just that query (where the query runs stays as it is). Use **Clear
   history** at the bottom to forget the lot.
 
     History is **one list, kept between sessions**: every SQL editor, whatever
-    tab or connection, shows the same queries. It lives in `sql_history.json`
+    tab or connection, shows the same queries. It lives in `sql/sql_history.json`
     in the [config directory](../reference/settings.md); a file written by an
     earlier version, which kept one list per connection, is merged into the
     single list on first start.
@@ -334,7 +394,7 @@ The SQL toolbar has two ways to reuse queries:
   that query, the same as History) and **x** (delete, after a question
   you can switch off with **Don't ask again** or in Settings > SQL). The window has
   the usual minimise / maximise / close controls and is resizable.
-  Snippets are stored in `sql_snippets.json` in the
+  Snippets are stored in `sql/sql_snippets.json` in the
   [config directory](../reference/settings.md), so they survive restarts
   and are shared across all tabs.
 
@@ -347,6 +407,9 @@ so a query can live next to your project rather than only inside Octa.
   already holds text keeps it, and the file opens as a new editor after the
   others (appended at the right). A file bigger than the text size limit
   (**Settings -> Performance -> Raw view size cap**) is refused with a message.
+  Editor files are UTF-8: a file in another character set (a UTF-16 script
+  from SQL Server Management Studio, say) is refused with a message, so save
+  it as UTF-8 first.
 - **Save** writes the editor back to the file it came from. An editor that
   has no file yet asks where to save it, the same as **Save as...**.
   <kbd>Ctrl</kbd>+<kbd>S</kbd> does the same while you are typing in the
@@ -697,11 +760,12 @@ The plan comes in three views, and the choice is remembered per editor:
 - **Server's own**: the plan exactly as the server printed it, with every
   technical detail.
 
-Explain works on **local DuckDB**, DuckDB file connections, PostgreSQL, MySQL / MariaDB,
-Databricks and BigQuery. On other engines the button is greyed out and its
-hover text names the engine. On BigQuery the plan shows the bytes the query
-would read, never a price. Databricks plans carry no row estimates, so that
-column stays empty there. Databricks also filters while it reads, so the
+Explain works on **local DuckDB**, DuckDB file connections, PostgreSQL,
+YugabyteDB, MySQL / MariaDB, Databricks, BigQuery and MongoDB (a query
+in MongoDB's own language). On other engines the button is greyed out and
+its hover text names the engine. On BigQuery the plan shows the bytes the query
+would read, never a price. Databricks and MongoDB plans carry no row
+estimates, so that column stays empty there. Databricks also filters while it reads, so the
 condition shows on the table read, and it groups and sorts in two rounds
 (each part of the data first, then all of it together), so those steps can
 appear twice.

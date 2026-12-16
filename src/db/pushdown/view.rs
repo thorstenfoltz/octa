@@ -163,6 +163,10 @@ pub fn page_sql(
         DbEngine::Trino | DbEngine::Athena => {
             format!("{sql}{order_by} OFFSET {offset} LIMIT {limit}")
         }
+        // As SQL Server: no OFFSET without an ORDER BY.
+        DbEngine::Exasol if order.is_empty() => {
+            format!("{sql} ORDER BY NULL LIMIT {limit} OFFSET {offset}")
+        }
         _ => format!("{sql}{order_by} LIMIT {limit} OFFSET {offset}"),
     }
 }
@@ -190,7 +194,9 @@ fn order_term(e: DbEngine, k: &SortKey) -> String {
 /// Byte order for a sort: Postgres sorts by the database's locale otherwise.
 fn byte_order(e: DbEngine, expr: &str) -> String {
     match e {
-        DbEngine::Postgres => format!("{expr} COLLATE \"C\""),
+        DbEngine::Postgres | DbEngine::CockroachDb | DbEngine::YugabyteDb => {
+            format!("{expr} COLLATE \"C\"")
+        }
         // The session's NLS_SORT can be linguistic.
         DbEngine::Oracle => format!("NLSSORT({expr}, 'NLS_SORT=BINARY')"),
         _ => exact(e, expr),
@@ -370,6 +376,7 @@ fn contains_sql(e: DbEngine, q: &str, needle: &str, cs: bool) -> String {
     match e {
         DbEngine::Mssql => format!("CHARINDEX({n}, {h}) > 0"),
         DbEngine::Oracle => format!("INSTR({h}, {n}) > 0"),
+        DbEngine::Hana => format!("LOCATE({h}, {n}) > 0"),
         DbEngine::BigQuery => format!("STRPOS({h}, {n}) > 0"),
         DbEngine::ClickHouse => format!("position({h}, {n}) > 0"),
         _ => format!("POSITION({n} IN {h}) > 0"),

@@ -27,7 +27,7 @@ pub fn run(
     format: OutputFormat,
 ) -> anyhow::Result<ExitCode> {
     let dt = super::read_one(&path, table.as_deref())?;
-    let schema_text = std::fs::read_to_string(&schema_file)
+    let schema_text = octa::data::encoding::read_to_string_detected(&schema_file)
         .map_err(|e| anyhow::anyhow!("read --schema {}: {e}", schema_file.display()))?;
     let report = validate_against_json_schema(&dt.columns, &schema_text)?;
 

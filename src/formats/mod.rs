@@ -3,22 +3,29 @@ pub mod archive_reader;
 pub mod arrow_ipc_reader;
 pub mod avro_reader;
 pub mod bson_reader;
+pub mod charset;
 pub mod compression;
 pub mod csv_reader;
 pub mod dbf_reader;
 pub mod decrypt;
+pub(crate) mod doc_tables;
+pub mod docx_reader;
 mod duckdb_nested;
 pub mod duckdb_reader;
+pub mod einvoice;
 pub mod encrypt;
 pub mod epub_reader;
+pub mod excel_layout;
 pub mod excel_reader;
 pub mod follow;
 pub mod fwf_reader;
+pub mod fwf_writer;
 pub mod geojson_reader;
 pub mod gpkg_reader;
 pub mod gpx_reader;
 pub mod hdf5_reader;
 pub mod html_reader;
+pub mod image_reader;
 pub mod json_reader;
 pub mod jupyter_reader;
 pub mod kml_reader;
@@ -33,7 +40,9 @@ pub mod mat_reader;
 pub mod msgpack_reader;
 pub mod netcdf_reader;
 pub mod numpy_reader;
+pub mod ocr;
 pub mod ods_reader;
+pub mod odt_reader;
 pub mod orc_reader;
 pub mod parquet_reader;
 pub mod partial_reads;
@@ -42,6 +51,7 @@ pub mod qvd_reader;
 pub mod rds_reader;
 pub mod sas_reader;
 pub mod shapefile_reader;
+pub mod sheet_tables;
 pub mod sniff;
 pub mod spss_reader;
 pub mod sql_dump_reader;
@@ -50,6 +60,9 @@ pub mod stata_reader;
 pub mod text_reader;
 pub mod toml_reader;
 pub mod write_options;
+mod xlsx_cell_formats;
+pub mod xlsx_patch;
+pub mod xlsx_pivot;
 pub mod xlsx_style;
 pub mod xml_reader;
 pub mod xpt_reader;
@@ -144,6 +157,19 @@ pub fn write_slices<T: std::borrow::Borrow<DataTable>>(
     })
 }
 
+/// Whether `reader` can write a file with `path`'s ending. False only when the
+/// ending is one the reader reads (`extensions()`) but does not write
+/// (`write_extensions()`), such as Excel's `.xls`. An ending the reader does not
+/// list at all (matched by name, by content, or the Text fallback) is the
+/// format's own business.
+pub fn writes_ending(reader: &dyn FormatReader, path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return true;
+    };
+    let has = |list: &[&str]| list.iter().any(|e| e.eq_ignore_ascii_case(ext));
+    !has(reader.extensions()) || has(reader.write_extensions())
+}
+
 /// Copy an existing file to a timestamped sidecar `<path>.bak-YYYYMMDD-HHMMSS`
 /// before it is modified in place. Returns the backup path, or `Ok(None)` when
 /// `path` does not exist yet (nothing to back up). Names are made unique with a
@@ -218,7 +244,39 @@ pub fn read_table_unpacked(
     table: Option<&str>,
     max_decompressed: u64,
 ) -> anyhow::Result<DataTable> {
+    // Each reader says this in its own words, some misleading: Parquet blamed
+    // the row groups, DuckDB made an empty database. Say it once, by name.
+    if !path.exists() {
+        anyhow::bail!("{} does not exist", path.display());
+    }
     let registry = FormatRegistry::new();
+    // A folder is a Delta, Iceberg or Lance table or a folder of data files,
+    // read the way the GUI opens one; any other folder holds no table.
+    if path.is_dir() {
+        let mut t = match lakehouse_reader::detect(path) {
+            Some(lakehouse_reader::LakehouseKind::Lance) => {
+                let reader = registry
+                    .reader_by_name("Lance")
+                    .ok_or_else(|| anyhow::anyhow!("no Lance reader"))?;
+                match table {
+                    Some(name) => reader.read_table(path, name)?,
+                    None => reader.read_file(path)?,
+                }
+            }
+            Some(kind) => {
+                let (t, skipped) = lakehouse_reader::read_dir_report(path, kind)?;
+                partial_reads::note_left_out(path, skipped);
+                t
+            }
+            None => anyhow::bail!(
+                "{} is a folder with no table in it: not a Delta, Iceberg or Lance table, \
+                 nor a folder of Parquet, CSV or JSON Lines files",
+                path.display()
+            ),
+        };
+        t.source_path = Some(path.to_string_lossy().to_string());
+        return Ok(t);
+    }
     let mut _tmp = None;
     let read_path = if let Some(codec) = compression::detect_codec(path) {
         let tmp = compression::decompress_to_temp(path, codec, max_decompressed)?;
@@ -235,6 +293,20 @@ pub fn read_table_unpacked(
         Some(name) => reader.read_table(&read_path, name)?,
         None => reader.read_file(&read_path)?,
     };
+    if let Some(note) = ocr::note(&read_path) {
+        partial_reads::note_pages(path, &note);
+    }
+    // What Excel hides in the sheet read: a whole sheet is noted under its
+    // own name, a table found on one under the name asked for.
+    let read_as = table
+        .map(str::to_string)
+        .or_else(|| t.sheet_origin.as_ref().map(|o| o.sheet.clone()));
+    if let Some(note) = read_as
+        .and_then(|name| excel_reader::layout_in_sheet(&read_path, &name))
+        .and_then(|n| n.text())
+    {
+        partial_reads::note_layout(path, &note);
+    }
     // Point provenance at the file the user named, not the temp.
     t.source_path = Some(path.to_string_lossy().to_string());
     Ok(t)
@@ -356,6 +428,12 @@ pub trait FormatReader: Send + Sync {
     /// File extensions this reader handles (lowercase, without dot).
     fn extensions(&self) -> &[&str];
 
+    /// The endings this format can really write. Defaults to every ending it
+    /// reads; Excel reads five and writes only `.xlsx`, whatever the name says.
+    fn write_extensions(&self) -> &[&str] {
+        self.extensions()
+    }
+
     /// Read a file into a DataTable.
     fn read_file(&self, path: &Path) -> Result<DataTable>;
 
@@ -441,6 +519,12 @@ pub trait FormatReader: Send + Sync {
         false
     }
 
+    /// Whether a column's time zone survives a write. The rest write the clock
+    /// alone, so a save asks what becomes of the zone (`data::zone_save`).
+    fn keeps_time_zones(&self) -> bool {
+        false
+    }
+
     /// Whether what this format writes is a folder, not a file. Whatever goes on
     /// to treat the written path as one file (a zip, an upload, stdout, a size
     /// limit) refuses such a format.
@@ -512,6 +596,80 @@ pub struct FormatRegistry {
     readers: Vec<Box<dyn FormatReader>>,
 }
 
+/// The order of the save picker and of every format list in Octa: reader
+/// name, then the stem of its i18n keys under `[fmtname]` (`<stem>` is the
+/// name, `<stem>_hint` the one sentence). Everyday formats first, then data
+/// tools, databases, statistics programs, text and documents, dBASE last.
+/// The OS picker has no headings, so the order carries the groups. A reader
+/// that writes and is missing here fails
+/// `every_writable_format_has_a_name_and_an_explanation`.
+pub const SAVE_ORDER: &[(&str, &str)] = &[
+    ("Excel", "excel"),
+    ("CSV", "csv"),
+    ("ODS", "ods"),
+    ("TSV", "tsv"),
+    ("JSON", "json"),
+    ("Parquet", "parquet"),
+    ("Arrow IPC", "arrow"),
+    ("Avro", "avro"),
+    ("ORC", "orc"),
+    ("Lance", "lance"),
+    ("JSON Lines", "jsonl"),
+    ("SQLite", "sqlite"),
+    ("DuckDB", "duckdb"),
+    ("GeoPackage", "gpkg"),
+    ("SPSS", "spss"),
+    ("Stata", "stata"),
+    ("SAS transport", "xpt"),
+    ("Text", "text"),
+    ("Markdown", "markdown"),
+    ("XML", "xml"),
+    ("YAML", "yaml"),
+    ("TOML", "toml"),
+    ("Fixed-Width", "fwf"),
+    ("Jupyter Notebook", "notebook"),
+    ("DBF", "dbf"),
+];
+
+/// One entry of a format list: which reader, its i18n stem, the endings it
+/// writes (the first is the one a choice saves with).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveChoice {
+    pub reader: &'static str,
+    pub stem: &'static str,
+    pub exts: Vec<String>,
+}
+
+impl SaveChoice {
+    /// `Excel workbook (.xlsx)`, in the UI language.
+    pub fn label(&self) -> String {
+        label_with(
+            &crate::i18n::t(&format!("fmtname.{}", self.stem)),
+            &self.exts,
+        )
+    }
+
+    /// The one sentence shown on hover.
+    pub fn hint(&self) -> String {
+        crate::i18n::t(&format!("fmtname.{}_hint", self.stem))
+    }
+
+    /// The ending a save with this choice gets.
+    pub fn ext(&self) -> &str {
+        &self.exts[0]
+    }
+}
+
+/// `Name (.a, .b, .c, ...)`: at most three endings, so the Text entry's
+/// sixty do not run off the OS picker. The filter itself carries them all.
+pub fn label_with(name: &str, exts: &[String]) -> String {
+    let mut shown: Vec<String> = exts.iter().take(3).map(|e| format!(".{e}")).collect();
+    if exts.len() > 3 {
+        shown.push("...".to_string());
+    }
+    format!("{name} ({})", shown.join(", "))
+}
+
 impl FormatRegistry {
     /// Create a registry with all built-in readers.
     pub fn new() -> Self {
@@ -534,10 +692,13 @@ impl FormatRegistry {
         registry.register(Box::new(jupyter_reader::JupyterReader));
         registry.register(Box::new(orc_reader::OrcReader));
         registry.register(Box::new(pdf_reader::PdfReader));
+        registry.register(Box::new(image_reader::ImageReader));
         registry.register(Box::new(hdf5_reader::Hdf5Reader));
         registry.register(Box::new(mat_reader::MatReader));
         registry.register(Box::new(markdown_reader::MarkdownReader));
         registry.register(Box::new(html_reader::HtmlReader));
+        registry.register(Box::new(docx_reader::DocxReader));
+        registry.register(Box::new(odt_reader::OdtReader));
         registry.register(Box::new(epub_reader::EpubReader));
         registry.register(Box::new(geojson_reader::GeoJsonReader));
         registry.register(Box::new(gpx_reader::GpxReader));
@@ -571,6 +732,9 @@ impl FormatRegistry {
         // Reached by name only (`extensions()` is empty): a `.sql` file
         // still opens as text unless the user asks for the dump reader.
         registry.register(Box::new(sql_dump_reader::SqlDumpReader));
+        // Reached through `einvoice::is_invoice_xml` (an `.xml` whose root is
+        // an invoice), so the XML reader never flattens or rewrites one.
+        registry.register(Box::new(einvoice::EInvoiceReader));
         registry.register(Box::new(log::LogReader { forced: true }));
         registry.register(Box::new(log::LogReader { forced: false }));
         registry.register(Box::new(text_reader::TextReader));
@@ -606,6 +770,11 @@ impl FormatRegistry {
             .extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_lowercase());
+        // An e-invoice is XML, and the XML reader would flatten it and write
+        // generic XML over it on Save: its root element decides first.
+        if ext.as_deref() == Some("xml") && einvoice::is_invoice_xml(path) {
+            return self.reader_by_name(einvoice::READER);
+        }
         if let Some(ref ext) = ext
             && let Some(reader) = self
                 .readers
@@ -640,38 +809,40 @@ impl FormatRegistry {
     }
 
     /// Get format filter labels and their extensions for file dialogs.
-    /// Labels use dotted extensions (e.g. ".csv, .tsv") instead of format names.
-    /// Readers with no extensions are reached by name only (the SQL dump
-    /// reader), so they contribute no filter: an empty label would show up in
-    /// the file dialog as a nameless entry that matches nothing.
+    /// Labels name the format, then up to three endings. Readers with no
+    /// extensions are reached by name only (the SQL dump reader), so they
+    /// contribute no filter: an empty label would show up in the file dialog
+    /// as a nameless entry that matches nothing.
     pub fn format_descriptions(&self) -> Vec<(String, Vec<String>)> {
         self.readers
             .iter()
             .filter(|r| !r.extensions().is_empty())
             .map(|r| {
                 let exts: Vec<String> = r.extensions().iter().map(|e| e.to_string()).collect();
-                let label = exts
+                let name = SAVE_ORDER
                     .iter()
-                    .map(|e| format!(".{}", e))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                (label, exts)
+                    .find(|(n, _)| *n == r.name())
+                    .map(|(_, stem)| crate::i18n::t(&format!("fmtname.{stem}")))
+                    .unwrap_or_else(|| r.name().to_string());
+                (label_with(&name, &exts), exts)
             })
             .collect()
     }
 
-    /// Get individual extension filters for save dialogs.
-    /// Each extension is its own entry (e.g. ".csv", ".json", ".xlsx" separately).
-    pub fn save_format_descriptions(&self) -> Vec<(String, Vec<String>)> {
-        let mut result = Vec::new();
-        for r in &self.readers {
-            if r.supports_write() {
-                for ext in r.extensions() {
-                    result.push((format!(".{}", ext), vec![ext.to_string()]));
-                }
-            }
-        }
-        result
+    /// The writable formats in [`SAVE_ORDER`], each with the endings it writes.
+    pub fn save_choices(&self) -> Vec<SaveChoice> {
+        SAVE_ORDER
+            .iter()
+            .filter_map(|&(name, stem)| {
+                let r = self.readers.iter().find(|r| r.name() == name)?;
+                let exts = r.write_extensions();
+                (r.supports_write() && !exts.is_empty()).then(|| SaveChoice {
+                    reader: name,
+                    stem,
+                    exts: exts.iter().map(|e| e.to_string()).collect(),
+                })
+            })
+            .collect()
     }
 
     /// Build a combined filter string with all supported extensions.
@@ -696,3 +867,7 @@ mod backup_tests;
 #[cfg(test)]
 #[path = "mod_filename_reader_tests.rs"]
 mod filename_reader_tests;
+
+#[cfg(test)]
+#[path = "mod_writes_ending_tests.rs"]
+mod writes_ending_tests;

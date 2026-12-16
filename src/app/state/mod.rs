@@ -167,6 +167,15 @@ pub(crate) struct TabState {
     /// The choices made in the "Save as CSV" dialog, for the one save they
     /// were made for. Taken by the write, so they never leak into a later one.
     pub(crate) csv_save_choice: Option<CsvChoice>,
+    /// What becomes of time zones a save to one file cannot hold, as the user
+    /// said. Kept, so the next Save of it does not ask again; a Save As does.
+    pub(crate) zone_answer: Option<ZoneAnswer>,
+    /// What a retried save switches on after a refusal (closest plain
+    /// letter, cut to fit). Taken by the write like `csv_save_choice`.
+    pub(crate) save_fix: SaveFix,
+    /// The fixed-width layout picked in Save As, for the one save it was
+    /// picked for. Taken by the write like `csv_save_choice`.
+    pub(crate) fwf_save_choice: Option<octa::formats::fwf_writer::FwfOptions>,
     /// Quote convention used by the raw CSV/TSV column-alignment view.
     pub(crate) raw_csv_quote: RawCsvQuote,
     /// Escape convention for quoted fields in the raw CSV/TSV view.
@@ -190,6 +199,9 @@ pub(crate) struct TabState {
     /// markdown in the split view.
     pub(crate) markdown_render_cache: Option<(u64, String)>,
     pub(crate) json_tree_expanded: std::collections::HashSet<String>,
+    /// The JSON / YAML tree's rows as last drawn; `None` whenever the tree's
+    /// value, open nodes or unfolded strings change (see `TreeRows`).
+    pub(crate) json_tree_rows: Option<crate::view_modes::json_tree::TreeRows>,
     /// Leaf paths whose *string* value is itself a JSON document and has
     /// been unfolded, mapped to that parsed document. Present means
     /// unfolded; the tree renders it as real rows, keys and all, under
@@ -284,6 +296,12 @@ pub(crate) struct TabState {
     /// changes are not silently overwritten. `None` for a tab with no file
     /// (a query result, an unsaved new table) and for a file that vanished.
     pub(crate) file_stamp: Option<(std::time::SystemTime, u64)>,
+    /// The user answered "Replace the whole workbook with this table": this
+    /// save goes to the whole-file writer. A flag, not a one-shot, because the
+    /// rounding and formatting questions re-enter the save before anything is
+    /// written. Cleared when the save lands (`finish_table_save`) and by the
+    /// next `save_tab`, so a cancelled one is asked about again.
+    pub(crate) replace_whole_file: bool,
     /// Cells/rows temporarily marked to show what the last SQL mutation
     /// changed; cleared once `sql_diff_highlight_until` passes.
     pub(crate) sql_diff_marks: Vec<data::MarkKey>,
@@ -431,6 +449,8 @@ pub(crate) struct TabState {
     /// Output mode: highlight the duplicate rows in place, or open them
     /// in a new tab.
     pub(crate) find_duplicates_mode: FindDuplicatesMode,
+    /// The rules of Find duplicates' Merge mode, kept per tab like the keys.
+    pub(crate) find_duplicates_merge: crate::app::dialogs::merge_rules::MergeRulesDraft,
     /// Active duplicate filter, set by the two Filter modes of the Find
     /// duplicates dialog. `None` is the normal case. Session-only, like every
     /// other filter on a tab.
@@ -504,6 +524,8 @@ pub(crate) struct TabState {
     /// Set on a Summary / quality / correlation result the database computed:
     /// how many rows it covers and which parts came from the loaded rows.
     pub(crate) pushdown_note: Option<crate::app::pushdown::PushdownNote>,
+    /// A result tab's source and settings, for Show rows behind this number.
+    pub(crate) drill: Option<crate::app::rows_behind::DrillSource>,
     /// One sentence answering "what am I looking at?", shown when the pointer
     /// rests on the tab. Set by the analysis tabs Octa opens on the user's
     /// behalf - a report tab arrives without the user having chosen its
@@ -516,6 +538,15 @@ pub(crate) struct TabState {
     /// tabs all called `book.xlsx`. `None` for single-table files. Kept apart
     /// from `custom_tab_label` so the tab still gets its " *" modified marker.
     pub(crate) sheet_name: Option<String>,
+    /// The tables found side by side or one under another on this tab's
+    /// sheet (`Sales, table 1`, ...), offered by a banner until opened or
+    /// dismissed. Empty for any other tab.
+    pub(crate) sheet_tables: Vec<String>,
+    /// What Excel hides on this tab's sheet and in its workbook, as read.
+    /// The banner says it while anything is still hidden (until dismissed,
+    /// which keeps only `sheet_state`); the tab's hover names a sheet Excel
+    /// itself hides. `None` for any other tab.
+    pub(crate) excel_note: Option<octa::formats::excel_reader::SheetNote>,
     /// User-chosen display name for this tab (via tab right-click ->
     /// "Rename tab..."). Overrides the auto-generated title in the tab strip
     /// only; the file path and on-disk name are unchanged. `None` = show the
@@ -633,6 +664,10 @@ pub(crate) struct TabState {
     /// picked a comparison target yet - the menu entry "View -> Compare
     /// with..." sets this and the active `view_mode` to `Compare`.
     pub(crate) compare_right_path: Option<std::path::PathBuf>,
+    /// The right side's name when it came from another tab (that tab's
+    /// name), for the Compare view's status column. `None` names it by
+    /// `compare_right_path`'s file name. See `TabState::compare_right_name`.
+    pub(crate) compare_right_label: Option<String>,
     /// Right-side raw text content for the Compare view's TextDiff mode.
     /// Loaded eagerly when "Compare with..." is invoked.
     pub(crate) compare_right_raw: Option<String>,
@@ -742,6 +777,10 @@ pub(crate) struct TabState {
     /// id + object key so a later save can write back (gated by
     /// `allow_writes`). `None` for local files.
     pub(crate) cloud_origin: Option<CloudOrigin>,
+    /// The downloaded copy this cloud tab was opened for. A read that takes
+    /// its time (a big file, a scan) leaves the tab empty meanwhile, and no
+    /// other file may open there: Save would write it over the object.
+    pub(crate) cloud_file: Option<std::path::PathBuf>,
     /// Set when the tab shows a live database table (read-only).
     pub(crate) db_origin: Option<DbOrigin>,
     /// Set when this tab was fetched from a saved API endpoint. Carries the
@@ -862,13 +901,13 @@ pub(crate) struct OctaApp {
     /// highlight.
     pub(crate) search_result_mode: data::SearchResultMode,
     /// Recent search queries (most-recent first), persisted across sessions to
-    /// `<config_dir>/search_history.json`. Surfaced in the search-box history
+    /// `<config_dir>/state/search_history.json`. Surfaced in the search-box history
     /// dropdown; capped at `settings.search_history_limit`.
     pub(crate) search_history: Vec<String>,
     /// Questions asked in the two Ask boxes.
     pub(crate) ask_history: crate::app::ask_history::AskHistory,
     /// Saved SQL snippets (named query library), persisted to
-    /// `<config_dir>/sql_snippets.json`. Offered in the SQL panel's Snippets
+    /// `<config_dir>/sql/sql_snippets.json`. Offered in the SQL panel's Snippets
     /// dropdown.
     pub(crate) sql_snippets: Vec<super::sql_snippets::SqlSnippet>,
     /// Active "Save SQL snippet" dialog (name + description buffers + the query
@@ -885,7 +924,7 @@ pub(crate) struct OctaApp {
     /// Window-size mode for the SQL snippets manager window.
     pub(crate) sql_snippets_window_size: ui::settings::DialogSize,
     /// Saved chat prompts (named prompt library), persisted to
-    /// `<config_dir>/chat_prompts.json`. Offered in the chat panel's Prompts
+    /// `<config_dir>/assistant/chat_prompts.json`. Offered in the chat panel's Prompts
     /// manager window.
     pub(crate) chat_prompts: Vec<super::chat_prompts::ChatPrompt>,
     /// Active "Save chat prompt" dialog (name + description buffers + the prompt
@@ -1015,7 +1054,8 @@ pub(crate) struct OctaApp {
     /// temp path). The load itself runs on the temp path; `apply_loaded_table`
     /// claims the origin only when the path it applies matches the recorded
     /// temp, so a failed load cannot mislabel the next unrelated open.
-    pub(crate) pending_compressed_origin: Option<(
+    /// Several can wait at once, as with `pending_protected_origins`.
+    pub(crate) pending_compressed_origins: Vec<(
         std::path::PathBuf,
         octa::formats::compression::Codec,
         std::path::PathBuf,
@@ -1025,7 +1065,9 @@ pub(crate) struct OctaApp {
     /// `claim_protected_origin`). Several can wait at once: a second
     /// protected open must not drop the first while its read still runs.
     pub(crate) pending_protected_origins: Vec<ProtectedOrigin>,
-    pub(crate) pending_load: Option<PendingLoad>,
+    pub(crate) pending_loads: Vec<PendingLoad>,
+    /// Keeps the file opened last on screen (see `file_io::open_order`).
+    pub(crate) open_order: crate::app::file_io::open_order::OpenOrder,
     /// Files being read for the Union dialog on a worker thread (see
     /// `drive_union_prep`). The dialog opens when this completes.
     pub(crate) union_prep: Option<UnionPrep>,
@@ -1087,11 +1129,20 @@ pub(crate) struct OctaApp {
     /// that has per-column rounding formats; resolved by
     /// `round_save_prompt::render_round_save_prompt_dialog`.
     pub(crate) pending_round_save: Option<RoundSavePrompt>,
+    /// A save refused before it replaced its file (characters the character
+    /// set cannot store); resolved by `write_refusal::render_write_refusal`.
+    pub(crate) write_refusal: Option<WriteRefusal>,
     /// Pending "include formatting?" prompt. Set when saving a tab that has
     /// marks, conditional colours, frozen columns or number formats to
     /// `.xlsx`; resolved by
     /// `xlsx_style_save::render_xlsx_style_save_dialog`.
     pub(crate) pending_xlsx_style_save: Option<XlsxStylePrompt>,
+    /// A save that would lose a time zone, waiting for the user's pick;
+    /// resolved by `dialogs::zone_save`.
+    pub(crate) pending_zone_save: Option<ZoneSavePrompt>,
+    /// A save into a workbook the cells cannot carry, waiting for the user's
+    /// answer; resolved by `workbook_save::resolve_workbook_prompt`.
+    pub(crate) pending_workbook_prompt: Option<WorkbookPrompt>,
     /// Save As questions (rows, open the new file, CSV options), drawn by
     /// `save_as_dialog::render_save_as_dialog`.
     pub(crate) pending_save_as: Option<SaveAsPrompt>,
@@ -1144,6 +1195,15 @@ pub(crate) struct OctaApp {
     /// "Compare these files...": `(left, right)`. `apply_loaded_table` opens
     /// the Compare view once `left` has landed in its tab.
     pub(crate) pending_pair_compare: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// A clicked multi-search hit waiting for its file (or cloud object) to
+    /// land, to put the cursor on its cell.
+    pub(crate) pending_hit: Option<crate::app::multi_search::HitFocus>,
+    /// A clicked database hit waiting for its table's tab, to type the
+    /// search into it.
+    pub(crate) pending_db_search: Option<(
+        octa::data::multi_search::HitOrigin,
+        octa::data::sources::Find,
+    )>,
     pub(crate) drift_dialog: Option<crate::app::dialogs::drift::DriftState>,
     pub(crate) merge_versions_dialog:
         Option<crate::app::dialogs::merge_versions::MergeVersionsState>,
@@ -1159,6 +1219,9 @@ pub(crate) struct OctaApp {
     /// answered "Open normally".
     pub(crate) large_check_bypass: Option<std::path::PathBuf>,
     pub(crate) rel_map_dialog: Option<crate::app::dialogs::rel_map::RelMapState>,
+    /// Analyse -> Database overview...: the Where window, the plan, Before
+    /// running and the run, one step at a time.
+    pub(crate) run_flow: Option<crate::app::dialogs::run_flow::RunFlow>,
     pub(crate) db_copy_dialog: Option<crate::app::dialogs::db_copy::DbCopyState>,
     /// Databases sidebar -> Export tables...
     pub(crate) db_export_dialog: Option<crate::app::dialogs::db_export::DbExportState>,
@@ -1260,12 +1323,25 @@ pub(crate) struct OctaApp {
     pub(crate) rfm_dialog: Option<crate::app::dialogs::rfm::RfmState>,
     /// **Columns -> Number bands...**, while it is up.
     pub(crate) bands_dialog: Option<crate::app::dialogs::bands::BandsState>,
+    /// **Data -> Pseudonymise...**, while it is up.
+    pub(crate) pseudonymise_dialog: Option<crate::app::dialogs::pseudonymise::PseudonymiseState>,
+    /// **Data -> Put real values back...**, while it is up.
+    pub(crate) restore_values_dialog:
+        Option<crate::app::dialogs::restore_values::RestoreValuesState>,
+    pub(crate) convert_units_dialog: Option<crate::app::dialogs::convert_units::ConvertUnitsState>,
+    pub(crate) sepa_dialog: Option<crate::app::dialogs::sepa::SepaState>,
     /// Background downloads of reference data, shared with Settings.
     pub(crate) reference_jobs: octa::reference::jobs::Jobs,
     /// The launch-time check for due downloads has run.
     pub(crate) reference_started: bool,
     /// Download failures waiting in the Online data error window.
     pub(crate) reference_errors: Vec<String>,
+    /// Text recognition's background job, shared with Settings.
+    pub(crate) ocr_work: octa::formats::ocr::work::Work,
+    /// The question before a scanned file opens without the models.
+    pub(crate) pending_ocr_prompt: Option<crate::app::dialogs::ocr::OcrPrompt>,
+    /// Files whose recognition the user put off this session (Not now).
+    pub(crate) ocr_declined: std::collections::HashSet<std::path::PathBuf>,
     /// **Data -> Reference data...**, while it is up.
     pub(crate) reference_dialog: Option<crate::app::dialogs::reference_data::ReferenceState>,
     /// Find a command (Ctrl+K), while it is open.
@@ -1418,6 +1494,8 @@ pub(crate) struct OctaApp {
     pub(crate) sql_server_job: Option<super::sql_panel::SqlServerJob>,
     /// In-flight analysis running as SQL on the server (one at a time).
     pub(crate) pushdown_job: Option<super::pushdown::PushdownJob>,
+    /// Show rows behind this number asking a database who it counted.
+    pub(crate) rows_behind_job: Option<super::rows_behind::RowsBehindJob>,
     /// The server refused an analysis; shown until closed or re-run locally.
     pub(crate) pushdown_error: Option<super::pushdown::PushdownError>,
     /// Every query run in any SQL editor, most recent first, each tagged with

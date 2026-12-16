@@ -28,25 +28,37 @@ use crate::data::{CellValue, ColumnInfo, DataTable};
 
 pub mod athena;
 pub mod auth;
+pub(crate) mod aws;
 pub mod bigquery;
+pub mod cassandra;
 pub mod clickhouse;
 pub mod copy;
+pub mod cosmosdb;
 pub mod databricks;
+pub(crate) mod documents;
 pub(crate) mod duckdb_file;
+pub mod dynamodb;
+pub mod elastic;
 mod error;
-pub use error::ServerError;
+pub mod firestore;
+pub use error::{Refusal, ServerError};
 pub mod exasol;
 pub mod export;
 pub mod fetch_table;
 pub mod file_db;
+pub mod hana;
 pub mod ident_fix;
+pub mod mongo_shell;
+pub mod mongodb;
 pub mod mssql;
 pub mod mysql;
 pub mod oracle;
+pub mod overview;
 pub mod postgres;
 pub mod pushdown;
 pub mod relationships;
 pub(crate) mod rest;
+pub mod search;
 pub mod sigv4;
 pub mod snowflake;
 pub(crate) mod sql_lex;
@@ -54,6 +66,7 @@ pub(crate) mod sqlite_file;
 pub mod ssh_tunnel;
 pub mod tls;
 pub mod trino;
+pub mod upsert;
 pub mod write_back;
 
 pub use ident_fix::{quote_rejected_identifier, with_identifier_fix};
@@ -61,7 +74,7 @@ pub use ident_fix::{quote_rejected_identifier, with_identifier_fix};
 mod engine;
 mod sql_builders;
 
-pub use engine::DbEngine;
+pub use engine::{Charge, DbEngine, QueryLanguage};
 pub use sql_builders::{
     RowKeyCandidate, choose_row_key, column_names_from_metadata, count_sql, create_table_sql,
     paged_sql, reject_catalog, row_key_sql, select_all_sql, select_sample_sql, stamp_sql,
@@ -234,6 +247,20 @@ pub struct DbConnection {
     /// keeps exactly.
     #[serde(default)]
     pub datetimeoffset_as_timestamp: bool,
+    /// MongoDB only: `host` is a DNS seed list (an Atlas `mongodb+srv`
+    /// address), whose records name the servers and their options.
+    #[serde(default)]
+    pub srv: bool,
+    /// MongoDB only: the database the user is defined in. None = `admin`,
+    /// where Atlas and `mongosh`'s default users live.
+    #[serde(default)]
+    pub auth_database: Option<String>,
+    /// BigQuery only: the project queries run in and are billed to. None =
+    /// the Database project. Set it when Database names a project the user
+    /// may only read (`bigquery-public-data`): every BigQuery query is a job,
+    /// and a job in someone else's project is refused.
+    #[serde(default)]
+    pub billing_project: Option<String>,
     /// How many seconds to keep waiting for a statement that is making no
     /// progress, before giving up. Default 60.
     ///
@@ -301,6 +328,9 @@ impl DbConnection {
             athena_workgroup: None,
             athena_output_location: None,
             datetimeoffset_as_timestamp: false,
+            billing_project: None,
+            srv: false,
+            auth_database: None,
             query_timeout_secs: DEFAULT_QUERY_TIMEOUT_SECS,
             ssh: None,
             tls: tls::DbTls::default(),
@@ -331,7 +361,7 @@ impl DbConnection {
 }
 
 /// Write mode for [`DbConnector::write_table`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DbWriteMode {
     /// CREATE the table (error if it exists) then insert.
     Create,
@@ -339,13 +369,84 @@ pub enum DbWriteMode {
     Append,
     /// DROP IF EXISTS + CREATE + insert.
     Replace,
+    /// UPDATE the rows whose key is in the existing table, INSERT the others:
+    /// the columns to match on, none for the table's own key. A document store
+    /// and Cassandra take no other key than their own. See [`upsert`].
+    Update(Vec<String>),
+}
+
+impl DbWriteMode {
+    /// A tool call's `mode` and `key`; no mode is `create`.
+    pub fn parse(mode: Option<&str>, key: &[String]) -> anyhow::Result<Self> {
+        let parsed = match mode {
+            None | Some("create") => Self::Create,
+            Some("append") => Self::Append,
+            Some("replace") => Self::Replace,
+            Some("update") => return Ok(Self::Update(key.to_vec())),
+            Some(other) => {
+                anyhow::bail!("mode must be create, append, replace, or update (got '{other}')")
+            }
+        };
+        if !key.is_empty() {
+            anyhow::bail!("key is only for mode update");
+        }
+        Ok(parsed)
+    }
 }
 
 /// Outcome of a [`DbConnector::write_table`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DbWriteReport {
     pub rows_written: usize,
     pub created: bool,
+    /// How an [`DbWriteMode::Update`] split the rows; 0 in every other mode.
+    /// A document store does not compare, so it calls none unchanged.
+    pub updated: usize,
+    pub inserted: usize,
+    pub unchanged: usize,
+}
+
+/// What opens a transaction. Connectors without one swallow it.
+pub(crate) fn begin_sql(engine: DbEngine) -> &'static str {
+    match engine {
+        DbEngine::Mssql => "BEGIN TRANSACTION",
+        _ => "BEGIN",
+    }
+}
+
+/// The columns the server guarantees to name one row of a table: its primary
+/// key, else a unique constraint without empty values, see
+/// [`choose_row_key`]. Empty when there is none, or the catalogue does not say.
+pub fn row_key(
+    conn: &mut dyn DbConnector,
+    catalog: Option<&str>,
+    schema: &str,
+    table: &str,
+) -> Vec<String> {
+    let engine = conn.engine();
+    // Catalog engines have no key Octa can find, and a document store's id is
+    // no constraint.
+    if engine.has_catalogs() || !engine.edits_rows() {
+        return Vec::new();
+    }
+    let Ok(t) = conn.query(&row_key_sql(engine, catalog, schema, table)) else {
+        return Vec::new();
+    };
+    let rows: Vec<RowKeyCandidate> = t
+        .rows
+        .iter()
+        .filter_map(|r| {
+            Some(RowKeyCandidate {
+                constraint_type: r.first()?.to_string(),
+                constraint_name: r.get(1)?.to_string(),
+                column_name: r.get(2)?.to_string(),
+                nullable: r
+                    .get(3)
+                    .is_none_or(|v| v.to_string().eq_ignore_ascii_case("YES")),
+            })
+        })
+        .collect();
+    choose_row_key(&rows)
 }
 
 /// A shared cancel latch. Cloned into a connector's cancel closure, which
@@ -386,6 +487,56 @@ pub trait DbConnector: Send {
     fn list_schemas(&mut self, catalog: Option<&str>) -> anyhow::Result<Vec<String>>;
     fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> anyhow::Result<Vec<String>>;
     fn query(&mut self, sql: &str) -> anyhow::Result<DataTable>;
+    /// [`query`](Self::query), plus the documents the rows came from where
+    /// the engine stores documents (MongoDB), so one read gives a tab both its
+    /// table and its JSON view. Every other engine has none.
+    fn query_with_documents(
+        &mut self,
+        sql: &str,
+    ) -> anyhow::Result<(DataTable, Option<serde_json::Value>)> {
+        Ok((self.query(sql)?, None))
+    }
+    /// What **Show metadata...** shows for a table: the engine's catalogue
+    /// query ([`table_metadata_sql`]) by default. MongoDB has no catalogue and
+    /// describes the fields its documents hold instead.
+    fn describe_table(
+        &mut self,
+        catalog: Option<&str>,
+        schema: &str,
+        table: &str,
+    ) -> anyhow::Result<DataTable> {
+        let sql = table_metadata_sql(self.engine(), catalog, schema, table);
+        self.query(&sql)
+    }
+
+    /// The columns this store finds a row by when updating, where
+    /// [`DbEngine::updates_by_own_key`]; an error when there is no such table.
+    fn own_key(&mut self, _schema: &str, _table: &str) -> anyhow::Result<Vec<String>> {
+        anyhow::bail!("{} has no key of its own", self.engine().label())
+    }
+
+    /// The rows of `data` this store already has, by the columns of
+    /// [`Self::own_key`], all of which `data` has filled in.
+    fn present(
+        &mut self,
+        _schema: &str,
+        _table: &str,
+        _data: &DataTable,
+    ) -> anyhow::Result<std::collections::HashSet<usize>> {
+        anyhow::bail!("{} has no key of its own", self.engine().label())
+    }
+
+    /// What the Database overview shows for every table of `schema`: kind,
+    /// rows, size and last change where the catalogue keeps them, read
+    /// without touching table data ([`overview::facts_sql`]). Document stores
+    /// answer through their own calls.
+    fn table_facts(
+        &mut self,
+        catalog: Option<&str>,
+        schema: &str,
+    ) -> anyhow::Result<overview::SchemaFacts> {
+        overview::sql_table_facts(self, catalog, schema)
+    }
     /// Which engine this connector speaks (drives dialect-specific paging).
     fn engine(&self) -> DbEngine;
     /// Stream every row of `sql` in `batch_rows`-sized pages, uncapped (no
@@ -470,6 +621,13 @@ pub trait DbConnector: Send {
     fn dry_run_bytes(&mut self, _sql: &str) -> anyhow::Result<u64> {
         anyhow::bail!("{} has no dry run", self.engine().label())
     }
+
+    /// The server's own plan for `query`, written in its own language, as
+    /// JSON and without running it. Only an engine whose plans arrive that
+    /// way (MongoDB's `explain`) answers; Explain reads it into steps.
+    fn explain_json(&mut self, _query: &str) -> anyhow::Result<serde_json::Value> {
+        anyhow::bail!("{} has no plan to show", self.engine().label())
+    }
 }
 
 /// Open a connection. `secret` is the resolved password/token (None for auth
@@ -553,6 +711,29 @@ fn open(
             secret,
             postgres::PgDialect::Redshift,
         )?)),
+        DbEngine::CockroachDb => Ok(Box::new(postgres::PostgresConnector::connect_with_dialect(
+            conn,
+            secret,
+            postgres::PgDialect::Cockroach,
+        )?)),
+        DbEngine::YugabyteDb => Ok(Box::new(postgres::PostgresConnector::connect_with_dialect(
+            conn,
+            secret,
+            postgres::PgDialect::Yugabyte,
+        )?)),
+        DbEngine::Cassandra => Ok(Box::new(cassandra::CassandraConnector::connect(
+            conn, secret,
+        )?)),
+        DbEngine::MongoDb => Ok(Box::new(mongodb::MongoConnector::connect(conn, secret)?)),
+        DbEngine::Elasticsearch | DbEngine::OpenSearch => {
+            Ok(Box::new(elastic::ElasticConnector::connect(conn, secret)?))
+        }
+        DbEngine::DynamoDb => Ok(Box::new(dynamodb::DynamoConnector::connect(conn, secret)?)),
+        DbEngine::CosmosDb => Ok(Box::new(cosmosdb::CosmosConnector::connect(conn, secret)?)),
+        DbEngine::Firestore => Ok(Box::new(firestore::FirestoreConnector::connect(
+            conn, secret,
+        )?)),
+        DbEngine::Hana => Ok(Box::new(hana::HanaConnector::connect(conn, secret)?)),
         DbEngine::MySql => Ok(Box::new(mysql::MySqlConnector::connect(conn, secret)?)),
         DbEngine::Mssql => Ok(Box::new(mssql::MssqlConnector::connect(conn, secret)?)),
         DbEngine::Oracle => Ok(Box::new(oracle::OracleConnector::connect(conn, secret)?)),
@@ -618,6 +799,10 @@ pub(crate) fn write_table_generic(
     }
     let all_rows: Vec<&[CellValue]> = data.rows.iter().map(Vec::as_slice).collect();
     connector.check_rows_writable(&data.columns, &all_rows)?;
+    if let DbWriteMode::Update(key) = &mode {
+        let plan = upsert::plan_upsert(connector, catalog, schema, table, data, key)?;
+        return upsert::apply_upsert(connector, catalog, schema, &plan);
+    }
     let mut table = table.to_string();
     let mut names: Vec<String> = data.columns.iter().map(|c| c.name.clone()).collect();
     if matches!(mode, DbWriteMode::Append) {
@@ -642,11 +827,9 @@ pub(crate) fn write_table_generic(
     }
     let table = table.as_str();
     let target = qualified_name(engine, catalog, schema, table);
-    let begin = match engine {
-        DbEngine::Mssql => "BEGIN TRANSACTION",
-        _ => "BEGIN",
-    };
-    connector.execute(begin).context("starting transaction")?;
+    connector
+        .execute(begin_sql(engine))
+        .context("starting transaction")?;
     let result = (|| -> anyhow::Result<bool> {
         let mut created = false;
         if matches!(mode, DbWriteMode::Replace) {
@@ -656,7 +839,13 @@ pub(crate) fn write_table_generic(
         }
         if matches!(mode, DbWriteMode::Create | DbWriteMode::Replace) {
             connector
-                .execute(&create_table_sql(engine, schema, table, &data.columns))
+                .execute(&create_table_sql(
+                    engine,
+                    catalog,
+                    schema,
+                    table,
+                    &data.columns,
+                ))
                 .context("creating the target table")?;
             created = true;
         }
@@ -687,6 +876,7 @@ pub(crate) fn write_table_generic(
             Ok(DbWriteReport {
                 rows_written: data.rows.len(),
                 created,
+                ..Default::default()
             })
         }
         Err(e) => {
@@ -744,6 +934,29 @@ const MSSQL_READ_WORDS: &[&str] = &["DECLARE", "IF", "BEGIN", "WHILE", "PRINT"];
 /// everyday queries that only mention a write word in text or a comment. Each
 /// falls back to the blunt reading where the engine's own could differ.
 pub fn write_risk(engine: DbEngine, sql: &str) -> Option<String> {
+    // MongoDB's connector only reads: its query reader knows no write method
+    // and refuses a pipeline with $out or $merge before anything is sent.
+    if engine == DbEngine::MongoDb {
+        return None;
+    }
+    // Octa's page wrapper, typed by someone else: Cassandra's connector takes
+    // it apart and sends what is inside as it is, so what is inside must pass
+    // on its own too. Only ever adds a refusal.
+    if let Some((inner, _, _)) = sql_builders::unwrap_page(sql) {
+        if crate::sql::is_mutation(inner) {
+            return Some("The statement changes data.".to_string());
+        }
+        if let Some(why) = write_risk(engine, inner) {
+            return Some(why);
+        }
+    }
+    // Nor does a request to Elasticsearch or OpenSearch: `elastic` sends only
+    // a search or a count and refuses every other request unsent.
+    if matches!(engine, DbEngine::Elasticsearch | DbEngine::OpenSearch)
+        && elastic::is_rest_request(sql)
+    {
+        return None;
+    }
     let first = crate::sql::first_keyword(sql);
     let mssql = engine == DbEngine::Mssql;
     let readable = READ_WORDS.contains(&first.as_str())

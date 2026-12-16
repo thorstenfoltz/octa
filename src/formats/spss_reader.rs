@@ -111,7 +111,9 @@ fn arrow57_type_for_column(data_type: &str) -> Arrow57DataType {
         // `SpssMetadata::from_arrow_schema` expects.
         "Float32" | "Float64" => Arrow57DataType::Float64,
         "Date" | "Date32" => Arrow57DataType::Date32,
-        "DateTime" | "Timestamp(Microsecond, None)" => {
+        // SPSS has no zones: a zoned column's cells are the clock in its
+        // zone, written as they show.
+        t if t == "DateTime" || crate::data::date_infer::is_datetime_type(t) => {
             Arrow57DataType::Timestamp(Arrow57TimeUnit::Microsecond, None)
         }
         _ => Arrow57DataType::Utf8,

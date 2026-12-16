@@ -45,8 +45,9 @@ MCP tool.
 
     ---
 
-    Browse S3, Azure, GCS, SFTP and WebDAV, twelve live database engines and
-    REST APIs in a sidebar, and open what you find like a local file.
+    Browse S3, Azure, GCS, SFTP, WebDAV and Hugging Face, twenty-two live
+    database engines and REST APIs in a sidebar, and open what you find like a
+    local file.
 
     [:octicons-arrow-right-24: Connect](guide/connect/index.md)
 

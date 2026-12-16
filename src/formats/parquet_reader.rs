@@ -97,6 +97,10 @@ impl FormatReader for ParquetReader {
             .collect())
     }
 
+    fn keeps_time_zones(&self) -> bool {
+        true
+    }
+
     fn supports_write(&self) -> bool {
         true
     }
@@ -896,9 +900,17 @@ pub(crate) fn refuse_unwritable_decimals(table: &DataTable, types: &[DataType]) 
 /// timezone path in Octa does.
 fn local_string_to_micros(s: &str, tz: Option<&str>) -> Option<i64> {
     use chrono::TimeZone;
-    let naive = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S"))
-        .ok()?;
+    // The one reader of every text the CSV reader types as a date and time:
+    // space or `T`, fractions, and an offset or zone word. A value that
+    // carries its own zone is already its UTC moment, whatever the column's.
+    use crate::data::date_infer::DateTimeLayout;
+    let reading = DateTimeLayout::YmdDashSpace
+        .read(s)
+        .or_else(|| DateTimeLayout::YmdDashT.read(s))?;
+    if reading.zone.is_some() {
+        return Some(reading.moment.and_utc().timestamp_micros());
+    }
+    let naive = reading.moment;
     let Some(tz) = tz.map(str::trim).filter(|t| !t.is_empty()) else {
         return Some(naive.and_utc().timestamp_micros());
     };
@@ -1269,12 +1281,7 @@ pub fn build_arrow_array(
                         .and_then(|d| d.and_hms_opt(0, 0, 0))
                         .map(|dt| dt.and_utc().timestamp_millis()),
                     Some(CellValue::DateTime(s)) => {
-                        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.3f")
-                            .or_else(|_| {
-                                chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
-                            })
-                            .ok()
-                            .map(|dt| dt.and_utc().timestamp_millis())
+                        local_string_to_micros(s, None).map(|us| us.div_euclid(1000))
                     }
                     _ => None,
                 };

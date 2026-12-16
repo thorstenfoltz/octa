@@ -1,0 +1,9 @@
+parcel,weight,temp_f,distance,distance_unit,note
+P01,12 kg,212,3,km,kilograms with a space
+P02,500g,32,2.5,mi,grams without a space
+P03,5.5 lbs,98.6,10,nmi,pounds in their plural
+P04,"1,5 kg",-40,800,m,decimal comma
+P05,3 stone,0,1,parsec,stone written out; parsec is no unit Octa knows
+P06,heavy,451,26.2,miles,no number at all
+P07,2 km,70,5,KM,a length in a weight column
+P08,,60,12,yards,empty cell stays empty and is not counted

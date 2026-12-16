@@ -123,7 +123,8 @@ files again that were open when you closed Octa, the way a browser
 restores its tabs. A file that has been moved or deleted is skipped.
 Result tabs, charts and other tabs without a file behind them are not
 reopened, and like pinned tabs, unsaved changes are not kept: what
-reopens is what is on disk.
+reopens is what is on disk. When you start Octa by opening a file, that file
+is the one in front.
 
 SQL editors come back too, and their text is kept whether it was saved or
 not. Each editor returns with its text and its `.sql` file, on the tab it was
@@ -143,7 +144,7 @@ because reopening them does more than read a file:
   Databricks) that can wake it up and cost money, and an expired sign-in
   asks you to log in before the tab opens.
 
-The list of tabs and the editors' text are written to `session.toml` in the
+The list of tabs and the editors' text are written to `state/session.toml` in the
 [config directory](../reference/settings.md) when Octa closes, readable only
 by your user, as a query can hold a password. Turning the setting off deletes
 that file.

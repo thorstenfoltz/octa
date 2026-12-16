@@ -103,7 +103,7 @@ impl FormatReader for GeoJsonReader {
 /// geometries. Parsing twice would double the JSON deserialisation cost
 /// on large feature collections.
 pub fn read_with_features(path: &Path) -> Result<(DataTable, GeoJsonExtras)> {
-    let raw = std::fs::read_to_string(path)
+    let raw = crate::data::encoding::read_to_string_detected(path)
         .with_context(|| format!("reading GeoJSON {}", path.display()))?;
     read_str_with_features(&raw, &path.display().to_string())
 }

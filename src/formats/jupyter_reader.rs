@@ -19,7 +19,7 @@ impl FormatReader for JupyterReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = std::fs::read_to_string(path)?;
+        let content = crate::data::encoding::read_to_string_detected(path)?;
         let notebook: Value = serde_json::from_str(&content)?;
         parse_notebook(&notebook, path)
     }
@@ -235,7 +235,8 @@ fn placeholder(mime: &str, bytes: &[u8]) -> String {
 /// (the Cell column), so a picture stays with its cell when rows move.
 /// Cells without one are left out: their Output text says it all.
 pub fn read_output_parts(path: &Path) -> Result<HashMap<i64, Vec<OutputPart>>> {
-    let notebook: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let notebook: Value =
+        serde_json::from_str(&crate::data::encoding::read_to_string_detected(path)?)?;
     let cells = notebook
         .get("cells")
         .and_then(|c| c.as_array())
@@ -321,10 +322,9 @@ fn write_notebook(path: &Path, table: &DataTable, template: Option<&str>) -> Res
     let original = template
         .map(str::to_owned)
         .or_else(|| {
-            table
-                .source_path
-                .as_ref()
-                .and_then(|p| std::fs::read_to_string(p).ok())
+            table.source_path.as_ref().and_then(|p| {
+                crate::data::encoding::read_to_string_detected(std::path::Path::new(p)).ok()
+            })
         })
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .filter(|v| v.get("cells").map(Value::is_array).unwrap_or(false));

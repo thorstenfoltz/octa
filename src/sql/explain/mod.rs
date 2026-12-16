@@ -12,6 +12,7 @@
 pub mod bigquery;
 pub mod databricks;
 pub mod duckdb;
+pub mod mongodb;
 pub mod mysql;
 pub mod postgres;
 
@@ -291,18 +292,27 @@ pub fn can_explain(engine: DbEngine) -> bool {
     matches!(
         engine,
         DbEngine::Postgres
+            | DbEngine::YugabyteDb
             | DbEngine::MySql
             | DbEngine::BigQuery
             | DbEngine::Databricks
             | DbEngine::DuckDb
+            | DbEngine::MongoDb
     )
 }
 
 /// The plan `query` would run on `conn`, without running it.
 pub fn explain_db(conn: &mut dyn DbConnector, query: &str) -> Result<Plan> {
+    // MongoDB's reader refuses a second query itself, and a semicolon in one
+    // of its strings is only text: the blunt rule below is for SQL servers.
+    if conn.engine() == DbEngine::MongoDb {
+        return mongodb::explain(conn, query.trim());
+    }
     let q = single_statement(query)?;
     match conn.engine() {
-        DbEngine::Postgres => postgres::explain(conn, q),
+        // YugabyteDB plans as PostgreSQL does and answers the same JSON.
+        // CockroachDB has no `EXPLAIN (FORMAT JSON)`, so it is not offered.
+        DbEngine::Postgres | DbEngine::YugabyteDb => postgres::explain(conn, q),
         DbEngine::MySql => mysql::explain(conn, q),
         DbEngine::Databricks => databricks::explain(conn, q),
         DbEngine::DuckDb => duckdb::explain(conn, q),

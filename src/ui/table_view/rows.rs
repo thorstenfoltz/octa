@@ -47,6 +47,7 @@ pub(super) fn draw_data_row_direct(
         folder_compare_labels,
         header_row_unavailable,
         hide_rows_unavailable,
+        rows_behind_unavailable,
         is_rainbow_theme,
         search_matches,
         current_match,
@@ -889,6 +890,15 @@ pub(super) fn draw_data_row_direct(
                     // every cell on every frame.
                     let cell_file = crate::data::links::cell_file_path(table, actual_row, col_idx);
                     cell_file_menu(ui, cell_file.as_deref(), actual_row, col_idx, interaction);
+                    if crate::ui::menu_entry::menu_entry(
+                        ui,
+                        &crate::i18n::t("context_menu.rows_behind"),
+                        &crate::i18n::t("context_menu.rows_behind_hint"),
+                        rows_behind_unavailable(table, actual_row, col_idx).as_deref(),
+                    ) {
+                        interaction.ctx_rows_behind = Some((actual_row, col_idx));
+                        ui.close();
+                    }
                     if let Some(labels) = folder_compare_labels {
                         compare_files_entry(ui, table, actual_row, labels, interaction);
                         ui.separator();

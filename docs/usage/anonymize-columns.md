@@ -5,6 +5,9 @@ masking or scrambling sensitive columns. Add one or more rules, pick a strategy
 for each, choose where the result goes, and press Apply. An Apply is a single
 undo step (Ctrl+Z reverts the whole operation at once).
 
+To get the real values back later, use
+[Pseudonymise Columns](pseudonymise.md) instead: it keeps a key.
+
 ## Rules
 
 Each rule targets one or more columns and applies a strategy:

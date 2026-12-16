@@ -50,7 +50,7 @@ fn the_pill_says_on_paused_off_or_why_it_cannot() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("log.csv");
     std::fs::write(&file, "a\n1\n").unwrap();
-    app.tabs[0].follow = Some(start_follow(file.to_str().unwrap()).unwrap());
+    app.tabs[0].follow = Some(start_follow(file.to_str().unwrap(), None).unwrap());
     let (text, _, state) = app.live_pill(0);
     assert_eq!(state, LiveState::On);
     assert_eq!(text, t("live.following"));
@@ -115,5 +115,39 @@ fn appended_rows_land_under_the_columns_they_name() {
     assert!(
         rows_for(&tab_table, &other).is_none(),
         "no shared name means reload"
+    );
+}
+
+/// A Windows-1252 CSV is followed in its own character set: the header names
+/// the tab's columns and new rows keep their letters (as UTF-8 the header
+/// did not read at all).
+#[test]
+fn a_legacy_charset_csv_is_followed_in_its_charset() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("log.csv");
+    std::fs::write(&file, b"id,Gr\xf6\xdfe\n1,Caf\xe9\n").unwrap();
+    let mut app = OctaApp::new(
+        vec![],
+        octa::ui::settings::AppSettings::default(),
+        octa::ui::settings::IconVariant::Rose,
+    );
+    app.load_file(file.clone());
+    let i = app.active_tab;
+    assert_eq!(app.tabs[i].table.source_charset, Some("windows-1252"));
+    app.toggle_follow(i);
+    assert!(app.tabs[i].follow.is_some(), "{:?}", app.status_message);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
+    f.write_all(b"2,M\xfcller\n").unwrap();
+    drop(f);
+    app.follow_step(i, &egui::Context::default());
+    let table = &app.tabs[i].table;
+    assert_eq!(table.columns[1].name, "Gr\u{f6}\u{df}e");
+    assert_eq!(
+        table.rows.last().unwrap()[1],
+        octa::data::CellValue::String("M\u{fc}ller".into())
     );
 }

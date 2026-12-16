@@ -96,6 +96,15 @@ pub struct CsvOptions {
     /// it some spreadsheet programs on Windows read UTF-8 as an older code page
     /// and show `ä` as `Ã¤`.
     pub bom: bool,
+    /// The character set: an id from `formats::charset::CHARSETS` or any
+    /// WHATWG label. With `bom`, UTF-8 gets a byte order mark; UTF-16
+    /// always has one.
+    pub encoding: String,
+    /// Write the closest plain letter for characters the character set
+    /// cannot store, instead of refusing the write. Never saved: each save
+    /// decides.
+    #[serde(skip)]
+    pub replace_unstorable: bool,
 }
 
 impl Default for CsvOptions {
@@ -107,7 +116,16 @@ impl Default for CsvOptions {
             write_header: true,
             decimal_comma: false,
             bom: false,
+            encoding: "utf-8".to_string(),
+            replace_unstorable: false,
         }
+    }
+}
+
+impl CsvOptions {
+    /// Where this file's text goes.
+    pub fn target(&self) -> anyhow::Result<crate::formats::charset::Target> {
+        crate::formats::charset::Target::new(&self.encoding, self.bom)
     }
 }
 
@@ -182,6 +200,8 @@ pub struct WriteOptions {
     pub parquet: ParquetOptions,
     pub csv: CsvOptions,
     pub xlsx: XlsxOptions,
+    /// What happens to a time zone the format cannot hold.
+    pub zones: crate::data::zone_save::ZoneOptions,
     /// Presentation of the table being written. Never serialised.
     #[serde(skip)]
     pub style: Option<TableStyle>,
@@ -190,6 +210,9 @@ pub struct WriteOptions {
     /// one at the table's `source_path`. Never serialised.
     #[serde(skip)]
     pub notebook: Option<String>,
+    /// The layout of a fixed-width target. Never serialised: each save decides.
+    #[serde(skip)]
+    pub fwf: crate::formats::fwf_writer::FwfOptions,
 }
 
 /// Codec names accepted by the CLI and offered in the GUI, in menu order.

@@ -32,9 +32,9 @@ use crate::data::DataTable;
 pub mod steps;
 
 pub use steps::{
-    Calculated, CellEdit, ChangeType, DeleteColumns, DropDuplicates, Extract, Fill, FillMissing,
-    HeaderIsData, Merge, Rename, RenamePair, RepairEncoding, Replace, SetCells, Sort, SortKey,
-    Split, TidyId, UseHeaderRows, duplicate_key_rows, guess_row_key,
+    Calculated, CellEdit, ChangeType, ConvertUnits, DeleteColumns, DropDuplicates, Extract, Fill,
+    FillMissing, HeaderIsData, Merge, MergeDuplicates, Rename, RenamePair, RepairEncoding, Replace,
+    SetCells, Sort, SortKey, Split, TidyId, UseHeaderRows, duplicate_key_rows, guess_row_key,
 };
 
 /// The file extension, without the dot: **O**cta re**C**i**P**e.
@@ -53,6 +53,7 @@ pub enum RecipeStep {
     ChangeType(ChangeType),
     Sort(Sort),
     DropDuplicates(DropDuplicates),
+    MergeDuplicates(MergeDuplicates),
     FillMissing(FillMissing),
     Split(Split),
     Merge(Merge),
@@ -65,6 +66,7 @@ pub enum RecipeStep {
     UseHeaderRows(UseHeaderRows),
     HeaderIsData(HeaderIsData),
     Calculated(Calculated),
+    ConvertUnits(ConvertUnits),
 }
 
 /// Dispatch one call to whichever step struct a variant holds.
@@ -76,6 +78,7 @@ macro_rules! each_step {
             RecipeStep::ChangeType($s) => $body,
             RecipeStep::Sort($s) => $body,
             RecipeStep::DropDuplicates($s) => $body,
+            RecipeStep::MergeDuplicates($s) => $body,
             RecipeStep::FillMissing($s) => $body,
             RecipeStep::Split($s) => $body,
             RecipeStep::Merge($s) => $body,
@@ -88,6 +91,7 @@ macro_rules! each_step {
             RecipeStep::UseHeaderRows($s) => $body,
             RecipeStep::HeaderIsData($s) => $body,
             RecipeStep::Calculated($s) => $body,
+            RecipeStep::ConvertUnits($s) => $body,
         }
     };
 }
@@ -148,7 +152,7 @@ impl Recipe {
     }
 
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
-        let text = std::fs::read_to_string(path)
+        let text = crate::data::encoding::read_to_string_detected(path)
             .map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
         Self::from_toml(&text).map_err(|e| anyhow::anyhow!("{}: {e:#}", path.display()))
     }

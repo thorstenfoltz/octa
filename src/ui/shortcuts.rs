@@ -466,12 +466,18 @@ pub enum ShortcutAction {
     OpenCalculatedColumn,
     /// Columns -> Number bands...
     OpenBands,
+    /// Columns -> Convert units...
+    OpenConvertUnits,
     /// Data -> Reference data...
     OpenReferenceData,
     /// Open the Classify with Jev dialog. Also **Columns -> Classify with Jev...**.
     OpenClassify,
     /// Open the Anonymise-columns dialog. Also **Edit -> Anonymise columns...**.
     OpenAnonymize,
+    /// Open the Pseudonymise dialog. Also **Data -> Pseudonymise...**.
+    OpenPseudonymise,
+    /// Open the Put-real-values-back dialog. Also **Data -> Put real values back...**.
+    OpenRestoreValues,
     /// Open the Data-validation dialog. Also **Data -> Data validation...**.
     OpenValidation,
     /// Open the multi-column Sort dialog. Also **Analyse -> Sort by columns...**.
@@ -502,12 +508,16 @@ pub enum ShortcutAction {
     OpenMergeVersions,
     /// Open the Earlier versions dialog. Also **File -> Earlier versions...**.
     OpenFileVersions,
+    /// Empty the recent files list. Also **File -> Recent files -> Clear list**.
+    ClearRecentFiles,
     /// Export the open database table's schema to files. Also the
     /// Databases sidebar's schema menu **Export tables...**.
     OpenDbExport,
     OpenTestData,
     /// Open the Report dialog. Also **File -> Report...**.
     OpenReport,
+    /// Open the SEPA transfer file dialog. Also **File -> SEPA transfer file...**.
+    OpenSepa,
     /// Open the Fuzzy join dialog. Also **Data -> Fuzzy join...**.
     OpenFuzzyJoin,
     /// Open the File internals tab. Also **Analyse -> File internals...**.
@@ -519,6 +529,8 @@ pub enum ShortcutAction {
     OpenFolderCompare,
     OpenDataDrift,
     OpenRelMap,
+    /// Open the Database overview. Also **Analyse -> Database overview...**.
+    OpenDbOverview,
     /// Open the Join key finder. Also **Analyse -> Join key finder...**.
     OpenJoinKeys,
     /// Open Join diagnostics. Also **Analyse -> Join diagnostics...**.
@@ -537,6 +549,9 @@ pub enum ShortcutAction {
     OpenOutliers,
     /// Open the Detect-PII dialog. Also **Analyse -> Detect PII...**.
     OpenPii,
+    /// Open the personal data map's Where window. Also
+    /// **Analyse -> Personal data map...**.
+    OpenPiiMap,
     /// Toggle "Filter to marked" for the active tab. Also
     /// **Edit -> Filter to marked**.
     FilterToMarked,
@@ -629,6 +644,10 @@ pub enum ShortcutAction {
     /// Open Cell history for the selected cell. Also the cell right-click
     /// **Cell history...**. Only for files inside a Git repository.
     OpenCellHistory,
+    /// Show the source rows behind the figure in the selected cell of a
+    /// Pivot, Summary, Cohorts, Funnel or RFM result. Also the cell right-click
+    /// **Show rows behind this number**.
+    ShowRowsBehind,
     /// Open the binary viewer on the selected cell (the cell menu's
     /// **View contents...**).
     OpenBinaryViewer,
@@ -799,9 +818,12 @@ impl ShortcutAction {
             Self::OpenHashColumns => "Hash columns...",
             Self::OpenCalculatedColumn => "Calculated column...",
             Self::OpenBands => "Number bands...",
+            Self::OpenConvertUnits => "Convert units...",
             Self::OpenReferenceData => "Reference data...",
             Self::OpenClassify => "Classify with Jev...",
             Self::OpenAnonymize => "Anonymise columns...",
+            Self::OpenPseudonymise => "Pseudonymise...",
+            Self::OpenRestoreValues => "Put real values back...",
             Self::OpenValidation => "Data validation...",
             Self::OpenMultiSort => "Sort by columns...",
             Self::OpenSummary => "Summary tab",
@@ -815,6 +837,7 @@ impl ShortcutAction {
             Self::OpenCorrelation => "Correlation...",
             Self::OpenLookups => "Find lookup tables...",
             Self::OpenCellHistory => "Cell history...",
+            Self::ShowRowsBehind => "Show rows behind this number",
             Self::OpenBinaryViewer => "View cell contents...",
             Self::OpenCellFile => "Open the cell's file",
             Self::RevealCellFile => "Show the cell's file in file manager",
@@ -843,15 +866,18 @@ impl ShortcutAction {
             Self::OpenSchemaDrift => "Schema drift...",
             Self::OpenMergeVersions => "Merge versions...",
             Self::OpenFileVersions => "Earlier versions...",
+            Self::ClearRecentFiles => "Clear recent files",
             Self::OpenDbExport => "Export database tables...",
             Self::OpenTestData => "Generate test data...",
             Self::OpenReport => "Report...",
+            Self::OpenSepa => "SEPA transfer file...",
             Self::OpenFuzzyJoin => "Fuzzy join...",
             Self::OpenFileInternals => "File internals...",
             Self::OpenDbCompare => "Compare with database or cloud...",
             Self::OpenFolderCompare => "Compare folders...",
             Self::OpenDataDrift => "Data drift...",
             Self::OpenRelMap => "Relationship map...",
+            Self::OpenDbOverview => "Database overview...",
             Self::OpenJoinKeys => "Join key finder...",
             Self::OpenJoinDiag => "Join diagnostics...",
             Self::OpenHarmonise => "Harmonise schemas...",
@@ -861,6 +887,7 @@ impl ShortcutAction {
             Self::OpenPartition => "Split into files...",
             Self::OpenOutliers => "Detect outliers...",
             Self::OpenPii => "Detect PII...",
+            Self::OpenPiiMap => "Personal data map...",
             Self::FilterToMarked => "Filter to marked",
             Self::OpenQualityReport => "Data quality report...",
             Self::OpenRenameColumns => "Rename columns...",
@@ -1008,9 +1035,12 @@ impl ShortcutAction {
             Self::OpenHashColumns => KeyCombo::UNBOUND,
             Self::OpenCalculatedColumn => KeyCombo::UNBOUND,
             Self::OpenBands => KeyCombo::UNBOUND,
+            Self::OpenConvertUnits => KeyCombo::UNBOUND,
             Self::OpenReferenceData => KeyCombo::UNBOUND,
             Self::OpenClassify => KeyCombo::UNBOUND,
             Self::OpenAnonymize => KeyCombo::ctrl_shift(Key::Y),
+            Self::OpenPseudonymise => KeyCombo::UNBOUND,
+            Self::OpenRestoreValues => KeyCombo::UNBOUND,
             Self::OpenValidation => KeyCombo::ctrl_shift(Key::G),
             Self::OpenMultiSort => KeyCombo::ctrl_shift(Key::O),
             Self::OpenSummary => KeyCombo::ctrl_shift(Key::M),
@@ -1031,6 +1061,7 @@ impl ShortcutAction {
             Self::OpenUnion => KeyCombo::ctrl_alt(Key::N),
             Self::OpenOutliers => KeyCombo::ctrl_alt(Key::O),
             Self::OpenPii => KeyCombo::ctrl_alt(Key::P),
+            Self::OpenPiiMap => KeyCombo::UNBOUND,
             Self::FilterToMarked => KeyCombo::ctrl_alt(Key::M),
             Self::OpenQualityReport => KeyCombo::ctrl_alt(Key::Q),
             Self::OpenRenameColumns => KeyCombo::ctrl_alt(Key::R),
@@ -1078,6 +1109,7 @@ impl ShortcutAction {
             Self::OpenCorrelation
             | Self::OpenLookups
             | Self::OpenCellHistory
+            | Self::ShowRowsBehind
             | Self::OpenBinaryViewer
             | Self::OpenCellFile
             | Self::RevealCellFile
@@ -1122,10 +1154,12 @@ impl ShortcutAction {
             Self::OpenSchemaDrift => KeyCombo::UNBOUND,
             Self::OpenMergeVersions => KeyCombo::UNBOUND,
             Self::OpenFileVersions => KeyCombo::UNBOUND,
+            Self::ClearRecentFiles => KeyCombo::UNBOUND,
             Self::OpenDbExport => KeyCombo::UNBOUND,
             Self::Libraries => KeyCombo::UNBOUND,
             Self::OpenTestData => KeyCombo::UNBOUND,
             Self::OpenReport => KeyCombo::UNBOUND,
+            Self::OpenSepa => KeyCombo::UNBOUND,
             Self::OpenFuzzyJoin => KeyCombo::UNBOUND,
             Self::OpenFileInternals => KeyCombo::UNBOUND,
             Self::OpenDbCompare => KeyCombo::UNBOUND,
@@ -1133,6 +1167,7 @@ impl ShortcutAction {
             // No clipboard-safe Ctrl+Shift letter is left, so this ships unbound.
             Self::OpenDataDrift => KeyCombo::UNBOUND,
             Self::OpenRelMap => KeyCombo::UNBOUND,
+            Self::OpenDbOverview => KeyCombo::UNBOUND,
             Self::OpenJoinKeys => KeyCombo::UNBOUND,
             Self::OpenJoinDiag => KeyCombo::UNBOUND,
             Self::OpenHarmonise => KeyCombo::UNBOUND,
@@ -1228,6 +1263,7 @@ impl ShortcutAction {
             | Self::OpenTableFolder
             | Self::QuitApp
             | Self::ExportPdf
+            | Self::ClearRecentFiles
             | Self::OpenDirectory => G::File,
             Self::NextTab
             | Self::PrevTab
@@ -1323,9 +1359,12 @@ impl ShortcutAction {
             | Self::OpenHashColumns
             | Self::OpenCalculatedColumn
             | Self::OpenBands
+            | Self::OpenConvertUnits
             | Self::OpenReferenceData
             | Self::OpenClassify
             | Self::OpenAnonymize
+            | Self::OpenPseudonymise
+            | Self::OpenRestoreValues
             | Self::OpenValidation
             | Self::OpenMultiSort
             | Self::OpenSummary
@@ -1347,6 +1386,7 @@ impl ShortcutAction {
             | Self::Libraries
             | Self::OpenTestData
             | Self::OpenReport
+            | Self::OpenSepa
             | Self::OpenAutoRefresh
             | Self::OpenFuzzyJoin
             | Self::OpenFileInternals
@@ -1354,6 +1394,7 @@ impl ShortcutAction {
             | Self::OpenFolderCompare
             | Self::OpenDataDrift
             | Self::OpenRelMap
+            | Self::OpenDbOverview
             | Self::OpenJoinKeys
             | Self::OpenJoinDiag
             | Self::OpenHarmonise
@@ -1362,11 +1403,13 @@ impl ShortcutAction {
             | Self::OpenPartition
             | Self::OpenOutliers
             | Self::OpenPii
+            | Self::OpenPiiMap
             | Self::OpenQualityReport
             | Self::OpenRenameColumns
             | Self::OpenCorrelation
             | Self::OpenLookups
             | Self::OpenCellHistory
+            | Self::ShowRowsBehind
             | Self::OpenBinaryViewer
             | Self::OpenCellFile
             | Self::RevealCellFile
@@ -1428,6 +1471,7 @@ impl ShortcutAction {
             Self::ToggleFindReplace => "search_menu.find_replace",
             Self::CloseTab => "command.close_tab",
             Self::QuitApp => "file_menu.exit",
+            Self::ClearRecentFiles => "file_menu.clear_recent",
             Self::NextTab => "command.next_tab",
             Self::PrevTab => "command.prev_tab",
             Self::SelectAllRows => "command.select_all_rows",
@@ -1492,9 +1536,12 @@ impl ShortcutAction {
             Self::OpenHashColumns => "hashcols.menu",
             Self::OpenCalculatedColumn => "calc.menu",
             Self::OpenBands => "bands.menu",
+            Self::OpenConvertUnits => "unitconv.menu",
             Self::OpenReferenceData => "refdata.menu",
             Self::OpenClassify => "classify.menu",
             Self::OpenAnonymize => "anonymize.menu",
+            Self::OpenPseudonymise => "pseudo.menu",
+            Self::OpenRestoreValues => "pseudo.restore_menu",
             Self::OpenValidation => "edit_menu.validation",
             Self::OpenMultiSort => "analyse_menu.multi_sort",
             Self::OpenSummary => "analyse_menu.describe",
@@ -1511,6 +1558,7 @@ impl ShortcutAction {
             Self::OpenCorrelation => "analyse_menu.correlation",
             Self::OpenLookups => "analyse_menu.lookups",
             Self::OpenCellHistory => "context_menu.cell_history",
+            Self::ShowRowsBehind => "context_menu.rows_behind",
             Self::OpenBinaryViewer => "binview.menu",
             Self::OpenCellFile => "context_menu.cell_file_open",
             Self::RevealCellFile => "context_menu.cell_file_reveal",
@@ -1542,12 +1590,14 @@ impl ShortcutAction {
             Self::OpenDbExport => "command.open_db_export",
             Self::OpenTestData => "testdata.menu",
             Self::OpenReport => "file_menu.report",
+            Self::OpenSepa => "sepa.menu",
             Self::OpenFuzzyJoin => "fuzzy_join.menu",
             Self::OpenFileInternals => "analyse_menu.file_internals",
             Self::OpenDbCompare => "analyse_menu.db_compare",
             Self::OpenFolderCompare => "analyse_menu.folder_compare",
             Self::OpenDataDrift => "datadrift.menu",
             Self::OpenRelMap => "relmap.menu",
+            Self::OpenDbOverview => "db_overview.menu",
             Self::OpenJoinKeys => "analyse_menu.join_keys",
             Self::OpenJoinDiag => "analyse_menu.join_diag",
             Self::OpenHarmonise => "file_menu.harmonise",
@@ -1557,6 +1607,7 @@ impl ShortcutAction {
             Self::OpenPartition => "partition.menu",
             Self::OpenOutliers => "outliers.menu",
             Self::OpenPii => "pii.menu",
+            Self::OpenPiiMap => "pii_map.menu",
             Self::FilterToMarked => "edit_menu.filter_to_marked",
             Self::OpenQualityReport => "analyse_menu.quality",
             Self::OpenRenameColumns => "edit_menu.rename_columns",
@@ -1628,7 +1679,9 @@ impl ShortcutAction {
             | Self::OpenSchemaDrift
             | Self::OpenMergeVersions
             | Self::OpenFileVersions
+            | Self::ClearRecentFiles
             | Self::OpenReport
+            | Self::OpenSepa
             | Self::OpenHarmonise
             | Self::OpenTableFolder => "menu.file",
             Self::DeleteRow
@@ -1655,6 +1708,7 @@ impl ShortcutAction {
             | Self::OpenHashColumns
             | Self::OpenCalculatedColumn
             | Self::OpenBands
+            | Self::OpenConvertUnits
             | Self::OpenReferenceData
             | Self::OpenClassify
             | Self::OpenNumberFormat
@@ -1666,6 +1720,8 @@ impl ShortcutAction {
             | Self::OpenFuzzyDuplicates
             | Self::OpenTransform
             | Self::OpenAnonymize
+            | Self::OpenPseudonymise
+            | Self::OpenRestoreValues
             | Self::OpenValidation
             | Self::OpenMultiSort
             | Self::OpenImpute
@@ -1706,10 +1762,12 @@ impl ShortcutAction {
             | Self::OpenFolderCompare
             | Self::OpenDataDrift
             | Self::OpenRelMap
+            | Self::OpenDbOverview
             | Self::OpenJoinKeys
             | Self::OpenJoinDiag
             | Self::OpenOutliers
             | Self::OpenPii
+            | Self::OpenPiiMap
             | Self::OpenQualityReport => "menu.analyse",
             Self::OpenSettings | Self::OpenDocumentation | Self::OpenAiReport => "menu.help",
             Self::FocusSearch | Self::ToggleFindReplace | Self::MultiSearch | Self::FindCommand => {

@@ -76,9 +76,7 @@ fn keyring_entry(key_id: &str) -> Result<keyring::Entry, keyring::Error> {
 }
 
 fn settings_toml_path() -> PathBuf {
-    AppSettings::config_dir()
-        .map(|d| d.join("settings.toml"))
-        .unwrap_or_else(|| PathBuf::from("settings.toml"))
+    crate::config_paths::settings_file().unwrap_or_else(|| PathBuf::from("settings.toml"))
 }
 
 // ---------------------------------------------------------------------------

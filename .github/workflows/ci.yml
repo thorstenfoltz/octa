@@ -21,6 +21,7 @@ jobs:
       licenses: ${{ steps.filter.outputs.licenses }}
       db: ${{ steps.filter.outputs.db }}
       lance: ${{ steps.filter.outputs.lance }}
+      ocr: ${{ steps.filter.outputs.ocr }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
@@ -59,6 +60,14 @@ jobs:
               - 'src/data/decimal*'
               - 'src/app/file_io/lakehouse*'
               - 'tests/lance_live_tests.rs'
+            # The models are pinned in models.rs, so only this code and
+            # its tests can change what recognition gives.
+            ocr:
+              - 'src/formats/ocr/**'
+              - 'src/formats/pdf_reader*'
+              - 'src/formats/image_reader*'
+              - 'tests/ocr_live_tests.rs'
+              - 'samples/pictures/**'
 
   licenses:
     needs: [changes]
@@ -141,11 +150,12 @@ jobs:
       # assets/ is in Git LFS: a plain checkout leaves pointer files there, so
       # any test that parses a font panicked (the PDF exports measuring text,
       # a view laid out under `apply_theme`, which installs all five). Only the
-      # fonts, the bundled country map (also `include_bytes!`) and the binary
-      # test fixtures rather than `lfs: true`, which would pull all ~43 MB of
-      # samples and screenshots on three runners per push.
-      - name: Fetch the bundled fonts, the country map and the test fixtures
-        run: git lfs pull --include="assets/*.ttf,assets/*.otf,assets/*.gz,tests/fixtures/**"
+      # fonts, the bundled country map (also `include_bytes!`), the binary test
+      # fixtures and the samples a test opens, rather than `lfs: true`, which
+      # would pull all ~43 MB of samples and screenshots on three runners per
+      # push. A new test reading another LFS sample needs its path added here.
+      - name: Fetch the bundled fonts, the country map, the test fixtures and samples
+        run: git lfs pull --include="assets/*.ttf,assets/*.otf,assets/*.gz,tests/fixtures/**,samples/documents/**,samples/mail/sample.msg"
 
       # ubuntu-latest ships ~20 GB of preinstalled toolchains (dotnet/android/
       # ghc) this build never touches, leaving only ~21 GB on /. `cargo test`
@@ -262,9 +272,9 @@ jobs:
           set -euo pipefail
           # Serial: the first test installs the extension on a clean runner, and
           # tests racing to install one file can fail each other.
-          cargo test --test lance_live_tests -- --nocapture --test-threads=1 \
+          cargo test --test lance_live_tests -- --nocapture --test-threads=1 2>&1 \
             | tee lance.log
-          cargo test --bin octa file_io::lakehouse -- --nocapture --test-threads=1 \
+          cargo test --bin octa file_io::lakehouse -- --nocapture --test-threads=1 2>&1 \
             | tee -a lance.log
           # A missing or misspelled env var turns all of this into passing
           # no-ops. Fail loudly rather than report a green run that tested nothing.
@@ -273,13 +283,76 @@ jobs:
             exit 1
           fi
 
+  # Text recognition with the real models (tests/ocr_live_tests.rs), which the
+  # first test downloads (12 MB). Without OCTA_TEST_OCR every test prints
+  # "skipped" and passes, so this job fails a log that says so. Linux and
+  # macOS: x86 and Arm, the two kinds of vector code the model runtime has.
+  ocr-live:
+    needs: [changes, test]
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.changes.outputs.ocr == 'true' }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # The fonts draw the test pictures; the samples are read too.
+      - name: Fetch the bundled fonts and the picture samples
+        run: git lfs pull --include="assets/*.ttf,assets/*.otf,assets/*.gz,samples/pictures/**"
+
+      # Same reclaim as the `test` job.
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost /usr/local/lib/node_modules "$AGENT_TOOLSDIRECTORY"
+          df -h /
+
+      - name: Install system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libfontconfig1-dev libfreetype6-dev
+
+      # The version in rust-toolchain.toml, see there.
+      - name: Install the pinned Rust
+        run: rustup toolchain install
+
+      # Restore-only, as in lance-live: `test` built this OS already.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: build-${{ runner.os }}
+          save-if: false
+
+      - name: Run live text recognition tests
+        shell: bash
+        env:
+          OCTA_TEST_OCR: "1"
+          OCTA_CONFIG_DIR: ${{ runner.temp }}/octa-config
+        run: |
+          set -euo pipefail
+          # Serial: the first test downloads the models for all of them.
+          cargo test --test ocr_live_tests -- --nocapture --test-threads=1 2>&1 \
+            | tee ocr.log
+          # A missing or misspelled env var turns all of this into passing
+          # no-ops. Fail loudly rather than report a green run that tested nothing.
+          if grep -q "skipped: OCTA_TEST_OCR" ocr.log; then
+            echo "::error::Text recognition tests were skipped - check OCTA_TEST_OCR"
+            exit 1
+          fi
+
   # `tests/db_live_tests.rs` talks to a real server. Without the env vars
   # every test in it prints "skipped" and PASSES, so the main `test` job
   # says nothing about the connectors - this job is what actually exercises
-  # them. Postgres + MySQL only: the MSSQL image is ~1.5 GB and slow to
-  # become healthy, and this job already fights the runner for disk. The
+  # them. Postgres, MySQL, CockroachDB, YugabyteDB, MongoDB, Cassandra,
+  # ClickHouse and Trino: free images that start in a minute or two. No
+  # MSSQL (slow to become healthy) or HANA (~6 GB): this job already fights
+  # the runner for disk. The cloud warehouses would need paid accounts and
+  # secrets. The
   # same job runs `tests/storage_live_tests.rs` against small SFTP and
-  # WebDAV containers.
+  # WebDAV containers, and cloud versions against Versity Gateway (S3) and
+  # Azurite.
   db-live:
     needs: [changes, test]
     if: ${{ !cancelled() && needs.test.result == 'success' && needs.changes.outputs.db == 'true' }}
@@ -307,6 +380,111 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      mongodb:
+        image: mongo:8
+        env:
+          MONGO_INITDB_ROOT_USERNAME: octa
+          MONGO_INITDB_ROOT_PASSWORD: octa_test_pw
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping: 1})'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+      # Without sign-in (the image's default); the driver sends the test's
+      # credentials only when asked. A smaller heap than the default quarter
+      # of the runner's memory, which the other servers need too.
+      cassandra:
+        image: cassandra:5
+        env:
+          MAX_HEAP_SIZE: 1G
+          HEAP_NEWSIZE: 256M
+        ports:
+          - 9042:9042
+        options: >-
+          --health-cmd "cqlsh -e 'describe keyspaces'"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 30
+      # Access management on, so the read-only test may create a user whose
+      # profile says readonly=2.
+      clickhouse:
+        image: clickhouse/clickhouse-server:latest
+        env:
+          CLICKHOUSE_USER: octa
+          CLICKHOUSE_PASSWORD: octa_test_pw
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+        ports:
+          - 8123:8123
+        options: >-
+          --health-cmd "wget -qO- http://127.0.0.1:8123/ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      # No sign-in. The image's own tpch catalog serves the read tests and
+      # its memory catalog the write tests. 8081, as WebDAV holds 8080.
+      trino:
+        image: trinodb/trino:latest
+        ports:
+          - 8081:8080
+        options: >-
+          --health-cmd /usr/lib/trino/bin/health-check
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+      # The document stores of 0.23.0. The search engines run as one node
+      # with security off and a small heap, as the other servers need memory
+      # too. The Cosmos DB emulator speaks plain HTTP by default and takes
+      # any key; 8082, as Trino holds 8081.
+      elasticsearch:
+        image: docker.elastic.co/elasticsearch/elasticsearch:9.2.2
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: "false"
+          ES_JAVA_OPTS: -Xms512m -Xmx512m
+        ports:
+          - 9200:9200
+        options: >-
+          --health-cmd "curl -fs http://127.0.0.1:9200/_cluster/health"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 40
+      opensearch:
+        image: opensearchproject/opensearch:3
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: "true"
+          DISABLE_INSTALL_DEMO_CONFIG: "true"
+          OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+        ports:
+          - 9201:9200
+        options: >-
+          --health-cmd "curl -fs http://127.0.0.1:9200/_cluster/health"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 40
+      dynamodb:
+        image: amazon/dynamodb-local:latest
+        ports:
+          - 8000:8000
+        options: >-
+          --health-cmd "curl -s -o /dev/null http://127.0.0.1:8000/"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      cosmosdb:
+        image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:vnext-preview
+        env:
+          ENABLE_EXPLORER: "false"
+          ENABLE_TELEMETRY: "false"
+        ports:
+          - 8082:8081
+        options: >-
+          --health-cmd "curl -fs http://127.0.0.1:8080/ready"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 40
       # SFTP and WebDAV for tests/storage_live_tests.rs. Both are configured
       # through env vars, because Actions services cannot take a command.
       sftp:
@@ -362,34 +540,147 @@ jobs:
           shared-key: build-Linux
           save-if: false
 
+      # CockroachDB, YugabyteDB and the Firestore emulator need a command to
+      # start, which an Actions service cannot take, so they run here.
+      # YugabyteDB maps only its SQL port: 9042 inside it is YCQL, and the
+      # Cassandra service holds 9042. The Firestore emulator answers on
+      # 58080, as WebDAV holds 8080.
+      - name: Start CockroachDB, YugabyteDB and the Firestore emulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name crdb -p 26257:26257 cockroachdb/cockroach:latest \
+            start-single-node --insecure
+          docker run -d --name yb -p 5433:5433 yugabytedb/yugabyte:latest \
+            bin/yugabyted start --background=false
+          docker run -d --name firestore -p 58080:8080 \
+            gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators \
+            gcloud emulators firestore start --host-port=0.0.0.0:8080
+          for _ in $(seq 1 90); do
+            if docker exec crdb ./cockroach sql --insecure -e "SELECT 1" >/dev/null 2>&1 \
+              && docker exec yb bash -c 'bin/ysqlsh -h "$(hostname)" -c "SELECT 1"' >/dev/null 2>&1 \
+              && curl -fs http://127.0.0.1:58080/ >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs crdb | tail -20
+          docker logs yb | tail -20
+          docker logs firestore | tail -20
+          echo "::error::CockroachDB, YugabyteDB or the Firestore emulator did not start"
+          exit 1
+
+      # The memory catalog cannot change rows, so the update test needs an
+      # Iceberg one. A service starts before the checkout and cannot mount
+      # the file, hence the copy and the restart.
+      - name: Give Trino an Iceberg catalog
+        shell: bash
+        env:
+          TRINO: ${{ job.services.trino.id }}
+        run: |
+          set -euo pipefail
+          docker cp samples/servers/trino-iceberg.properties \
+            "$TRINO:/etc/trino/catalog/iceberg.properties"
+          docker restart "$TRINO"
+          for _ in $(seq 1 60); do
+            if docker exec "$TRINO" /usr/lib/trino/bin/health-check >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs "$TRINO" | tail -20
+          echo "::error::Trino did not come back with the Iceberg catalog"
+          exit 1
+
       # The tests create and drop their own databases, so the connections
       # need an account that may CREATE DATABASE - hence root / postgres.
       # These are throwaway containers on the runner's loopback interface.
+      # SAP HANA stays out: HANA Express is a 6 GB image needing more memory
+      # than a runner has, so its tests run by hand (see the test file).
       - name: Run live database tests
         shell: bash
         env:
           OCTA_TEST_POSTGRES_URL: "host=127.0.0.1;port=5432;db=postgres;user=postgres;pass=octa_test_pw"
           OCTA_TEST_MYSQL_URL: "host=127.0.0.1;port=3306;db=mysql;user=root;pass=octa_test_pw"
+          # Both ignore the password (insecure mode, trust sign-in), but Octa
+          # refuses a password sign-in without one.
+          OCTA_TEST_COCKROACH_URL: "host=127.0.0.1;port=26257;db=defaultdb;user=root;pass=any"
+          OCTA_TEST_YUGABYTE_URL: "host=127.0.0.1;port=5433;db=yugabyte;user=yugabyte;pass=any"
+          OCTA_TEST_MONGODB_URL: "host=127.0.0.1;port=27017;user=octa;pass=octa_test_pw"
+          OCTA_TEST_CASSANDRA_URL: "host=127.0.0.1;port=9042;user=cassandra;pass=cassandra"
+          OCTA_TEST_CLICKHOUSE_URL: "host=127.0.0.1;port=8123;user=octa;pass=octa_test_pw"
+          OCTA_TEST_TRINO_URL: "host=http://127.0.0.1;port=8081;db=tpch;user=octa"
+          OCTA_TEST_ELASTICSEARCH_URL: "host=127.0.0.1;port=9200"
+          OCTA_TEST_OPENSEARCH_URL: "host=127.0.0.1;port=9201"
+          OCTA_TEST_DYNAMODB_URL: "host=127.0.0.1;port=8000"
+          # The emulator accepts any key; this one is base64 for octa_test_key.
+          OCTA_TEST_COSMOSDB_URL: "host=127.0.0.1;port=8082;db=octa_live;pass=b2N0YV90ZXN0X2tleQ=="
+          OCTA_TEST_FIRESTORE_URL: "host=127.0.0.1;port=58080;db=octa-test"
         run: |
           set -euo pipefail
           # Serial: several tests create, populate and drop databases on the
           # same server, and the suite is small enough that parallelism buys
           # nothing but flake.
-          cargo test --test db_live_tests -- --nocapture --test-threads=1 \
+          cargo test --test db_live_tests -- --nocapture --test-threads=1 2>&1 \
             | tee live.log
           # A missing or misspelled env var turns the whole suite into
           # passing no-ops. Fail loudly rather than report a green run that
-          # connected to nothing.
-          if grep -Eq "skipped: OCTA_TEST_(POSTGRES|MYSQL)_URL" live.log; then
-            echo "::error::Postgres/MySQL live tests were skipped - check the service containers and env vars"
+          # connected to nothing. The tests say "skipped" on stderr, hence
+          # the `2>&1` above: without it this check could never fire.
+          if grep -Eq "skipped: OCTA_TEST_(POSTGRES|MYSQL|COCKROACH|YUGABYTE|MONGODB|CASSANDRA|CLICKHOUSE|TRINO|ELASTICSEARCH|OPENSEARCH|DYNAMODB|COSMOSDB|FIRESTORE)_URL" live.log; then
+            echo "::error::Live database tests were skipped - check the service containers and env vars"
             exit 1
           fi
+
+      # Earlier versions of cloud files. Both need a command line, which
+      # Actions services cannot take: Versity Gateway keeps versions and,
+      # unlike S3Mock, checks request signatures; Azurite keeps blob versions
+      # only when asked. The bucket and the container are made here.
+      - name: Start versioned S3 and Azure servers
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: octakey
+          AWS_SECRET_ACCESS_KEY: octasecret
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          set -euo pipefail
+          docker run -d --name vgw -p 7070:7070 --entrypoint sh versity/versitygw \
+            -c 'mkdir -p /gw /vers && exec versitygw --access octakey --secret octasecret posix --versioning-dir /vers /gw'
+          docker run -d --name azurite -p 10000:10000 mcr.microsoft.com/azure-storage/azurite \
+            azurite-blob --blobHost 0.0.0.0 --accountConfigAsJson '{"isBlobVersioningEnabled":true}'
+          for _ in $(seq 1 60); do
+            if (exec 3<>/dev/tcp/127.0.0.1/7070) 2>/dev/null \
+              && (exec 3<>/dev/tcp/127.0.0.1/10000) 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          aws --endpoint-url http://127.0.0.1:7070 s3api create-bucket --bucket vers
+          aws --endpoint-url http://127.0.0.1:7070 s3api put-bucket-versioning --bucket vers \
+            --versioning-configuration Status=Enabled
+          # Azurite's well-known development key, published by Microsoft.
+          python3 - <<'PY'
+          import base64, hashlib, hmac, urllib.request
+          from email.utils import formatdate
+          acct, cont, ver = "devstoreaccount1", "octa", "2021-08-06"
+          key = base64.b64decode("Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==")
+          date = formatdate(usegmt=True)
+          sts = "PUT\n" + "\n" * 11 + f"x-ms-date:{date}\nx-ms-version:{ver}\n/{acct}/{acct}/{cont}\nrestype:container"
+          sig = base64.b64encode(hmac.new(key, sts.encode(), hashlib.sha256).digest()).decode()
+          req = urllib.request.Request(f"http://127.0.0.1:10000/{acct}/{cont}?restype=container", method="PUT",
+              headers={"x-ms-date": date, "x-ms-version": ver, "Authorization": f"SharedKey {acct}:{sig}"})
+          print(urllib.request.urlopen(req).status)
+          PY
 
       - name: Run live storage tests
         shell: bash
         env:
           OCTA_TEST_SFTP_URL: "host=127.0.0.1;port=2222;user=octa;pass=octa_test_pw;dir=upload"
           OCTA_TEST_WEBDAV_URL: "url=http://127.0.0.1:8080/;user=octa;pass=octa_test_pw"
+          OCTA_TEST_S3_VERSIONS_URL: "endpoint=http://127.0.0.1:7070;bucket=vers;key=octakey;secret=octasecret"
+          OCTA_TEST_AZURE_VERSIONS_URL: "container=octa"
+          AZURE_STORAGE_USE_EMULATOR: "true"
+          AZURITE_BLOB_STORAGE_URL: "http://127.0.0.1:10000"
         run: |
           set -euo pipefail
           # Neither image has a health check: wait for both ports.
@@ -400,10 +691,10 @@ jobs:
             fi
             sleep 1
           done
-          cargo test --test storage_live_tests -- --nocapture --test-threads=1 \
+          cargo test --test storage_live_tests -- --nocapture --test-threads=1 2>&1 \
             | tee storage.log
-          if grep -Eq "skipped: OCTA_TEST_(SFTP|WEBDAV)_URL" storage.log; then
-            echo "::error::SFTP/WebDAV live tests were skipped - check the service containers and env vars"
+          if grep -Eq "skipped: OCTA_TEST_(SFTP|WEBDAV|S3_VERSIONS|AZURE_VERSIONS)_URL" storage.log; then
+            echo "::error::Live storage tests were skipped - check the containers and env vars"
             exit 1
           fi
 
@@ -423,7 +714,7 @@ jobs:
             fi
             sleep 1
           done
-          cargo test --test library_lake_live_tests -- --nocapture --test-threads=1 \
+          cargo test --test library_lake_live_tests -- --nocapture --test-threads=1 2>&1 \
             | tee lakelib.log
           if grep -Eq "skipped: OCTA_TEST_(S3_URL|LAKEHOUSE)" lakelib.log; then
             echo "::error::Lakehouse library live tests were skipped - check the S3 service and env vars"

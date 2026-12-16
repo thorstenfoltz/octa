@@ -57,6 +57,12 @@ folder or file in the file tree, and pick **Add as library...**. The form
 opens with it filled in and its name suggested. A Delta, Iceberg or Lance
 folder starts at **The folder is one table**.
 
+The same entry is on a tab's right-click menu, for the file, sheet,
+database table or cloud object the tab came from. It is greyed out, with
+the reason, on a tab that has none (a result tab), on a temporary copy (a
+file opened out of an archive or downloaded from a link) and on a file
+taken out of a password protected zip: a library needs a source that stays.
+
 **Change the order** of libraries with the `::` handle in front of each one:
 drag it up or down, or click the arrows to move it one place. The SQL
 panel's workspace list shows them in this order once you press **Apply** or
@@ -211,6 +217,15 @@ not be used, or a listing that failed, shows why (you can select and copy
 the text); the next try starts again. A connection that needs a browser
 sign-in shows **Sign in**: a query never opens the browser by itself.
 
+**Hide a library** you rarely use: right-click its name in the workspace list
+and choose **Hide**. It leaves the list, and a greyed **Hidden (n)** line
+under the libraries counts what is hidden. Click that line to see them, then
+**Show** beside one (or **Show** on its right-click menu) puts it back. A
+hidden library still works in every query and its name still completes in the
+editor; it also stays in **Settings > Libraries**. The Databases and Cloud
+sidebars hide their connections the same way (see
+[Working with Databases](working-with-databases.md#browsing)).
+
 ## The Libraries button
 
 Library names work in a query only while **Libraries**, beside **Run on**,
@@ -236,12 +251,13 @@ turns it back on.
 
 ## Read live, or fetched
 
-- **Read live, never copied**: PostgreSQL, Redshift and MySQL connections,
+- **Read live, never copied**: PostgreSQL, Redshift, YugabyteDB and MySQL connections,
   DuckDB and SQLite files, and Parquet, CSV and JSON files on this
   computer. A query always sees what is there now.
 - **Fetched on first use**: every other database engine (SQL Server,
-  Oracle, ClickHouse, Exasol, Snowflake, Databricks, BigQuery, Trino,
-  Athena), cloud objects, Delta, Iceberg and Lance tables, and local
+  Oracle, CockroachDB, SAP HANA, ClickHouse, Exasol, Snowflake, Databricks,
+  BigQuery, Trino, Athena, MongoDB, Cassandra, Elasticsearch, OpenSearch,
+  DynamoDB, Cosmos DB, Firestore), cloud objects, Delta, Iceberg and Lance tables, and local
   formats DuckDB cannot read (a workbook, a SAS file). A table is fetched
   the first time a query names it, so mapping a schema of a thousand tables
   costs nothing.
@@ -300,10 +316,12 @@ only when it holds everything that query needs (a copy of two columns
 does not serve a `SELECT *`; a copy filtered by `amount > 10` serves
 `amount > 10 AND id < 5` but not `id < 5` alone) and its source says it
 has not changed since. Snowflake, Databricks (Delta tables), BigQuery,
-ClickHouse (MergeTree tables), SQL Server and Exasol can tell; local files
+ClickHouse (MergeTree tables), SQL Server, Exasol and SAP HANA (when the
+user may read `SYS.M_TABLE_STATISTICS`) can tell; local files
 and cloud objects are checked by their modified time and size or ETag, and
 a Delta, Iceberg or Lance table by its log.
-Where a source cannot tell (Oracle, Trino, Athena),
+Where a source cannot tell (Oracle, Trino, Athena, CockroachDB, MongoDB,
+Cassandra, Elasticsearch, OpenSearch, DynamoDB, Cosmos DB, Firestore),
 **Keep a fetched table for minutes** under Settings > SQL > Libraries
 decides, and it is 0 by default: fetch again for every query.
 
@@ -313,7 +331,7 @@ so the next query fetches it again.
 ## Where fetched tables are kept
 
 In **Folder for fetched tables** (Settings > SQL > Libraries): by
-default `library_cache` in Octa's settings folder; **Choose folder...**
+default `cache/library` in Octa's settings folder; **Choose folder...**
 picks your own. Octa deletes only files it wrote there, never anything
 else. The folder holds data from your servers, so keep it where such
 data may be.

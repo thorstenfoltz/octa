@@ -447,20 +447,67 @@ pub fn subset(table: &DataTable, indices: &[usize]) -> DataTable {
     out
 }
 
-/// Flatten a [`CompareResult`] into a single annotated `DataTable` for the CLI.
+/// What the `status` column of [`build_compare_table`] says for each kind
+/// of row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompareLabels {
+    pub only_a: String,
+    pub only_b: String,
+    pub changed_a: String,
+    pub changed_b: String,
+}
+
+impl Default for CompareLabels {
+    /// `only_in_a`, `only_in_b`, `changed_a`, `changed_b`: what the CLI's
+    /// `--diff` and MCP's `diff_tables` print, which scripts match on.
+    fn default() -> Self {
+        Self {
+            only_a: "only_in_a".to_string(),
+            only_b: "only_in_b".to_string(),
+            changed_a: "changed_a".to_string(),
+            changed_b: "changed_b".to_string(),
+        }
+    }
+}
+
+impl CompareLabels {
+    /// The app's labels, by the names of the two sides (their tab names): a
+    /// changed pair is each side's name, a one-sided row "only in" it. Two
+    /// sides of one name would read the same, so the right one gets " (2)".
+    pub fn named(left: &str, right: &str) -> Self {
+        let right = if left == right {
+            format!("{right} (2)")
+        } else {
+            right.to_string()
+        };
+        let only = |name: &str| crate::i18n::t("compare.only_in").replace("{name}", name);
+        Self {
+            only_a: only(left),
+            only_b: only(&right),
+            changed_a: left.to_string(),
+            changed_b: right,
+        }
+    }
+}
+
+/// Flatten a [`CompareResult`] into a single annotated `DataTable`.
 ///
 /// Columns: `status`, `changed_columns`, then the canonical data columns
-/// (A's, or B's when A has none). Rows:
-/// * `only_in_a` -> A's cells, `changed_columns` empty.
-/// * `only_in_b` -> B's cells, `changed_columns` empty.
-/// * each [`RowChange`] -> two rows, `changed_a` (A's cells) and `changed_b`
-///   (B's cells), both naming the differing columns - so the before/after sit
-///   adjacent.
+/// (A's, or B's when A has none). Rows, with the `status` from `labels`:
+/// * only in A -> A's cells, `changed_columns` empty.
+/// * only in B -> B's cells, `changed_columns` empty.
+/// * each [`RowChange`] -> two rows, A's cells then B's, both naming the
+///   differing columns - so the before/after sit adjacent.
 ///
 /// B's cells go under the heading the comparison matched them to: by name
 /// after a keyed comparison ([`CompareResult::b_columns`], a column B lacks
 /// stays empty), by position after an ordered one.
-pub fn build_compare_table(a: &DataTable, b: &DataTable, result: &CompareResult) -> DataTable {
+pub fn build_compare_table(
+    a: &DataTable,
+    b: &DataTable,
+    result: &CompareResult,
+    labels: &CompareLabels,
+) -> DataTable {
     let canonical = if a.col_count() > 0 { a } else { b };
     let ncols = canonical.col_count();
     let in_a: Vec<Option<usize>> = (0..ncols).map(Some).collect();
@@ -492,15 +539,15 @@ pub fn build_compare_table(a: &DataTable, b: &DataTable, result: &CompareResult)
         };
 
     for &r in &result.only_in_a {
-        push(a, &in_a, r, "only_in_a", "");
+        push(a, &in_a, r, &labels.only_a, "");
     }
     for &r in &result.only_in_b {
-        push(b, in_b, r, "only_in_b", "");
+        push(b, in_b, r, &labels.only_b, "");
     }
     for ch in &result.changed {
         let cols = ch.changed_columns.join(", ");
-        push(a, &in_a, ch.row_a, "changed_a", &cols);
-        push(b, in_b, ch.row_b, "changed_b", &cols);
+        push(a, &in_a, ch.row_a, &labels.changed_a, &cols);
+        push(b, in_b, ch.row_b, &labels.changed_b, &cols);
     }
 
     let mut out = DataTable::empty();

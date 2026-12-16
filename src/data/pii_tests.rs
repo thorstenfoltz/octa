@@ -120,3 +120,21 @@ fn plain_text_column_not_flagged() {
     let f = scan_pii(&t, 100);
     assert!(find(&f, 0).is_none());
 }
+
+/// The finding carries its counts: 3 of the 4 non-empty values are email
+/// addresses, the empty one is not looked at.
+#[test]
+fn a_finding_counts_what_it_looked_at_and_matched() {
+    let mut t = DataTable::empty();
+    t.columns = vec![ColumnInfo {
+        name: "email".into(),
+        data_type: "Utf8".into(),
+    }];
+    t.rows = ["a@b.de", "c@d.fr", "not one", "", "e@f.it"]
+        .iter()
+        .map(|s| vec![CellValue::String((*s).into())])
+        .collect();
+    let found = scan_pii(&t, 500);
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].matched, found[0].sampled), (3, 4));
+}

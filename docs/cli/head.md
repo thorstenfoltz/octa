@@ -135,6 +135,9 @@ table is loaded into memory and N rows are sliced off the top.
 - TAB and newline characters in cells are replaced with spaces in
   TSV output (TSV has no escape mechanism). For lossless output,
   use `-f csv` or `-f json`.
+- An Excel sheet prints every row, the ones Excel hides included, with
+  a merged cell's value in every cell it covers. A `note:` on stderr says
+  what Excel hides.
 
 ## See also
 
@@ -144,3 +147,4 @@ table is loaded into memory and N rows are sliced off the top.
 - [MCP `read_table` tool](../mcp/tools/read_table.md) is the same
   access pattern via MCP.
 - MCP: [`read_table`](../mcp/tools/read_table.md), [`count_rows`](../mcp/tools/count_rows.md)
+- In the app: [Hidden rows and merged cells](../usage/hidden-and-merged-cells.md)

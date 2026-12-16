@@ -2,6 +2,8 @@ use super::*;
 
 fn library(name: &str, state: LibraryRowState, tree: LibraryTree) -> LibraryRow {
     LibraryRow {
+        id: format!("id-{name}"),
+        hidden: false,
         name: name.into(),
         kind: "folder",
         source: "/data/raw".into(),

@@ -25,7 +25,10 @@ the columns compared (averaged). `method` is `edit_ratio` (default, typos), `jar
 flags `lower` / `collapse_ws` / `strip_punct` default true. Optional `block_column` only compares \
 rows sharing that column's exact value (makes large tables feasible). `max_rows` caps the scan \
 (default 20000). Returns `clusters` (each `{rows, score}`, score = lowest linking similarity), \
-`compared_rows`, and `capped`.";
+`compared_rows`, and `capped`. With `merge: true` the response also carries `merged`, the table \
+with each cluster merged into one row by `merge_rules` (column name to first, last, newest, \
+common, largest, smallest, sum, longest or all; default first filled value) and `newest_by`; \
+`limit` caps its rows. Nothing is written.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct Params {
@@ -74,6 +77,26 @@ pub struct Params {
     /// Lift the streaming initial-load cap so every row is loaded from disk.
     #[serde(default)]
     pub unlimited: bool,
+
+    /// Also answer `merged`: the table with each cluster merged into one
+    /// row. Every column takes its first filled value unless `merge_rules`
+    /// names it.
+    #[serde(default)]
+    pub merge: bool,
+
+    /// Column name to rule: first, last, newest, common, largest, smallest,
+    /// sum, longest, all. Only with `merge`.
+    #[serde(default)]
+    pub merge_rules: Option<std::collections::BTreeMap<String, String>>,
+
+    /// The date or number column the `newest` rule reads. Only with `merge`.
+    #[serde(default)]
+    pub newest_by: Option<String>,
+
+    /// Rows `merged` carries in the response. Default is the server's
+    /// configured limit; `0` = unlimited.
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 fn default_threshold() -> f64 {
@@ -147,6 +170,31 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     out.insert("clusters".to_string(), Value::Array(clusters));
     out.insert("compared_rows".to_string(), Value::from(res.compared_rows));
     out.insert("capped".to_string(), Value::Bool(res.capped));
+    if p.merge {
+        // Each cluster's rows in table order, clusters by their first row:
+        // the order the GUI merges them in.
+        let mut groups: Vec<Vec<usize>> = res
+            .clusters
+            .iter()
+            .map(|c| {
+                let mut rows = c.rows.clone();
+                rows.sort_unstable();
+                rows
+            })
+            .filter(|g| g.len() > 1)
+            .collect();
+        groups.sort_by_key(|g| g[0]);
+        let table = super::dedupe::merged(&dt, &groups, &p.merge_rules, &p.newest_by)?;
+        out.insert(
+            "merged".to_string(),
+            super::table_to_json(&table, ctx.resolve_row_cap(p.limit), ctx.cell_byte_cap),
+        );
+    } else {
+        anyhow::ensure!(
+            p.merge_rules.is_none() && p.newest_by.is_none(),
+            "merge_rules and newest_by need merge: true"
+        );
+    }
     Ok(Value::Object(out))
 }
 

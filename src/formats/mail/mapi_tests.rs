@@ -91,3 +91,36 @@ fn a_task_reads_its_named_fields() {
         ("File taxes", "in progress", Some(25.0))
     );
 }
+
+/// The HTML body is bytes in the item's code page, like every 8-bit string
+/// of the item: a Windows-1252 body read as damaged UTF-8 (`Gr��e`).
+#[test]
+fn an_html_only_body_uses_the_code_page() {
+    let mut p = with_class("IPM.Note");
+    p.tags.insert(
+        tag::BODY_HTML,
+        Value::Bin(b"<html><body><p>Gr\xFC\xDFe aus K\xF6ln</p></body></html>".to_vec()),
+    );
+    p.tags.insert(tag::INTERNET_CPID, Value::Int(1252));
+    let mut book = MailBook::default();
+    p.push_into(&mut book, "", Vec::new());
+    assert!(
+        book.mail[0].0.body.contains("Grüße aus Köln"),
+        "{}",
+        book.mail[0].0.body
+    );
+
+    // No code page: UTF-8 bytes stay UTF-8.
+    let mut p = with_class("IPM.Note");
+    p.tags.insert(
+        tag::BODY_HTML,
+        Value::Bin("<p>Łódź</p>".as_bytes().to_vec()),
+    );
+    let mut book = MailBook::default();
+    p.push_into(&mut book, "", Vec::new());
+    assert!(
+        book.mail[0].0.body.contains("Łódź"),
+        "{}",
+        book.mail[0].0.body
+    );
+}

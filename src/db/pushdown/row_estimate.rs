@@ -32,9 +32,12 @@ pub fn estimate_sql(src: &ServerSource) -> Option<String> {
         .map(|c| format!("{}.", engine.quote_ident(c)))
         .unwrap_or_default();
     Some(match engine {
-        DbEngine::Postgres => format!(
+        DbEngine::Postgres | DbEngine::YugabyteDb => format!(
             "SELECT c.reltuples FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n \
              ON n.oid = c.relnamespace WHERE n.nspname = {s} AND c.relname = {t}"
+        ),
+        DbEngine::Hana => format!(
+            "SELECT RECORD_COUNT FROM SYS.M_TABLES WHERE SCHEMA_NAME = {s} AND TABLE_NAME = {t}"
         ),
         DbEngine::Redshift => format!(
             "SELECT tbl_rows FROM svv_table_info WHERE \"schema\" = {s} AND \"table\" = {t}"
@@ -66,7 +69,20 @@ pub fn estimate_sql(src: &ServerSource) -> Option<String> {
         DbEngine::Trino => format!("SHOW STATS FOR {}", src.from_sql()),
         // DuckDB's `estimated_size` stays stale after a DELETE, while its
         // COUNT(*) is exact and cheap; SQLite keeps no figure at all.
-        DbEngine::Athena | DbEngine::Databricks | DbEngine::DuckDb | DbEngine::Sqlite => {
+        // CockroachDB leaves `reltuples` empty and keeps its statistics in
+        // `crdb_internal`, which it refuses to ordinary sessions.
+        DbEngine::Athena
+        | DbEngine::Databricks
+        | DbEngine::DuckDb
+        | DbEngine::Sqlite
+        | DbEngine::CockroachDb
+        | DbEngine::MongoDb
+        | DbEngine::Elasticsearch
+        | DbEngine::OpenSearch
+        | DbEngine::DynamoDb
+        | DbEngine::CosmosDb
+        | DbEngine::Firestore
+        | DbEngine::Cassandra => {
             return None;
         }
     })
@@ -76,7 +92,7 @@ pub fn estimate_sql(src: &ServerSource) -> Option<String> {
 pub fn exact_metadata(engine: DbEngine) -> bool {
     matches!(
         engine,
-        DbEngine::ClickHouse | DbEngine::Exasol | DbEngine::Snowflake
+        DbEngine::ClickHouse | DbEngine::Exasol | DbEngine::Snowflake | DbEngine::Hana
     )
 }
 

@@ -72,7 +72,9 @@ impl FormatReader for OdsReader {
                     Data::DateTimeIso(s) => CellValue::DateTime(s.clone()),
                     Data::DurationIso(s) => crate::data::times::parse_duration(s)
                         .map_or_else(|| CellValue::String(s.clone()), CellValue::Duration),
-                    Data::Error(e) => CellValue::String(format!("#ERR: {:?}", e)),
+                    // The text the spreadsheet shows (`#DIV/0!`), as calamine
+                    // read ODS error cells before 0.40 made them error values.
+                    Data::Error(e) => CellValue::String(e.to_string()),
                 })
                 .collect();
             cells.resize(col_count, CellValue::Null);
@@ -102,9 +104,9 @@ impl FormatReader for OdsReader {
                 "Utf8".to_string()
             } else if has_datetime {
                 "Timestamp(Microsecond, None)".to_string()
-            } else if has_float {
+            } else if has_float && !crate::data::whole_numbers(&mut rows, col_idx) {
                 "Float64".to_string()
-            } else if has_int {
+            } else if has_float || has_int {
                 "Int64".to_string()
             } else if has_bool {
                 "Boolean".to_string()

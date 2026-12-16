@@ -134,3 +134,42 @@ fn only_the_case_with_no_way_forward_is_an_error() {
     // The CLI is there: an expired sign-in is its own, later, message.
     assert!(missing_cli_for_profile(Some("work"), false, true).is_none());
 }
+
+#[test]
+fn a_cli_login_is_asked_for_once_and_again_when_it_runs_out() {
+    let logins: CliLogins<String> = CliLogins(Mutex::new(BTreeMap::new()));
+    let ask = |name: &str, now: u64, answer: &str| {
+        let fresh = || Ok((answer.to_string(), 100));
+        logins.get_or_ask(name, now, fresh).unwrap()
+    };
+    assert_eq!(ask("dev", 10, "one"), "one");
+    assert_eq!(ask("dev", 99, "two"), "one");
+    assert_eq!(ask("prod", 10, "three"), "three", "a profile of its own");
+    assert_eq!(ask("dev", 100, "four"), "four");
+    logins.forget();
+    assert_eq!(ask("dev", 10, "five"), "five");
+    // A failure is not kept.
+    let failed = logins.get_or_ask("new", 10, || anyhow::bail!("not signed in"));
+    assert!(failed.is_err());
+    assert_eq!(ask("new", 10, "six"), "six");
+}
+
+#[test]
+fn az_token_expiry_is_read_from_both_spellings() {
+    let new = r#"{"accessToken":"t","expiresOn":"nonsense","expires_on":1000000}"#;
+    assert_eq!(parse_az_token(new).unwrap(), ("t".into(), 1_000_000 - 300));
+    let at = chrono::Local::now().naive_local();
+    let old = format!(r#"{{"accessToken":"t","expiresOn":"{at}"}}"#);
+    let until = parse_az_token(&old).unwrap().1 + 300;
+    assert!(until.abs_diff(unix_now()) < 5, "{until}");
+    // No expiry at all: used once, never kept.
+    assert_eq!(parse_az_token(r#"{"accessToken":"t"}"#).unwrap().1, 0);
+    assert!(parse_az_token("{}").is_err());
+}
+
+#[test]
+fn aws_session_keys_are_dropped_before_they_end() {
+    let session = r#"{"Expiration":"1970-01-01T01:00:00+00:00"}"#;
+    assert_eq!(aws_keys_until(session, 0), 45 * 60);
+    assert_eq!(aws_keys_until("{}", 1000), 1600);
+}

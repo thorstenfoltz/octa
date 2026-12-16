@@ -74,9 +74,9 @@ impl PartitionLayout {
 
 /// Replace only what cannot appear in a path component.
 ///
-/// Deliberately not `sanitize_sql_name`, which the flat layout uses for file
-/// stems: a value that lands in a directory name has to survive being read
-/// back out of it, so dots, dashes, spaces and case are kept as they are.
+/// Deliberately not `flat_stem`, which the flat layout uses for file stems:
+/// a value that lands in a directory name has to survive being read back out
+/// of it, so dots, dashes, spaces and case are kept as they are.
 fn path_safe(s: &str) -> String {
     s.chars()
         .map(|c| match c {
@@ -85,6 +85,23 @@ fn path_safe(s: &str) -> String {
             c => c,
         })
         .collect()
+}
+
+/// A flat file's name: the tidy-up a SQL name gets (lower case, anything
+/// but a letter or digit an underscore, `t_` before a leading digit, `table`
+/// when nothing is left), but letters and digits of every alphabet stay, so
+/// `Москва` is `москва.csv` and not `table.csv`.
+fn flat_stem(value: &str) -> String {
+    let folded: String = value
+        .chars()
+        .flat_map(|c| if c.is_alphanumeric() { c } else { '_' }.to_lowercase())
+        .collect();
+    let stem = folded.trim_matches('_');
+    match stem.chars().next() {
+        None => "table".to_string(),
+        Some(c) if c.is_ascii_digit() => format!("t_{stem}"),
+        Some(_) => stem.to_string(),
+    }
 }
 
 /// `<col>=<value>` for one Hive partition directory.
@@ -102,7 +119,7 @@ pub fn hive_dir_name(col: &str, value: &str) -> String {
 /// holds `part-0001`.
 pub fn partition_path(layout: PartitionLayout, col_name: &str, value: &str, ext: &str) -> String {
     match layout {
-        PartitionLayout::Flat => format!("{}.{ext}", crate::sql::sanitize_sql_name(value)),
+        PartitionLayout::Flat => format!("{}.{ext}", flat_stem(value)),
         PartitionLayout::Folder => format!("{}/part-0001.{ext}", path_safe(value)),
         PartitionLayout::Hive => format!("{}/data.{ext}", hive_dir_name(col_name, value)),
         PartitionLayout::HiveParts => {
@@ -133,7 +150,7 @@ pub fn part_path(layout: PartitionLayout, base_rel: &str, ext: &str, part: usize
 /// Disambiguate a `Flat` name that two different values sanitise down to.
 ///
 /// Only `Flat` needs this: it is the one layout whose naming is lossy, since
-/// `sanitize_sql_name` folds case and punctuation, so `New York`, `new-york`
+/// `flat_stem` folds case and punctuation, so `New York`, `new-york`
 /// and `NEW_YORK` all arrive as `new_york`. The folder layouts keep the value
 /// path-safe but otherwise intact, so their names are already distinct.
 pub fn dedupe_flat_name(
@@ -160,13 +177,23 @@ pub fn dedupe_flat_name(
 fn group_rows(table: &DataTable, col: usize) -> Vec<(String, Vec<usize>)> {
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for row in 0..table.row_count() {
-        let key = match table.get(row, col) {
-            Some(CellValue::Null) | None => "__null__".to_string(),
-            Some(v) => v.to_string(),
-        };
-        groups.entry(key).or_default().push(row);
+        groups
+            .entry(group_key(table.get(row, col)))
+            .or_default()
+            .push(row);
     }
     groups.into_iter().collect()
+}
+
+/// The group a null cell falls into.
+const NULL_KEY: &str = "__null__";
+
+/// The text a cell is grouped by: its display text, `NULL_KEY` for null.
+fn group_key(cell: Option<&CellValue>) -> String {
+    match cell {
+        Some(CellValue::Null) | None => NULL_KEY.to_string(),
+        Some(v) => v.to_string(),
+    }
 }
 
 /// The rows at `idxs` as their own table (edits applied, columns kept).
@@ -191,6 +218,146 @@ pub fn partition_table(table: &DataTable, col: usize) -> Vec<(String, DataTable)
         .into_iter()
         .map(|(value, idxs)| (value, take_rows(table, &idxs)))
         .collect()
+}
+
+/// Data rows Excel holds on one sheet: 1,048,576 rows less the header.
+pub const MAX_SHEET_ROWS: usize = crate::formats::xlsx_pivot::MAX_DATA_ROWS;
+
+/// Rows per sheet: the user's limit, never more than Excel holds.
+fn rows_per_sheet(max_rows: Option<usize>) -> usize {
+    max_rows.unwrap_or(MAX_SHEET_ROWS).clamp(1, MAX_SHEET_ROWS)
+}
+
+/// The sheet name for a group's value, unique in `taken` ignoring case:
+/// Excel's forbidden characters replaced, cut to 31 characters, `(empty)`
+/// for an empty or null value, and " (2)", " (3)" after a name already
+/// taken. A group spilling past the row limit asks again with the same
+/// value, so its next sheet is `Name (2)` by the same numbering.
+pub fn sheet_name(value: &str, taken: &mut Vec<String>) -> String {
+    let base = if value == NULL_KEY || value.trim().is_empty() {
+        "(empty)"
+    } else {
+        value
+    };
+    crate::formats::xlsx_style::sanitize_sheet_name_with(base, taken, |n| format!(" ({n})"))
+}
+
+/// `<source stem>_by_<column>.xlsx`: the one file a split into sheets writes.
+pub fn workbook_name(source_stem: &str, col_name: &str) -> String {
+    format!("{}_by_{}.xlsx", path_safe(source_stem), path_safe(col_name))
+}
+
+/// How many groups a split by `col` makes. The dialog's preview counts the
+/// sheets with it; keyed exactly as [`group_rows`] keys them.
+pub fn distinct_count(table: &DataTable, col: usize) -> usize {
+    (0..table.row_count())
+        .map(|row| group_key(table.get(row, col)))
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+}
+
+/// One sheet of a split into one workbook.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedSheet {
+    /// The group's value; `None` for null cells.
+    pub value: Option<String>,
+    pub name: String,
+    /// Row indices into the source table.
+    pub rows: Vec<usize>,
+}
+
+/// One sheet a split into one workbook wrote.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrittenSheet {
+    pub value: Option<String>,
+    pub name: String,
+    pub rows: usize,
+}
+
+/// Every sheet of a split by `col` into one workbook, in the order the files
+/// of a split are written (value order), each group cut into sheets of at
+/// most `max_rows` rows and never more than Excel holds.
+pub fn plan_sheets(table: &DataTable, col: usize, max_rows: Option<usize>) -> Vec<PlannedSheet> {
+    let per_sheet = rows_per_sheet(max_rows);
+    let mut taken = Vec::new();
+    let mut out = Vec::new();
+    for (value, idxs) in group_rows(table, col) {
+        let shown = (value != NULL_KEY).then(|| value.clone());
+        for chunk in idxs.chunks(per_sheet) {
+            out.push(PlannedSheet {
+                value: shown.clone(),
+                name: sheet_name(&value, &mut taken),
+                rows: chunk.to_vec(),
+            });
+        }
+    }
+    out
+}
+
+/// Split `table` by `col` into ONE workbook at `out`, a sheet per value.
+///
+/// The one code path behind the dialog's "All in one Excel workbook", CLI
+/// `--partition-workbook` and the tool's `one_workbook`. The workbook is
+/// written by `write_workbook`, the Export workbook writer, in one call, so
+/// the cancel flag is honoured while the sheets are cut, not during the write.
+///
+/// ponytail: every sheet is built in memory before the write, about twice
+/// the table at the peak. Streaming sheets through `write_workbook_inner`
+/// would lift that if a split into sheets ever runs out of memory.
+pub fn write_sheets(
+    table: &DataTable,
+    col: usize,
+    max_rows: Option<usize>,
+    out: &Path,
+    cancel: &AtomicBool,
+) -> anyhow::Result<SplitOutcome> {
+    if col >= table.col_count() {
+        anyhow::bail!("column {} is not in the table", col + 1);
+    }
+    if max_rows == Some(0) {
+        anyhow::bail!("the row limit must be at least 1");
+    }
+    let plan = plan_sheets(table, col, max_rows);
+    if plan.is_empty() {
+        anyhow::bail!("the table has no rows to split");
+    }
+    let mut tables = Vec::with_capacity(plan.len());
+    for sheet in &plan {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(SplitOutcome {
+                cancelled: true,
+                ..Default::default()
+            });
+        }
+        tables.push(take_rows(table, &sheet.rows));
+    }
+    ensure_parent(out)?;
+    let sheets: Vec<(
+        String,
+        &DataTable,
+        Option<&crate::formats::write_options::TableStyle>,
+    )> = plan
+        .iter()
+        .zip(&tables)
+        .map(|(s, t)| (s.name.clone(), t, None))
+        .collect();
+    crate::formats::excel_reader::write_workbook(out, &sheets)?;
+    Ok(SplitOutcome {
+        parts: vec![WrittenPart {
+            value: None,
+            path: out.to_path_buf(),
+            rows: table.row_count(),
+        }],
+        sheets: plan
+            .into_iter()
+            .map(|s| WrittenSheet {
+                value: s.value,
+                name: s.name,
+                rows: s.rows.len(),
+            })
+            .collect(),
+        cancelled: false,
+    })
 }
 
 /// What to split by. At least one of the three limits is set
@@ -240,6 +407,8 @@ pub struct WrittenPart {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SplitOutcome {
     pub parts: Vec<WrittenPart>,
+    /// The sheets of a split into one workbook; empty for a split into files.
+    pub sheets: Vec<WrittenSheet>,
     /// Stopped by the caller's cancel flag; `parts` holds what was written.
     pub cancelled: bool,
 }

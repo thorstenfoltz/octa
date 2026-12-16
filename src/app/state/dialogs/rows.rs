@@ -176,10 +176,17 @@ pub(crate) struct PartitionState {
     /// Extension override (e.g. `"csv"`). Empty = the source file's own.
     pub(crate) format: String,
     pub(crate) layout: octa::data::partition::PartitionLayout,
+    /// Write one workbook with a sheet per value instead of a file per value.
+    pub(crate) one_workbook: bool,
+    /// Groups of a column, counted once for the preview:
+    /// `(column, row count, groups)`.
+    pub(crate) distinct: Option<(usize, usize, usize)>,
     /// Typed row limit; empty = none.
     pub(crate) max_rows_buf: String,
     /// Typed size limit in MB (decimal); empty = none.
     pub(crate) max_mb_buf: String,
+    /// What becomes of time zones the format cannot hold.
+    pub(crate) zones: octa::data::zone_save::ZoneOptions,
     /// Last inline error from Apply.
     pub(crate) error: Option<String>,
     /// Dialog window sizing (Normal / Maximized / Minimized).
@@ -208,8 +215,11 @@ impl PartitionState {
             out_dir: None,
             format: String::new(),
             layout: octa::data::partition::PartitionLayout::default(),
+            one_workbook: false,
+            distinct: None,
             max_rows_buf: String::new(),
             max_mb_buf: String::new(),
+            zones: Default::default(),
             error: None,
             size: ui::settings::DialogSize::default(),
             running: Default::default(),
@@ -380,6 +390,11 @@ pub(crate) struct FuzzyDuplicatesState {
     pub(crate) out_cluster_col: bool,
     pub(crate) out_highlight: bool,
     pub(crate) out_new_tab: bool,
+    /// Merge each cluster into one row (after a confirm step).
+    pub(crate) out_merge: bool,
+    pub(crate) merge: crate::app::dialogs::merge_rules::MergeRulesDraft,
+    /// A finished scan waiting for Merge now or Cancel.
+    pub(crate) pending_merge: Option<PendingMerge>,
     /// Rows the previous run highlighted, cleared before the next highlight so
     /// re-running does not accumulate marks across the whole table.
     pub(crate) last_highlight_rows: Vec<usize>,
@@ -395,6 +410,18 @@ pub(crate) struct FuzzyDuplicatesState {
     pub(crate) size: ui::settings::DialogSize,
 }
 
+/// What Merge now will merge, and the table it was found in: the dialog
+/// stays open across tabs, and a table edited since the scan has other row
+/// numbers, so the merge is refused then.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingMerge {
+    pub(crate) tab: crate::app::tabs::TabId,
+    pub(crate) groups: Vec<Vec<usize>>,
+    pub(crate) rows: usize,
+    pub(crate) row_count: usize,
+    pub(crate) undo_len: usize,
+}
+
 impl Default for FuzzyDuplicatesState {
     fn default() -> Self {
         Self {
@@ -407,6 +434,9 @@ impl Default for FuzzyDuplicatesState {
             out_cluster_col: true,
             out_highlight: false,
             out_new_tab: false,
+            out_merge: false,
+            merge: Default::default(),
+            pending_merge: None,
             last_highlight_rows: Vec::new(),
             result: Arc::new(Mutex::new(None)),
             running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -438,6 +468,8 @@ pub(crate) enum FindDuplicatesMode {
     FilterUnique,
     /// Delete the repeats, keeping the chosen occurrence of each key.
     Drop(octa::data::dedupe::KeepWhich),
+    /// Merge each group of duplicates into one row by the rules list.
+    Merge,
 }
 
 /// An active duplicate filter on a tab.

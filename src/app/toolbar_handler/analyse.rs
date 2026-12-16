@@ -78,6 +78,9 @@ impl OctaApp {
         if action.open_rel_map {
             self.open_rel_map_dialog();
         }
+        if action.open_db_overview {
+            self.open_db_overview(None);
+        }
         if action.open_db_compare {
             self.open_db_compare_dialog(None, None);
         }
@@ -128,6 +131,9 @@ impl OctaApp {
         }
         if action.open_pii && self.tabs[self.active_tab].table.col_count() > 0 {
             self.open_pii_dialog();
+        }
+        if action.open_pii_map {
+            self.open_pii_map();
         }
     }
 }

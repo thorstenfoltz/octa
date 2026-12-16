@@ -9,7 +9,7 @@ fn azure_conn() -> CloudConnection {
 
 #[test]
 fn builds_with_cli_creds_without_network() {
-    // `with_use_azure_cli` does not invoke `az` at build time, so this is
+    // Building does not run `az`, only the first request does, so this is
     // hermetic.
     let provider = build_azure_provider(&azure_conn(), &AzureCreds::Cli);
     assert!(provider.is_ok());

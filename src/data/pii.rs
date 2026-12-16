@@ -92,6 +92,11 @@ pub struct ColumnPii {
     /// Fraction of sampled non-empty cells matching the kind's value pattern
     /// (0.0 for kinds without one, e.g. a person's name).
     pub value_match: f64,
+    /// Non-empty values looked at.
+    pub sampled: usize,
+    /// Of those, how many fit the kind's value pattern; 0 for a kind found by
+    /// its column name only.
+    pub matched: usize,
 }
 
 /// Per-kind detection descriptor.
@@ -306,10 +311,15 @@ pub fn scan_pii(table: &DataTable, sample_rows: usize) -> Vec<ColumnPii> {
             if sp.require_name && !by_name {
                 continue;
             }
-            let value_match = if sp.has_value && !cells.is_empty() {
-                cells.iter().filter(|c| value_matches(kind, c)).count() as f64 / cells.len() as f64
+            let matched = if sp.has_value {
+                cells.iter().filter(|c| value_matches(kind, c)).count()
             } else {
+                0
+            };
+            let value_match = if cells.is_empty() {
                 0.0
+            } else {
+                matched as f64 / cells.len() as f64
             };
             let conf = confidence(by_name, value_match);
             if conf >= 0.5 && best.as_ref().map(|b| conf > b.confidence).unwrap_or(true) {
@@ -319,6 +329,8 @@ pub fn scan_pii(table: &DataTable, sample_rows: usize) -> Vec<ColumnPii> {
                     confidence: conf,
                     by_name,
                     value_match,
+                    sampled: cells.len(),
+                    matched,
                 });
             }
         }

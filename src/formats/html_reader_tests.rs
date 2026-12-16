@@ -120,3 +120,17 @@ fn cell_text_is_the_text_a_reader_sees() {
     assert_eq!(dt.rows[0][0], CellValue::String("a b".into()));
     assert_eq!(dt.rows[0][1], CellValue::String("spaced out".into()));
 }
+
+/// Whole numbers are typed like a CSV column; the number pass after a read
+/// skips them, so a text cell here stayed text everywhere.
+#[test]
+fn whole_numbers_are_typed() {
+    let t = parse_tables(
+        "<table><tr><th>id</th><th>name</th></tr>\
+             <tr><td>1</td><td>ada</td></tr><tr><td>22</td><td>bo</td></tr></table>",
+    );
+    let dt = to_data_table(&t[0]);
+    assert_eq!(dt.columns[0].data_type, "Int64");
+    assert_eq!(dt.rows[1][0], CellValue::Int(22));
+    assert_eq!(dt.columns[1].data_type, "Utf8");
+}

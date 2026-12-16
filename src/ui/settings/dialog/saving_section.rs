@@ -46,6 +46,14 @@ impl SettingsDialog {
 
                 self.save_as_rows(ui);
 
+                crate::ui::settings::zone_rows(
+                    ui,
+                    "settings_time_zones",
+                    &mut self.draft.write_options.zones,
+                    true,
+                    None,
+                );
+
                 ui.label(crate::i18n::t("settings.recipe_dir"))
                     .on_hover_text(crate::i18n::t("settings_hint.recipe_dir"));
                 crate::ui::control_row::control_row(ui, |ui| {

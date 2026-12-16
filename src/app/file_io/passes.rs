@@ -7,7 +7,7 @@
 
 use crate::app::state::{
     DateAmbiguity, DateParseFailure, DatePromotionInfo, NumberAmbiguity, NumberPromotionInfo,
-    OctaApp,
+    OctaApp, ZoneColumn,
 };
 use octa::data::date_infer::{self, DateLayout, DateTimeLayout, InferOutcome};
 use octa::data::{CellValue, DataTable};
@@ -19,7 +19,9 @@ fn snapshot_column_strings(table: &DataTable, col_idx: usize) -> Vec<Option<Stri
     let mut out = Vec::with_capacity(table.row_count());
     for row in 0..table.row_count() {
         out.push(match table.get(row, col_idx) {
-            Some(CellValue::String(s)) => Some(s.clone()),
+            Some(CellValue::String(s) | CellValue::Date(s) | CellValue::DateTime(s)) => {
+                Some(s.clone())
+            }
             Some(CellValue::Null) | None => None,
             Some(other) => Some(other.to_string()),
         });
@@ -64,13 +66,16 @@ pub(crate) struct DateFindings {
     pub(crate) ambiguous: Vec<DateAmbiguity>,
     /// Columns most but not all of whose values are dates.
     pub(crate) failures: Vec<DateParseFailure>,
+    /// Columns read as dates and times whose zones differ, left as text.
+    pub(crate) mixed_zones: Vec<ZoneColumn>,
 }
 
 /// The layout the date check settled a whole column on.
 #[derive(Clone, Copy)]
 pub(crate) enum Promotion {
     Date(DateLayout),
-    DateTime(DateTimeLayout),
+    /// The layout and the zone its values carry (none for a plain layout).
+    DateTime(DateTimeLayout, Option<chrono::FixedOffset>),
 }
 
 impl Promotion {
@@ -78,28 +83,28 @@ impl Promotion {
     pub(crate) fn cell(self, cell: &CellValue) -> Option<CellValue> {
         match self {
             Self::Date(l) => date_infer::date_cell(cell, l),
-            Self::DateTime(l) => date_infer::datetime_cell(cell, l),
+            Self::DateTime(l, zone) => date_infer::datetime_cell(cell, l, zone),
         }
     }
 
-    pub(crate) fn data_type(self) -> &'static str {
+    pub(crate) fn data_type(self) -> String {
         match self {
-            Self::Date(_) => date_infer::DATE_TYPE,
-            Self::DateTime(_) => date_infer::DATETIME_TYPE,
+            Self::Date(_) => date_infer::DATE_TYPE.to_string(),
+            Self::DateTime(l, zone) => date_infer::promoted_datetime_type(l, zone),
         }
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::Date(l) => l.label(),
-            Self::DateTime(l) => l.label(),
+            Self::DateTime(l, _) => l.label(),
         }
     }
 
     fn is_canonical(self) -> bool {
         match self {
             Self::Date(l) => l.is_canonical(),
-            Self::DateTime(l) => l.is_canonical(),
+            Self::DateTime(l, _) => l.is_canonical(),
         }
     }
 }
@@ -116,7 +121,7 @@ pub(crate) fn sort_date_outcome(
     match outcome {
         InferOutcome::Skip => None,
         InferOutcome::PromotedDate(l) => Some(Promotion::Date(l)),
-        InferOutcome::PromotedDateTime(l) => Some(Promotion::DateTime(l)),
+        InferOutcome::PromotedDateTime(l, zone) => Some(Promotion::DateTime(l, zone)),
         InferOutcome::AmbiguousDate {
             candidates,
             samples,
@@ -160,6 +165,14 @@ pub(crate) fn sort_date_outcome(
             });
             None
         }
+        InferOutcome::MixedZones { mix } => {
+            findings.mixed_zones.push(ZoneColumn {
+                col: col_idx,
+                column_name: col_name.to_string(),
+                mix,
+            });
+            None
+        }
     }
 }
 
@@ -192,7 +205,7 @@ fn find_dates(table: &mut DataTable) -> DateFindings {
         }
         match promotion {
             Promotion::Date(l) => date_infer::apply_date(table, col_idx, l),
-            Promotion::DateTime(l) => date_infer::apply_datetime(table, col_idx, l),
+            Promotion::DateTime(l, zone) => date_infer::apply_datetime(table, col_idx, l, zone),
         }
         findings.promoted.push(col_idx);
         findings.casts.push((col_idx, promotion));
@@ -278,6 +291,10 @@ pub(crate) fn run_load_passes(table: &mut DataTable, switches: PassSwitches) -> 
                 .collect(),
         })
         .collect();
+
+    // What the load passes changed is how the file reads in Octa, not an edit:
+    // a save into the workbook must not write it back.
+    table.snapshot_sheet_origin();
 
     LoadPasses {
         trimmed,
@@ -390,6 +407,7 @@ impl OctaApp {
             reformatted,
             ambiguous,
             failures,
+            mixed_zones,
         } = findings;
         let Some(tab) = self.tabs.get_mut(tab_idx) else {
             return;
@@ -410,10 +428,11 @@ impl OctaApp {
                 entries: reformatted,
             });
         }
-        if !failures.is_empty() && (warn || asked) {
+        if (!failures.is_empty() || !mixed_zones.is_empty()) && (warn || asked) {
             self.pending_date_parse_warning = Some(crate::app::state::DateParseWarning {
                 tab_idx,
                 entries: failures,
+                zones: mixed_zones,
             });
         }
         for mut question in ambiguous {

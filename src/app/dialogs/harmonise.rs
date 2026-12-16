@@ -190,7 +190,11 @@ pub(crate) fn render_harmonise_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                             ui.add_space(6.0);
                             ui.label(RichText::new(t("harmonise.target")).strong());
                             for c in &plan.target {
-                                ui.weak(format!("  {} ({})", c.name, c.data_type));
+                                ui.weak(format!(
+                                    "  {} ({})",
+                                    c.name,
+                                    octa::data::type_label(&c.data_type)
+                                ));
                             }
 
                             // The lossy part, shown before Run is pressed.

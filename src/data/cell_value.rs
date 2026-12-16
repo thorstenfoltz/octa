@@ -88,6 +88,29 @@ impl fmt::Display for CellValue {
     }
 }
 
+/// Turn a number column whose every value is whole (and exact in a float) into
+/// integers, for readers of formats with one number type (Excel, ODS, SAS
+/// transport): `3` is a whole number there, not `3.0`. Returns whether it did;
+/// a column with no value at all is left alone.
+pub fn whole_numbers(rows: &mut [Vec<CellValue>], col: usize) -> bool {
+    let whole = |c: Option<&CellValue>| match c {
+        Some(CellValue::Float(f)) => f.fract() == 0.0 && f.abs() < 9e15,
+        _ => true,
+    };
+    let empty = |c: Option<&CellValue>| matches!(c, None | Some(CellValue::Null));
+    if !rows.iter().all(|r| whole(r.get(col))) || rows.iter().all(|r| empty(r.get(col))) {
+        return false;
+    }
+    for r in rows {
+        if let Some(c) = r.get_mut(col)
+            && let CellValue::Float(f) = *c
+        {
+            *c = CellValue::Int(f as i64);
+        }
+    }
+    true
+}
+
 /// The type the delimited reader gives a column from its cells: any text
 /// makes it `Utf8`; otherwise the first of DateTime, Date, decimal, Int, Bool
 /// that is present; a column with no values at all is `Utf8`. Shared with
@@ -333,6 +356,7 @@ pub fn is_right_aligned_type(s: &str) -> bool {
 
 /// Check if a single CellValue can be converted to the target data type.
 pub fn can_convert_value(val: &CellValue, target_type: &str) -> bool {
+    let target_type = one_datetime_type(target_type);
     if let Some(kind) = crate::data::times::TimeKind::of_type(target_type) {
         use crate::data::times::{NANOS_PER_DAY, TimeKind};
         return match (val, kind) {
@@ -400,6 +424,17 @@ pub fn can_convert_value(val: &CellValue, target_type: &str) -> bool {
     }
 }
 
+/// Every date-and-time type as the one spelling the conversions match: a
+/// zoned column's cells hold the clock in its zone, so they convert alike.
+fn one_datetime_type(target_type: &str) -> &str {
+    use crate::data::date_infer::{DATETIME_TYPE, is_datetime_type};
+    if is_datetime_type(target_type) {
+        DATETIME_TYPE
+    } else {
+        target_type
+    }
+}
+
 /// The timezone named by a column type string, if it names one.
 ///
 /// Octa's column types are Arrow type names, and a timestamp arrives spelled
@@ -421,6 +456,17 @@ pub fn timestamp_timezone(type_name: &str) -> Option<&str> {
     let end = rest.find('"')?;
     let tz = &rest[..end];
     (!tz.is_empty()).then_some(tz)
+}
+
+/// A column type as the user is shown it. A timestamp shows only its zone,
+/// when it has one: `Timestamp(UTC)`, `Timestamp`. The type name itself
+/// (`Timestamp(Microsecond, Some("UTC"))`, Arrow's `Timestamp(µs, "UTC")`)
+/// stays as it is, since the writers read it.
+pub fn type_label(type_name: &str) -> std::borrow::Cow<'_, str> {
+    if !type_name.starts_with("Timestamp(") {
+        return type_name.into();
+    }
+    timestamp_timezone(type_name).map_or("Timestamp".into(), |z| format!("Timestamp({z})").into())
 }
 
 /// The text a `DateTime` cell holds: `YYYY-MM-DD HH:MM:SS` plus the fraction
@@ -449,6 +495,7 @@ fn clock_of_datetime(s: &str) -> Option<i64> {
 /// Convert a CellValue to a target data type.
 /// Assumes `can_convert_value` has already validated the conversion.
 pub fn convert_value(val: &CellValue, target_type: &str) -> CellValue {
+    let target_type = one_datetime_type(target_type);
     if let Some(kind) = crate::data::times::TimeKind::of_type(target_type) {
         return match val {
             CellValue::String(s) => {

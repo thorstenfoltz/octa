@@ -30,6 +30,8 @@ fn main() -> ExitCode {
 
     match cli.detect_action() {
         Ok(Some(action)) => {
+            // Before anything reads the config folder.
+            let moved = octa::config_paths::migrate();
             // For --union and --join the positional files are intentional (they
             // form the first sources); --impute, --hash-columns, --outliers, --partition-by,
             // --resample, --rolling, --batch-convert, --to-workbook,
@@ -95,6 +97,7 @@ fn main() -> ExitCode {
                     &cli.mcp_tools,
                     &cli.mcp_without,
                     max_decompressed,
+                    &moved,
                 );
             }
             let settings = AppSettings::load();
@@ -139,6 +142,7 @@ fn main() -> ExitCode {
     // that clap owns --version / --help output.
     let _ = (VERSION, AUTHORS, REPOSITORY);
 
+    let moved = octa::config_paths::migrate();
     let mut settings = AppSettings::load();
     // `OCTA_DEBUG=1 octa` turns diagnostics on without going through Settings.
     // That matters when the GUI is the thing being diagnosed: a user whose
@@ -166,7 +170,7 @@ fn main() -> ExitCode {
 
     // A start with files hands them to the Octa already running and exits; a
     // start without files, or any failure, opens its own window as before.
-    let config_dir = AppSettings::config_dir();
+    let config_dir = octa::config_paths::root();
     if settings.open_in_running_instance
         && !initial_files.is_empty()
         && let Some(dir) = config_dir.as_deref()
@@ -178,6 +182,7 @@ fn main() -> ExitCode {
     // GUI diagnostics: file logging (size-capped) + a panic hook that records
     // crashes. The MCP path keeps its own stderr subscriber and is unaffected.
     octa::diagnostics::init_logging(settings.debug_mode);
+    moved.log();
     octa::diagnostics::crash::install_panic_hook();
 
     let resolved_icon = settings.icon_variant.resolve();
@@ -282,6 +287,7 @@ fn run_mcp(
     only: &[String],
     without: &[String],
     max_decompressed: Option<u64>,
+    moved: &octa::config_paths::MigrationReport,
 ) -> ExitCode {
     // Resolve the tool filter before anything else: a typo in a group name
     // must stop the server, not start one advertising a surface the user did
@@ -324,6 +330,7 @@ fn run_mcp(
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .try_init();
+    moved.log();
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

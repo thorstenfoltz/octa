@@ -140,7 +140,7 @@ fn magnitude_factor(unit: &str, flavour: Flavour) -> f64 {
         .unwrap_or(1.0)
 }
 
-fn number(core: &str, style: Option<NumberStyle>) -> Option<f64> {
+pub(crate) fn number(core: &str, style: Option<NumberStyle>) -> Option<f64> {
     match style {
         // A column-wide style still has to admit a plain `12`, which
         // `parse_number` alone rejects for the style it was not written in.

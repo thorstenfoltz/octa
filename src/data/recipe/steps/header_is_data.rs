@@ -13,7 +13,7 @@ pub struct HeaderIsData {
 
 impl HeaderIsData {
     pub fn apply(&self, table: &mut DataTable) -> anyhow::Result<()> {
-        crate::data::header_rows::header_is_data(table, self.dates)
+        crate::data::header_rows::header_is_data(table, self.dates).map(drop)
     }
 
     pub fn describe(&self) -> String {

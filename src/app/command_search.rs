@@ -43,6 +43,8 @@ pub(crate) struct CommandSearchState {
 /// a dialog gets a line here (CLAUDE.md, "Findable by name").
 pub(crate) const INSIDE: &[(&str, SA)] = &[
     ("chart.seasonality_to_table", SA::OpenChart),
+    ("retype.zones_heading", SA::OpenRetypeColumn),
+    ("enum2.scope_places", SA::MultiSearch),
     ("gui.kind_pareto", SA::OpenChart),
     ("dialog.tc_kind_working_days", SA::OpenTimeCalc),
     ("dialog.vf_count_words", SA::ColumnValueFrequency),
@@ -62,15 +64,22 @@ pub(crate) const INSIDE: &[(&str, SA)] = &[
     ("sql.ask_history", SA::ToggleSqlPanel),
     // A new library, the workspace's button: opens the Libraries form.
     ("library.form_new", SA::Libraries),
+    // A tab's or a sidebar row's right-click: the form, filled in.
+    ("library.add_as", SA::Libraries),
     // The table picker a database or other multi-table file raises on open.
     ("table_picker.open_ticked", SA::OpenFile),
     // The box on every connection form; the database one names them all.
     ("db.assistant_asks", SA::OpenSettings),
+    ("ocr.settings_title", SA::OpenSettings),
     // The handle and arrows before every saved connection, endpoint,
     // library and chat profile in Settings.
     ("reorder.drag", SA::OpenSettings),
     // Table View: whether a copy takes hidden columns along.
     ("settings.copy_hidden_columns", SA::OpenSettings),
+    // SQL > Editor: problems marked while writing.
+    ("settings.sql_mark_problems", SA::OpenSettings),
+    // The Compare view's Ordered and Join results.
+    ("compare.open_table", SA::CompareSelectedTabs),
     // The database and cloud connection forms' button.
     ("db.test_connection", SA::OpenSettings),
     // A folder library's choice in the Libraries form.
@@ -88,6 +97,45 @@ pub(crate) const INSIDE: &[(&str, SA)] = &[
     ("chat.ask_history_limit", SA::OpenSettings),
     // A Google Cloud connection's key for Delta and Iceberg tables.
     ("cloud.gcs_hmac_id", SA::OpenSettings),
+    // The Pivot dialog's button that writes a native Excel pivot table.
+    ("dialog.pv_excel", SA::OpenPivot),
+    // The cloud connection form's Hugging Face kind.
+    ("cloud.hf_dataset", SA::OpenSettings),
+    // A file kind with no control of its own: an e-invoice opens as tables.
+    ("file_menu.e_invoices", SA::OpenFile),
+    ("file_menu.sheet_tables", SA::OpenFile),
+    // A workbook opens as Excel shows it: hidden rows and columns, merges.
+    ("inside.excel_hidden_merged", SA::OpenFile),
+    ("dialog.msort_own_order", SA::OpenMultiSort),
+    // Save to database: change the rows that are there, add the others.
+    ("dialog.swb_mode_update", SA::SaveTableToDb),
+    // The SQL editor's target: a server, in its own language (MongoDB too).
+    ("sql.run_on", SA::ToggleSqlPanel),
+    // The editor keeps the name SQL; NoSQL databases are queried there too.
+    ("sql.other_languages_note", SA::ToggleSqlPanel),
+    // Find duplicates: the Merge mode and its rules per column.
+    ("merge.mode", SA::FindDuplicates),
+    // Find near-duplicates: merge each group, after a confirm step.
+    ("merge.out_merge", SA::OpenFuzzyDuplicates),
+    // Save As: the character set of a CSV, TSV, text or fixed-width file.
+    ("charset.label", SA::SaveFileAs),
+    // Saving files: the question about time zones and its standing answer.
+    ("settings.time_zones", SA::OpenSettings),
+    // Save As: fixed-width text, with its Columns section.
+    ("fmtname.fwf", SA::SaveFileAs),
+    // Split into files: one workbook, a sheet per value.
+    ("partwb.one_workbook", SA::OpenPartition),
+    // A file kind with no control of its own: Word and Writer tables open.
+    ("inside.word_writer_tables", SA::OpenFile),
+    // Opening files: how many of them open at once.
+    ("doctables.auto_open", SA::OpenSettings),
+    // Right-click Hide on a connection or library in the side trees; the
+    // tree's Hidden line shows them again.
+    ("sidebar.hide", SA::ToggleDbBrowser),
+    ("sidebar.hide", SA::ToggleCloudBrowser),
+    ("sidebar.hide", SA::ToggleSqlPanel),
+    // A BigQuery connection's project that runs and pays for the queries.
+    ("db.bq_billing_project", SA::OpenSettings),
 ];
 
 /// A Settings row's label without its closing colon (` :` in French), so
@@ -155,6 +203,8 @@ impl OctaApp {
             | SA::OpenCalculatedColumn
             | SA::OpenClassify
             | SA::OpenAnonymize
+            | SA::OpenPseudonymise
+            | SA::OpenRestoreValues
             | SA::OpenDedupe
             | SA::OpenImpute
             | SA::OpenRetypeColumn
@@ -203,12 +253,20 @@ impl OctaApp {
             | SA::GoToCell
             | SA::OpenPartition
             | SA::OpenTestData => need_table(),
+            SA::ShowRowsBehind => tab
+                .is_none_or(|t| t.drill.is_none())
+                .then(|| t("greyed.not_an_analysis")),
             SA::SaveDbSql | SA::RunSqlOnServer => need_db(),
             SA::ToggleFollow
             | SA::OpenFileVersions
             | SA::OpenTableFolder
             | SA::OpenGitCompare
             | SA::OpenFileInternals => need_file(),
+            SA::OpenDbOverview => self
+                .settings
+                .db_connections
+                .is_empty()
+                .then(|| t("greyed.need_db_connection")),
             _ => None,
         }
     }
@@ -231,8 +289,22 @@ impl OctaApp {
         let inside = INSIDE
             .iter()
             .map(|&(key, a)| (a, key, unlabel(t(key)), a.display_name(), t_english(key)));
+        // Every engine the connection form's picker offers, under the name the
+        // picker shows (a proper noun, the same in every language), so typing
+        // "MongoDB" finds where such a connection is made.
+        let engines = octa::db::DbEngine::ALL.iter().map(|e| {
+            let a = SA::OpenSettings;
+            (
+                a,
+                "db.engine",
+                e.label().to_string(),
+                a.display_name(),
+                e.label().to_string(),
+            )
+        });
         let mut rows: Vec<(u8, usize, Row)> = commands
             .chain(inside)
+            .chain(engines)
             .enumerate()
             .filter_map(|(i, (a, hint_of, name, place, english))| {
                 let r = rank(query, &name, &place, &english)?;

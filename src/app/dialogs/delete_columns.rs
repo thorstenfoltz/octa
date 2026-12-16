@@ -84,7 +84,8 @@ pub(crate) fn render_delete_columns_dialog(app: &mut OctaApp, ctx: &egui::Contex
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (idx, col) in tab.table.columns.iter().enumerate() {
                     let mut checked = tab.delete_col_selection[idx];
-                    let label = format!("{} [{}]", col.name, col.data_type);
+                    let label =
+                        format!("{} [{}]", col.name, octa::data::type_label(&col.data_type));
                     if ui.checkbox(&mut checked, label).changed() {
                         tab.delete_col_selection[idx] = checked;
                     }

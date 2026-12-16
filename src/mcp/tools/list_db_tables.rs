@@ -57,8 +57,18 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         None => c.list_schemas(catalog)?,
     };
     let mut tables: Vec<Value> = Vec::new();
+    // A schema the server will not list (BigQuery refuses an unlinked dataset
+    // of bigquery-public-data) is reported, and the rest still listed.
+    let mut skipped: Vec<Value> = Vec::new();
     for schema in &schemas {
-        for table in c.list_tables(catalog, schema)? {
+        let listed = match c.list_tables(catalog, schema) {
+            Ok(listed) => listed,
+            Err(e) => {
+                skipped.push(json!({ "schema": schema, "error": format!("{e:#}") }));
+                continue;
+            }
+        };
+        for table in listed {
             match catalog {
                 Some(cat) => {
                     tables.push(json!({ "catalog": cat, "schema": schema, "table": table }))
@@ -67,12 +77,16 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
             }
         }
     }
-    Ok(json!({
+    let mut answer = json!({
         "connection": conn.name,
         "kind": "tables",
         "count": tables.len(),
         "tables": tables,
-    }))
+    });
+    if !skipped.is_empty() {
+        answer["skipped_schemas"] = Value::Array(skipped);
+    }
+    Ok(answer)
 }
 
 pub async fn handle(server: &OctaMcpServer, p: Params) -> Result<CallToolResult, McpError> {

@@ -19,7 +19,8 @@ switch on. **Edit -> Recipe panel** shows the list for the active tab:
 - Deleting columns
 - Changing a column's type
 - Sorting (header, menu, or Sort by columns)
-- Removing duplicate rows
+- Removing duplicate rows, and merging them (Find duplicates' Merge mode,
+  with each column's rule)
 - Filling missing values
 - Transform column: split, merge, fill down or up, extract, replace,
   repair broken characters, tidy ID format
@@ -165,14 +166,37 @@ step sorts letter by letter, as older recipes do.
 Each `[[steps]]` block is one step, run from top to bottom. You can
 edit the file by hand: change a column name, delete a block, reorder
 them. The step names are `rename`, `delete_columns`, `change_type`,
-`sort`, `drop_duplicates`, `fill_missing`, `split`, `merge`, `fill`,
+`sort`, `drop_duplicates`, `merge_duplicates` (see below), `fill_missing`,
+`split`, `merge`, `fill`,
 `extract`, `replace`, `repair_encoding`, `tidy_id`, `use_header_rows`
 (`first` and `last`, counted from 1, see [Header row](header-row.md)),
 `header_is_data`, `set_cells` (typed values:
 `key` names the ID column(s), and each entry in `cells` gives the row's
-ID, the column and the new value) and `calculated` (`kind` and `name`, plus
+ID, the column and the new value), `calculated` (`kind` and `name`, plus
 `value`, `order`, `descending` and `groups` as far as it uses them, see
-[Calculated columns](calculated-columns.md)).
+[Calculated columns](calculated-columns.md)) and `convert_units` (`column`
+and `to`, plus `from` or `unit_column` when the cells do not name their
+unit, see [Convert units](convert-units.md)).
+
+A `merge_duplicates` step merges each group of rows sharing `columns`
+(none = whole rows) into one. `rules` names a column's rule where it is not
+the default `first`; `newest_by` is the column the `newest` rule reads. The
+rules are those of [Merging duplicates](editing.md#merging-duplicates):
+`first`, `last`, `newest`, `common`, `largest`, `smallest`, `sum`,
+`longest`, `all`.
+
+```toml
+[[steps]]
+step = "merge_duplicates"
+columns = ["id"]
+newest_by = "seen"
+
+[steps.rules]
+amount = "sum"
+```
+
+A near-duplicates merge is not recorded: its groups come from a similarity
+search, not from column values a recipe could find again.
 
 A `change_type` step's `to` is `text`, `integer`, `float`, `boolean`,
 `date`, `datetime`, `time` or `duration`. A recipe recorded while a column
@@ -181,6 +205,15 @@ was still text keeps working once that column opens as a
 write their result back as a time when it reads as one, `set_cells` writes
 through the column's type, and `split`, `merge` and `extract` read the
 shown text.
+
+`change_type` to `datetime` takes two optional keys for a column that mixes
+time zones: `zoneless` (`utc`, a zone name such as `Europe/Berlin`, or `text` to keep
+values without a zone as text) and `keep_zone = true` (adds `<column>_zone`).
+A step without `zoneless` on a column that holds zoned and zone-less values
+stops the recipe and names the fix, because those values would otherwise be
+left as text and written empty by a typed file. Change type writes `zoneless`
+itself when you recorded a step for such a column. As in Change type, the
+column keeps the zone its values share, or becomes UTC when they differ.
 
 ## Command line
 

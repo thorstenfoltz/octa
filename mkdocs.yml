@@ -112,7 +112,12 @@ nav:
           - Clean Headers on Load: usage/clean-headers.md
           - Password-protected files: usage/protected-files.md
           - Archive Viewer: usage/archive-viewer.md
+          - Several tables on one sheet: usage/sheet-tables.md
+          - Hidden rows and merged cells: usage/hidden-and-merged-cells.md
           - Tables from PDFs: usage/pdf-tables.md
+          - Text recognition: usage/text-recognition.md
+          - Tables in Word and Writer files: usage/word-and-writer-tables.md
+          - E-invoices: usage/e-invoices.md
           - Log Files: usage/log-files.md
           - Mail, calendar and contact files: usage/mail-and-calendar-files.md
           - Refresh a Tab: usage/refresh-tab.md
@@ -123,8 +128,10 @@ nav:
           - Cloud Storage: usage/cloud-storage.md
           - Cloud Inventory: usage/cloud-inventory.md
           - Database Connections: usage/database-connections.md
+          - Which engine for my service: usage/compatible-databases.md
           - Working with Databases: usage/working-with-databases.md
           - Analyses on live databases: usage/analyses-on-live-databases.md
+          - Database overview: usage/database-overview.md
           - API Endpoints: usage/api-endpoints.md
           - Sidebar Search: usage/sidebar-search.md
       - View and find:
@@ -164,6 +171,7 @@ nav:
           - Pivot / Unpivot: usage/pivot.md
           - Calculated columns: usage/calculated-columns.md
           - Number bands: usage/number-bands.md
+          - Convert units: usage/convert-units.md
           - Reference data: usage/reference-data.md
           - Classify with Jev: usage/classify-with-jev.md
           - Transpose, sample, compare rows: usage/table-tools.md
@@ -177,7 +185,9 @@ nav:
           - Detect Outliers: usage/detect-outliers.md
           - Find Near-Duplicates: usage/find-near-duplicates.md
           - Detect PII: usage/detect-pii.md
+          - Personal Data Map: usage/personal-data-map.md
           - Anonymise Columns: usage/anonymize-columns.md
+          - Pseudonymise Columns: usage/pseudonymise.md
           - Hash Columns: usage/hash-columns.md
           - Test Data: usage/test-data.md
       - Combine and split:
@@ -203,6 +213,7 @@ nav:
           - Cohorts: usage/cohorts.md
           - Funnel: usage/funnel.md
           - Customer segments (RFM): usage/rfm.md
+          - Rows behind a number: usage/rows-behind-a-number.md
           - Chart: usage/chart.md
           - Trend, Forecast and Seasonality: usage/forecast.md
           - Report: usage/report.md
@@ -222,6 +233,7 @@ nav:
           - Auto-save: usage/auto-save.md
           - Export to PDF: usage/pdf-export.md
           - Schema Export: usage/schema-export.md
+          - SEPA transfer file: usage/sepa-transfer.md
       - SQL and assistant:
           - guide/sql-assistant/index.md
           - SQL Panel: usage/sql.md
@@ -247,24 +259,29 @@ nav:
           - "--batch-convert": cli/batch-convert.md
           - "--export-schema": cli/export-schema.md
           - "--partition-by": cli/partition.md
+          - "--sepa": cli/sepa.md
       - SQL, databases, cloud and APIs:
           - "--sql": cli/sql.md
           - "Libraries": cli/libraries.md
           - Databases: cli/databases.md
+          - "--search": cli/search.md
           - Cloud storage: cli/cloud.md
           - "--api": cli/api.md
       - Clean and protect:
           - "--check": cli/check.md
           - "--anonymize": cli/anonymize.md
+          - "--pseudonymize, --restore-values": cli/pseudonymize.md
           - "--dedupe": cli/dedupe.md
           - "--impute": cli/impute.md
           - "--hash-columns": cli/hash-columns.md
           - "--calculate": cli/calculate.md
           - "--bands": cli/bands.md
+          - "--convert-units": cli/convert-units.md
           - "--reference": cli/reference.md
           - "--classify": cli/classify.md
           - "--outliers": cli/outliers.md
           - "--detect-pii": cli/pii.md
+          - "--pii-map": cli/pii-map.md
           - "--shapes": cli/shapes.md
           - "--test-data": cli/test-data.md
       - Combine and split:
@@ -297,6 +314,7 @@ nav:
       - Automate and set up:
           - "--recipe": cli/recipe.md
           - "--completions": cli/completions.md
+          - "--download-ocr-models": cli/ocr-models.md
           - Docker / Podman: cli/docker.md
           - Man Page: cli/man-page.md
   - MCP server:
@@ -325,6 +343,7 @@ nav:
               - correlation: mcp/tools/correlation.md
               - compare_distributions: mcp/tools/compare_distributions.md
               - detect_pii: mcp/tools/detect_pii.md
+              - personal_data_map: mcp/tools/personal_data_map.md
               - detect_outliers: mcp/tools/detect_outliers.md
               - check_rules: mcp/tools/check_rules.md
               - check_references: mcp/tools/check_references.md
@@ -355,9 +374,12 @@ nav:
               - rolling_window: mcp/tools/rolling_window.md
               - transform_columns: mcp/tools/transform_columns.md
               - anonymize: mcp/tools/anonymize.md
+              - pseudonymize: mcp/tools/pseudonymize.md
+              - restore_values: mcp/tools/restore_values.md
               - hash_columns: mcp/tools/hash_columns.md
               - calculate_column: mcp/tools/calculate_column.md
               - number_bands: mcp/tools/number_bands.md
+              - convert_units: mcp/tools/convert_units.md
               - reference_data: mcp/tools/reference_data.md
               - classify_rows: mcp/tools/classify_rows.md
               - fill_missing: mcp/tools/fill_missing.md
@@ -375,6 +397,8 @@ nav:
               - list_db_connections: mcp/tools/list_db_connections.md
               - list_libraries: mcp/tools/list_libraries.md
               - list_db_tables: mcp/tools/list_db_tables.md
+              - database_overview: mcp/tools/database_overview.md
+              - search_sources: mcp/tools/search_sources.md
               - db_relationships: mcp/tools/db_relationships.md
               - query_db: mcp/tools/query_db.md
               - list_api_connections: mcp/tools/list_api_connections.md
@@ -393,6 +417,7 @@ nav:
               - write_table: mcp/tools/write_table.md
               - edit_table: mcp/tools/edit_table.md
               - create_report: mcp/tools/create_report.md
+              - sepa_transfer: mcp/tools/sepa_transfer.md
               - write_workbook: mcp/tools/write_workbook.md
       - Limits & Truncation: mcp/limits-and-truncation.md
       - Examples: mcp/examples.md

@@ -64,6 +64,7 @@ themselves. Your files stay on disk.
 | `rfm_segments`            | Customer segments: recency, frequency and monetary marks     | [→ doc](tools/rfm_segments.md)                 |
 | `check_rules`             | Check values against a TOML rules file                       | [→ doc](tools/check_rules.md)                  |
 | `create_report`           | Write a self-contained HTML profiling report                 | [→ doc](tools/create_report.md)                |
+| `sepa_transfer`           | Write rows as a SEPA credit transfer file for banking        | [→ doc](tools/sepa_transfer.md)                |
 | `fuzzy_join`              | Join on similarity rather than equality                      | [→ doc](tools/fuzzy_join.md)                   |
 | `suggest_join_keys`       | Rank the column pairs that would join two tables             | [→ doc](tools/suggest_join_keys.md)            |
 | `pivot`                   | Reshape long <-> wide (PIVOT / UNPIVOT)                      | [→ doc](tools/pivot.md)                        |
@@ -76,9 +77,12 @@ themselves. Your files stay on disk.
 | `edit_table`              | Add columns / set cells / insert / delete rows in place      | [→ doc](tools/edit_table.md)                   |
 | `transform_columns`       | Rename / cast / drop columns, write back                     | [→ doc](tools/transform_columns.md)            |
 | `anonymize`               | Mask / scramble columns, write the result                    | [→ doc](tools/anonymize.md)                    |
+| `pseudonymize`            | Values into codes, with a key file that turns them back      | [→ doc](tools/pseudonymize.md)                 |
+| `restore_values`          | Real values back in place of those codes                     | [→ doc](tools/restore_values.md)               |
 | `hash_columns`            | Add a hash column (MD5 / SHA) over chosen columns            | [→ doc](tools/hash_columns.md)                 |
 | `calculate_column`        | Add a rank, running total or change column                   | [→ doc](tools/calculate_column.md)             |
 | `number_bands`            | Numbers into bands, or bands back into numbers               | [→ doc](tools/number_bands.md)                 |
+| `convert_units`           | Measurements into another unit, as a new column              | [→ doc](tools/convert_units.md)                |
 | `detect_pii`              | Find likely personal-data columns                            | [→ doc](tools/detect_pii.md)                   |
 | `detect_outliers`         | Flag numeric outlier cells                                   | [→ doc](tools/detect_outliers.md)              |
 | `fill_missing`            | Impute empty cells in a column                               | [→ doc](tools/fill_missing.md)                 |
@@ -116,7 +120,7 @@ for the full mechanics.
 
 Every read tool's `path` accepts a cloud object URL (`s3://bucket/key`,
 `az://container/blob`, `gs://bucket/key`, `sftp://user@host/path`,
-`davs://host/path`) as well as a local file, with no
+`davs://host/path`, `hf://datasets/owner/name/path`) as well as a local file, with no
 separate tool involved: the object is downloaded to a temp file and read as
 usual.
 

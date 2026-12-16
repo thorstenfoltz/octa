@@ -229,3 +229,82 @@ fn test_fallback_various_unknown_extensions() {
         assert_eq!(reader.unwrap().name(), "Text", "Wrong fallback for {}", ext);
     }
 }
+
+use octa::formats::{SaveChoice, label_with};
+
+#[test]
+fn every_writable_format_has_a_name_and_an_explanation() {
+    let reg = FormatRegistry::new();
+    let choices = reg.save_choices();
+    for ext in reg.all_extensions() {
+        let path = PathBuf::from(format!("x.{ext}"));
+        let Some(r) = reg.reader_for_path(&path) else {
+            continue;
+        };
+        if !r.supports_write() {
+            continue;
+        }
+        let c = choices
+            .iter()
+            .find(|c| c.reader == r.name())
+            .unwrap_or_else(|| panic!("{} writes but is not in SAVE_ORDER", r.name()));
+        for key in [
+            format!("fmtname.{}", c.stem),
+            format!("fmtname.{}_hint", c.stem),
+        ] {
+            assert_ne!(
+                octa::i18n::t_english(&key),
+                key,
+                "missing English key {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_save_list_has_one_entry_per_writable_format_in_order() {
+    let choices = FormatRegistry::new().save_choices();
+    let mut names: Vec<&str> = choices.iter().map(|c| c.reader).collect();
+    let before = names.len();
+    names.dedup();
+    assert_eq!(names.len(), before, "a format is listed twice");
+    assert_eq!(choices[0].reader, "Excel");
+    assert_eq!(choices[1].reader, "CSV");
+    assert_eq!(choices.last().unwrap().reader, "DBF");
+}
+
+#[test]
+fn excel_offers_only_xlsx_and_text_is_one_entry() {
+    let choices = FormatRegistry::new().save_choices();
+    let excel = choices.iter().find(|c| c.reader == "Excel").unwrap();
+    assert_eq!(excel.exts, vec!["xlsx".to_string()]);
+    let text: Vec<&SaveChoice> = choices.iter().filter(|c| c.reader == "Text").collect();
+    assert_eq!(text.len(), 1);
+    assert!(text[0].exts.iter().any(|e| e == "txt"));
+    assert!(text[0].exts.iter().any(|e| e == "py"));
+}
+
+#[test]
+fn a_label_shows_at_most_three_endings() {
+    let exts = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        label_with("Excel workbook", &exts(&["xlsx"])),
+        "Excel workbook (.xlsx)"
+    );
+    assert_eq!(
+        label_with("Text file", &exts(&["txt", "text", "cfg", "py"])),
+        "Text file (.txt, .text, .cfg, ...)"
+    );
+}
+
+#[test]
+fn pictures_go_to_the_picture_reader_which_writes_nothing() {
+    let registry = octa::formats::FormatRegistry::new();
+    for name in ["a.png", "b.JPG", "c.jpeg", "d.webp", "e.tif", "f.TIFF"] {
+        let r = registry
+            .reader_for_path(std::path::Path::new(name))
+            .unwrap_or_else(|| panic!("no reader for {name}"));
+        assert_eq!(r.name(), "Picture", "{name}");
+        assert!(!r.supports_write(), "{name}");
+    }
+}

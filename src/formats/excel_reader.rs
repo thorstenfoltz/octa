@@ -1,5 +1,7 @@
 use crate::data::conditional_format::match_color;
 use crate::data::{CellValue, ColumnInfo, DataTable, MarkColor, MarkKey};
+use crate::formats::excel_layout::{self, SheetLayout, SheetState};
+use crate::formats::sheet_tables::{self, Block, Kind};
 use crate::formats::write_options::{TableStyle, WriteOptions, XlsxOptions};
 use crate::formats::xlsx_style::{
     XlsxRule, XlsxValidation, map_rule, map_validation, mark_rgb, num_format_code,
@@ -12,7 +14,9 @@ use rust_xlsxwriter::{
     ConditionalFormatText, ConditionalFormatTextRule, DataValidation, DataValidationRule,
     ExcelDateTime, Format, Workbook, Worksheet,
 };
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub struct ExcelReader;
 
@@ -23,6 +27,10 @@ impl FormatReader for ExcelReader {
 
     fn extensions(&self) -> &[&str] {
         &["xlsx", "xls", "xlsm", "xlsb", "xlm"]
+    }
+
+    fn write_extensions(&self) -> &[&str] {
+        &["xlsx"]
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
@@ -47,12 +55,13 @@ impl FormatReader for ExcelReader {
         }
         let mut tables = Vec::with_capacity(sheet_names.len());
         for name in &sheet_names {
-            let (columns, row_count) = match workbook.worksheet_range(name) {
-                Ok(range) => (
+            let range = workbook.worksheet_range(name).ok();
+            let (columns, row_count) = match &range {
+                Some(range) => (
                     range.rows().next().map(header_columns).unwrap_or_default(),
                     range.height().saturating_sub(1),
                 ),
-                Err(_) => (Vec::new(), 0),
+                None => (Vec::new(), 0),
             };
             tables.push(TableInfo {
                 name: name.clone(),
@@ -60,13 +69,29 @@ impl FormatReader for ExcelReader {
                 columns,
                 row_count: Some(row_count),
             });
+            // The tables found on the sheet follow it, so a script can name
+            // one (`Sales, table 2`).
+            let Some(range) = range else { continue };
+            let rows: Vec<&[Data]> = range.rows().collect();
+            let grid: Vec<Vec<Kind>> = rows
+                .iter()
+                .map(|r| r.iter().map(data_kind).collect())
+                .collect();
+            for (i, b) in sheet_tables::find_tables(&grid).iter().enumerate() {
+                tables.push(TableInfo {
+                    name: sheet_tables::table_name(name, i + 1),
+                    schema: None,
+                    columns: header_columns(&rows[b.top][b.left..=b.right]),
+                    row_count: Some(b.rows() - 1),
+                });
+            }
         }
         Ok(Some(tables))
     }
 
     fn read_table(&self, path: &Path, table: &str) -> Result<DataTable> {
         let mut workbook = open_workbook_auto(path)?;
-        read_sheet(&mut workbook, table, path)
+        read_named(&mut workbook, table, path)
     }
 
     /// Just the sheet names, from the workbook's index: the listing above
@@ -83,7 +108,7 @@ impl FormatReader for ExcelReader {
         match open_workbook_auto(path) {
             Ok(mut workbook) => names
                 .iter()
-                .map(|name| read_sheet(&mut workbook, name, path))
+                .map(|name| read_named(&mut workbook, name, path))
                 .collect(),
             Err(e) => {
                 let e = anyhow::Error::from(e);
@@ -138,6 +163,38 @@ fn header_cell_name(cell: &Data, idx: usize) -> String {
     }
 }
 
+/// [`header_cell_name`] for a cell already read: the header of a table
+/// found below the sheet's first row.
+fn value_header_name(cell: &CellValue, idx: usize) -> String {
+    match cell {
+        CellValue::String(s) => s.clone(),
+        CellValue::Float(f) => format!("{}", f),
+        CellValue::Int(i) => format!("{}", i),
+        CellValue::Bool(b) => format!("{}", b),
+        _ => format!("Column{}", idx + 1),
+    }
+}
+
+/// What a sheet cell holds, for finding tables on the sheet.
+fn data_kind(cell: &Data) -> Kind {
+    match cell {
+        Data::Empty => Kind::Empty,
+        Data::String(s) if s.trim().is_empty() => Kind::Empty,
+        Data::String(_) => Kind::Text,
+        _ => Kind::Other,
+    }
+}
+
+/// [`data_kind`] for a cell already read.
+fn value_kind(cell: &CellValue) -> Kind {
+    match cell {
+        CellValue::Null => Kind::Empty,
+        CellValue::String(s) if s.trim().is_empty() => Kind::Empty,
+        CellValue::String(_) => Kind::Text,
+        _ => Kind::Other,
+    }
+}
+
 /// Column names from a header row, `Column{n}` where a cell gives none.
 fn header_columns(header: &[Data]) -> Vec<ColumnInfo> {
     header
@@ -168,28 +225,440 @@ fn cell_value(cell: Data) -> CellValue {
         Data::DateTime(dt) if (0.0..1.0).contains(&dt.as_f64()) => {
             CellValue::Time(day_fraction_to_nanos(dt.as_f64()))
         }
-        Data::DateTime(dt) => CellValue::DateTime(format!("{}", dt)),
+        Data::DateTime(dt) => excel_date_cell(&dt),
         Data::DateTimeIso(s) => CellValue::DateTime(s),
         Data::DurationIso(s) => crate::data::times::parse_duration(&s)
             .map_or_else(|| CellValue::String(s), CellValue::Duration),
-        Data::Error(e) => CellValue::String(format!("#ERR: {:?}", e)),
+        // The text the spreadsheet shows (`#DIV/0!`), as the ODS reader does.
+        Data::Error(e) => CellValue::String(e.to_string()),
+    }
+}
+
+/// An Excel date or date-time as a cell: `2024-03-15` for a whole day,
+/// `2024-03-15 13:45:00` with a time, `.250` added when it has milliseconds.
+/// calamine 0.39 prints the serial number for an `ExcelDateTime`, so the
+/// calendar date is worked out here; `to_ymd_hms_milli` honours the 1904 date
+/// system of old Mac workbooks and Excel's 1900 leap-year bug.
+fn excel_date_cell(dt: &calamine::ExcelDateTime) -> CellValue {
+    let (y, mo, d, h, mi, s, ms) = dt.to_ymd_hms_milli();
+    let day = format!("{y:04}-{mo:02}-{d:02}");
+    match (h, mi, s, ms) {
+        (0, 0, 0, 0) => CellValue::Date(day),
+        (_, _, _, 0) => CellValue::DateTime(format!("{day} {h:02}:{mi:02}:{s:02}")),
+        _ => CellValue::DateTime(format!("{day} {h:02}:{mi:02}:{s:02}.{ms:03}")),
     }
 }
 
 /// Formulas keyed by the table's own `(row, col)`.
 type FormulaMap = std::collections::HashMap<(usize, usize), String>;
 
-/// A sheet as the table needs it: the columns named by its first row that
-/// holds a value, the rows below that one, and the formulas behind their
-/// cells. `None` for a sheet without a single value.
-type SheetCells = Option<(Vec<ColumnInfo>, Vec<Vec<CellValue>>, FormulaMap)>;
+/// A sheet from its first row holding a value: that row as read, the rows
+/// below it, and every formula at its sheet position. `None` for a sheet
+/// without a single value.
+type SheetCells = Option<Grid>;
 
-/// Read a single worksheet by name into a `DataTable`.
+struct Grid {
+    /// Sheet position of the header's first cell.
+    origin: (usize, usize),
+    header: Vec<Data>,
+    /// The rows below the header, as wide as it.
+    rows: Vec<Vec<CellValue>>,
+    formulas: Vec<((usize, usize), String)>,
+}
+
+/// A table as the reader hands it over: columns, rows, formulas.
+type Parts = (Vec<ColumnInfo>, Vec<Vec<CellValue>>, FormulaMap);
+
+impl Grid {
+    /// The whole sheet as one table, named by its first row.
+    fn whole(self) -> Parts {
+        let columns = header_columns(&self.header);
+        let formulas = place_formulas(
+            self.formulas.iter().map(|(at, text)| (*at, text.as_str())),
+            self.origin,
+            self.rows.len(),
+            columns.len(),
+        );
+        (columns, self.rows, formulas)
+    }
+
+    /// Every cell's kind, the header row first.
+    fn kinds(&self) -> Vec<Vec<Kind>> {
+        std::iter::once(self.header.iter().map(data_kind).collect())
+            .chain(self.rows.iter().map(|r| r.iter().map(value_kind).collect()))
+            .collect()
+    }
+
+    /// The tables on the sheet, see [`sheet_tables::find_tables`].
+    fn tables(&self) -> Vec<Block> {
+        sheet_tables::find_tables(&self.kinds())
+    }
+
+    /// One table found on the sheet, named by its own first row.
+    fn block(&self, b: Block) -> Parts {
+        let cell = |r: usize, c: usize| -> CellValue {
+            self.rows
+                .get(r)
+                .and_then(|row| row.get(c))
+                .cloned()
+                .unwrap_or(CellValue::Null)
+        };
+        let columns: Vec<ColumnInfo> = (b.left..=b.right)
+            .enumerate()
+            .map(|(i, c)| ColumnInfo {
+                name: match b.top.checked_sub(1) {
+                    None => header_cell_name(self.header.get(c).unwrap_or(&Data::Empty), i),
+                    Some(r) => value_header_name(&cell(r, c), i),
+                },
+                data_type: "Utf8".to_string(),
+            })
+            .collect();
+        // Grid row `g` is `rows[g - 1]`; the block's data starts below its header.
+        let rows: Vec<Vec<CellValue>> = (b.top + 1..=b.bottom)
+            .map(|g| (b.left..=b.right).map(|c| cell(g - 1, c)).collect())
+            .collect();
+        let formulas = place_formulas(
+            self.formulas.iter().map(|(at, text)| (*at, text.as_str())),
+            (self.origin.0 + b.top, self.origin.1 + b.left),
+            rows.len(),
+            columns.len(),
+        );
+        (columns, rows, formulas)
+    }
+}
+
+/// What a read noticed about a sheet, or a table found on one, for the tab
+/// that opens it: the tables found on the sheet and what Excel hides.
+#[derive(Clone, Default)]
+struct Seen {
+    tables: Vec<String>,
+    note: Option<SheetNote>,
+}
+
+/// What each sheet or table read noticed, by (workbook, name read). Cleared
+/// when it grows past [`FOUND_CAP`] entries: it only has to last until the
+/// tab is placed.
+type Found = HashMap<(PathBuf, String), Seen>;
+static FOUND: Mutex<Option<Found>> = Mutex::new(None);
+const FOUND_CAP: usize = 256;
+
+fn remember(path: &Path, name: &str, seen: Seen) {
+    let Ok(mut found) = FOUND.lock() else { return };
+    let found = found.get_or_insert_with(HashMap::new);
+    if found.len() >= FOUND_CAP {
+        found.clear();
+    }
+    found.insert((path.to_path_buf(), name.to_string()), seen);
+}
+
+fn seen(path: &Path, name: &str) -> Option<Seen> {
+    FOUND
+        .lock()
+        .ok()?
+        .as_ref()?
+        .get(&(path.to_path_buf(), name.to_string()))
+        .cloned()
+}
+
+/// The names of the tables found on `sheet` when it was last read whole,
+/// empty when it holds fewer than two. Read after the sheet opened: it asks
+/// nothing of the file.
+pub fn tables_in_sheet(path: &Path, sheet: &str) -> Vec<String> {
+    seen(path, sheet).map(|s| s.tables).unwrap_or_default()
+}
+
+/// What Excel hides about a table read from a workbook: its rows and columns
+/// hidden there, the workbook's hidden sheets, and whether its own sheet is
+/// one of them. Rows and columns are counted in the table, never above its
+/// header or beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SheetNote {
+    /// Data rows of the table hidden in Excel (they are in `hidden_rows`).
+    pub hidden_rows: usize,
+    /// Table columns hidden in Excel, for the tab to hide.
+    pub hidden_cols: Vec<usize>,
+    pub hidden_sheets: usize,
+    pub very_hidden_sheets: usize,
+    pub sheet_state: SheetState,
+}
+
+impl SheetNote {
+    /// The note for a person, `None` when Excel hides nothing here. Each
+    /// count has a sentence of its own for one, as "1 rows" reads wrong.
+    pub fn text(&self) -> Option<String> {
+        use crate::i18n::t;
+        let count = |key: &str, n: usize| match n {
+            1 => t(&format!("{key}_one")),
+            _ => t(key).replace("{n}", &n.to_string()),
+        };
+        let rows =
+            (self.hidden_rows > 0).then(|| count("banner.excel_hidden_rows", self.hidden_rows));
+        let cols = (!self.hidden_cols.is_empty())
+            .then(|| count("banner.excel_hidden_cols", self.hidden_cols.len()));
+        let what = match (rows, cols) {
+            (Some(rows), Some(cols)) => Some(
+                t("banner.excel_hidden_both")
+                    .replace("{rows}", &rows)
+                    .replace("{cols}", &cols),
+            ),
+            (rows, cols) => rows.or(cols),
+        };
+        let mut parts: Vec<String> = what
+            .map(|what| t("banner.excel_hidden").replace("{what}", &what))
+            .into_iter()
+            .collect();
+        match (self.hidden_sheets, self.very_hidden_sheets) {
+            (0, 0) => {}
+            (n, 0) => parts.push(count("banner.excel_hidden_sheets", n)),
+            (0, m) => parts.push(count("banner.excel_hidden_very_hidden", m)),
+            (n, m) => parts.push(
+                t("banner.excel_hidden_sheets_both")
+                    .replace("{n}", &n.to_string())
+                    .replace("{m}", &m.to_string()),
+            ),
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
+    /// [`text`](Self::text) for what Excel hides that a tab still hides:
+    /// the columns of the note the tab still hides (all of them count,
+    /// the tab shows every column when Excel hides every one), the rows
+    /// while the table has any hidden row (not matched one by one, as
+    /// their indices move when it is sorted), and the sheets. `None` once
+    /// none of it is in effect.
+    pub fn text_in_effect(
+        &self,
+        tab_hidden_cols: &std::collections::HashSet<usize>,
+        any_hidden_row: bool,
+        col_count: usize,
+    ) -> Option<String> {
+        let mut note = self.clone();
+        if !(self.hidden_cols.len() >= col_count
+            || self.hidden_cols.iter().any(|c| tab_hidden_cols.contains(c)))
+        {
+            note.hidden_cols.clear();
+        }
+        if !any_hidden_row {
+            note.hidden_rows = 0;
+        }
+        note.text()
+    }
+
+    /// Drop what the note says, keeping whether the sheet itself is hidden.
+    pub fn dismiss(&mut self) {
+        self.hidden_rows = 0;
+        self.hidden_cols.clear();
+        self.hidden_sheets = 0;
+        self.very_hidden_sheets = 0;
+    }
+}
+
+/// What Excel hides about the table read as `name` (a sheet, or a table
+/// found on one), when it was last read. Asks nothing of the file.
+pub fn layout_in_sheet(path: &Path, name: &str) -> Option<SheetNote> {
+    seen(path, name)?.note
+}
+
+/// The workbook's hidden sheets and `sheet`'s own state, around the rows and
+/// columns a table of it hides.
+fn sheet_note<RS: std::io::Read + std::io::Seek>(
+    workbook: &Sheets<RS>,
+    sheet: &str,
+    hidden_rows: usize,
+    hidden_cols: Vec<usize>,
+) -> SheetNote {
+    let states = excel_layout::states_of(workbook);
+    let count = |state| states.iter().filter(|(_, s)| *s == state).count();
+    SheetNote {
+        hidden_rows,
+        hidden_cols,
+        hidden_sheets: count(SheetState::Hidden),
+        very_hidden_sheets: count(SheetState::VeryHidden),
+        sheet_state: states
+            .iter()
+            .find(|(name, _)| name == sheet)
+            .map_or(SheetState::Visible, |(_, s)| *s),
+    }
+}
+
+/// A table read off `sheet` as Excel shows it: each merge's value repeated
+/// over the data cells it covers, the rows Excel hides hidden. Returned with
+/// its note. `at` is the sheet position of the header's first cell. A layout
+/// that cannot be read leaves the table as it was read: the values matter
+/// more than how they were shown.
+fn as_excel_shows(
+    workbook: &mut Sheets<std::io::BufReader<std::fs::File>>,
+    path: &Path,
+    (sheet, at): (&str, (usize, usize)),
+    (columns, mut rows, formulas): Parts,
+    layout: &SheetLayout,
+) -> (DataTable, SheetNote) {
+    fill_merges(&mut rows, at, layout);
+    let width = columns.len();
+    let mut table = typed_table((columns, rows, formulas), path, (sheet, at));
+    let (hidden_rows, hidden_cols) = hidden_in_table(layout, at, table.row_count(), width);
+    table.hidden_rows = hidden_rows.into_iter().collect();
+    let note = sheet_note(workbook, sheet, table.hidden_rows.len(), hidden_cols);
+    (table, note)
+}
+
+/// The table rows and columns of `layout`'s hidden ones. Table row `i` is
+/// sheet row `at.0 + 1 + i`, table column `j` sheet column `at.1 + j`.
+fn hidden_in_table(
+    layout: &SheetLayout,
+    at: (usize, usize),
+    rows: usize,
+    cols: usize,
+) -> (Vec<usize>, Vec<usize>) {
+    let inside = |list: &[u32], from: usize, len: usize| {
+        list.iter()
+            .filter_map(|&n| (n as usize).checked_sub(from))
+            .filter(|&n| n < len)
+            .collect()
+    };
+    (
+        inside(&layout.hidden_rows, at.0 + 1, rows),
+        inside(&layout.hidden_cols, at.1, cols),
+    )
+}
+
+/// Repeat the top-left value of each merge that covers more than one row
+/// over the cells it covers in the table's data rows. A merge on a single
+/// row, however wide, is a title, a subtitle or a section band, not a value
+/// that belongs to every row: filling it spread text across number columns
+/// and made `header_rows::suggest` offer a subtitle as the header. `at` is the sheet position of the header's first cell.
+/// A merge reaching into the header row (a title over it) or starting
+/// outside the table is left alone, so no column is renamed and no value
+/// comes from beside the table.
+fn fill_merges(rows: &mut [Vec<CellValue>], at: (usize, usize), layout: &SheetLayout) {
+    for &((top, left), (bottom, right)) in layout.merges.iter().filter(|m| m.1.0 > m.0.0) {
+        let (Some(r0), Some(c0)) = (
+            (top as usize).checked_sub(at.0 + 1),
+            (left as usize).checked_sub(at.1),
+        ) else {
+            continue;
+        };
+        let Some(value) = rows
+            .get(r0)
+            .and_then(|r| r.get(c0))
+            .filter(|v| !matches!(v, CellValue::Null))
+            .cloned()
+        else {
+            continue;
+        };
+        let r1 = (bottom as usize).saturating_sub(at.0 + 1);
+        let c1 = (right as usize).saturating_sub(at.1);
+        for row in rows.iter_mut().take(r1 + 1).skip(r0) {
+            for cell in row.iter_mut().take(c1 + 1).skip(c0) {
+                cell.clone_from(&value);
+            }
+        }
+    }
+}
+
+/// A sheet by its name, or a table found on one (`Sales, table 2`). A sheet
+/// that is itself called like that wins.
+// ponytail: each found table reads its sheet again, so opening N tables of
+// one sheet reads it N times; keep the last grid per workbook if report
+// sheets ever get big enough to notice.
+fn read_named(
+    workbook: &mut Sheets<std::io::BufReader<std::fs::File>>,
+    name: &str,
+    path: &Path,
+) -> Result<DataTable> {
+    if workbook.sheet_names().iter().any(|s| s == name) {
+        return read_sheet(workbook, name, path);
+    }
+    let Some((sheet, n)) = sheet_tables::parse_name(name)
+        .filter(|(sheet, _)| workbook.sheet_names().iter().any(|s| s == sheet))
+    else {
+        return read_sheet(workbook, name, path);
+    };
+    let (grid, layout) = read_grid_and_layout(workbook, path, sheet);
+    let grid = grid?.ok_or_else(|| anyhow::anyhow!("sheet `{sheet}` is empty"))?;
+    let b = grid
+        .tables()
+        .get(n - 1)
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("sheet `{sheet}` holds no table {n}"))?;
+    let at = (grid.origin.0 + b.top, grid.origin.1 + b.left);
+    let (table, note) = as_excel_shows(workbook, path, (sheet, at), grid.block(b), &layout);
+    let tables = Vec::new();
+    remember(
+        path,
+        name,
+        Seen {
+            tables,
+            note: Some(note),
+        },
+    );
+    Ok(table)
+}
+
+/// Read a single worksheet by name into a `DataTable`, noting the tables
+/// found on it for [`tables_in_sheet`] and what Excel hides for
+/// [`layout_in_sheet`]. The tables are found before any merge is filled in.
 fn read_sheet(
     workbook: &mut Sheets<std::io::BufReader<std::fs::File>>,
     sheet: &str,
     path: &Path,
 ) -> Result<DataTable> {
+    let (grid, layout) = read_grid_and_layout(workbook, path, sheet);
+    let Some(grid) = grid? else {
+        let note = Some(sheet_note(workbook, sheet, 0, Vec::new()));
+        remember(
+            path,
+            sheet,
+            Seen {
+                tables: Vec::new(),
+                note,
+            },
+        );
+        return Ok(DataTable::empty());
+    };
+    let tables = (1..=grid.tables().len())
+        .map(|n| sheet_tables::table_name(sheet, n))
+        .collect();
+    let at = grid.origin;
+    let (table, note) = as_excel_shows(workbook, path, (sheet, at), grid.whole(), &layout);
+    remember(
+        path,
+        sheet,
+        Seen {
+            tables,
+            note: Some(note),
+        },
+    );
+    Ok(table)
+}
+
+/// A worksheet's cells together with its layout. An xlsx layout is read from
+/// the file on its own, so it runs beside the cell read instead of after it
+/// (a second pass over a large sheet would add its whole time to the open).
+/// A layout that cannot be read is the default, never an error.
+fn read_grid_and_layout(
+    workbook: &mut Sheets<std::io::BufReader<std::fs::File>>,
+    path: &Path,
+    sheet: &str,
+) -> (Result<SheetCells>, SheetLayout) {
+    if !matches!(workbook, Sheets::Xlsx(_)) {
+        let grid = read_grid(workbook, sheet);
+        let layout = excel_layout::layout_of(workbook, path, sheet).unwrap_or_default();
+        return (grid, layout);
+    }
+    std::thread::scope(|scope| {
+        let layout = scope.spawn(|| excel_layout::xlsx_layout(path, sheet));
+        let grid = read_grid(workbook, sheet);
+        let layout = layout.join().ok().and_then(Result::ok).unwrap_or_default();
+        (grid, layout)
+    })
+}
+
+/// A worksheet's cells, values and formulas.
+fn read_grid(
+    workbook: &mut Sheets<std::io::BufReader<std::fs::File>>,
+    sheet: &str,
+) -> Result<SheetCells> {
     // An `.xlsx` or `.xlsm` keeps each formula beside its value in the
     // sheet's XML, so one pass reads both. Should that pass fail (a formula
     // calamine cannot expand stops it), the sheet is read again the way the
@@ -198,14 +667,19 @@ fn read_sheet(
         Sheets::Xlsx(book) => read_xlsx_cells(book, sheet).ok(),
         _ => None,
     };
-    let cells = match one_pass {
-        Some(cells) => cells,
-        None => read_cells_twice(workbook, sheet)?,
-    };
-    let Some((columns, mut rows, formulas)) = cells else {
-        return Ok(DataTable::empty());
-    };
+    match one_pass {
+        Some(cells) => Ok(cells),
+        None => read_cells_twice(workbook, sheet),
+    }
+}
 
+/// Columns, rows and formulas as a table, each column typed by its cells.
+/// `at` is the sheet and the sheet position of the header's first cell.
+fn typed_table(
+    (columns, mut rows, formulas): Parts,
+    path: &Path,
+    at: (&str, (usize, usize)),
+) -> DataTable {
     // Refine column types based on data
     let mut final_columns = columns;
     for (col_idx, col) in final_columns.iter_mut().enumerate() {
@@ -213,6 +687,7 @@ fn read_sheet(
         let mut has_float = false;
         let mut has_bool = false;
         let mut has_datetime = false;
+        let mut has_date = false;
         let mut has_string = false;
         let mut has_time = false;
         let mut has_duration = false;
@@ -225,13 +700,14 @@ fn read_sheet(
                 Some(CellValue::Float(_)) => has_float = true,
                 Some(CellValue::Bool(_)) => has_bool = true,
                 Some(CellValue::DateTime(_)) => has_datetime = true,
+                Some(CellValue::Date(_)) => has_date = true,
                 Some(CellValue::String(_)) => has_string = true,
                 _ => {}
             }
         }
 
         let only_times = (has_time || has_duration)
-            && !(has_string || has_datetime || has_float || has_int || has_bool);
+            && !(has_string || has_datetime || has_date || has_float || has_int || has_bool);
         // A column mixing clock times and durations is a Duration column.
         if only_times && has_time && has_duration {
             for row in &mut rows {
@@ -254,10 +730,18 @@ fn read_sheet(
         } else if has_string {
             "Utf8".to_string()
         } else if has_datetime {
+            // A whole day next to date-times is midnight of that day.
+            for row in &mut rows {
+                if let Some(CellValue::Date(d)) = row.get(col_idx).cloned() {
+                    row[col_idx] = CellValue::DateTime(format!("{d} 00:00:00"));
+                }
+            }
             "Timestamp(Microsecond, None)".to_string()
-        } else if has_float {
+        } else if has_date {
+            "Date32".to_string()
+        } else if has_float && !crate::data::whole_numbers(&mut rows, col_idx) {
             "Float64".to_string()
-        } else if has_int {
+        } else if has_float || has_int {
             "Int64".to_string()
         } else if has_bool {
             "Boolean".to_string()
@@ -266,14 +750,16 @@ fn read_sheet(
         };
     }
 
-    Ok(DataTable {
+    let origin = crate::data::SheetOrigin::at(at.0, at.1, rows.len(), final_columns.len());
+    DataTable {
         columns: final_columns,
         rows,
         source_path: Some(path.to_string_lossy().to_string()),
         format_name: Some("Excel".to_string()),
         formulas,
+        sheet_origin: Some(origin),
         ..DataTable::empty()
-    })
+    }
 }
 
 /// Values and formulas of an `.xlsx` sheet from one pass over its XML.
@@ -320,15 +806,15 @@ fn read_xlsx_cells(
             Some(row) => rows[row as usize][col] = cell_value(value),
         }
     }
-    let formulas = place_formulas(
-        formulas
-            .iter()
-            .map(|((row, col), text)| ((*row as usize, *col as usize), text.as_str())),
-        (top as usize, left as usize),
-        rows.len(),
-        width,
-    );
-    Ok(Some((header_columns(&header), rows, formulas)))
+    Ok(Some(Grid {
+        origin: (top as usize, left as usize),
+        header,
+        rows,
+        formulas: formulas
+            .into_iter()
+            .map(|((row, col), text)| ((row as usize, col as usize), text))
+            .collect(),
+    }))
 }
 
 /// Values, then formulas, in two reads of the sheet: all that `.xls`, `.xlsb`
@@ -347,7 +833,7 @@ fn read_cells_twice(
     let (Some((top, left)), Some(header)) = (range.start(), range.rows().next()) else {
         return Ok(None);
     };
-    let columns = header_columns(header);
+    let header = header.to_vec();
     let rows: Vec<Vec<CellValue>> = (1..range.height())
         .map(|row| {
             range[row]
@@ -357,17 +843,19 @@ fn read_cells_twice(
         })
         .collect();
     let formulas = match formula_range.as_ref().map(|f| (f, f.start())) {
-        Some((f, Some((f_top, f_left)))) => place_formulas(
-            f.used_cells().map(|(row, col, text)| {
-                ((f_top as usize + row, f_left as usize + col), text.as_str())
-            }),
-            (top as usize, left as usize),
-            rows.len(),
-            columns.len(),
-        ),
-        _ => FormulaMap::new(),
+        Some((f, Some((f_top, f_left)))) => f
+            .used_cells()
+            .filter(|(_, _, text)| !text.is_empty())
+            .map(|(row, col, text)| ((f_top as usize + row, f_left as usize + col), text.clone()))
+            .collect(),
+        _ => Vec::new(),
     };
-    Ok(Some((columns, rows, formulas)))
+    Ok(Some(Grid {
+        origin: (top as usize, left as usize),
+        header,
+        rows,
+        formulas,
+    }))
 }
 
 /// Key formulas, given at their sheet positions, by the table's own
@@ -460,6 +948,52 @@ pub fn write_workbook_with(
     sheets: &[(String, &DataTable, Option<&TableStyle>)],
     opts: &XlsxOptions,
 ) -> Result<()> {
+    write_workbook_inner(path, sheets, opts, None)
+}
+
+/// As [`write_workbook_with`], plus a native Excel pivot table over the first
+/// sheet, on a sheet of its own after the data (see `xlsx_pivot`). The pivot
+/// is checked before anything is written, so a refusal leaves no file behind.
+pub fn write_workbook_with_pivot(
+    path: &Path,
+    sheets: &[(String, &DataTable, Option<&TableStyle>)],
+    opts: &XlsxOptions,
+    pivot: &crate::formats::xlsx_pivot::ExcelPivot,
+) -> Result<()> {
+    if let Some((_, table, _)) = sheets.first() {
+        pivot.check(table)?;
+    }
+    write_workbook_inner(path, sheets, opts, Some(pivot))
+}
+
+/// The `.xlsx` path to offer instead of `path` when `path` has an Excel ending
+/// Octa reads but cannot write (`.xls`, `.xlsm`, `.xlsb`, `.xlm`). The writer
+/// always produces an `.xlsx` body, which Excel refuses or warns about under
+/// those names, and an in-place save of an `.xlsm` would drop its macros.
+pub fn xlsx_instead(path: &Path) -> Option<PathBuf> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    matches!(ext.as_str(), "xls" | "xlsm" | "xlsb" | "xlm").then(|| path.with_extension("xlsx"))
+}
+
+fn refuse_other_endings(path: &Path) -> Result<()> {
+    if let Some(xlsx) = xlsx_instead(path) {
+        anyhow::bail!(
+            "Octa writes Excel files as .xlsx only, save as {} instead",
+            xlsx.file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+fn write_workbook_inner(
+    path: &Path,
+    sheets: &[(String, &DataTable, Option<&TableStyle>)],
+    opts: &XlsxOptions,
+    pivot: Option<&crate::formats::xlsx_pivot::ExcelPivot>,
+) -> Result<()> {
+    refuse_other_endings(path)?;
     if sheets.is_empty() {
         anyhow::bail!("a workbook needs at least one sheet");
     }
@@ -489,6 +1023,19 @@ pub fn write_workbook_with(
         };
         worksheet.set_name(&sheet_name)?;
         write_sheet(worksheet, table, *style, opts, streamed)?;
+    }
+    if let Some(pivot) = pivot {
+        // `taken[0]` is the first sheet's name as written, after sanitising;
+        // the pivot sheet's own name goes through `taken` too, so a data sheet
+        // called "Pivot" does not collide with it.
+        let data_sheet = taken[0].clone();
+        crate::formats::xlsx_pivot::add_pivot(
+            &mut workbook,
+            &data_sheet,
+            &mut taken,
+            sheets[0].1,
+            pivot,
+        )?;
     }
     workbook.save(path)?;
     Ok(())
@@ -700,7 +1247,7 @@ const MAX_HYPERLINKS: usize = 65_530;
 
 /// The number format a date cell needs when its column has none. Empty for
 /// every other value, which leaves the existing format decision untouched.
-fn implicit_date_format(cell: &CellValue) -> &'static str {
+pub(crate) fn implicit_date_format(cell: &CellValue) -> &'static str {
     match cell {
         CellValue::Date(_) => DATE_FORMAT,
         CellValue::DateTime(_) => DATETIME_FORMAT,

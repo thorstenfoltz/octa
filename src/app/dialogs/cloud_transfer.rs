@@ -143,8 +143,9 @@ impl OctaApp {
     /// `allow_writes`. Same rule as saving back to a cloud tab and as the
     /// assistant's cloud writes, so one switch per connection governs every
     /// surface.
-    fn cloud_op_blocked(&self, conn_id: &str) -> Option<String> {
+    pub(crate) fn cloud_op_blocked(&self, conn_id: &str) -> Option<String> {
         match self.find_cloud_conn(conn_id) {
+            Some(c) if !c.kind.writable() => Some(t("greyed.hf_read_only")),
             Some(c) if c.allow_writes => None,
             Some(c) => Some(t("cloud.conn_writes_off").replace("{name}", &c.name)),
             None => Some(t("cloud.open_failed")),

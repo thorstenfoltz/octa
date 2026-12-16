@@ -49,7 +49,7 @@ pub struct TurnRequest {
     /// Per-turn running flag (also stored on the session as `running`).
     pub running: Arc<std::sync::atomic::AtomicBool>,
     /// `Some(session_id)` when the tool-call audit log is enabled; each tool
-    /// call is then appended to `<config_dir>/chat_audit/<id>.jsonl`. `None`
+    /// call is then appended to `<config_dir>/assistant/chat_audit/<id>.jsonl`. `None`
     /// disables auditing for the turn.
     pub audit_session: Option<String>,
 }

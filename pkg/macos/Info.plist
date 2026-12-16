@@ -61,6 +61,9 @@
           <string>xpt</string>
           <string>xport</string>
           <string>qvd</string>
+          <string>docx</string>
+          <string>docm</string>
+          <string>odt</string>
           <string>mat</string>
           <string>dta</string>
           <string>sav</string>

@@ -27,14 +27,21 @@ The percentage combines the two clues:
 A column is listed when its best guess is at least 50%. The **Basis** column
 shows which clue drove it: `column name`, `values (N%)`, or both.
 
-## Send to Anonymise
+## Send to Anonymise or Pseudonymise
 
 **Send to Anonymise** opens the [Anonymise](anonymize-columns.md) dialog
 pre-filled with one hashing rule per detected column, so you can mask the
 sensitive fields in a couple of clicks.
+
+**Send to Pseudonymise** opens the [Pseudonymise](pseudonymise.md) dialog with
+the same columns ticked, for codes you can turn back later.
 
 ## Command line and MCP
 
 Also available as `octa --detect-pii` (see the [`--detect-pii`](../cli/pii.md)
 reference) and the [`detect_pii`](../mcp/tools/detect_pii.md) MCP / assistant
 tool, which return the same `confidence`, `by_name` and `value_match` fields.
+
+## See also
+
+- Many places at once: [Personal data map](personal-data-map.md)

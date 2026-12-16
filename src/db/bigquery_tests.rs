@@ -114,3 +114,81 @@ fn time_and_interval_columns_read_typed() {
     // A month part cannot be a Duration; it stays the original text.
     assert_eq!(t.rows[1][1], CellValue::String("1-0 0 0:0:0".into()));
 }
+
+fn bq_conn(database: &str, billing: Option<&str>) -> DbConnection {
+    let mut c = DbConnection::file("id".into(), "bq", DbEngine::BigQuery, "", false);
+    c.database = database.into();
+    c.billing_project = billing.map(str::to_string);
+    c
+}
+
+/// Every query is a job, and a job runs in the billing project. Without one
+/// the Database project pays, as before the field existed.
+#[test]
+fn jobs_run_in_the_billing_project_and_fall_back_to_database() {
+    assert_eq!(
+        job_project(&bq_conn("bigquery-public-data", Some("mine"))),
+        "mine"
+    );
+    assert_eq!(job_project(&bq_conn("mine", None)), "mine");
+    assert_eq!(job_project(&bq_conn(" mine ", Some("  "))), "mine");
+}
+
+/// Google's project list names only projects the account belongs to, so a
+/// public project in Database would never show in the sidebar.
+#[test]
+fn the_database_project_is_always_a_catalog() {
+    let ids = vec!["b".to_string(), "a".to_string()];
+    assert_eq!(
+        with_project(ids.clone(), "bigquery-public-data"),
+        ["a", "b", "bigquery-public-data"]
+    );
+    assert_eq!(with_project(ids, "a"), ["a", "b"]);
+}
+
+/// `datasets.list` answers 50 at a time; bigquery-public-data holds hundreds.
+#[test]
+fn listings_follow_every_page() {
+    let pages = [
+        serde_json::json!({
+            "datasets": [{"datasetReference": {"datasetId": "one"}}],
+            "nextPageToken": "t2"
+        }),
+        serde_json::json!({"datasets": [{"datasetReference": {"datasetId": "two"}}]}),
+    ];
+    let mut asked: Vec<Option<String>> = Vec::new();
+    let ids = collect_pages(
+        |token| {
+            asked.push(token.map(str::to_string));
+            Ok(pages[asked.len() - 1].clone())
+        },
+        "datasets",
+        "/datasetReference/datasetId",
+    )
+    .unwrap();
+    assert_eq!(ids, ["one", "two"]);
+    assert_eq!(asked, [None, Some("t2".to_string())]);
+}
+
+#[test]
+fn a_page_query_joins_onto_a_path_with_or_without_a_query() {
+    assert_eq!(
+        with_page_token("v1/projects", "a+b"),
+        "v1/projects?pageToken=a%2Bb"
+    );
+    assert_eq!(
+        with_page_token("v1/x?maxResults=5", "t"),
+        "v1/x?maxResults=5&pageToken=t"
+    );
+}
+
+#[test]
+fn a_missing_jobs_permission_points_at_billing_project() {
+    let e = anyhow::anyhow!(
+        "HTTP 403: Access Denied: Project bigquery-public-data: User does not have \
+         bigquery.jobs.create permission in project bigquery-public-data"
+    );
+    assert!(format!("{:#}", jobs_create_hint(e)).contains("Billing project"));
+    let other = anyhow::anyhow!("HTTP 404: Not found");
+    assert!(!format!("{:#}", jobs_create_hint(other)).contains("Billing project"));
+}

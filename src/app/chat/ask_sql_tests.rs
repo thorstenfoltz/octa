@@ -271,6 +271,7 @@ fn scripted(replies: &[&'static str]) -> (Result<Answer, String>, Vec<Vec<Messag
         },
         "system",
         "amount per country",
+        octa::db::QueryLanguage::Sql,
         &|sql| octa::sql::SqlWorkspace::check_query(&cols(), &[], sql),
         &mut (0, 0),
     );
@@ -716,6 +717,7 @@ fn live_ask_with_and_without_a_table() {
                 },
                 &build_prompt(f),
                 question,
+                octa::db::QueryLanguage::Sql,
                 &|sql| octa::sql::SqlWorkspace::check_query(&f.columns, &[], sql),
                 &mut (0, 0),
             );
@@ -743,4 +745,57 @@ fn live_cfg(model: &str) -> super::super::providers::ProviderConfig {
         verbosity: None,
         pro_mode: false,
     }
+}
+
+#[test]
+fn a_mongodb_reply_is_read_from_its_block_or_alone() {
+    let block = "Here you go:\n```javascript\ndb.orders.find({ a: 1 })\n```";
+    assert_eq!(
+        parse_mongo_reply(block).unwrap(),
+        "db.orders.find({ a: 1 })"
+    );
+    assert_eq!(
+        parse_mongo_reply("  db.getSiblingDB(\"x\").y.countDocuments()\n").unwrap(),
+        "db.getSiblingDB(\"x\").y.countDocuments()"
+    );
+    // SQL is no answer for a MongoDB target, and the model's words are quoted.
+    let err = parse_mongo_reply("```sql\nSELECT 1\n```").unwrap_err();
+    assert!(err.contains("SELECT 1"), "{err}");
+}
+
+#[test]
+fn the_mongodb_prompt_asks_for_one_read_and_names_only_the_known_collection() {
+    let mut f = facts("db.orders", "MongoDB", "");
+    f.language = QueryLanguage::MongoShell;
+    f.editor = "db.orders.find()".into();
+    let p = build_prompt(&f);
+    assert!(
+        p.contains("one MongoDB query, written as in mongosh"),
+        "{p}"
+    );
+    assert!(p.contains("The collection is db.orders"), "{p}");
+    assert!(p.contains("```javascript\ndb.orders.find()\n```"), "{p}");
+    assert!(p.contains("Never a method that writes"), "{p}");
+    assert!(!p.contains("SELECT"), "{p}");
+
+    let none = AskSqlFacts {
+        language: QueryLanguage::MongoShell,
+        ..Default::default()
+    };
+    assert!(build_prompt(&none).contains("placeholder names (db.orders"));
+
+    let listed = AskSqlFacts {
+        language: QueryLanguage::MongoShell,
+        workspace: collections_block(&[(
+            "db.orders".into(),
+            vec![("total".into(), "Float64".into())],
+        )]),
+        ..Default::default()
+    };
+    let p = build_prompt(&listed);
+    assert!(
+        p.contains("These collections can be queried:\n- db.orders\n  - total (Float64)"),
+        "{p}"
+    );
+    assert!(p.contains("Use only the collections listed above"), "{p}");
 }

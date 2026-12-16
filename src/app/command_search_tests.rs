@@ -310,6 +310,7 @@ fn a_feature_inside_a_dialog_is_listed_under_its_own_name() {
     let (app, _) = opened("");
     for (query, action) in [
         ("seasonality", SA::OpenChart),
+        ("chosen places", SA::MultiSearch),
         ("pareto", SA::OpenChart),
         ("working days", SA::OpenTimeCalc),
         ("word pairs", SA::ColumnValueFrequency),
@@ -326,6 +327,7 @@ fn a_feature_inside_a_dialog_is_listed_under_its_own_name() {
         ("before the assistant uses", SA::OpenSettings),
         ("change the order", SA::OpenSettings),
         ("copy hidden columns", SA::OpenSettings),
+        ("matching rows", SA::SaveTableToDb),
         ("test connection", SA::OpenSettings),
         ("subfolders", SA::Libraries),
         ("objects listed in a cloud folder", SA::OpenSettings),
@@ -337,6 +339,26 @@ fn a_feature_inside_a_dialog_is_listed_under_its_own_name() {
         ("example values", SA::OpenSettings),
         ("questions ask remembers", SA::OpenSettings),
         ("hmac", SA::OpenSettings),
+        ("mark problems", SA::OpenSettings),
+        ("open as table", SA::CompareSelectedTabs),
+        ("excel pivot", SA::OpenPivot),
+        ("hugging face", SA::OpenSettings),
+        ("text recognition", SA::OpenSettings),
+        ("ocr", SA::OpenSettings),
+        ("xrechnung", SA::OpenFile),
+        ("zugferd", SA::OpenFile),
+        ("e-invoice", SA::OpenFile),
+        ("custom order", SA::OpenMultiSort),
+        ("add as library", SA::Libraries),
+        ("several tables", SA::OpenFile),
+        ("merged cells", SA::OpenFile),
+        ("run on", SA::ToggleSqlPanel),
+        ("nosql", SA::ToggleSqlPanel),
+        ("mongodb", SA::ToggleSqlPanel),
+        ("hide", SA::ToggleDbBrowser),
+        ("hide", SA::ToggleCloudBrowser),
+        ("hide", SA::ToggleSqlPanel),
+        ("billing project", SA::OpenSettings),
     ] {
         let rows = app.command_rows(query);
         let row = rows
@@ -347,11 +369,48 @@ fn a_feature_inside_a_dialog_is_listed_under_its_own_name() {
     }
 }
 
-/// A typo in `INSIDE` would list the raw key as a command name.
+/// Every database engine is found by its name, as Settings, where its
+/// connection is made (the five added 2026-11-30 and the five of 0.23.0
+/// among them).
+#[test]
+fn every_database_engine_is_found_by_name() {
+    let (app, _) = opened("");
+    for engine in octa::db::DbEngine::ALL {
+        let rows = app.command_rows(engine.label());
+        let row = rows
+            .iter()
+            .find(|r| r.action == SA::OpenSettings && r.name == engine.label())
+            .unwrap_or_else(|| panic!("{} finds nothing", engine.label()));
+        assert_eq!(row.place, SA::OpenSettings.display_name());
+    }
+    for query in [
+        "cockroach",
+        "yugabyte",
+        "hana",
+        "mongodb",
+        "cassandra",
+        "elasticsearch",
+        "opensearch",
+        "dynamodb",
+        "cosmos",
+        "firestore",
+    ] {
+        assert!(
+            app.command_rows(query)
+                .iter()
+                .any(|r| r.action == SA::OpenSettings),
+            "{query} finds nothing"
+        );
+    }
+}
+
+/// A typo in `INSIDE` would list the raw key as a command name: `t` hands
+/// back the key itself when no catalogue has it. (Not "contains a dot": a
+/// name like "Open as table..." has dots of its own.)
 #[test]
 fn every_inside_name_is_a_real_key() {
     for &(key, _) in INSIDE {
-        assert!(!t(key).contains('.'), "{key} does not resolve");
+        assert_ne!(t(key), key, "{key} does not resolve");
     }
 }
 
@@ -362,6 +421,7 @@ fn fit_columns_and_tab_colour_are_found_by_name() {
     for (query, action) in [
         ("fit columns", SA::FitSqlResultColumns),
         ("tab colour", SA::NextTabColour),
+        ("clear recent files", SA::ClearRecentFiles),
     ] {
         assert!(
             app.command_rows(query).iter().any(|r| r.action == action),
@@ -411,4 +471,149 @@ fn the_libraries_button_is_found_by_name() {
             .any(|r| r.action == SA::ToggleSqlLibraries),
         "libraries finds nothing"
     );
+}
+
+/// Earlier versions, which on a cloud tab lists the versions its bucket keeps
+/// (2026-12-02), is found by its name.
+#[test]
+fn earlier_versions_are_found_by_name() {
+    let (app, _) = opened("");
+    for query in ["earlier versions", "versions"] {
+        assert!(
+            app.command_rows(query)
+                .iter()
+                .any(|r| r.action == SA::OpenFileVersions),
+            "{query} finds nothing"
+        );
+    }
+}
+
+/// Convert units (2026-12-03) is found by its name and by what it converts.
+#[test]
+fn convert_units_is_found_by_name() {
+    let (app, _) = opened("");
+    for query in ["convert units", "units"] {
+        assert!(
+            app.command_rows(query)
+                .iter()
+                .any(|r| r.action == SA::OpenConvertUnits),
+            "{query} finds nothing"
+        );
+    }
+}
+
+/// Pseudonymise and its way back (2026-12-15) are found by their names.
+#[test]
+fn pseudonymise_and_its_way_back_are_found_by_name() {
+    let (app, _) = opened("");
+    for (query, action) in [
+        ("pseudonymise", SA::OpenPseudonymise),
+        ("real values", SA::OpenRestoreValues),
+    ] {
+        assert!(
+            app.command_rows(query).iter().any(|r| r.action == action),
+            "{query} finds nothing"
+        );
+    }
+}
+
+/// Show rows behind this number (2026-12-15) is found by its name, and greyed
+/// on a table that is no analysis.
+#[test]
+fn rows_behind_a_number_is_found_by_name() {
+    let (app, _) = opened("");
+    for query in ["rows behind", "behind this number"] {
+        assert!(
+            app.command_rows(query)
+                .iter()
+                .any(|r| r.action == SA::ShowRowsBehind),
+            "{query} finds nothing"
+        );
+    }
+    assert!(app.command_unavailable(SA::ShowRowsBehind).is_some());
+}
+
+/// The SEPA transfer file (2026-12-03) is found by its name and by what it is.
+#[test]
+fn sepa_transfer_file_is_found_by_name() {
+    let (app, _) = opened("");
+    for query in ["sepa", "transfer file"] {
+        assert!(
+            app.command_rows(query)
+                .iter()
+                .any(|r| r.action == SA::OpenSepa),
+            "{query} finds nothing"
+        );
+    }
+}
+
+/// The 2026-12-04 batch: features inside dialogs, found by their names.
+#[test]
+fn the_save_formats_batch_is_found_by_name() {
+    let (app, _) = opened("");
+    for (query, action) in [
+        ("merge duplicate", SA::FindDuplicates),
+        ("merge each group", SA::OpenFuzzyDuplicates),
+        ("character set", SA::SaveFileAs),
+        ("fixed width", SA::SaveFileAs),
+        ("sheet per value", SA::OpenPartition),
+        ("word tables", SA::OpenFile),
+        ("writer tables", SA::OpenSettings),
+    ] {
+        assert!(
+            app.command_rows(query).iter().any(|r| r.action == action),
+            "{query} finds nothing"
+        );
+    }
+}
+
+/// Database overview is found by its name, and greyed with its reason when
+/// no database connection is saved.
+#[test]
+fn database_overview_is_found_and_greyed_without_a_connection() {
+    let (mut app, _) = opened("");
+    let rows = app.command_rows("database overview");
+    assert!(
+        rows.iter().any(|r| r.action == SA::OpenDbOverview),
+        "not found"
+    );
+    assert_eq!(
+        app.command_unavailable(SA::OpenDbOverview),
+        Some(t("greyed.need_db_connection"))
+    );
+    app.settings
+        .db_connections
+        .push(octa::db::DbConnection::file(
+            "a".into(),
+            "a",
+            octa::db::DbEngine::DuckDb,
+            "/nowhere",
+            false,
+        ));
+    assert_eq!(app.command_unavailable(SA::OpenDbOverview), None);
+}
+
+#[test]
+fn the_personal_data_map_is_found_by_name() {
+    let (app, _) = opened("");
+    assert!(
+        app.command_rows("personal data map")
+            .iter()
+            .any(|r| r.action == SA::OpenPiiMap),
+        "not listed"
+    );
+}
+
+/// Typing "time zone" finds Change type, where mixed zones are settled.
+#[test]
+fn time_zones_find_change_type_and_the_saving_setting() {
+    let (app, _) = opened("");
+    for action in [SA::OpenRetypeColumn, SA::OpenSettings] {
+        assert!(
+            app.command_rows("time zone")
+                .iter()
+                .any(|r| r.action == action),
+            "time zone does not find {action:?}"
+        );
+    }
 }

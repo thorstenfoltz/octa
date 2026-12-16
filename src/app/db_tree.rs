@@ -12,12 +12,17 @@ use octa::ui::tree_filter::{self, RowFilter, TreeSearch};
 
 use super::cloud_browser::SignInState;
 use super::db_browser::{ConnSchema, DbHit, DbListState, join_path, split_path};
+use super::sidebar_hidden;
 
 const INDENT_PER_LEVEL: f32 = 14.0;
 
 /// What the user did in the Databases tree this frame.
 #[derive(Default)]
 pub(crate) struct DbTreeAction {
+    /// **Hide** on a connection: its `sidebar_hidden` key.
+    pub(crate) hide: Option<String>,
+    /// **Show** in the Hidden section: the key to show again.
+    pub(crate) show: Option<String>,
     /// Expand/collapse a node (connection root has path `""`).
     pub(crate) toggle: Option<ConnSchema>,
     /// Open a table read-only: (conn_id, catalog, schema, table).
@@ -35,6 +40,9 @@ pub(crate) struct DbTreeAction {
     pub(crate) refresh: Option<String>,
     /// Sign this connection in through the browser.
     pub(crate) sign_in: Option<String>,
+    /// **Overview as table...** on a connection, catalog or schema row:
+    /// (conn_id, catalog, schema).
+    pub(crate) overview: Option<(String, Option<String>, Option<String>)>,
     /// Open Settings at the Databases section with a blank form.
     pub(crate) add_connection: bool,
     /// **Add as library...**: the Settings library form, prefilled with this
@@ -60,6 +68,7 @@ pub(crate) struct DbTreeSearch<'a> {
 pub(crate) fn render_db_tree(
     ui: &mut egui::Ui,
     connections: &[DbConnection],
+    hidden: &[(String, String)],
     listings: &HashMap<ConnSchema, DbListState>,
     expanded: &HashSet<ConnSchema>,
     sign_in: &HashMap<String, SignInState>,
@@ -96,11 +105,15 @@ pub(crate) fn render_db_tree(
     });
 
     if connections.is_empty() {
-        ui.label(
-            egui::RichText::new(octa::i18n::t("db.no_connections"))
-                .size(11.0)
-                .color(ui.visuals().weak_text_color()),
-        );
+        if hidden.is_empty() {
+            ui.label(
+                egui::RichText::new(octa::i18n::t("db.no_connections"))
+                    .size(11.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+        } else {
+            action.show = sidebar_hidden::hidden_section(ui, "db_tree", hidden);
+        }
         return action;
     }
 
@@ -130,8 +143,26 @@ pub(crate) fn render_db_tree(
                 };
                 draw_connection(ui, cx, &mut action);
             }
+            action.show = sidebar_hidden::hidden_section(ui, "db_tree", hidden);
         });
     action
+}
+
+/// The **Overview as table...** entry; true when clicked. Greyed on the row
+/// of a connection with catalogs, whose catalogs are ticked one by one.
+fn overview_entry(ui: &mut egui::Ui, needs_catalog: bool) -> bool {
+    let clicked = octa::ui::menu_entry::menu_entry(
+        ui,
+        &octa::i18n::t("db_overview.tree_entry"),
+        &octa::i18n::t("db_overview.tree_entry_hint"),
+        needs_catalog
+            .then(|| octa::i18n::t("greyed.pick_catalog_first"))
+            .as_deref(),
+    );
+    if clicked {
+        ui.close();
+    }
+    clicked
 }
 
 /// One deep-search hit: the table, and where it lives.
@@ -228,7 +259,14 @@ fn draw_connection(ui: &mut egui::Ui, cx: TreeCtx<'_>, action: &mut DbTreeAction
             action.toggle = Some(root_key.clone());
         }
         resp.context_menu(|ui| {
+            if overview_entry(ui, conn.engine.has_catalogs()) {
+                action.overview = Some((conn.id.clone(), None, None));
+            }
             add_library_entry(ui, action, &conn.name, conn, None, None, None);
+            ui.separator();
+            if sidebar_hidden::hide_entry(ui) {
+                action.hide = Some(sidebar_hidden::key(sidebar_hidden::Kind::Db, &conn.id));
+            }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let refresh = ui
@@ -328,6 +366,9 @@ fn draw_level(ui: &mut egui::Ui, cx: TreeCtx<'_>, path: &str, action: &mut DbTre
                     action.toggle = Some(key.clone());
                 }
                 resp.context_menu(|ui| {
+                    if overview_entry(ui, false) {
+                        action.overview = Some((conn.id.clone(), Some(cat.clone()), None));
+                    }
                     add_library_entry(ui, action, cat, conn, Some(cat), None, None);
                 });
                 if is_open {
@@ -379,6 +420,13 @@ fn draw_level(ui: &mut egui::Ui, cx: TreeCtx<'_>, path: &str, action: &mut DbTre
                             None,
                         ));
                         ui.close();
+                    }
+                    if overview_entry(ui, false) {
+                        action.overview = Some((
+                            conn.id.clone(),
+                            cx.catalog.map(str::to_string),
+                            Some(schema.clone()),
+                        ));
                     }
                     add_library_entry(ui, action, schema, conn, cx.catalog, Some(schema), None);
                 });
@@ -527,27 +575,32 @@ fn loading_row(ui: &mut egui::Ui, indent: f32) {
 /// fixes it, as the cloud tree offers on its connections.
 fn sign_in_row(ui: &mut egui::Ui, cx: TreeCtx<'_>, msg: &str, action: &mut DbTreeAction) {
     error_row(ui, cx.indent, msg);
-    indented(ui, cx.indent, |ui| match cx.sign_in.get(&cx.conn.id) {
-        Some(SignInState::InProgress) => {
-            ui.add(egui::Spinner::new().size(12.0));
-            ui.label(octa::i18n::t("db.signin_needed"));
-        }
-        state => {
-            if ui
-                .small_button(octa::i18n::t("db.signin_button"))
-                .on_hover_text(octa::i18n::t("db.signin_button_hint"))
-                .clicked()
-            {
-                action.sign_in = Some(cx.conn.id.clone());
-            }
-            if let Some(SignInState::Failed(e)) = state {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    format!("{} {e}", octa::i18n::t("cloud.sign_in_failed")),
-                );
-            }
+    indented(ui, cx.indent, |ui| {
+        if sign_in_controls(ui, cx.sign_in.get(&cx.conn.id)) {
+            action.sign_in = Some(cx.conn.id.clone());
         }
     });
+}
+
+/// The Sign in button, or the spinner while the browser is open; true when
+/// the button was clicked.
+pub(crate) fn sign_in_controls(ui: &mut egui::Ui, state: Option<&SignInState>) -> bool {
+    if matches!(state, Some(SignInState::InProgress)) {
+        ui.add(egui::Spinner::new().size(12.0));
+        ui.label(octa::i18n::t("db.signin_needed"));
+        return false;
+    }
+    let clicked = ui
+        .small_button(octa::i18n::t("db.signin_button"))
+        .on_hover_text(octa::i18n::t("db.signin_button_hint"))
+        .clicked();
+    if let Some(SignInState::Failed(e)) = state {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            format!("{} {e}", octa::i18n::t("cloud.sign_in_failed")),
+        );
+    }
+    clicked
 }
 
 fn error_row(ui: &mut egui::Ui, indent: f32, msg: &str) {
@@ -573,6 +626,16 @@ fn engine_short(engine: DbEngine) -> &'static str {
         DbEngine::Mssql => "MSSQL",
         DbEngine::Oracle => "Oracle",
         DbEngine::Redshift => "Redshift",
+        DbEngine::CockroachDb => "CockroachDB",
+        DbEngine::YugabyteDb => "YugabyteDB",
+        DbEngine::Hana => "HANA",
+        DbEngine::MongoDb => "MongoDB",
+        DbEngine::Cassandra => "Cassandra",
+        DbEngine::Elasticsearch => "Elasticsearch",
+        DbEngine::OpenSearch => "OpenSearch",
+        DbEngine::DynamoDb => "DynamoDB",
+        DbEngine::CosmosDb => "Cosmos DB",
+        DbEngine::Firestore => "Firestore",
         DbEngine::ClickHouse => "ClickHouse",
         DbEngine::Exasol => "Exasol",
         DbEngine::Trino => "Trino",

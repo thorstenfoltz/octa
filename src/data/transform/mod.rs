@@ -22,6 +22,7 @@ pub mod extract;
 pub mod fill;
 pub mod hash_columns;
 pub mod merge;
+pub mod pseudonymise;
 pub mod replace_in_column;
 pub mod split;
 
@@ -36,6 +37,11 @@ pub use extract::extract_pattern;
 pub use fill::{fill_down, fill_up};
 pub use hash_columns::{HashColumnsAlgo, HashColumnsSpec, hash_columns};
 pub use merge::merge_columns;
+pub use pseudonymise::{
+    Coded, DEFAULT_PREFIX as PSEUDO_DEFAULT_PREFIX, PseudoKey, Pseudonymised, Restored,
+    apply_columns as apply_pseudonyms, code_columns, columns_holding_codes, pseudonymise,
+    read_key as read_pseudo_key, restore as restore_pseudonyms, write_key as write_pseudo_key,
+};
 pub use replace_in_column::replace_in_column;
 pub use split::{SplitSpec, split_column};
 

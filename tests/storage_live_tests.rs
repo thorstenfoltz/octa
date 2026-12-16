@@ -10,6 +10,22 @@
 //! export OCTA_TEST_WEBDAV_URL='url=http://127.0.0.1:8080/;user=octa;pass=octa_test_pw'
 //! ```
 //!
+//! Earlier versions run against S3Mock and Azurite with versioning on (the
+//! Azure test reads the emulator settings object_store takes from the
+//! environment, and its container must exist):
+//!
+//! ```bash
+//! docker run -d -p 9190:9090 -e COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=vers adobe/s3mock
+//! curl -X PUT 'http://127.0.0.1:9190/vers?versioning' -d \
+//!   '<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>'
+//! export OCTA_TEST_S3_VERSIONS_URL='endpoint=http://127.0.0.1:9190;bucket=vers'
+//! # add ;key=...;secret=... for a server that checks signatures
+//! docker run -d -p 10000:10000 mcr.microsoft.com/azure-storage/azurite azurite-blob \
+//!   --blobHost 0.0.0.0 --accountConfigAsJson '{"isBlobVersioningEnabled":true}'
+//! export AZURE_STORAGE_USE_EMULATOR=true AZURITE_BLOB_STORAGE_URL=http://127.0.0.1:10000
+//! export OCTA_TEST_AZURE_VERSIONS_URL='container=octa'
+//! ```
+//!
 //! The SFTP test accepts the container's host key on first sight, which adds
 //! one line for 127.0.0.1:2222 to your ~/.ssh/known_hosts. Both leave an empty
 //! `octa-live-<pid>` folder behind: deleting a folder's files is what the
@@ -21,8 +37,8 @@ use std::sync::Arc;
 
 use object_store::memory::InMemory;
 use octa::cloud::{
-    CloudConnection, CloudKind, CloudProvider, ObjectStoreProvider, ProviderCreds, build_provider,
-    ops, test_connection, upload_file,
+    AzureCreds, CloudConnection, CloudKind, CloudProvider, ObjectStoreProvider, ProviderCreds,
+    StaticKeys, build_provider, copy_version, ops, test_connection, upload_file,
 };
 
 fn spec(var: &str) -> Option<HashMap<String, String>> {
@@ -302,4 +318,83 @@ fn sftp_folder_library_reads_its_subfolders() {
         assert_eq!(t.rows[0][0].to_string(), want, "{mode:?}");
     }
     ops::delete(p.as_ref(), &root, 4).expect("clean up");
+}
+
+/// Two saves keep two versions, newest first; the older one reads back, and
+/// copying it onto the file restores it, which keeps a third.
+fn versions_round_trip(p: &dyn CloudProvider) {
+    let key = format!("octa-versions-{}.csv", std::process::id());
+    p.put(&key, b"id\n1\n".to_vec()).expect("first save");
+    p.put(&key, b"id\n2\n".to_vec()).expect("second save");
+    let v = p.versions(&key).expect("versions");
+    assert_eq!(v.len(), 2, "{v:?}");
+    assert!(v[0].is_latest && !v[1].is_latest, "{v:?}");
+    assert_eq!(
+        p.get_version(&key, &v[1].id).expect("old version"),
+        b"id\n1\n"
+    );
+    copy_version(p, &key, &v[1].id, p, &key).expect("restore");
+    assert_eq!(p.get(&key).unwrap(), b"id\n1\n");
+    assert_eq!(p.versions(&key).unwrap().len(), 3);
+    p.delete(&key).unwrap();
+}
+
+#[test]
+fn s3_versions_round_trip() {
+    let Some(s) = spec("OCTA_TEST_S3_VERSIONS_URL") else {
+        println!("skipped: OCTA_TEST_S3_VERSIONS_URL not set");
+        return;
+    };
+    let conn = CloudConnection {
+        id: "live-s3-versions".into(),
+        name: "live s3 versions".into(),
+        kind: CloudKind::S3,
+        bucket: s["bucket"].clone(),
+        endpoint: Some(s["endpoint"].clone()),
+        region: Some("us-east-1".into()),
+        force_path_style: true,
+        allow_http: true,
+        allow_writes: true,
+        ..Default::default()
+    };
+    // S3Mock takes any key; a server that checks signatures needs its own.
+    let field = |k: &str| s.get(k).cloned().unwrap_or_else(|| "octa".into());
+    let keys = StaticKeys {
+        access_key_id: field("key"),
+        secret_access_key: field("secret"),
+        token: None,
+    };
+    let p = build_provider(&conn, &ProviderCreds::S3(keys)).expect("connect");
+    versions_round_trip(p.as_ref());
+}
+
+#[test]
+fn azure_versions_round_trip() {
+    let Some(s) = spec("OCTA_TEST_AZURE_VERSIONS_URL") else {
+        println!("skipped: OCTA_TEST_AZURE_VERSIONS_URL not set");
+        return;
+    };
+    assert_eq!(
+        std::env::var("AZURE_STORAGE_USE_EMULATOR").as_deref(),
+        Ok("true"),
+        "the Azure versions test runs against Azurite only"
+    );
+    let conn = CloudConnection {
+        id: "live-azure-versions".into(),
+        name: "live azure versions".into(),
+        kind: CloudKind::AzureBlob,
+        account: Some("devstoreaccount1".into()),
+        bucket: s["container"].clone(),
+        allow_http: true,
+        allow_writes: true,
+        ..Default::default()
+    };
+    let key =
+        "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
+    let p = build_provider(
+        &conn,
+        &ProviderCreds::Azure(AzureCreds::AccessKey(key.into())),
+    )
+    .expect("connect");
+    versions_round_trip(p.as_ref());
 }

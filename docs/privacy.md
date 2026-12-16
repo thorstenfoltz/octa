@@ -43,7 +43,7 @@ There are a few optional outbound network calls, all of which you control:
   names and columns of the workspace tables. Only when you switch on **Ask sends
   example values** (off by default) do up to five different values of each column
   go along, from the rows already loaded and cut to 40 characters. The questions
-  you asked are kept on this computer, in `ask_history.json` in the config folder,
+  you asked are kept on this computer, in `sql/ask_history.json` in the config folder,
   until you clear them. Both boxes are inert until a chat profile exists.
 - **Classify with Jev.** Off until you switch it on in Settings. When you run
   it, the cells of the columns you chose, your question and your categories or
@@ -55,7 +55,7 @@ There are a few optional outbound network calls, all of which you control:
 - **Online data (reference downloads).** Five downloads for the **Reference
   data** dialog, each off until you switch it on under **Settings -> Online
   data**. When on, Octa downloads public files and stores them as Parquet in
-  the `reference` folder next to its settings; it sends nothing about your
+  the `cache/reference` folder next to its settings; it sends nothing about your
   data, only an ordinary request with Octa's version in the `User-Agent`. It
   checks again at the interval you set (default once a month) and skips a
   file that has not changed. **Delete downloaded data** removes a download
@@ -69,6 +69,12 @@ There are a few optional outbound network calls, all of which you control:
       (Eurostat), about 75 MB, about 2.5 MB stored.
     - *German postcodes and municipalities*: `raw.githubusercontent.com`
       (OpenPLZ), about 55 MB, under 100 KB stored.
+- **Text recognition models.** The first time you open a scanned PDF or a
+  picture, Octa asks before it downloads two model files (about 12 MB) from
+  Octa's own release on GitHub, or else from the bucket of the models'
+  author on Amazon S3. The request carries Octa's version in the
+  `User-Agent` and nothing about you or your file. Recognition then runs
+  on your computer; no page and no picture is ever sent anywhere.
 - **Update check.** Octa asks GitHub for the address of its latest release
   (`https://github.com/thorstenfoltz/octa/releases/latest`) to compare
   versions: once per launch by default, and whenever you choose **Help -> Check
@@ -91,8 +97,10 @@ There are a few optional outbound network calls, all of which you control:
   (operating-system keychain where available, otherwise Octa's settings file)
   and are sent only to that provider.
 - **Database connections.** If you add a connection to a database server
-  (PostgreSQL, MySQL, SQL Server, Oracle, Redshift, ClickHouse, Exasol,
-  Trino, Athena, Snowflake, Databricks or BigQuery), Octa connects to the server you specify to list
+  (PostgreSQL, MySQL, SQL Server, Oracle, Redshift, CockroachDB, YugabyteDB,
+  SAP HANA, ClickHouse, Exasol, Trino, Athena, Snowflake, Databricks,
+  BigQuery, MongoDB, Cassandra, Elasticsearch, OpenSearch, DynamoDB, Cosmos
+  DB or Firestore), Octa connects to the server you specify to list
   tables and run the queries you write. Passwords and tokens are stored locally
   as above. Where you choose browser or CLI sign-in, authentication goes to
   that vendor's identity service.
@@ -100,7 +108,7 @@ There are a few optional outbound network calls, all of which you control:
   connection only when a query that uses it runs, or when you press **Test
   connection**; never at start. Tables of a server DuckDB cannot read live,
   and cloud objects, are copied to this computer as Parquet files in the
-  folder for fetched tables (default `library_cache` in the settings folder,
+  folder for fetched tables (default `cache/library` in the settings folder,
   or the folder you choose under **Settings -> SQL -> Libraries**), so that
   folder holds data from your servers. Without **Keep fetched tables when
   Octa closes** (off by default) the copies are deleted when Octa closes;
@@ -142,6 +150,7 @@ the publisher once you switch that download on.
 | Postcodes                           | [GeoNames](https://www.geonames.org/), CC BY 4.0. United Kingdom: Contains Royal Mail data © Royal Mail copyright and database right |
 | European regions                    | © European Union - GISCO, postal code point dataset, Licence CC BY-SA 4.0; NUTS and municipalities © European Union, Eurostat        |
 | German postcodes and municipalities | [OpenPLZ](https://www.openplzapi.org/), from OpenStreetMap, © OpenStreetMap contributors, ODbL 1.0                                   |
+| Text recognition models             | [Ocrs models](https://github.com/robertknight/ocrs-models), trained on the HierText dataset by Google Research, CC BY-SA 4.0         |
 
 For your own use you need to do nothing. When you pass on a table with columns
 added from these sources, name the sources. Columns from European regions (CC

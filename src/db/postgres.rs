@@ -11,11 +11,24 @@ use super::{DbConnection, DbConnector, DbWriteMode, DbWriteReport, auth, runtime
 
 /// Which Postgres-wire flavour a connector speaks. Redshift is wire-compatible
 /// but has its own system catalogue views (`information_schema` on Redshift
-/// omits late-binding and external/Spectrum objects).
+/// omits late-binding and external/Spectrum objects). CockroachDB and
+/// YugabyteDB answer the PostgreSQL catalogue and session settings Octa uses
+/// (checked against CockroachDB v26.4 and YugabyteDB 2.25); their
+/// differences are in the SQL dialect, keyed on [`super::DbEngine`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PgDialect {
     Postgres,
     Redshift,
+    Cockroach,
+    Yugabyte,
+}
+
+impl PgDialect {
+    /// Takes `standard_conforming_strings`, `IntervalStyle` and a read-only
+    /// session as PostgreSQL does. Redshift has none of the three.
+    fn has_pg_session(self) -> bool {
+        self != PgDialect::Redshift
+    }
 }
 
 /// Schema-listing SQL for the dialect.
@@ -26,9 +39,15 @@ fn list_schemas_sql(d: PgDialect) -> &'static str {
              WHERE schema_name NOT IN ('pg_catalog', 'information_schema') \
              ORDER BY schema_name"
         }
-        PgDialect::Postgres => {
+        PgDialect::Postgres | PgDialect::Yugabyte => {
             "SELECT schema_name FROM information_schema.schemata \
              WHERE schema_name NOT IN ('pg_catalog', 'information_schema') \
+             ORDER BY schema_name"
+        }
+        PgDialect::Cockroach => {
+            "SELECT schema_name FROM information_schema.schemata \
+             WHERE schema_name NOT IN \
+             ('pg_catalog', 'information_schema', 'crdb_internal', 'pg_extension') \
              ORDER BY schema_name"
         }
     }
@@ -42,7 +61,7 @@ fn list_tables_sql(d: PgDialect, schema: &str) -> String {
             "SELECT table_name FROM svv_redshift_tables \
              WHERE schema_name = '{s}' ORDER BY table_name"
         ),
-        PgDialect::Postgres => format!(
+        PgDialect::Postgres | PgDialect::Cockroach | PgDialect::Yugabyte => format!(
             "SELECT table_name FROM information_schema.tables \
              WHERE table_schema = '{s}' ORDER BY table_name"
         ),
@@ -59,7 +78,7 @@ pub struct PostgresConnector {
     conn_label: String,
     dialect: PgDialect,
     /// A connection without "Allow writes": every transaction is read-only
-    /// (see [`READ_ONLY_SQL`]). Plain PostgreSQL only; Redshift is untested.
+    /// (see [`READ_ONLY_SQL`]). Not on Redshift, which is untested.
     read_only: bool,
 }
 
@@ -78,9 +97,9 @@ impl PostgresConnector {
         Self::connect_with_dialect(conn, stored, PgDialect::Postgres)
     }
 
-    /// Connect, tagging the connector with a Postgres-wire dialect (plain
-    /// Postgres or Redshift). Only the catalogue SQL and reported engine
-    /// differ; the wire protocol and TLS setup are identical.
+    /// Connect, tagging the connector with a Postgres-wire dialect. Only the
+    /// catalogue SQL, session settings and reported engine differ; the wire
+    /// protocol and TLS setup are identical.
     pub fn connect_with_dialect(
         conn: &DbConnection,
         stored: Option<&str>,
@@ -140,7 +159,7 @@ impl PostgresConnector {
         // `emp`. Redshift has no such setting.
         // Intervals print as `1 day 02:00:00` only in this style; an
         // `iso_8601` server default would hand Octa `P1DT2H`.
-        if dialect == PgDialect::Postgres {
+        if dialect.has_pg_session() {
             runtime()
                 .block_on(client.batch_execute("SET standard_conforming_strings TO on"))
                 .context("switching on standard_conforming_strings")?;
@@ -148,7 +167,7 @@ impl PostgresConnector {
                 .block_on(client.batch_execute("SET IntervalStyle TO 'postgres'"))
                 .context("pinning IntervalStyle")?;
         }
-        let read_only = dialect == PgDialect::Postgres && !conn.allow_writes;
+        let read_only = dialect.has_pg_session() && !conn.allow_writes;
         if read_only {
             runtime()
                 .block_on(client.batch_execute(READ_ONLY_SQL))
@@ -245,6 +264,8 @@ impl DbConnector for PostgresConnector {
         match self.dialect {
             PgDialect::Postgres => super::DbEngine::Postgres,
             PgDialect::Redshift => super::DbEngine::Redshift,
+            PgDialect::Cockroach => super::DbEngine::CockroachDb,
+            PgDialect::Yugabyte => super::DbEngine::YugabyteDb,
         }
     }
 
@@ -336,15 +357,13 @@ impl DbConnector for PostgresConnector {
         data: &DataTable,
     ) -> Result<DbWriteReport> {
         super::reject_catalog(self.engine(), catalog)?;
-        super::write_table_generic(
-            self,
-            super::DbEngine::Postgres,
-            None,
-            schema,
-            table,
-            mode,
-            data,
-        )
+        // Redshift writes PostgreSQL's DDL, as it always has; the other two
+        // keep their own engine so their catalogue spelling is used.
+        let engine = match self.dialect {
+            PgDialect::Redshift => super::DbEngine::Postgres,
+            _ => self.engine(),
+        };
+        super::write_table_generic(self, engine, None, schema, table, mode, data)
     }
 
     fn cancel_handle(&self) -> Option<Box<dyn Fn() + Send>> {

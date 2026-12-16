@@ -18,6 +18,7 @@ use octa::ui::settings::{
 };
 
 use super::super::pushdown::{ServerTask, TaskPoll};
+use super::super::rows_behind::{DrillSource, DrillSpec};
 use super::super::state::{OctaApp, TabState};
 use super::timeseries::time_column_order;
 use super::widgets::{col_combo, col_combo_ordered};
@@ -30,8 +31,8 @@ pub(crate) struct CohortState {
     pub(crate) show: Show,
     pub(crate) sum_col: Option<usize>,
     pub(crate) heatmap: bool,
-    /// The server run, while it is going.
-    pub(crate) task: Option<ServerTask<Cells>>,
+    /// The server run, while it is going, and the tab it counts.
+    pub(crate) task: Option<(ServerTask<Cells>, DrillSource)>,
     pub(crate) error: Option<String>,
     size: DialogSize,
 }
@@ -77,8 +78,12 @@ impl OctaApp {
         cells: &Cells,
         heatmap: bool,
         note: Option<String>,
+        mut drill: DrillSource,
     ) {
-        let source_label = self.tabs[self.active_tab].result_source_label();
+        let source_label = drill.label.clone();
+        if let DrillSpec::Cohort { cohorts, .. } = &mut drill.spec {
+            *cohorts = cells.sizes.keys().copied().collect();
+        }
         let table = cohort::wide(cells);
         let periods = table.col_count().saturating_sub(2);
         let mut tab = TabState::new(self.settings.default_search_mode);
@@ -89,6 +94,7 @@ impl OctaApp {
         tab.custom_tab_label = Some(format!("{} - {source_label}", t("cohort.tab_label")));
         tab.table = table;
         tab.filter_dirty = true;
+        tab.drill = Some(drill);
         let long = heatmap.then(|| cohort::long_from_wide(&tab.table));
         self.tabs.push(tab);
         let result_idx = self.tabs.len() - 1;
@@ -146,15 +152,15 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     let partial = tab.source_has_more();
 
     // A server run that finished since the last frame.
-    let mut finished: Option<Cells> = None;
-    if let Some(task) = &st.task {
+    let mut finished: Option<(Cells, DrillSource)> = None;
+    if let Some((task, drill)) = &st.task {
         let done = match task.poll() {
             TaskPoll::Pending => {
                 ctx.request_repaint();
                 false
             }
             TaskPoll::Ready(cells) => {
-                finished = Some(cells);
+                finished = Some((cells, drill.clone()));
                 true
             }
             TaskPoll::Failed(e) => {
@@ -170,8 +176,8 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             st.task = None;
         }
     }
-    if let Some(cells) = finished {
-        app.open_cohort_result(&cells, st.heatmap, None);
+    if let Some((cells, drill)) = finished {
+        app.open_cohort_result(&cells, st.heatmap, None, drill);
         return;
     }
 
@@ -340,6 +346,15 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     if run && let (Some(w), Some(c)) = (st.who, st.when) {
         st.error = None;
         let tab = &app.tabs[app.active_tab];
+        let drill = |server| {
+            let spec = DrillSpec::Cohort {
+                who: col_names[w].clone(),
+                when: col_names[c].clone(),
+                period: st.period,
+                cohorts: Vec::new(),
+            };
+            app.drill_source(spec, server)
+        };
         match server {
             Some(src) if when_is_date => {
                 let names = &col_names;
@@ -352,7 +367,8 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                     .unwrap_or_default();
                 let (period, show) = (st.period, st.show);
                 let s2 = src.clone();
-                st.task = Some(app.spawn_server_task(
+                let drill = drill(Some(src.clone()));
+                let task = app.spawn_server_task(
                     src.conn.clone(),
                     t("cohort.title"),
                     move |conn, stop| {
@@ -366,7 +382,8 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                         };
                         octa::db::pushdown::cohort::run(conn, &s2, &spec, stop)
                     },
-                ));
+                );
+                st.task = Some((task, drill));
             }
             _ => {
                 let mut snap = tab.table.clone();
@@ -381,7 +398,8 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                 match cohort::collect(&snap, &spec) {
                     Ok(cells) => {
                         let note = partial.then(|| t("cohort.loaded_note"));
-                        app.open_cohort_result(&cells, st.heatmap, note);
+                        let drill = drill(None);
+                        app.open_cohort_result(&cells, st.heatmap, note, drill);
                         return;
                     }
                     Err(e) => st.error = Some(t(e.key())),

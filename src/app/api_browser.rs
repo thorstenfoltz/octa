@@ -11,6 +11,7 @@ use octa::api::{ApiConnection, client};
 use octa::i18n::t;
 use octa::ui::settings::api_secrets;
 
+use super::file_io::open_order::Open;
 use super::state::OctaApp;
 
 /// Which endpoint a tab came from, so Refresh knows what to re-run. The
@@ -29,6 +30,7 @@ pub(crate) enum ApiOpenResult {
         origin: ApiOrigin,
         /// Set when the read stopped on a limit rather than the last page.
         note: Option<String>,
+        open: Open,
     },
     Failed(String),
 }
@@ -60,6 +62,7 @@ impl OctaApp {
         let task = self
             .long_tasks
             .start(octa::i18n::t("notify.task_api_fetch"));
+        let open = self.begin_open(&super::refresh::api_source(&conn.id, path.as_deref()));
         std::thread::spawn(move || {
             let _task = task;
             let opts = client::FetchOptions {
@@ -79,6 +82,7 @@ impl OctaApp {
                         label,
                         origin,
                         note,
+                        open,
                     }
                 }
                 // `{e:#}` not `{e}`: anyhow's plain Display shows only the
@@ -112,26 +116,26 @@ impl OctaApp {
                     label,
                     origin,
                     note,
-                } => {
-                    let mut new_tab =
-                        super::state::TabState::new(self.settings.default_search_mode);
+                    open,
+                } => self.place_open(open, |app| {
+                    let mut new_tab = super::state::TabState::new(app.settings.default_search_mode);
                     new_tab.table = *table;
                     new_tab.custom_tab_label = Some(label);
-                    if self.take_reload_slot(&super::refresh::api_source(
+                    if app.take_reload_slot(&super::refresh::api_source(
                         &origin.conn_id,
                         origin.path.as_deref(),
                     )) == super::refresh::ReloadSlot::Dropped
                     {
-                        continue;
+                        return;
                     }
                     new_tab.api_origin = Some(origin);
-                    self.push_result_tab(new_tab);
+                    app.push_result_tab(new_tab);
                     // A partial read says so: a truncated table that looks
                     // complete is the failure mode worth shouting about.
                     if let Some(note) = note {
-                        self.status_message = Some((note, std::time::Instant::now()));
+                        app.status_message = Some((note, std::time::Instant::now()));
                     }
-                }
+                }),
                 ApiOpenResult::Failed(msg) => {
                     self.fail_reload("api:");
                     self.status_message = Some((msg, std::time::Instant::now()));

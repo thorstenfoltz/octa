@@ -15,7 +15,8 @@ gate before it.
   Pick a type and the column converts on the spot, with no dialog to
   answer. When some values in the column would not convert, it opens the
   dialog below instead of half-converting a column you clicked through
-  in a single gesture.
+  in a single gesture. With several columns selected, right-clicking the
+  header of any one of them converts all of them, as one step.
 - **Columns -> Change type...** opens that dialog directly, for when you
   want to see what will happen first. The action also has a rebindable
   shortcut, shipped unbound; set one under **Settings > Shortcuts** if
@@ -26,12 +27,16 @@ value means.
 
 ## What the dialog shows
 
-- The column, and the type it currently has.
-- The type to change it to.
-- A summary line: how many of the loaded values convert, and how many
-  will not.
-- The first ten values that will not convert, with their row numbers, so
-  you can see what kind of thing is in the way before committing.
+- The columns to convert, as a tick list. It opens on the columns you
+  had selected (or the column of the selected cell), and you can tick
+  more or fewer.
+- The type to change them to.
+- One line per column: its current type, how many of the loaded values
+  convert, and how many will not. A column the conversion would leave
+  alone is shown in red, with the reason when you hover it.
+- For each column, the first ten values that will not convert, with
+  their row numbers, so you can see what kind of thing is in the way
+  before committing.
 
 On a partly loaded file these counts describe the rows that are loaded,
 not the whole file, and the dialog says so.
@@ -71,7 +76,7 @@ way back out of a conversion you did not want.
 ## Dates
 
 Dates go through the same seven layouts the loader itself uses, and the
-layout is chosen for the **whole column**: whichever one reads the most
+layout is chosen for **each column as a whole**: whichever one reads the most
 values wins, and then every value is read that way.
 
 That choice is what makes the feature safe. Reading each value on its
@@ -89,6 +94,60 @@ Two consequences worth knowing:
   convention it was not written in.
 - A genuinely ambiguous column, where `01/02/2020` reads equally well as
   DD/MM and MM/DD, is read as DD/MM.
+
+A date and time may carry its zone at the end: `Z`, `UTC` or `GMT`
+(`2020-07-01 07:35:48 UTC`, the way BigQuery writes its timestamps as
+text), or an offset such as `+02:00`, `+0200` or `+02`, with or without a
+space before it. The zone is kept (see Time zones below). Zone abbreviations such as
+`CET` or `CST` are not read, because the same letters name different
+zones in different places, and a wrong guess would move every value.
+
+### Time zones
+
+A date and time written with a zone (`UTC`, `GMT`, `Z`, `+02:00`,
+`+0200`, `+02`) keeps it:
+
+- **Every value has the same zone**: the column keeps that zone. The type
+  in the column header names it (`Timestamp(UTC)`)
+  and each cell shows the time as written, without the zone:
+  `2020-07-01 09:35:48 +02:00` shows `2020-07-01 09:35:48` in a `+02:00`
+  column.
+- **The zones differ**: every value is moved to UTC and the type says
+  UTC, since a column names one zone.
+- **No value has a zone**: the column has none either
+  (`Timestamp`).
+
+For Date and time the dialog shows, beside each column's type now, the
+type it will get, zone included.
+
+Parquet, Arrow, DuckDB and Lance files save the zone and the right moment.
+Excel, CSV, JSON and every other format have no place for a zone, so a save to
+one of them [asks what should happen to it](saving.md#time-zones): lose it,
+keep the column as text with the zone, or put the zone in a column of its own.
+Save to database stores the right moment, in UTC, on every database
+and in DuckDB and SQLite files.
+
+When a column mixes zones, or has values with a zone and values without,
+the dialog says so under the column, with the count per zone ("Mixes
+time zones (UTC 980, +02:00 15, no zone 5)"). Choosing a type from the
+column header opens the dialog for such a column instead of converting
+at once. Two choices settle it:
+
+- **Values without a zone**: **Keep as text** (the default, nothing is
+  guessed), **Read as UTC**, or **Read in a zone you pick**. In a picked
+  zone, a time inside a clock change (the hour that happens twice in
+  autumn or never in spring) keeps its text. Values read this way count
+  as having that zone: read as UTC beside `UTC` values, the column stays
+  UTC with every time as written; beside `+02:00` values, the zones
+  differ and the column becomes UTC. Values kept as text do not count.
+- **Keep each value's zone in a new column** adds `<column>_zone` right
+  after the column, holding the zone each value was written in, empty
+  where the value had none.
+
+Both choices are greyed until a ticked column mixes zones, and apply to
+every ticked column that does. One <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes
+the conversion together with its zone column. A recipe records the
+choices.
 
 ### How the layout is chosen, and the knob that controls it
 
@@ -133,6 +192,18 @@ loader asks. A column where most but not all values are dates stays
 text, with a note naming the values that are not; **Change type**
 converts it anyway and keeps those values as text.
 
+A column whose values all carry one zone converts and keeps that zone,
+its cells showing the time as written. A column that mixes zones, or has values with
+a zone beside values without, stays text and is listed in the banner
+"Kept as text because the time zones differ in ...", with the count per
+zone and a **Change type...** button that opens the dialog on those
+columns with Date and time chosen, where you decide how to read the
+values without a zone. `2020-07-01 07:35:48 UTC` beside
+`2020-07-01 09:35:48` stays text and is listed, and so does `... UTC`
+beside `... +02:00`. With **Detect dates on load** on, **Use as header
+row** and **First row is header** check dates again and show the same
+banner.
+
 ## Strict or mixed
 
 By default the conversion is **mixed**: what parses is converted, and what
@@ -144,19 +215,23 @@ still sorts and sums as a number column while quietly leaving the
 stragglers out, and you may prefer to know before the column is changed
 rather than after.
 
-Tick **Only convert if every value converts** and the conversion is
-refused whenever anything would fail. Nothing is changed at all: not the
-values, not the column's declared type, and nothing lands on the undo
-stack. The dialog stays open and says how many values blocked it, so you
-can look at them in the failure list, fix them, or untick the box and
-convert the rest anyway.
+Tick **Only convert if every value converts** and a column is refused
+whenever anything in it would fail. That column is not changed at all:
+not its values, not its declared type. The other ticked columns still
+convert. The dialog then stays open on the columns it left alone, naming
+each one and how many values blocked it, so you can look at them in the
+failure list, fix them, or untick the box and convert the rest anyway.
+
+A column where not a single value converts is never changed, strict or
+not, since it would get the new type with every value still text. The
+dialog names it in the same way.
 
 ## Undo
 
-The whole conversion is one entry on the undo stack, not one per cell. A
-single <kbd>Ctrl</kbd>+<kbd>Z</kbd> puts the column back exactly as it
-was, including the values that kept their text and the column's original
-declared type.
+The whole conversion is one entry on the undo stack, not one per cell
+or per column. A single <kbd>Ctrl</kbd>+<kbd>Z</kbd> puts every column
+it converted back exactly as it was, including the values that kept
+their text and each column's original declared type.
 
 ## Read-only mode
 

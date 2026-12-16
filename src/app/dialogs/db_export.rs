@@ -376,7 +376,11 @@ pub(crate) fn render_db_export_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                             .selected_text(st.format.label())
                             .show_ui(ui, |ui| {
                                 for f in ExportFormat::ALL {
-                                    ui.selectable_value(&mut st.format, f, f.label());
+                                    ui.selectable_value(&mut st.format, f, f.label())
+                                        .on_hover_text(t(&format!(
+                                            "fmtname.{}_hint",
+                                            f.name_stem()
+                                        )));
                                 }
                             })
                             .response

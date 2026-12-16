@@ -338,3 +338,396 @@ fn change_type_makes_times_and_keeps_what_does_not_parse() {
         "a nanosecond digit keeps a ns type"
     );
 }
+
+#[test]
+fn a_column_of_utc_timestamps_converts_whole() {
+    // The text BigQuery exports and spreadsheets keep: `... 07:35:48 UTC`.
+    let mut t = text_col(
+        "pickup_datetime",
+        &[
+            s("2020-07-01 07:35:48 UTC"),
+            s("2020-07-02 08:59:31 UTC"),
+            CellValue::Null,
+        ],
+    );
+    let p = preview_retype(&t, 0, TargetType::DateTime);
+    assert_eq!((p.convertible, p.failed), (2, 0));
+    let out = apply_retype_with(&mut t, 0, TargetType::DateTime, Strictness::Strict);
+    assert_eq!(out.refused, None);
+    assert_eq!(
+        t.rows[0][0],
+        CellValue::DateTime("2020-07-01 07:35:48".into())
+    );
+    assert_eq!(
+        t.columns[0].data_type, r#"Timestamp(Microsecond, Some("UTC"))"#,
+        "the zone every value said is kept in the type"
+    );
+}
+
+/// UTC, +02:00 and no zone in one column, plus a blank.
+fn zoned_column() -> DataTable {
+    text_col(
+        "pickup",
+        &[
+            s("2020-07-01 07:35:48 UTC"),
+            s("2020-07-01 09:35:48 +02:00"),
+            s("2020-07-01 09:35:48"),
+            CellValue::Null,
+        ],
+    )
+}
+
+/// One zone next to zone-less values, default options: the zone-less values
+/// keep their text and are counted as such.
+#[test]
+fn one_zone_with_zoneless_values_keeps_them_as_text_and_counts_them() {
+    let mut t = text_col(
+        "t",
+        &[
+            s("2020-07-01 07:35:48 UTC"),
+            s("2020-07-01 09:35:48"),
+            s("2020-07-01 10:35:48"),
+        ],
+    );
+    let p = preview_retype(&t, 0, TargetType::DateTime);
+    assert_eq!((p.zones.zoned(), p.zones.none), (1, 2));
+    assert_eq!((p.convertible, p.failed), (1, 2));
+    apply_retype_with(&mut t, 0, TargetType::DateTime, Strictness::Mixed);
+    assert_eq!(t.rows[1][0], s("2020-07-01 09:35:48"), "kept as text");
+}
+
+/// A mixed column is read as one and counts its zones; by default the
+/// zone-less value keeps its text, so nothing is guessed.
+#[test]
+fn a_mixed_column_is_read_as_one_and_counts_its_zones() {
+    let p = preview_retype(&zoned_column(), 0, TargetType::DateTime);
+    assert_eq!(p.zones.summary("no zone"), "+02:00 1, UTC 1, no zone 1");
+    assert_eq!((p.convertible, p.failed), (2, 1));
+    assert_eq!(p.failures[0], (2, "2020-07-01 09:35:48".to_string()));
+}
+
+#[test]
+fn zoneless_values_read_as_utc_or_in_a_picked_zone() {
+    let opts = |zoneless| ZoneOptions {
+        zoneless,
+        keep_zone: false,
+    };
+    let mut t = zoned_column();
+    let out = apply_with_zones(
+        &mut t,
+        0,
+        TargetType::DateTime,
+        Strictness::Strict,
+        opts(ZonelessAs::Utc),
+    );
+    assert_eq!(out.refused, None);
+    assert_eq!(
+        t.rows[1][0],
+        CellValue::DateTime("2020-07-01 07:35:48".into()),
+        "moved to UTC"
+    );
+    assert_eq!(
+        t.rows[2][0],
+        CellValue::DateTime("2020-07-01 09:35:48".into()),
+        "read as UTC"
+    );
+
+    let mut t = zoned_column();
+    apply_with_zones(
+        &mut t,
+        0,
+        TargetType::DateTime,
+        Strictness::Strict,
+        opts(ZonelessAs::Zone(chrono_tz::Europe::Berlin)),
+    );
+    assert_eq!(
+        t.rows[2][0],
+        CellValue::DateTime("2020-07-01 07:35:48".into()),
+        "Berlin summer time is two hours ahead of UTC"
+    );
+}
+
+/// 02:30 never happened in Berlin on 31 March 2024 and happened twice on
+/// 27 October 2024: both keep their text and are counted, never guessed.
+#[test]
+fn a_time_inside_a_clock_change_keeps_its_text() {
+    let mut t = text_col(
+        "t",
+        &[
+            s("2024-03-31 01:30:00 UTC"),
+            s("2024-03-31 02:30:00"),
+            s("2024-10-27 02:30:00"),
+        ],
+    );
+    let berlin = ZoneOptions {
+        zoneless: ZonelessAs::Zone(chrono_tz::Europe::Berlin),
+        keep_zone: false,
+    };
+    let p = preview_with_zones(&t, 0, TargetType::DateTime, berlin);
+    assert_eq!((p.convertible, p.failed), (1, 2));
+    let out = apply_with_zones(&mut t, 0, TargetType::DateTime, Strictness::Mixed, berlin);
+    assert_eq!(out.kept_as_text, vec![(1, 0), (2, 0)]);
+    assert_eq!(t.rows[1][0], s("2024-03-31 02:30:00"));
+}
+
+/// The zone column sits right after the converted one, numbered when its
+/// name is taken, empty where the file gave no zone (even when that value
+/// was read as UTC), and goes with the conversion in one undo step.
+#[test]
+fn the_zone_column_keeps_what_each_value_said() {
+    let mut t = zoned_column();
+    t.columns.push(ColumnInfo {
+        name: "pickup_zone".into(),
+        data_type: "Utf8".into(),
+    });
+    for row in &mut t.rows {
+        row.push(CellValue::Null);
+    }
+    let before = t.undo_stack.len();
+    let out = apply_with_zones(
+        &mut t,
+        0,
+        TargetType::DateTime,
+        Strictness::Mixed,
+        ZoneOptions {
+            zoneless: ZonelessAs::Utc,
+            keep_zone: true,
+        },
+    );
+    assert_eq!(out.zone_column.as_deref(), Some("pickup_zone_2"));
+    assert_eq!(t.columns[1].name, "pickup_zone_2");
+    assert_eq!(t.get(0, 1), Some(&s("UTC")));
+    assert_eq!(t.get(1, 1), Some(&s("+02:00")));
+    assert_eq!(t.get(2, 1), Some(&CellValue::Null));
+    assert_eq!(t.undo_stack.len(), before + 1, "one undo step");
+    assert!(!t.is_edited(0, 1) && !t.is_edited(1, 1), "not hand-edited");
+    t.undo();
+    assert_eq!(t.columns.len(), 2);
+    assert_eq!(t.get(0, 0), Some(&s("2020-07-01 07:35:48 UTC")));
+    t.redo();
+    assert_eq!(t.columns[1].name, "pickup_zone_2");
+    assert_eq!(t.get(0, 1), Some(&s("UTC")));
+    assert_eq!(t.get(1, 1), Some(&s("+02:00")));
+    assert_eq!(
+        t.get(0, 0),
+        Some(&CellValue::DateTime("2020-07-01 07:35:48".into()))
+    );
+}
+
+/// One zone throughout is not mixed: it converts as before and gets no
+/// zone column even when asked.
+#[test]
+fn a_column_with_one_zone_adds_no_zone_column() {
+    let mut t = text_col(
+        "t",
+        &[s("2020-07-01 07:35:48 UTC"), s("2020-07-02 07:35:48 UTC")],
+    );
+    let out = apply_with_zones(
+        &mut t,
+        0,
+        TargetType::DateTime,
+        Strictness::Strict,
+        ZoneOptions {
+            keep_zone: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!((out.refused, out.zone_column), (None, None));
+    assert_eq!(t.columns.len(), 1);
+}
+
+#[test]
+fn zoneless_words_read_back() {
+    for z in [
+        ZonelessAs::Text,
+        ZonelessAs::Utc,
+        ZonelessAs::Zone(chrono_tz::Europe::Berlin),
+    ] {
+        assert_eq!(ZonelessAs::parse(&z.word()), Some(z));
+    }
+    assert_eq!(ZonelessAs::parse("Mars/Olympus"), None);
+}
+
+/// By default the zone-less value keeps its text, so Strict refuses it.
+#[test]
+fn strict_refuses_a_zoneless_value_by_default() {
+    let mut t = zoned_column();
+    let out = apply_with_zones(
+        &mut t,
+        0,
+        TargetType::DateTime,
+        Strictness::Strict,
+        ZoneOptions::default(),
+    );
+    assert_eq!(out.refused, Some(1));
+    assert_eq!(t.get(0, 0), Some(&s("2020-07-01 07:35:48 UTC")));
+    assert_eq!(t.columns.len(), 1);
+}
+
+/// What the CSV reader hands over: a zoned value typed as a date and time
+/// next to plain text, in one Utf8 column.
+#[test]
+fn a_typed_zoned_cell_beside_text_counts_and_converts_like_text() {
+    let mut t = text_col(
+        "pickup",
+        &[
+            s("2020-07-01 07:35:48 UTC"),
+            CellValue::DateTime("2020-07-01 09:35:48 +02:00".into()),
+            s("abc"),
+        ],
+    );
+    let p = preview_retype(&t, 0, TargetType::DateTime);
+    assert_eq!(p.zones.summary("no zone"), "+02:00 1, UTC 1");
+    let out = apply_retype_with(&mut t, 0, TargetType::DateTime, Strictness::Mixed);
+    assert_eq!(out.converted, 2);
+    assert_eq!(
+        t.get(1, 0),
+        Some(&CellValue::DateTime("2020-07-01 07:35:48".into()))
+    );
+}
+
+fn zoned_type(zone: &str) -> String {
+    format!("Timestamp(Microsecond, Some({zone:?}))")
+}
+
+/// Convert `values` to Date and time with `zoneless`, checking the preview
+/// names the zone the apply gives.
+fn convert_zoned(values: &[&str], zoneless: ZonelessAs) -> DataTable {
+    let cells: Vec<CellValue> = values.iter().map(|v| s(v)).collect();
+    let mut t = text_col("t", &cells);
+    let opts = ZoneOptions {
+        zoneless,
+        keep_zone: false,
+    };
+    let preview = preview_with_zones(&t, 0, TargetType::DateTime, opts);
+    let out = apply_with_zones(&mut t, 0, TargetType::DateTime, Strictness::Mixed, opts);
+    assert_eq!(
+        preview.zone, out.zone,
+        "the preview names the zone the apply gives"
+    );
+    t
+}
+
+/// The converted column names the zone its values share and holds the clock
+/// as written; when the zones differ it is UTC; without zones it names none.
+#[test]
+fn the_converted_column_names_the_zone_its_values_share() {
+    let dt = |v: &str| CellValue::DateTime(v.into());
+
+    let t = convert_zoned(
+        &["2020-07-01 09:35:48", "2020-07-02 10:00:00"],
+        ZonelessAs::Text,
+    );
+    assert_eq!(
+        t.columns[0].data_type, "Timestamp(Microsecond, None)",
+        "no zone"
+    );
+
+    let t = convert_zoned(
+        &["2020-07-01 09:35:48 +02:00", "2020-07-02 10:00:00+02"],
+        ZonelessAs::Text,
+    );
+    assert_eq!(t.columns[0].data_type, zoned_type("+02:00"));
+    assert_eq!(
+        t.rows[0][0],
+        dt("2020-07-01 09:35:48"),
+        "the clock as written"
+    );
+    assert_eq!(t.rows[1][0], dt("2020-07-02 10:00:00"));
+
+    let t = convert_zoned(
+        &["2020-07-01 07:35:48 UTC", "2020-07-01 09:35:48"],
+        ZonelessAs::Utc,
+    );
+    assert_eq!(
+        t.columns[0].data_type,
+        zoned_type("UTC"),
+        "read as UTC is UTC"
+    );
+    assert_eq!(t.rows[1][0], dt("2020-07-01 09:35:48"));
+
+    let t = convert_zoned(
+        &["2020-07-01 07:35:48 UTC", "2020-07-01 09:35:48 +02:00"],
+        ZonelessAs::Text,
+    );
+    assert_eq!(t.columns[0].data_type, zoned_type("UTC"), "two zones");
+    assert_eq!(t.rows[1][0], dt("2020-07-01 07:35:48"), "moved to UTC");
+
+    let t = convert_zoned(
+        &["2020-07-01 07:35:48 UTC", "2020-07-01 09:35:48"],
+        ZonelessAs::Zone(chrono_tz::Europe::Berlin),
+    );
+    assert_eq!(t.columns[0].data_type, zoned_type("UTC"), "UTC and Berlin");
+    assert_eq!(
+        t.rows[1][0],
+        dt("2020-07-01 07:35:48"),
+        "Berlin moved to UTC"
+    );
+
+    let t = convert_zoned(
+        &["2020-07-01 09:35:48 +02:00", "2020-07-01 09:35:48"],
+        ZonelessAs::Text,
+    );
+    assert_eq!(
+        t.columns[0].data_type,
+        zoned_type("+02:00"),
+        "a value kept as text does not count"
+    );
+    assert_eq!(t.rows[0][0], dt("2020-07-01 09:35:48"));
+    assert_eq!(t.rows[1][0], s("2020-07-01 09:35:48"));
+
+    let t = convert_zoned(
+        &["2020-07-01 09:35:48 +02:00", "2020-07-01 09:35:48"],
+        ZonelessAs::Utc,
+    );
+    assert_eq!(t.columns[0].data_type, zoned_type("UTC"), "+02:00 and UTC");
+    assert_eq!(t.rows[0][0], dt("2020-07-01 07:35:48"));
+    assert_eq!(t.rows[1][0], dt("2020-07-01 09:35:48"));
+}
+
+/// A column that already names a zone (Parquet, DuckDB) keeps it when
+/// converted to Date and time again: its cells are clocks in that zone.
+#[test]
+fn a_column_that_names_a_zone_keeps_it() {
+    let mut t = text_col("t", &[CellValue::DateTime("2020-07-01 09:35:48".into())]);
+    t.columns[0].data_type = zoned_type("Europe/Berlin");
+    apply_retype_with(&mut t, 0, TargetType::DateTime, Strictness::Mixed);
+    assert_eq!(t.columns[0].data_type, zoned_type("Europe/Berlin"));
+    assert_eq!(
+        t.rows[0][0],
+        CellValue::DateTime("2020-07-01 09:35:48".into())
+    );
+    assert!(TargetType::DateTime.is_type_of(&t.columns[0].data_type));
+}
+
+/// A value with a zone put into a column that already names one: the
+/// column's own cells are clocks in its zone, so they count as that zone.
+/// The same zone keeps the column as it is; another one moves every cell to
+/// UTC, never only the new value under a type that changed.
+#[test]
+fn a_zoned_value_put_into_a_zoned_column_reads_the_rest_in_its_zone() {
+    let dt = |v: &str| CellValue::DateTime(v.into());
+    let column = |pasted: &str| {
+        let mut t = text_col("t", &[dt("2020-07-01 09:35:48"), s(pasted)]);
+        t.columns[0].data_type = zoned_type("+02:00");
+        t
+    };
+
+    let mut t = column("2020-07-01 11:00:00 +02:00");
+    let p = preview_with_zones(&t, 0, TargetType::DateTime, ZoneOptions::default());
+    assert!(!p.zones.is_mixed(), "one zone, nothing to ask");
+    apply_retype_with(&mut t, 0, TargetType::DateTime, Strictness::Mixed);
+    assert_eq!(t.columns[0].data_type, zoned_type("+02:00"));
+    assert_eq!(t.rows[0][0], dt("2020-07-01 09:35:48"));
+    assert_eq!(t.rows[1][0], dt("2020-07-01 11:00:00"));
+
+    let mut t = column("2020-07-01 11:00:00 UTC");
+    apply_retype_with(&mut t, 0, TargetType::DateTime, Strictness::Mixed);
+    assert_eq!(t.columns[0].data_type, zoned_type("UTC"));
+    assert_eq!(
+        t.rows[0][0],
+        dt("2020-07-01 07:35:48"),
+        "the clock moved too"
+    );
+    assert_eq!(t.rows[1][0], dt("2020-07-01 11:00:00"));
+}

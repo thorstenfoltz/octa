@@ -75,3 +75,31 @@ fn time_and_interval_types_read_typed() {
         CellValue::String("oops".into())
     );
 }
+
+/// The samples' coordinator speaks plain HTTP: typed as a bare host, Test
+/// connection failed with "received corrupt message of type
+/// InvalidContentType", which names neither TLS nor what to change.
+#[test]
+fn a_bare_host_on_a_plain_http_coordinator_says_to_write_http() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+    let conn = DbConnection {
+        engine: DbEngine::Trino,
+        host: "127.0.0.1".into(),
+        port,
+        ..DbConnection::file("t".into(), "t", DbEngine::DuckDb, "", false)
+    };
+    let err = TrinoConnector::connect(&conn, None)
+        .unwrap()
+        .run("SELECT 1", 1)
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("http://"), "{err:#}");
+}

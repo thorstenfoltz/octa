@@ -13,17 +13,13 @@ use std::sync::OnceLock;
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{EnvFilter, fmt, reload};
 
-use crate::ui::settings::AppSettings;
-
 /// Stored once `init_logging` runs; flips the filter live when debug mode toggles.
 static RELOAD: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
 
 /// Directory for all diagnostic files (rolling log, crash report, run lock):
-/// `config_dir/logs`. Keeps the config directory itself uncluttered.
-/// ponytail: old files left directly in config_dir from before this move are
-/// not migrated; a fresh log just starts under logs/.
+/// `config_dir/logs`.
 pub fn logs_dir() -> Option<PathBuf> {
-    AppSettings::config_dir().map(|d| d.join("logs"))
+    crate::config_paths::logs_dir()
 }
 
 fn directive(debug: bool) -> &'static str {

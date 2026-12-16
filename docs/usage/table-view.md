@@ -151,6 +151,36 @@ sort; later keys break ties. Use the **^** / **v** buttons to reorder
 the keys, **Add column** for another key, and **x** to remove one.
 **Apply** sorts the table in place.
 
+### Sort by your own order
+
+Some values have an order of their own that neither A to Z nor
+numbers give you: `Low, Medium, High`, `Bronze, Silver, Gold`, weekdays,
+month names. Click **Custom order** beside a key in **Sort by columns...**
+and a list of that column's values opens under the keys. Drag a value by
+its handle, or use the arrows, to put it where its rows should go.
+
+- **Weekdays** and **Months** put the values in calendar order, Monday
+  and January first. They find short and long names (`Mon`, `Monday`,
+  `Sept.`) in the language Octa is set to and in English. Values that are
+  no day or month stay behind them.
+- **Usual order** drops the list and sorts that key the usual way again.
+- Values are matched ignoring upper and lower case.
+- A value that is not in the list, for example one that turns up in next
+  month's file, comes after the listed ones, in the usual order.
+- **Descending** turns the list around; the values not in it still come
+  last.
+- The list shows at most 1,000 values. A column with more is no list to
+  arrange by hand.
+
+The order is part of the sort, so a [recipe](recipes.md) records it and
+replays it on the next file, and the
+[`read_table`](../mcp/tools/read_table.md) and
+[`convert`](../mcp/tools/convert.md) tools take it as `order`.
+
+**Custom order** is greyed out on a database tab sorted by the server and
+on a file opened in large-file mode: those are sorted where the rows are
+stored, and that knows only the usual order.
+
 ### Sorting from the menu
 
 **Edit -> Sort rows -> Sort A -> Z** and **Sort Z -> A** sort the rows by the

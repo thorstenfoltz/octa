@@ -49,6 +49,7 @@ fn sample() -> Recipe {
             by: vec![SortKey {
                 column: "customer".into(),
                 descending: false,
+                order: vec!["Zed".into(), "Ann".into()],
             }],
             natural: false,
         }),
@@ -73,7 +74,8 @@ fn replaying_on_next_months_file_goes_by_name_not_position() {
     let out = apply_recipe(&mut t, &sample());
     assert!(out.iter().all(|o| o.error.is_none()), "{out:?}");
     assert_eq!(headers(&t), ["id", "customer"]);
-    assert_eq!(cells(&t), vec![vec!["1", "Anna"], vec!["2", "Zed"]]);
+    // The sort's own order puts Zed first; Anna is not in it, so she follows.
+    assert_eq!(cells(&t), vec![vec!["2", "Zed"], vec!["1", "Anna"]]);
 }
 
 #[test]
@@ -515,4 +517,55 @@ fn a_calculated_step_replays_by_name_and_round_trips_toml() {
     let c = t.column_index("amount_running_total").unwrap();
     assert_eq!(t.get(0, c), Some(&CellValue::Float(8.0)));
     assert_eq!(t.get(1, c), Some(&CellValue::Float(3.0)));
+}
+
+#[test]
+fn a_merge_step_survives_toml_and_replays_by_column_names() {
+    let text = r#"
+version = 1
+
+[[steps]]
+step = "merge_duplicates"
+columns = ["id"]
+newest_by = "seen"
+
+[steps.rules]
+amount = "sum"
+"#;
+    let r = Recipe::from_toml(text).unwrap();
+    assert_eq!(Recipe::from_toml(&r.to_toml().unwrap()).unwrap(), r);
+    let col = |n: &str, t: &str| ColumnInfo {
+        name: n.into(),
+        data_type: t.into(),
+    };
+    let mut t = DataTable {
+        // Another column order than the recipe was made on: names decide.
+        columns: vec![
+            col("seen", "Date32"),
+            col("amount", "Int64"),
+            col("id", "Utf8"),
+        ],
+        rows: vec![
+            vec![
+                CellValue::Date("2024-01-01".into()),
+                CellValue::Int(5),
+                CellValue::String("1".into()),
+            ],
+            vec![
+                CellValue::Date("2024-02-01".into()),
+                CellValue::Int(7),
+                CellValue::String("1".into()),
+            ],
+            vec![
+                CellValue::Date("2024-01-01".into()),
+                CellValue::Int(1),
+                CellValue::String("2".into()),
+            ],
+        ],
+        ..DataTable::empty()
+    };
+    r.steps[0].apply(&mut t).unwrap();
+    assert_eq!(t.row_count(), 2);
+    assert_eq!(t.get(0, 1), Some(&CellValue::Int(12)));
+    assert!(r.steps[0].describe().contains("id"));
 }

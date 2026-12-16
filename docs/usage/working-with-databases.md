@@ -34,6 +34,15 @@ megabytes of JSON crossing the network, and Databricks refuses any
 single result larger than 25 MiB. The CLI and the MCP server cannot
 scroll, so they ignore the page size and use the initial-load cap.
 
+**Hide a connection** you rarely open: right-click it and choose **Hide**.
+It leaves the tree, and a greyed **Hidden (n)** line at the bottom counts
+what is hidden. Click that line to see them, then **Show** beside one (or
+**Show** on its right-click menu) puts it back. Hiding only tidies the tree:
+the connection stays in Settings, in **Run on** and every other picker, in the
+command line and the MCP server, and libraries built on it keep working.
+**Search all** leaves hidden connections out. The Cloud sidebar and the SQL
+panel's list of libraries hide the same way.
+
 **Right-click a table** for **Copy to another connection...** and
 **Show metadata...**. "Show metadata" opens a read-only tab with the
 table's columns; on Databricks it runs `DESCRIBE TABLE EXTENDED`, so the
@@ -46,11 +55,19 @@ their tree has an extra top level: **catalog > schema > table** (a
 Snowflake database, a Databricks catalog, or a BigQuery project). Each
 level loads when you expand it. Browsing every BigQuery project needs
 the `resourcemanager.projects.list` permission; the connection's token
-uses the cloud-platform scope, which covers it. The other engines stay
+uses the cloud-platform scope, which covers it. A public project such as
+`bigquery-public-data` is in nobody's project list: put it in the connection's
+Database field and your own project in **Billing project** (see
+[Google BigQuery](database-connections.md#google-bigquery)), and the tree
+lists it too. The other engines stay
 two-level: MySQL/MariaDB, ClickHouse and Exasol are genuinely
-two-level, and a PostgreSQL / Redshift / SQL Server / Oracle connection
-browses the one database it is connected to (for Oracle, the schemas of
-the service it connected to, minus the ones Oracle ships).
+two-level, a PostgreSQL / Redshift / CockroachDB / YugabyteDB / SQL Server /
+Oracle / SAP HANA connection browses the one database it is connected to (for
+Oracle, the schemas of the service it connected to, minus the ones Oracle
+ships), MongoDB lists databases and their collections, Cassandra
+keyspaces and their tables, Cosmos DB databases and their containers, and
+Firestore the project's databases and their collections. Elasticsearch,
+OpenSearch and DynamoDB keep everything under one schema, `main`.
 
 Octa keeps one live connection per saved connection and reuses it
 across sidebar listings, table opens, and server queries (a dead
@@ -104,7 +121,8 @@ Things to know:
   `WHERE col = NULL` matches nothing, so the save would quietly touch no
   rows.
 - **No key at all? Rows are matched on all their values.** On Postgres,
-  MySQL, SQL Server, Oracle, Redshift and Exasol, a table with neither a primary
+  MySQL, SQL Server, Oracle, Redshift, CockroachDB, YugabyteDB, SAP HANA and
+  Exasol, a table with neither a primary
   key nor a usable unique constraint is still editable: the save builds
   `WHERE col1 = old1 AND col2 = old2 AND ...` from the whole baseline
   row, with `IS NULL` where the original value was NULL. A message says
@@ -166,10 +184,12 @@ more, so a change made in the meantime is caught too. **Cancel** closes the
 dialog and keeps your edits in the tab, unsaved. Applying the choices clears
 the tab's undo history, because the rows now start from the server's version.
 
-Postgres, MySQL, Oracle and SQL Server lock the rows they read again until the
-save commits, so nobody can change them between the check and the write.
-Redshift and Exasol read without a lock, which leaves a gap of milliseconds.
-MySQL, MariaDB and Oracle commit an `ALTER TABLE` on their own: when a save
+Postgres, CockroachDB, YugabyteDB, MySQL, Oracle, SAP HANA and SQL Server
+lock the rows they read again until the save commits, so nobody can change
+them between the check and the write. Redshift and Exasol read without a
+lock, which leaves a gap of milliseconds. MySQL, MariaDB, Oracle, CockroachDB
+and SAP HANA commit an `ALTER TABLE` on their own, and YugabyteDB ends the
+transaction at one, so Octa checks the rows again after it: when a save
 adds a column and the conflict only turns up after the column was added, the
 column stays on the server and the dialog says so.
 
@@ -205,15 +225,16 @@ See [`--sync-sql`](../cli/databases.md#generating-the-sync-sql).
 Right-click a table in the sidebar tree and pick **Copy to another
 connection...** to copy it into a different server (for example MySQL
 to Snowflake). Pick the target connection, schema, and table name, and
-a mode: **Create new** (error if the table exists), **Append**, or
-**Replace** (drop and recreate). Copy works **between any two of the
-twelve engines**, in either direction; the dialog annotates which lane a
+a mode: **Create new** (error if the table exists), **Append**,
+**Replace** (drop and recreate), or
+[**Update matching rows**](#updating-matching-rows). Copy works **between any two of the
+twenty-two engines**, in either direction; the dialog annotates which lane a
 given pair uses.
 
 There are two lanes, chosen automatically:
 
 - **Fast lane** - when *both* engines are DuckDB-attachable
-  (PostgreSQL, MySQL/MariaDB, Redshift). DuckDB attaches the source
+  (PostgreSQL, MySQL/MariaDB, Redshift, YugabyteDB). DuckDB attaches the source
   read-only and the target writable and runs one
   `INSERT INTO ... SELECT`. The data never passes through Octa's table
   model, so there is no row cap and no memory blow-up, and writes to
@@ -221,9 +242,14 @@ There are two lanes, chosen automatically:
   INSERTs. The DuckDB `postgres` / `mysql` extensions install over the
   network on first use (then cached).
 - **Universal lane** - any other pair (a warehouse, ClickHouse, Exasol,
-  Oracle, SQL Server on either side). Octa pulls the source in batches and
-  writes each batch to the target. It is slower because the data passes
-  through Octa, but it works for every engine combination.
+  Oracle, SQL Server, CockroachDB, SAP HANA, or a document store such as
+  MongoDB, Cassandra, Elasticsearch, DynamoDB, Cosmos DB or Firestore on
+  either side). Octa pulls the source in batches and writes each batch to the
+  target. It is slower because the data passes through Octa, but it works
+  for every engine combination, and **Update matching rows** always takes it.
+  A Cassandra target takes **Append** and **Update matching rows**, into a
+  table that exists (Create new and Replace are greyed with the reason), a MongoDB or Firestore target is a collection, an Elasticsearch
+  or OpenSearch target an index, and a Cosmos DB target a container.
 
 Either way, the target connection needs **Allow writes**. Agents can do
 the same via the `copy_db_table` MCP / Assistant tool.
@@ -241,7 +267,7 @@ In the dialog:
   **None** tick or untick them, and the find field narrows a long list.
 - **Folder**: where the files go. It is created if it does not exist.
 - **Format**: Parquet (small, and it keeps the column types), CSV, TSV or JSON
-  Lines. CSV takes its separator, quoting, decimal mark and byte order mark
+  Lines. CSV takes its separator, quoting, decimal mark and character set
   from **Settings > Saving files > Write options**.
 - **Replace files that are already there**: off by default, so a table whose
   file is already in the folder is skipped rather than overwritten.
@@ -290,11 +316,13 @@ With the SQL panel's **Libraries** button on, every editor knows it by the
 name you gave it, read-only, and a query joins it with local files, other
 libraries and your tabs:
 
-- PostgreSQL, MySQL/MariaDB and Redshift are read **live** through
-  DuckDB's `postgres` / `mysql` add-ons (installed over the network on
-  first use); nothing is copied.
-- The other engines (SQL Server, Oracle, Snowflake, Databricks,
-  BigQuery, ClickHouse, Exasol, Trino, Athena) have no DuckDB add-on, so
+- PostgreSQL, MySQL/MariaDB, Redshift and YugabyteDB are read **live**
+  through DuckDB's `postgres` / `mysql` add-ons (installed over the network
+  on first use); nothing is copied.
+- The other engines (SQL Server, Oracle, CockroachDB, SAP HANA, Snowflake,
+  Databricks, BigQuery, ClickHouse, Exasol, Trino, Athena, MongoDB,
+  Cassandra, Elasticsearch, OpenSearch, DynamoDB, Cosmos DB, Firestore)
+  have no DuckDB add-on, so
   a table is **fetched** the first time a query names it, with only the
   columns the query uses and the conditions it puts on that table, and
   reused while the server says it has not changed. A fetch holds at most
@@ -336,6 +364,8 @@ Pick a target, a schema and a table name, and a mode:
   the server stores as `ID` (Oracle and Snowflake store unquoted names in
   upper case), and the table name is found the same way. When both
   spellings exist, the exact one wins.
+- **Update matching rows** - change the rows that are in the table already
+  and add the others, see [below](#updating-matching-rows).
 
 The table name is pre-filled from the file name. Column names are
 written **exactly as they appear in Octa**, capitals included, so a CSV
@@ -356,6 +386,62 @@ tab then says how many rows were written, and **Load whole table...** gets the r
 Writing to a **connection** still needs **Allow writes** switched on for
 it, exactly as below.
 
+## Updating matching rows
+
+A file often holds a newer state of rows a database already has: this week's
+price list, a corrected export, orders with their new status. **Append** would
+add every row again and **Replace** would throw away what only the database
+knows. **Update matching rows** does neither. It is the fourth mode of **File >
+Save to database...**, the SQL panel's **Write result to DB...** and **Copy to
+another connection...**.
+
+1. **Tick the columns to match on**: what names a single row, such as an order
+   number, or a customer together with a day. When the table has a primary key,
+   its columns are ticked for you.
+2. Press **Write**. Octa looks your rows up in the table, compares them, and
+   shows how many are **changed**, **new** and **unchanged**. Nothing is
+   written yet.
+3. Press **Write** again to write the changed and the new rows, or **Cancel**
+   to go back.
+
+A row that is the same on both sides is never written. `1.5` and a stored
+`1.50` are the same number, and a date is the same as its midnight. Columns
+that only the table has keep their values. A copy between connections skips the
+question and shows the counts when it is done.
+
+Octa writes nothing at all, and says why, when the data cannot be told apart:
+
+- a key is empty in a row,
+- a key is in the data more than once,
+- a key matches more than one row of the table (the columns you ticked do not
+  name a single row),
+- the data has a column the table does not have.
+
+On most engines everything is written in one transaction, so an error leaves
+the table as it was. Exasol writes without one, so the rows before the error
+stay written. Snowflake, Databricks, BigQuery, Trino and Athena are
+written with `MERGE`, 500 rows at a time, and each statement counts on its own.
+After an error there, write again: what was already written is then unchanged.
+Athena takes `MERGE` only on Iceberg tables, and Trino only where its connector
+does. ClickHouse has no way to change single rows, so the mode is greyed for
+it.
+
+**Document stores and Cassandra** match on their own id, so there is nothing to
+tick: MongoDB, Elasticsearch, OpenSearch and Firestore on `_id`, DynamoDB on
+its partition and sort key, Cosmos DB on `id` and the partition key, Cassandra
+on the primary key. The data needs those columns. Octa looks up which ids are
+there already and shows how many are there and how many are new. It does not
+compare them, so every row is written. A document that is there gets your
+columns and keeps its other fields.
+
+The target can also be a DuckDB or SQLite file. To change the table you have
+open from that same file, edit it and use **Save** instead.
+
+The command line has the same mode as
+[`--db-write-mode update`](../cli/databases.md#updating-matching-rows), agents as
+[`write_db_table`](../mcp/tools/write_db_table.md#updating-matching-rows) and
+[`copy_db_table`](../mcp/tools/copy_db_table.md).
+
 ## Names the server wants quoted
 
 Databricks refuses a column or table name such as `my-col` written
@@ -370,17 +456,21 @@ command line.
 ## Cancelling a running query
 
 The SQL panel's Cancel button stops a running statement on every engine
-but Oracle:
+but Oracle and the document stores:
 
-| Engine                          | How it cancels                                          |
-|---------------------------------|---------------------------------------------------------|
-| PostgreSQL, Redshift            | Protocol-level cancel request                           |
-| Snowflake, Databricks, BigQuery | The vendor's cancel API, so the warehouse stops billing |
-| ClickHouse                      | `KILL QUERY` by query id                                |
-| MySQL/MariaDB                   | `KILL QUERY` from a second connection                   |
-| Exasol                          | `KILL STATEMENT IN SESSION` from a second connection    |
-| SQL Server                      | `KILL` from a second connection                         |
-| Oracle                          | Not supported: the statement runs to completion         |
+| Engine                                                    | How it cancels                                          |
+|-----------------------------------------------------------|---------------------------------------------------------|
+| PostgreSQL, Redshift                                      | Protocol-level cancel request                           |
+| CockroachDB, YugabyteDB                                   | Protocol-level cancel request                           |
+| SAP HANA                                                  | `ALTER SYSTEM CANCEL SESSION` (needs `SESSION ADMIN`)   |
+| Snowflake, Databricks, BigQuery                           | The vendor's cancel API, so the warehouse stops billing |
+| ClickHouse                                                | `KILL QUERY` by query id                                |
+| MySQL/MariaDB                                             | `KILL QUERY` from a second connection                   |
+| Exasol                                                    | `KILL STATEMENT IN SESSION` from a second connection    |
+| SQL Server                                                | `KILL` from a second connection                         |
+| Oracle                                                    | Not supported: the statement runs to completion         |
+| MongoDB, Cassandra                                        | Not supported: the read runs to its end                 |
+| Elasticsearch, OpenSearch, DynamoDB, Cosmos DB, Firestore | Not supported: the read runs to its end                 |
 
 Oracle is the exception: killing a session there needs `ALTER SYSTEM`,
 a DBA privilege an ordinary connection has no business holding, so the

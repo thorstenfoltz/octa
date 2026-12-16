@@ -193,7 +193,7 @@ Coordinates mark the area of a postcode, not a street or a house.
 
 ## Where the data lives
 
-In the `reference` folder next to Octa's settings file, as Parquet files:
+In the `cache/reference` folder next to Octa's settings file, as Parquet files:
 
 | File                               | Holds                                        | About           |
 |------------------------------------|----------------------------------------------|-----------------|

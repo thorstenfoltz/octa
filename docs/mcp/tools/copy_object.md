@@ -6,13 +6,15 @@ without **Allow writes**.
 
 ## Input schema
 
-| Name   | Type   | Required | Description                                                           |
-|--------|--------|----------|-----------------------------------------------------------------------|
-| `from` | string | yes      | Source cloud URL. Ending in `/` copies the whole folder recursively.  |
-| `to`   | string | yes      | Destination cloud URL. For a folder source this is the target folder. |
+| Name      | Type   | Required | Description                                                                                                                                                             |
+|-----------|--------|----------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `from`    | string | yes      | Source cloud URL. Ending in `/` copies the whole folder recursively.                                                                                                    |
+| `to`      | string | yes      | Destination cloud URL. For a folder source this is the target folder.                                                                                                   |
+| `version` | string | no       | A stored version of the source file to copy instead of the current one: an `id` from [`list_objects`](list_objects.md) with `versions: true`. One file, never a folder. |
 
 URL schemes: `s3://bucket/key`, `az://container/key`, `gs://bucket/key`,
-`sftp://user@host/path`, `davs://host/path`.
+`sftp://user@host/path`, `davs://host/path`, and `hf://datasets/owner/name/path`
+as a source only (Hugging Face datasets are read-only).
 
 ## Behaviour
 
@@ -33,7 +35,16 @@ prefix (`data/nested/b.csv` → `backup/nested/b.csv`).
 
 - More than **10,000 objects** in one call is refused rather than partly done.
 - Copying a folder into itself or a descendant is refused.
-- Copying an object onto itself is refused.
+- Copying an object onto itself is refused, unless `version` is given.
+
+## Restoring an earlier version
+
+With `version`, the tool reads that stored version of `from` once and writes it
+as `to`. With `to` equal to `from` this restores it: the bucket keeps what the
+file held until then as a version of its own, so the restore can be undone the
+same way. A `to` ending in `/` gets the file's own name. The answer carries
+`"version"` and `"objects": 1`. A store without versions (SFTP, WebDAV,
+Hugging Face, or a bucket with versioning off) says so.
 
 ## Response shape
 
@@ -61,5 +72,5 @@ storage** plus that connection's **Allow writes**.
 - [`move_object`](move_object.md) - the same, then deletes the source
 - [`delete_object`](delete_object.md)
 - [`list_objects`](list_objects.md)
-- In the app: [Cloud Storage](../../usage/cloud-storage.md)
+- In the app: [Cloud Storage](../../usage/cloud-storage.md), [Earlier Versions](../../usage/earlier-versions.md#files-in-cloud-storage)
 - Command line: [Cloud storage from the CLI](../../cli/cloud.md)

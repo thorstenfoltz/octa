@@ -259,6 +259,51 @@ fn test_synthetic_row_id_added_on_save_not_on_read() {
     assert_eq!(reloaded.get(0, 1), table.get(0, 1), "other rows untouched");
 }
 
+/// A program that appends to a table Octa saved before does not know the
+/// hidden id column, so its rows have none. The table must still open, and a
+/// save must reach each row it meant to, the appended ones included.
+#[test]
+fn rows_appended_without_an_octa_row_id_open_and_save() {
+    let dir = TempDir::new().unwrap();
+    let path = fresh_db_path(&dir, "users.duckdb");
+    seed_users_db(&path);
+    let mut table = DuckDbReader.read_table(&path, "users").unwrap();
+    table.set(0, 1, CellValue::String("Alicia".into()));
+    table.apply_edits();
+    DuckDbReader.write_file(&path, &table).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO users (id, name, score, active)
+             VALUES (4, 'Dora', 6.0, TRUE), (5, 'Eve', 5.5, FALSE);",
+        )
+        .unwrap();
+
+    let mut table = DuckDbReader.read_table(&path, "users").unwrap();
+    assert_eq!(table.row_count(), 5);
+    table.set(1, 1, CellValue::String("Bobby".into()));
+    table.set(3, 1, CellValue::String("Dorothy".into()));
+    table.apply_edits();
+    table.delete_row(4);
+    DuckDbReader.write_file(&path, &table).unwrap();
+
+    assert_eq!(
+        text_rows(&path, "SELECT name FROM users ORDER BY id"),
+        [["Alicia"], ["Bobby"], ["Charlie"], ["Dorothy"]]
+            .map(|r| r.map(String::from).to_vec())
+            .to_vec()
+    );
+    assert_eq!(
+        text_rows(
+            &path,
+            "SELECT CAST(COUNT(__octa_row_id) AS VARCHAR), \
+             CAST(COUNT(DISTINCT __octa_row_id) AS VARCHAR) FROM users"
+        ),
+        vec![vec!["4".to_string(), "4".to_string()]],
+        "the save gave the appended rows ids of their own"
+    );
+}
+
 #[test]
 fn test_unchanged_save_preserves_data() {
     let dir = TempDir::new().unwrap();
@@ -514,4 +559,20 @@ fn test_read_table_with_a_dot_in_its_name() {
         .read_table(&path, &orders.qualified_name())
         .unwrap();
     assert_eq!(table.row_count(), 2);
+}
+
+/// Reading a name that is not there must not leave an empty database behind:
+/// `Connection::open` creates a missing file, so `--schema typo.duckdb` (or an
+/// agent's `read_table`) made one and then said it held no tables.
+#[test]
+fn reading_a_missing_file_creates_nothing() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("typo.duckdb");
+    let reader = DuckDbReader;
+
+    let err = reader.read_file(&path).unwrap_err();
+    assert!(format!("{err:#}").contains("does not exist"), "{err:#}");
+    assert!(reader.list_tables(&path).is_err());
+    assert!(reader.read_table(&path, "t").is_err());
+    assert!(!path.exists(), "a read created {}", path.display());
 }

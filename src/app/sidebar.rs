@@ -13,6 +13,7 @@ use super::cloud_browser::{CloudSelection, ConnPrefix, ListState, SignInState};
 use super::cloud_tree::{self, CloudTreeAction, TreeCtx};
 use super::db_browser::{ConnSchema, DbListState};
 use super::db_tree::{self, DbTreeAction};
+use super::sidebar_hidden;
 use super::state::OctaApp;
 
 impl OctaApp {
@@ -48,7 +49,14 @@ impl OctaApp {
         // Cloud data the body closure reads. Cloned/Arc-cloned so the closure
         // borrows locals, not `self` (mirrors how the directory tree extracts
         // `state` before the panel).
-        let connections: Vec<CloudConnection> = self.settings.cloud_connections.clone();
+        // Hidden ones go to the tree's Hidden section instead of its list.
+        let (connections, cloud_hidden) = sidebar_hidden::split(
+            &self.settings.cloud_connections,
+            &self.settings.hidden_in_sidebar,
+            sidebar_hidden::Kind::Cloud,
+            |c: &CloudConnection| c.id.as_str(),
+            |c: &CloudConnection| c.name.as_str(),
+        );
         // Memoise the two per-connection lookups that touch the OS (CLI on
         // PATH; secret in keyring) so they run once, not every repaint. Copies
         // are passed into the renderer, which therefore never does IO.
@@ -89,7 +97,13 @@ impl OctaApp {
         let cloud_search_arc = self.cloud_browser.search.clone();
 
         // Database-browser data the body closure reads (same borrow dance).
-        let db_connections: Vec<octa::db::DbConnection> = self.settings.db_connections.clone();
+        let (db_connections, db_hidden) = sidebar_hidden::split(
+            &self.settings.db_connections,
+            &self.settings.hidden_in_sidebar,
+            sidebar_hidden::Kind::Db,
+            |c: &octa::db::DbConnection| c.id.as_str(),
+            |c: &octa::db::DbConnection| c.name.as_str(),
+        );
         let db_expanded: HashSet<ConnSchema> = self.db_browser.expanded.clone();
         let db_listings_arc: Arc<Mutex<HashMap<ConnSchema, DbListState>>> =
             self.db_browser.listings.clone();
@@ -160,6 +174,7 @@ impl OctaApp {
                         cloud_action = cloud_tree::render_cloud_tree(
                             ui,
                             &connections,
+                            &cloud_hidden,
                             &tree_ctx,
                             &mut cloud_query,
                         );
@@ -177,6 +192,7 @@ impl OctaApp {
                         db_action = db_tree::render_db_tree(
                             ui,
                             &db_connections,
+                            &db_hidden,
                             &listings,
                             &db_expanded,
                             &sign_in,
@@ -246,6 +262,12 @@ impl OctaApp {
         if cloud_action.close {
             self.cloud_browser.visible = false;
         }
+        if let Some(key) = cloud_action.hide {
+            self.set_sidebar_hidden(key, true);
+        }
+        if let Some(key) = cloud_action.show {
+            self.set_sidebar_hidden(key, false);
+        }
         if let Some((name, connection, key)) = cloud_action.add_library {
             self.open_library_form_for(
                 &name,
@@ -303,6 +325,9 @@ impl OctaApp {
         if let Some((targets, op)) = cloud_action.object_op {
             self.open_cloud_transfer(targets, op);
         }
+        if let Some((conn_id, key)) = cloud_action.versions {
+            self.open_cloud_versions(&conn_id, key);
+        }
         if let Some(at) = cloud_action.save_here {
             self.open_cloud_upload(Some(at));
         }
@@ -337,6 +362,12 @@ impl OctaApp {
         if db_action.close {
             self.db_browser.visible = false;
         }
+        if let Some(key) = db_action.hide {
+            self.set_sidebar_hidden(key, true);
+        }
+        if let Some(key) = db_action.show {
+            self.set_sidebar_hidden(key, false);
+        }
         if db_action.add_connection {
             self.settings_dialog.open(&self.settings);
             self.settings_dialog.focus_db_section = true;
@@ -358,6 +389,14 @@ impl OctaApp {
         }
         if let Some((conn_id, catalog, schema, table)) = db_action.metadata {
             self.open_db_metadata(&ctx, conn_id, catalog, schema, table);
+        }
+        if let Some((conn_id, catalog, schema)) = db_action.overview {
+            use crate::app::dialogs::run_flow::Tick;
+            self.open_db_overview(Some(match (&catalog, &schema) {
+                (_, Some(s)) => Tick::schema(&conn_id, catalog.as_deref(), s),
+                (Some(c), None) => Tick::catalog(&conn_id, c),
+                (None, None) => Tick::root(&conn_id),
+            }));
         }
         if let Some(conn_id) = db_action.sign_in {
             self.db_sign_in(&ctx, conn_id);

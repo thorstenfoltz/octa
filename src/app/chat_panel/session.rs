@@ -33,11 +33,27 @@ impl OctaApp {
         )
     }
 
+    /// The turn's "Start this run?" door, with the same Stop and wake-up.
+    pub(crate) fn run_gate(
+        &self,
+        cancel: Arc<AtomicBool>,
+        ctx: &egui::Context,
+    ) -> crate::mcp::tools::run_gate::RunGate {
+        let ctx = ctx.clone();
+        crate::mcp::tools::run_gate::RunGate::new(
+            self.chat.run_book.clone(),
+            cancel,
+            Arc::new(move || ctx.request_repaint()),
+        )
+    }
+
     /// A new chat starts with no answers. A turn still running in the chat
     /// being left may finish but gets no connection: its book is closed.
     pub(crate) fn reset_consent(&mut self) {
         self.chat.consent.close();
         self.chat.consent = Default::default();
+        self.chat.run_book.close();
+        self.chat.run_book = Default::default();
     }
 
     /// Replace the live session with a saved one, persisting the current first.
@@ -467,6 +483,7 @@ impl OctaApp {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         tool_ctx.consent = Some(self.consent_gate(cancel.clone(), ctx));
+        tool_ctx.run_gate = Some(self.run_gate(cancel.clone(), ctx));
         let running = Arc::new(AtomicBool::new(true));
         {
             let mut guard = session.lock().unwrap();

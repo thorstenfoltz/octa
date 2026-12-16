@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use object_store::gcp::GoogleCloudStorageBuilder;
+use object_store::gcp::{GoogleCloudStorage, GoogleCloudStorageBuilder};
 
 use super::{CloudConnection, ObjectStoreProvider, credentials::gcs_adc_path};
 
@@ -30,7 +30,20 @@ pub fn build_gcs_provider(
     let store = builder
         .build()
         .with_context(|| format!("building GCS client for bucket {}", conn.bucket))?;
-    Ok(ObjectStoreProvider::new(Arc::new(store)))
+    Ok(with_versions(store, conn, !conn.anonymous))
+}
+
+fn with_versions(
+    store: GoogleCloudStorage,
+    conn: &CloudConnection,
+    signed: bool,
+) -> ObjectStoreProvider {
+    let store = Arc::new(store);
+    let versioning = super::versions::Versioning::Gcs {
+        store: signed.then(|| store.clone()),
+        bucket: conn.bucket.clone(),
+    };
+    ObjectStoreProvider::new(store).with_versioning(versioning)
 }
 
 /// Build a GCS provider authenticated with a raw OAuth bearer token (native
@@ -44,7 +57,7 @@ pub fn build_gcs_provider_with_token(
         .with_bearer_token(token)
         .build()
         .with_context(|| format!("building GCS client for bucket {}", conn.bucket))?;
-    Ok(ObjectStoreProvider::new(Arc::new(store)))
+    Ok(with_versions(store, conn, true))
 }
 
 #[cfg(test)]

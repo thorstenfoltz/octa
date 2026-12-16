@@ -107,7 +107,13 @@ fn draw(b: &Bucket, frames: usize) -> (std::time::Duration, usize) {
     let mut texts = 0;
     for _ in 0..frames {
         let mut out = ctx.run_ui(screen(600.0), |ui| {
-            super::render_cloud_tree(ui, std::slice::from_ref(&b.conn), &tree_ctx, &mut query);
+            super::render_cloud_tree(
+                ui,
+                std::slice::from_ref(&b.conn),
+                &[],
+                &tree_ctx,
+                &mut query,
+            );
         });
         out.textures_delta.clear();
         texts = out
@@ -136,6 +142,7 @@ fn rows_out_of_view_take_the_room_drawn_rows_take() {
             let mut action = super::CloudTreeAction::default();
             let node = super::Node {
                 conn_id: "c",
+                kind: octa::cloud::CloudKind::S3,
                 prefix: "",
                 depth: 1,
                 filter: None,

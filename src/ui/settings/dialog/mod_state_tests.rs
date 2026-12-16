@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::t;
 use crate::ui::settings::AppSettings;
 
 #[test]
@@ -38,6 +39,21 @@ fn apply_keeps_a_zoom_changed_behind_the_open_dialog() {
     dialog.carry_external_edits(&mut applied, &live);
 
     assert_eq!(applied.zoom_percent, 150);
+}
+
+/// Hide is a right-click in a side tree, which works while Settings is open.
+/// Apply must not bring the hidden item back.
+#[test]
+fn apply_keeps_an_item_hidden_behind_the_open_dialog() {
+    let mut dialog = SettingsDialog::default();
+    dialog.open(&AppSettings::default());
+    let mut live = dialog.seed.clone();
+    live.hidden_in_sidebar.insert("db:warehouse".into());
+
+    let mut applied = dialog.draft.clone();
+    dialog.carry_external_edits(&mut applied, &live);
+
+    assert!(applied.hidden_in_sidebar.contains("db:warehouse"));
 }
 
 #[test]
@@ -112,6 +128,7 @@ fn reset_to_defaults_re_seeds_every_buffer() {
     let settings = AppSettings {
         grep_max_file_size_mb: 999,
         excel_max_auto_sheets: 42,
+        doc_max_auto_tables: 7,
         auto_save_interval_minutes: 17,
         ..Default::default()
     };
@@ -129,6 +146,10 @@ fn reset_to_defaults_re_seeds_every_buffer() {
     assert_eq!(
         dialog.excel_max_auto_sheets_buf,
         d.excel_max_auto_sheets.to_string()
+    );
+    assert_eq!(
+        dialog.doc_max_auto_tables_buf,
+        d.doc_max_auto_tables.to_string()
     );
     assert_eq!(
         dialog.auto_save_interval_buf,
@@ -170,7 +191,11 @@ fn apply_waits_for_a_form_that_cannot_be_saved() {
     assert!(dialog.draft.cloud_connections.is_empty());
     assert!(dialog.draft.db_connections.is_empty());
     assert_eq!(dialog.cloud_form_bucket, "no-name-yet", "the edit is kept");
-    assert!(dialog.cloud_secret_status_msg.is_some() && dialog.db_secret_status_msg.is_some());
+    assert!(dialog.cloud_secret_status_msg.is_some());
+    assert_eq!(
+        dialog.db_test_msg,
+        Some((false, crate::i18n::t("db.need_fields")))
+    );
     assert!(dialog.focus_cloud_form, "the form opens to show why");
 }
 
@@ -355,4 +380,193 @@ fn apply_refuses_an_endpoint_form_whose_name_is_taken() {
     dialog.api_form_base_url = "https://other.example.com".into();
     assert!(!dialog.save_pending_forms(), "Apply went ahead");
     assert!(dialog.focus_api_section);
+}
+
+/// Each saved list with many rows, its Edit label and the heading of the
+/// form under it.
+type LongList = (
+    fn(&mut SettingsDialog),
+    fn(&mut SettingsDialog, &mut egui::Ui),
+    &'static str,
+    &'static str,
+);
+
+/// Enough rows to push the form under a 300 px view.
+fn names() -> impl Iterator<Item = String> {
+    (0..30).map(|i| format!("entry {i}"))
+}
+
+fn long_lists() -> Vec<LongList> {
+    vec![
+        (
+            |d| {
+                d.draft.db_connections = names()
+                    .map(|n| {
+                        crate::db::DbConnection::file(
+                            n.clone(),
+                            &n,
+                            crate::db::DbEngine::DuckDb,
+                            "/tmp/x.duckdb",
+                            false,
+                        )
+                    })
+                    .collect();
+            },
+            |d, ui| d.db_section_body(ui),
+            "cloud.edit",
+            "db.edit_connection",
+        ),
+        (
+            |d| {
+                d.draft.cloud_connections = names()
+                    .map(|n| crate::cloud::CloudConnection {
+                        id: n.clone(),
+                        name: n,
+                        bucket: "b".into(),
+                        ..Default::default()
+                    })
+                    .collect();
+            },
+            |d, ui| d.cloud_section_body(ui),
+            "cloud.edit",
+            "cloud.edit_connection",
+        ),
+        (
+            |d| {
+                d.draft.api_connections = names()
+                    .map(|n| crate::api::ApiConnection {
+                        id: n.clone(),
+                        name: n,
+                        base_url: "https://api.example.com".into(),
+                        ..Default::default()
+                    })
+                    .collect();
+            },
+            |d, ui| d.api_section_body(ui),
+            "api.edit",
+            "api.form_edit",
+        ),
+        (
+            |d| {
+                d.draft.libraries = names()
+                    .map(|n| {
+                        crate::sql::library::Library::new(
+                            &n,
+                            crate::sql::library::LibrarySource::Db {
+                                connection: "none".into(),
+                                catalog: None,
+                                schema: None,
+                                table: None,
+                            },
+                        )
+                    })
+                    .collect();
+            },
+            |d, ui| d.library_section_body(ui),
+            "library.edit",
+            "library.form_edit",
+        ),
+        (
+            |d| {
+                d.draft.chat_profiles = names()
+                    .map(|n| crate::ui::settings::chat_profiles::ChatModelProfile {
+                        id: n.clone(),
+                        name: n,
+                        ..crate::ui::settings::chat_profiles::seed_profile_from_legacy(
+                            &AppSettings::default(),
+                        )
+                    })
+                    .collect();
+            },
+            |d, ui| d.chat_profiles_section(ui),
+            "cloud.edit",
+            "chat.edit_profile",
+        ),
+    ]
+}
+
+/// One frame of `draw` in a view 300 px tall: every painted text with its
+/// rectangle and the clip it is painted in.
+fn short_view_frame(
+    ctx: &egui::Context,
+    dialog: &mut SettingsDialog,
+    draw: fn(&mut SettingsDialog, &mut egui::Ui),
+    events: Vec<egui::Event>,
+) -> Vec<(String, egui::Rect, egui::Rect)> {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 900.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(300.0)
+            .auto_shrink([false; 2])
+            .show(ui, |ui| draw(dialog, ui));
+    });
+    out.textures_delta.clear();
+    out.shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Text(t) => Some((
+                t.galley.text().to_string(),
+                t.visual_bounding_rect(),
+                cs.clip_rect,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn shown(texts: &[(String, egui::Rect, egui::Rect)], text: &str) -> Option<egui::Rect> {
+    texts
+        .iter()
+        .find(|(s, rect, clip)| s == text && clip.expand(1.0).contains_rect(*rect))
+        .map(|(_, rect, _)| *rect)
+}
+
+/// The user's report (2026-12-03): with many saved connections, Edit opened
+/// the form below the last row, out of sight, so it seemed to do nothing.
+#[test]
+fn edit_in_a_long_list_brings_its_form_into_view() {
+    for (seed, draw, edit, heading) in long_lists() {
+        let ctx = egui::Context::default();
+        let mut dialog = SettingsDialog::default();
+        seed(&mut dialog);
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = short_view_frame(&ctx, &mut dialog, draw, Vec::new());
+        }
+        assert!(
+            shown(&texts, &t(heading)).is_none(),
+            "{heading}: the list is not long enough to hide the form"
+        );
+        let at = shown(&texts, &t(edit))
+            .unwrap_or_else(|| panic!("{edit}: no Edit button in view"))
+            .center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        short_view_frame(&ctx, &mut dialog, draw, vec![egui::Event::PointerMoved(at)]);
+        short_view_frame(&ctx, &mut dialog, draw, vec![press(true)]);
+        short_view_frame(&ctx, &mut dialog, draw, vec![press(false)]);
+        // The form opens over a few frames and the view scrolls after it.
+        for _ in 0..60 {
+            texts = short_view_frame(&ctx, &mut dialog, draw, Vec::new());
+        }
+        assert!(
+            shown(&texts, &t(heading)).is_some(),
+            "{heading}: Edit left the form out of sight"
+        );
+        assert!(
+            !dialog.scroll_to_form,
+            "{heading}: the scroll was never taken"
+        );
+    }
 }

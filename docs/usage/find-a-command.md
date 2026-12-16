@@ -20,7 +20,9 @@ A feature that lives inside a dialog is listed under its own name too, with the
 command that opens it beside it: `working days` finds **Working days between
 two dates** in **Date/Time calculation...**, `abc` finds **ABC class** in
 **Calculated column...**, and `seasonality` finds **Seasonality to table** in
-the chart tab. Picking one opens that dialog.
+the chart tab. Picking one opens that dialog. Every database engine is
+listed by its name as well (`mongodb`, `hana`, `snowflake`), beside
+**Settings**, where a connection to it is made.
 
 The commands are named exactly as the menus name them. A command with no menu
 entry (Next tab, Jump to first row, Zoom in) has its own name, the same one

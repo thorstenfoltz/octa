@@ -5,7 +5,7 @@
 //! A person reaches step k when they have that event at or after the moment
 //! they reached step k-1. Without a When column the row order is the time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
 
@@ -66,7 +66,12 @@ pub fn check(
     Ok(())
 }
 
-pub fn collect(table: &DataTable, spec: &FunnelSpec) -> Result<Counts, FunnelError> {
+/// How many steps each person got through (those with none included), and
+/// the rows left out.
+fn depths(
+    table: &DataTable,
+    spec: &FunnelSpec,
+) -> Result<(HashMap<String, usize>, usize), FunnelError> {
     check(&spec.steps, spec.when.is_some(), spec.within_days)?;
     let step_of: HashMap<&str, usize> = spec
         .steps
@@ -99,10 +104,9 @@ pub fn collect(table: &DataTable, spec: &FunnelSpec) -> Result<Counts, FunnelErr
         }
     }
     let window = spec.within_days.map(|d| f64::from(d) * 86_400.0);
-    let mut users = vec![0i64; spec.steps.len()];
-    for seen in events.values() {
+    let depth = |seen: &[(f64, usize)]| {
         let (mut reached, mut first) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for (k, n) in users.iter_mut().enumerate() {
+        for k in 0..spec.steps.len() {
             let limit = window
                 .filter(|_| k > 0)
                 .map_or(f64::INFINITY, |w| first + w);
@@ -112,20 +116,50 @@ pub fn collect(table: &DataTable, spec: &FunnelSpec) -> Result<Counts, FunnelErr
                 .map(|(t, _)| *t)
                 .fold(f64::INFINITY, f64::min);
             if at.is_infinite() {
-                break;
+                return k;
             }
             if k == 0 {
                 first = at;
             }
             reached = at;
-            *n += 1;
         }
-    }
+        spec.steps.len()
+    };
+    let depths = events
+        .into_iter()
+        .map(|(who, seen)| {
+            let d = depth(&seen);
+            (who, d)
+        })
+        .collect();
+    Ok((depths, skipped))
+}
+
+pub fn collect(table: &DataTable, spec: &FunnelSpec) -> Result<Counts, FunnelError> {
+    let (depths, skipped) = depths(table, spec)?;
     Ok(Counts {
         steps: spec.steps.clone(),
-        users,
+        users: (0..spec.steps.len())
+            .map(|k| depths.values().filter(|d| **d > k).count() as i64)
+            .collect(),
         skipped,
     })
+}
+
+/// The people behind one figure of step `k`: those who reached it, or with
+/// `dropped` those who got as far as the step before and no further.
+pub fn people(
+    table: &DataTable,
+    spec: &FunnelSpec,
+    k: usize,
+    dropped: bool,
+) -> Result<HashSet<String>, FunnelError> {
+    let (depths, _) = depths(table, spec)?;
+    Ok(depths
+        .into_iter()
+        .filter(|(_, d)| if dropped { k > 0 && *d == k } else { *d > k })
+        .map(|(who, _)| who)
+        .collect())
 }
 
 /// Column ids of the result, shared with the header tooltips.
@@ -183,7 +217,7 @@ pub fn table(counts: &Counts) -> DataTable {
 /// The distinct values of the event column, in order of first appearance,
 /// at most `cap`: what the dialog offers as steps. The flag says more exist.
 pub fn event_values(table: &DataTable, event: usize, cap: usize) -> (Vec<String>, bool) {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut out = Vec::new();
     for r in 0..table.row_count() {
         let Some(v) = table

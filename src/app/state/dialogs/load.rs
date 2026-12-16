@@ -89,6 +89,17 @@ pub(crate) struct DateParseFailure {
 pub(crate) struct DateParseWarning {
     pub(crate) tab_idx: usize,
     pub(crate) entries: Vec<DateParseFailure>,
+    /// Columns left as text because their time zones differ.
+    pub(crate) zones: Vec<ZoneColumn>,
+}
+
+/// A column Detect dates left as text because its time zones differ.
+#[derive(Debug, Clone)]
+pub(crate) struct ZoneColumn {
+    /// Where the column was when checked; its name decides if it moved.
+    pub(crate) col: usize,
+    pub(crate) column_name: String,
+    pub(crate) mix: octa::data::date_infer::ZoneMix,
 }
 
 /// Pending whitespace-trim notice surfaced as a dismissible banner above the
@@ -108,7 +119,8 @@ pub(crate) struct TrimWarning {
 /// from `load_file` only when `offer_repair_on_malformed` is on and
 /// `csv_reader::analyze_delimited` found problems. The dialog
 /// (`dialogs::repair_file`) offers "Repair and open" (apply `options`),
-/// "Open without repair" (lossy-decode only), or "Cancel". `preview` holds the
+/// "Open without repair" (decoded in its character set, nothing else
+/// changed), or "Cancel". `preview` holds the
 /// first rows of the repaired result, header included, for the dialog table.
 pub(crate) struct FileRepair {
     pub(crate) path: std::path::PathBuf,

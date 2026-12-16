@@ -142,5 +142,5 @@ Notes:
 - [`octa --head`](head.md): sample rows only, no schema summary.
 - [MCP `describe_file`](../mcp/tools/describe_file.md): same feature
   over MCP.
-- In the app: [Summary](../usage/summary.md), [File Internals](../usage/file-internals.md)
+- In the app: [Summary](../usage/summary.md), [File Internals](../usage/file-internals.md), [Several tables on one sheet](../usage/sheet-tables.md) (`--table` takes their names)
 - MCP: [`profile`](../mcp/tools/profile.md)

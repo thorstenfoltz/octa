@@ -123,6 +123,36 @@ fn duckdb_agrees_with_the_local_engine() {
             )
             .unwrap();
             assert_eq!(server, local, "{names:?} {within_days:?}");
+
+            // The people behind every figure, on the server as in the rows.
+            let local_spec = FunnelSpec {
+                who: 0,
+                event: 1,
+                when: Some(2),
+                steps: s.clone(),
+                within_days,
+            };
+            for k in 0..s.len() {
+                for dropped in [false, true] {
+                    let sql = people_sql(
+                        DbEngine::DuckDb,
+                        &source().from_sql(),
+                        &spec(&s, within_days),
+                        k,
+                        dropped,
+                    );
+                    let got = DuckConn::new(t.clone()).query(&sql).unwrap();
+                    let mut got: Vec<String> = got.rows.iter().map(|r| r[0].to_string()).collect();
+                    let mut want: Vec<String> =
+                        crate::data::funnel::people(&t, &local_spec, k, dropped)
+                            .unwrap()
+                            .into_iter()
+                            .collect();
+                    got.sort();
+                    want.sort();
+                    assert_eq!(got, want, "{names:?} {within_days:?} {k} {dropped}");
+                }
+            }
         }
     }
 }

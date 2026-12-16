@@ -20,6 +20,7 @@ use octa::data::{self, CellValue};
 use octa::ui::settings::{DialogSize, dialog_header, remember_dialog_rect, size_dialog_window};
 
 use super::super::state::{OctaApp, TimeCalcDialog, TimeCalcKind};
+use super::widgets::{tz_filter_row, zone_combo, zones_matching};
 
 const KINDS: &[TimeCalcKind] = &[
     TimeCalcKind::Difference,
@@ -459,51 +460,24 @@ pub(crate) fn render_time_calc_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                                 &col_names,
                                 None,
                             );
-                            ui.horizontal(|ui| {
-                                ui.label(octa::i18n::t("dialog.tc_tz_filter"))
-                                    .on_hover_text(octa::i18n::t("dialog.tc_tz_filter_hint"));
-                                ui.text_edit_singleline(&mut state.tz_filter)
-                                    .on_hover_text(octa::i18n::t("dialog.tc_tz_filter_hint"));
-                            });
-                            // 597 IANA zones is far too many to scroll, so both
-                            // pickers narrow together from one filter box.
-                            let needle = state.tz_filter.to_ascii_lowercase();
-                            let zones: Vec<chrono_tz::Tz> = chrono_tz::TZ_VARIANTS
-                                .iter()
-                                .copied()
-                                .filter(|z| {
-                                    needle.is_empty()
-                                        || z.name().to_ascii_lowercase().contains(&needle)
-                                })
-                                .collect();
-                            for (label, hint, id, target) in [
-                                (
-                                    octa::i18n::t("dialog.tc_tz_from"),
-                                    octa::i18n::t("dialog.tc_tz_from_hint"),
-                                    "tc_tz_from",
-                                    &mut state.tz_from,
-                                ),
-                                (
-                                    octa::i18n::t("dialog.tc_tz_to"),
-                                    octa::i18n::t("dialog.tc_tz_to_hint"),
-                                    "tc_tz_to",
-                                    &mut state.tz_to,
-                                ),
-                            ] {
-                                octa::ui::control_row::control_line(ui, |ui| {
-                                    ui.label(&label).on_hover_text(&hint);
-                                    egui::ComboBox::from_id_salt(id)
-                                        .selected_text(target.name())
-                                        .height(420.0)
-                                        .show_ui(ui, |ui| {
-                                            for z in &zones {
-                                                ui.selectable_value(target, *z, z.name());
-                                            }
-                                        })
-                                        .response
-                                        .on_hover_text(&hint);
-                                });
-                            }
+                            tz_filter_row(ui, &mut state.tz_filter);
+                            let zones = zones_matching(&state.tz_filter);
+                            zone_combo(
+                                ui,
+                                "tc_tz_from",
+                                &octa::i18n::t("dialog.tc_tz_from"),
+                                &octa::i18n::t("dialog.tc_tz_from_hint"),
+                                &zones,
+                                &mut state.tz_from,
+                            );
+                            zone_combo(
+                                ui,
+                                "tc_tz_to",
+                                &octa::i18n::t("dialog.tc_tz_to"),
+                                &octa::i18n::t("dialog.tc_tz_to_hint"),
+                                &zones,
+                                &mut state.tz_to,
+                            );
                             ui.label(
                                 RichText::new(octa::i18n::t("dialog.tc_tz_note"))
                                     .italics()
@@ -861,6 +835,20 @@ fn apply_time_calc_column(app: &mut OctaApp) {
 
     let row_count = tab.table.row_count();
     let type_hint = data::time_calc::result_type_name(op);
+    // Adding to a clock keeps its zone: the result is a clock in the same
+    // one. Read before the insert, which can shift the source column.
+    let source_zone = matches!(
+        op,
+        TimeCalcOp::AddSubtract { .. } | TimeCalcOp::AddDuration { .. }
+    )
+    .then(|| {
+        tab.table
+            .columns
+            .get(state.col_a)
+            .and_then(|c| octa::data::timestamp_timezone(&c.data_type))
+            .map(String::from)
+    })
+    .flatten();
 
     // ConvertTimezone goes through the column helper rather than the generic
     // per-row loop below: `evaluate_cell` collapses "DST-ambiguous" and "not a
@@ -934,7 +922,12 @@ fn apply_time_calc_column(app: &mut OctaApp) {
     if let Some(t) = produced_type
         && let Some(col) = tab.table.columns.get_mut(idx)
     {
-        col.data_type = t.to_string();
+        col.data_type = match &source_zone {
+            Some(zone) if t == data::date_infer::DATETIME_TYPE => {
+                data::date_infer::datetime_type(Some(zone))
+            }
+            _ => t.to_string(),
+        };
     }
 
     if skipped > 0 {

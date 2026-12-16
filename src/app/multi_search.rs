@@ -1,55 +1,44 @@
-//! Cross-tab and directory grep. Drives the search panel that lives
-//! between the SQL panel and the central table panel - the actual
-//! cell-walking lives in `octa::data::multi_search` so the algorithm
-//! stays unit-testable.
+//! The multi-search panel: one search over every open tab, or over chosen
+//! places (databases, cloud folders, folders on this computer).
 //!
-//! Scopes:
+//! * **All open tabs** runs at once on the UI thread: the tabs are in memory,
+//!   and a `RowMatcher` over them is quicker than copying them to a worker.
+//! * **Chosen places...** goes through the run flow (`dialogs/run_flow.rs`):
+//!   the Where window, Before running, then `octa::data::source_search::run`
+//!   on a worker, whose hits stream into [`MultiSearchState::results`].
 //!
-//! * **All Open Tabs** - runs synchronously on the UI thread. Every loaded
-//!   tab is a few hundred MB of data at most, and a `RowMatcher` over the
-//!   table is faster than the cost of cloning the data into a worker.
-//! * **Directory** - runs on a background thread. The thread walks one
-//!   directory level, opens each readable file via the format registry,
-//!   feeds cells to the matcher, and streams hits back through an
-//!   `Arc<Mutex<...>>` so the UI can paint them as they arrive.
-//!
-//! The active-tab case keeps using the existing per-tab search bar - see
-//! `OctaApp::recompute_filter` and the `FocusSearch` shortcut.
+//! A click on a hit opens where it came from and puts the cursor on the
+//! cell. A file that loads in the background gets the cursor when it lands
+//! ([`OctaApp::focus_pending_hit`], called from `apply_loaded_table_with`).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 
 use eframe::egui;
 
-use octa::data::multi_search::{self, MultiSearchHit, MultiSearchScope};
+use octa::data::multi_search::{self, HitOrigin, MultiSearchHit, MultiSearchScope};
+use octa::data::source_search::{MAX_HITS_PER_SOURCE, MAX_HITS_TOTAL, SNIPPET_CHARS};
+use octa::data::sources::{Find, Work};
 use octa::data::{self, SearchMode};
-use octa::formats::FormatRegistry;
+use octa::i18n::t;
 use octa::ui;
 
+use super::dialogs::run_flow::Places;
 use super::state::OctaApp;
 
-const SNIPPET_CHARS: usize = 80;
-const MAX_HITS_PER_FILE: usize = 1_000;
-const MAX_HITS_TOTAL: usize = 10_000;
-
-/// Why a file was skipped during a directory scan. The panel surfaces
-/// these as a non-fatal warning chip so the user sees which files
-/// weren't searched without the scan looking like it failed outright.
-#[derive(Debug, Clone)]
-pub(crate) enum SkipReason {
-    /// File size exceeded `AppSettings.grep_max_file_size_mb`.
-    Oversized { size_bytes: u64, cap_bytes: u64 },
-    /// The format reader returned an error. Stores the message for the
-    /// expandable details view.
-    ParseError(String),
+/// Where a clicked hit waits to put the cursor: a file being loaded, or a
+/// cloud object being downloaded (then the file it lands as).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HitAt {
+    Path(PathBuf),
+    Cloud { conn_id: String, key: String },
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct SkippedFile {
-    pub path: PathBuf,
-    pub reason: SkipReason,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HitFocus {
+    pub(crate) at: HitAt,
+    pub(crate) row: usize,
+    pub(crate) col: usize,
 }
 
 /// Per-app state for the multi-search panel.
@@ -58,42 +47,22 @@ pub(crate) struct MultiSearchState {
     pub(crate) query: String,
     pub(crate) mode: SearchMode,
     pub(crate) scope: MultiSearchScope,
-    pub(crate) directory: Option<PathBuf>,
-    /// Live hits - written by either the UI thread (AllOpenTabs scope) or
-    /// the background worker (Directory scope), read every frame by the
-    /// panel renderer. Capped at `MAX_HITS_TOTAL` so a runaway regex on a
-    /// huge dataset doesn't pin the UI thread shoving labels.
+    /// Hits, written by the UI thread (open tabs) or the search worker
+    /// (chosen places), read every frame. At most `MAX_HITS_TOTAL`.
     pub(crate) results: Arc<Mutex<Vec<MultiSearchHit>>>,
-    /// Set while a background scan is in flight. Used to render the
-    /// "Cancel" button vs the "Search" button.
-    pub(crate) running: Arc<AtomicBool>,
-    /// Set by the Cancel button. The worker polls this between files and
-    /// bails out at the next safe point.
-    pub(crate) cancel: Arc<AtomicBool>,
-    /// Counter the directory worker updates after each file. Drives the
-    /// "Scanned X / Y files" progress label.
-    pub(crate) scanned: Arc<AtomicUsize>,
-    pub(crate) total: Arc<AtomicUsize>,
-    /// Truly fatal worker error (invalid regex, unreadable directory).
-    /// Rendered as a red banner above the result list and aborts the
-    /// scan. Per-file parse failures go into [`Self::skipped`] instead
-    /// so they don't visually overwhelm the (still useful) result set.
-    pub(crate) last_error: Arc<Mutex<Option<String>>>,
-    /// Files the directory worker couldn't search but kept going past.
-    /// Surfaced as an expandable warning section in the panel so the
-    /// user sees *which* files were skipped without each one looking
-    /// like a fatal error.
-    pub(crate) skipped: Arc<Mutex<Vec<SkippedFile>>>,
-    /// Handle on the directory worker so the app can join it cleanly when
-    /// the user kicks off a second search before the first finishes.
-    pub(crate) handle: Option<JoinHandle<()>>,
-    /// One-frame focus request so opening the panel via shortcut /
-    /// toolbar puts the cursor in the query field.
+    /// A pattern that does not compile.
+    pub(crate) last_error: Option<String>,
+    /// Places the last search over chosen places did not search in full,
+    /// one line each.
+    pub(crate) notes: Vec<String>,
+    /// The places of the last search over chosen places, ticked again when
+    /// the Where window opens for the next one.
+    pub(crate) last_places: Option<Places>,
+    /// What that search looked for: a database hit opens its table with it.
+    pub(crate) searched: Option<Find>,
+    /// One-frame request to put the cursor in the query field.
     pub(crate) focus_query: bool,
-    /// True once a scan has been kicked off this session. Lets the panel
-    /// show "Type a query and press Search" the first time it opens but
-    /// keep showing the (possibly empty) result set after the user
-    /// finishes a scan.
+    /// A search has run this session, so an empty list means "no hits".
     pub(crate) scan_completed: bool,
 }
 
@@ -104,39 +73,35 @@ impl MultiSearchState {
             query: String::new(),
             mode: default_mode,
             scope: MultiSearchScope::default(),
-            directory: None,
             results: Arc::new(Mutex::new(Vec::new())),
-            running: Arc::new(AtomicBool::new(false)),
-            cancel: Arc::new(AtomicBool::new(false)),
-            scanned: Arc::new(AtomicUsize::new(0)),
-            total: Arc::new(AtomicUsize::new(0)),
-            last_error: Arc::new(Mutex::new(None)),
-            skipped: Arc::new(Mutex::new(Vec::new())),
-            handle: None,
+            last_error: None,
+            notes: Vec::new(),
+            last_places: None,
+            searched: None,
             focus_query: false,
             scan_completed: false,
         }
     }
-
-    fn reset_run_state(&self) {
-        self.results.lock().map(|mut r| r.clear()).ok();
-        self.skipped.lock().map(|mut s| s.clear()).ok();
-        if let Ok(mut e) = self.last_error.lock() {
-            *e = None;
-        }
-        self.scanned.store(0, Ordering::Relaxed);
-        self.total.store(0, Ordering::Relaxed);
-        self.cancel.store(false, Ordering::Relaxed);
-    }
 }
 
 impl OctaApp {
-    /// Toggle the multi-search panel and arm the focus-on-open flag.
+    /// A search over chosen places is planning or running.
+    pub(crate) fn multi_search_running(&self) -> bool {
+        self.run_flow
+            .as_ref()
+            .is_some_and(|f| f.work == Work::Search && f.busy())
+    }
+
+    fn stop_multi_search(&mut self) {
+        if let Some(flow) = self.run_flow.as_ref().filter(|f| f.work == Work::Search) {
+            flow.stop();
+        }
+    }
+
+    /// Show or hide the panel. Hiding it stops a search that is running.
     pub(crate) fn toggle_multi_search(&mut self) {
         if self.multi_search.visible {
-            // Cancel any in-flight scan as we hide the panel - running it
-            // unattended while users can't see results just chews CPU.
-            self.cancel_multi_search();
+            self.stop_multi_search();
             self.multi_search.visible = false;
         } else {
             self.multi_search.visible = true;
@@ -144,164 +109,186 @@ impl OctaApp {
         }
     }
 
-    /// Cancel and join any running directory-scope worker. Safe to call
-    /// when nothing is running.
-    pub(crate) fn cancel_multi_search(&mut self) {
-        self.multi_search.cancel.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.multi_search.handle.take() {
-            // Don't block forever - the worker checks `cancel` between
-            // files and should exit promptly.
-            let _ = handle.join();
-        }
-        self.multi_search.running.store(false, Ordering::Relaxed);
-    }
-
-    /// Kick off a search using the current panel state. AllOpenTabs runs
-    /// synchronously; Directory spawns a worker.
-    pub(crate) fn run_multi_search(&mut self) {
-        // Always cancel any prior run before starting a new one.
-        self.cancel_multi_search();
-        self.multi_search.reset_run_state();
+    /// Search: the open tabs at once, or chosen places through the Where
+    /// window and Before running.
+    pub(crate) fn start_multi_search(&mut self) {
+        self.multi_search.last_error = None;
         if self.multi_search.query.is_empty() {
             return;
         }
-        let matcher_proto =
+        let matcher =
             data::search::RowMatcher::new(&self.multi_search.query, self.multi_search.mode);
-        if matches!(matcher_proto, data::search::RowMatcher::Invalid) {
-            if let Ok(mut e) = self.multi_search.last_error.lock() {
-                *e = Some(octa::i18n::t("gui.ms_bad_pattern"));
-            }
+        if matches!(matcher, data::search::RowMatcher::Invalid) {
+            self.multi_search.last_error = Some(t("gui.ms_bad_pattern"));
             self.multi_search.scan_completed = true;
             return;
         }
-
-        match self.multi_search.scope {
-            MultiSearchScope::AllOpenTabs => {
-                let matcher = matcher_proto;
-                let mut all = Vec::new();
-                for (idx, tab) in self.tabs.iter().enumerate() {
-                    if tab.table.col_count() == 0 {
-                        continue;
-                    }
-                    let label = tab.title_display();
-                    let source_path = tab.table.source_path.as_ref().map(PathBuf::from);
-                    let mut hits = multi_search::search_table(
-                        &tab.table,
-                        &matcher,
-                        &label,
-                        source_path,
-                        Some(idx),
-                        SNIPPET_CHARS,
-                    );
-                    if hits.len() > MAX_HITS_PER_FILE {
-                        hits.truncate(MAX_HITS_PER_FILE);
-                    }
-                    all.extend(hits);
-                    if all.len() >= MAX_HITS_TOTAL {
-                        all.truncate(MAX_HITS_TOTAL);
-                        break;
-                    }
-                }
-                if let Ok(mut r) = self.multi_search.results.lock() {
-                    *r = all;
-                }
-                self.multi_search.scan_completed = true;
+        if self.multi_search.scope == MultiSearchScope::Places {
+            self.open_source_search();
+            return;
+        }
+        let mut all = Vec::new();
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            if tab.table.col_count() == 0 {
+                continue;
             }
-            MultiSearchScope::Directory => {
-                let Some(dir) = self.multi_search.directory.clone() else {
-                    if let Ok(mut e) = self.multi_search.last_error.lock() {
-                        *e = Some(octa::i18n::t("gui.ms_pick_dir"));
-                    }
-                    self.multi_search.scan_completed = true;
-                    return;
-                };
-                let files = match collect_directory_files(&dir) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        if let Ok(mut slot) = self.multi_search.last_error.lock() {
-                            *slot = Some(
-                                octa::i18n::t("gui.ms_dir_failed")
-                                    .replace("{error}", &e.to_string()),
-                            );
-                        }
-                        self.multi_search.scan_completed = true;
-                        return;
-                    }
-                };
-                self.multi_search
-                    .total
-                    .store(files.len(), Ordering::Relaxed);
-                self.multi_search.running.store(true, Ordering::Relaxed);
-
-                let results = self.multi_search.results.clone();
-                let running = self.multi_search.running.clone();
-                let cancel = self.multi_search.cancel.clone();
-                let scanned = self.multi_search.scanned.clone();
-                let last_error = self.multi_search.last_error.clone();
-                let skipped = self.multi_search.skipped.clone();
-                let query = self.multi_search.query.clone();
-                let mode = self.multi_search.mode;
-                let max_file_bytes = self.settings.grep_max_file_bytes();
-
-                let task = self.long_tasks.start(octa::i18n::t("multi_search.title"));
-                let handle = std::thread::spawn(move || {
-                    let _task = task;
-                    // Clears `running` however the worker ends: a panic here used to
-                    // wedge the flag true for the rest of the session.
-                    let _running = crate::app::flag_guard::FlagOnDrop::new(running, false);
-                    directory_worker(
-                        files,
-                        query,
-                        mode,
-                        max_file_bytes,
-                        WorkerChannels {
-                            results,
-                            scanned,
-                            cancel,
-                            last_error,
-                            skipped,
-                        },
-                    );
-                });
-                self.multi_search.handle = Some(handle);
-                self.multi_search.scan_completed = true;
+            let source_path = tab.table.source_path.as_ref().map(PathBuf::from);
+            let mut hits = multi_search::search_table(
+                &tab.table,
+                &matcher,
+                &tab.title_display(),
+                source_path,
+                Some(idx),
+                SNIPPET_CHARS,
+            );
+            hits.truncate(MAX_HITS_PER_SOURCE);
+            all.extend(hits);
+            if all.len() >= MAX_HITS_TOTAL {
+                all.truncate(MAX_HITS_TOTAL);
+                break;
             }
         }
+        *self
+            .multi_search
+            .results
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = all;
+        self.multi_search.notes.clear();
+        self.multi_search.scan_completed = true;
     }
 
-    /// Drain the worker handle once it's reported `running = false`. Keeps
-    /// `handle` from holding a dead `JoinHandle` across frames.
-    pub(crate) fn drain_finished_multi_search(&mut self) {
-        if self.multi_search.handle.is_some()
-            && !self.multi_search.running.load(Ordering::Relaxed)
-            && let Some(h) = self.multi_search.handle.take()
+    /// Open where `hit` came from and put the cursor on its cell; see the
+    /// module docs for each kind of place.
+    pub(crate) fn jump_to_multi_search_hit(&mut self, ctx: &egui::Context, hit: MultiSearchHit) {
+        if let Some(i) = hit.tab_idx
+            && i < self.tabs.len()
         {
-            let _ = h.join();
-        }
-    }
-
-    /// Switch to the tab + cell pointed to by a result. For directory-scope
-    /// hits, opens the file (or switches to the already-open tab) before
-    /// jumping. Cancels any in-flight scan first so the panel doesn't keep
-    /// fighting for the result list.
-    pub(crate) fn jump_to_multi_search_hit(&mut self, hit: MultiSearchHit) {
-        if let Some(tab_idx) = hit.tab_idx
-            && tab_idx < self.tabs.len()
-        {
-            self.active_tab = tab_idx;
+            self.active_tab = i;
             self.focus_cell_in_active_tab(hit.row, hit.col);
             return;
         }
-        if let Some(path) = hit.source_path.as_ref() {
-            if let Some(existing) = self.find_tab_by_path(path) {
-                self.active_tab = existing;
-                self.focus_cell_in_active_tab(hit.row, hit.col);
-                return;
+        match hit.origin {
+            Some(HitOrigin::Db {
+                conn_id,
+                catalog,
+                schema,
+                table,
+            }) => {
+                let find = self.multi_search.searched.clone().unwrap_or_else(|| Find {
+                    text: self.multi_search.query.clone(),
+                    mode: self.multi_search.mode,
+                });
+                let open = self.tabs.iter().position(|t| {
+                    t.db_origin.as_ref().is_some_and(|o| {
+                        o.conn_id == conn_id
+                            && o.catalog == catalog
+                            && o.schema == schema
+                            && o.table == table
+                    })
+                });
+                if let Some(i) = open {
+                    self.active_tab = i;
+                    let tab = &mut self.tabs[i];
+                    tab.search_text = find.text;
+                    tab.search_mode = find.mode;
+                    tab.filter_dirty = true;
+                    return;
+                }
+                self.pending_db_search = Some((
+                    HitOrigin::Db {
+                        conn_id: conn_id.clone(),
+                        catalog: catalog.clone(),
+                        schema: schema.clone(),
+                        table: table.clone(),
+                    },
+                    find,
+                ));
+                self.open_db_table(ctx, conn_id, catalog, schema, table);
             }
-            // Load the file. `load_file` opens a new tab and makes it
-            // active; we can then place the cursor on the hit cell.
-            self.load_file(path.clone());
-            self.focus_cell_in_active_tab(hit.row, hit.col);
+            Some(HitOrigin::Cloud {
+                conn_id,
+                key,
+                table,
+            }) => {
+                if table.is_none() {
+                    let open = self.tabs.iter().position(|t| {
+                        t.cloud_origin
+                            .as_ref()
+                            .is_some_and(|o| o.conn_id == conn_id && o.key == key)
+                    });
+                    if let Some(i) = open {
+                        self.active_tab = i;
+                        self.focus_cell_in_active_tab(hit.row, hit.col);
+                        return;
+                    }
+                    self.pending_hit = Some(HitFocus {
+                        at: HitAt::Cloud {
+                            conn_id: conn_id.clone(),
+                            key: key.clone(),
+                        },
+                        row: hit.row,
+                        col: hit.col,
+                    });
+                }
+                let name = key.rsplit('/').next().unwrap_or(&key).to_string();
+                self.open_cloud_object(ctx, conn_id, key, name);
+            }
+            Some(HitOrigin::FileTable(name)) => {
+                let Some(path) = hit.source_path else {
+                    return;
+                };
+                let target = path.to_string_lossy();
+                let open = self.tabs.iter().position(|t| {
+                    t.table.source_path.as_deref() == Some(&*target)
+                        && t.sheet_name.as_deref() == Some(&*name)
+                });
+                match open {
+                    Some(i) => self.active_tab = i,
+                    None => self.load_tables(path, vec![name], None),
+                }
+                self.focus_cell_in_active_tab(hit.row, hit.col);
+            }
+            None => {
+                let Some(path) = hit.source_path else {
+                    return;
+                };
+                if let Some(i) = self.find_tab_by_path(&path) {
+                    self.active_tab = i;
+                    self.focus_cell_in_active_tab(hit.row, hit.col);
+                    return;
+                }
+                self.pending_hit = Some(HitFocus {
+                    at: HitAt::Path(path.clone()),
+                    row: hit.row,
+                    col: hit.col,
+                });
+                self.load_file(path);
+            }
+        }
+    }
+
+    /// A cloud object a hit waits for has downloaded to `path`: wait for
+    /// that file instead.
+    pub(crate) fn retarget_cloud_hit(&mut self, conn_id: &str, key: &str, path: &Path) {
+        if let Some(h) = self.pending_hit.as_mut()
+            && h.at
+                == (HitAt::Cloud {
+                    conn_id: conn_id.to_string(),
+                    key: key.to_string(),
+                })
+        {
+            h.at = HitAt::Path(path.to_path_buf());
+        }
+    }
+
+    /// A file landed (`landed`: it is the one the waiting hit wants). The
+    /// waiting hit is taken either way, like `pending_pair_compare`, so a
+    /// file that failed to load cannot move the cursor when opened later.
+    pub(crate) fn focus_pending_hit(&mut self, landed: bool) {
+        if let Some(h) = self.pending_hit.take()
+            && landed
+        {
+            self.focus_cell_in_active_tab(h.row, h.col);
         }
     }
 
@@ -327,24 +314,16 @@ impl OctaApp {
 
     fn find_tab_by_path(&self, path: &Path) -> Option<usize> {
         let target = path.to_string_lossy();
-        self.tabs.iter().position(|t| {
-            t.table
-                .source_path
-                .as_deref()
-                .map(|p| p == target)
-                .unwrap_or(false)
-        })
+        self.tabs
+            .iter()
+            .position(|t| t.table.source_path.as_deref() == Some(&*target))
     }
 
-    /// Render the docked multi-search panel. Returns early when not
-    /// visible so calling it every frame is cheap.
+    /// The docked panel. Returns at once when hidden.
     pub(crate) fn render_multi_search_panel(&mut self, parent_ui: &mut egui::Ui) {
         if !self.multi_search.visible {
             return;
         }
-        // Pop the worker handle if the scan finished since last frame.
-        self.drain_finished_multi_search();
-
         let colors = ui::theme::ThemeColors::for_mode(self.theme_mode);
         // Leave the table something to live in once the window is small;
         // `panel_fit::clamp` is a no-op on a normal window.
@@ -356,60 +335,45 @@ impl OctaApp {
             .min_size(min_size)
             .show(parent_ui, |ui| {
                 let mut run_clicked = false;
-                let mut cancel_clicked = false;
+                let mut stop_clicked = false;
                 let mut close_clicked = false;
-                let mut pick_dir_clicked = false;
-                let running = self.multi_search.running.load(Ordering::Relaxed);
+                let mut places_picked = false;
+                let running = self.multi_search_running();
 
                 octa::ui::control_row::control_line(ui, |ui| {
                     ui.label(
-                        egui::RichText::new(octa::i18n::t("multi_search.title"))
+                        egui::RichText::new(t("multi_search.title"))
                             .strong()
                             .color(colors.text_primary),
                     );
                     ui.separator();
-                    ui.label(octa::i18n::t("multi_search.scope"));
+                    ui.label(t("multi_search.scope"));
+                    let before = self.multi_search.scope;
                     let scope = &mut self.multi_search.scope;
                     egui::ComboBox::from_id_salt("multi_search_scope")
                         .selected_text(scope.label_t())
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                scope,
-                                MultiSearchScope::AllOpenTabs,
-                                MultiSearchScope::AllOpenTabs.label_t(),
-                            );
-                            ui.selectable_value(
-                                scope,
-                                MultiSearchScope::Directory,
-                                MultiSearchScope::Directory.label_t(),
-                            );
-                        });
-                    ui.label(octa::i18n::t("multi_search.mode"));
+                            for s in [MultiSearchScope::AllOpenTabs, MultiSearchScope::Places] {
+                                ui.selectable_value(scope, s, s.label_t());
+                            }
+                        })
+                        .response
+                        .on_hover_text(t("multi_search.scope_hint"));
+                    places_picked = before != self.multi_search.scope
+                        && self.multi_search.scope == MultiSearchScope::Places;
+                    ui.label(t("multi_search.mode"));
                     let mode = &mut self.multi_search.mode;
                     egui::ComboBox::from_id_salt("multi_search_mode")
                         .selected_text(mode.label_t())
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                mode,
-                                SearchMode::Plain,
-                                SearchMode::Plain.label_t(),
-                            );
-                            ui.selectable_value(
-                                mode,
-                                SearchMode::Wildcard,
-                                SearchMode::Wildcard.label_t(),
-                            );
-                            ui.selectable_value(
-                                mode,
-                                SearchMode::Regex,
-                                SearchMode::Regex.label_t(),
-                            );
+                            for m in [SearchMode::Plain, SearchMode::Wildcard, SearchMode::Regex] {
+                                ui.selectable_value(mode, m, m.label_t());
+                            }
                         });
-
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .small_button("×")
-                            .on_hover_text(octa::i18n::t("multi_search.close_hint"))
+                            .on_hover_text(t("multi_search.close_hint"))
                             .clicked()
                         {
                             close_clicked = true;
@@ -418,12 +382,11 @@ impl OctaApp {
                 });
 
                 octa::ui::control_row::control_line(ui, |ui| {
-                    let query_edit = egui::TextEdit::singleline(&mut self.multi_search.query)
-                        // The toolbar's plain search box width (340 only in
-                        // Ask). Search / Cancel follow it directly.
-                        .desired_width(200.0)
-                        .hint_text(octa::i18n::t("multi_search.query_hint"));
-                    let resp = ui.add(query_edit);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.multi_search.query)
+                            .desired_width(200.0)
+                            .hint_text(t("multi_search.query_hint")),
+                    );
                     if std::mem::take(&mut self.multi_search.focus_query) {
                         resp.request_focus();
                     }
@@ -434,194 +397,115 @@ impl OctaApp {
                         run_clicked = true;
                     }
                     if running {
-                        if ui.button(octa::i18n::t("common.cancel")).clicked() {
-                            cancel_clicked = true;
+                        if ui
+                            .button(t("common.cancel"))
+                            .on_hover_text(t("run.stop_hint"))
+                            .clicked()
+                        {
+                            stop_clicked = true;
                         }
-                    } else if ui.button(octa::i18n::t("multi_search.search")).clicked() {
+                    } else if ui
+                        .button(t("multi_search.search"))
+                        .on_hover_text(t("multi_search.search_hint"))
+                        .clicked()
+                    {
                         run_clicked = true;
                     }
                 });
 
-                if self.multi_search.scope == MultiSearchScope::Directory {
-                    octa::ui::control_row::control_line(ui, |ui| {
-                        ui.label(octa::i18n::t("multi_search.directory"));
-                        let label = self
-                            .multi_search
-                            .directory
-                            .as_ref()
-                            .map(|p| p.to_string_lossy().to_string())
-                            .unwrap_or_else(|| octa::i18n::t("multi_search.none_picked"));
-                        ui.label(egui::RichText::new(label).color(colors.text_secondary));
-                        if ui
-                            .button(octa::i18n::t("multi_search.pick_directory"))
-                            .clicked()
-                        {
-                            pick_dir_clicked = true;
-                        }
-                    });
-                }
-
-                if let Ok(err) = self.multi_search.last_error.lock()
-                    && let Some(msg) = err.as_ref()
-                {
+                if let Some(msg) = &self.multi_search.last_error {
                     ui.colored_label(colors.error, msg);
                 }
-
-                let scanned = self.multi_search.scanned.load(Ordering::Relaxed);
-                let total = self.multi_search.total.load(Ordering::Relaxed);
                 let hit_count = self
                     .multi_search
                     .results
                     .lock()
                     .map(|r| r.len())
                     .unwrap_or(0);
-                ui.horizontal(|ui| {
-                    if running && self.multi_search.scope == MultiSearchScope::Directory {
+                octa::ui::control_row::control_line(ui, |ui| {
+                    if running {
                         ui.add(egui::Spinner::new().size(12.0));
-                        ui.label(format!(
-                            "{} {} / {} {} - {} {}",
-                            octa::i18n::t("multi_search.scanning"),
-                            scanned,
-                            total,
-                            octa::i18n::t("multi_search.files"),
-                            hit_count,
-                            octa::i18n::t("multi_search.hits"),
-                        ));
+                        ui.label(format!("{hit_count} {}", t("multi_search.hits")));
                     } else if self.multi_search.scan_completed {
-                        ui.label(format!(
-                            "{} {}",
-                            hit_count,
-                            octa::i18n::t("multi_search.hits")
-                        ));
+                        ui.label(format!("{hit_count} {}", t("multi_search.hits")));
                         if hit_count >= MAX_HITS_TOTAL {
                             ui.colored_label(
                                 colors.warning,
-                                format!(
-                                    "({} {})",
-                                    octa::i18n::t("multi_search.capped_at"),
-                                    MAX_HITS_TOTAL
-                                ),
+                                format!("({} {})", t("multi_search.capped_at"), MAX_HITS_TOTAL),
                             );
                         }
                     } else {
                         ui.label(
-                            egui::RichText::new(octa::i18n::t("multi_search.type_query"))
+                            egui::RichText::new(t("multi_search.type_query"))
                                 .color(colors.text_secondary),
                         );
                     }
                 });
 
-                self.render_skipped_files(ui);
-
+                self.render_notes(ui);
                 ui.separator();
                 self.render_multi_search_results(ui);
 
-                if pick_dir_clicked && let Some(picked) = rfd::FileDialog::new().pick_folder() {
-                    self.multi_search.directory = Some(picked);
-                }
-                if cancel_clicked {
-                    self.cancel_multi_search();
+                if stop_clicked {
+                    self.stop_multi_search();
                 }
                 if close_clicked {
-                    self.cancel_multi_search();
+                    self.stop_multi_search();
                     self.multi_search.visible = false;
                 }
-                if run_clicked {
-                    self.run_multi_search();
+                if places_picked {
+                    self.open_source_search();
+                } else if run_clicked {
+                    self.start_multi_search();
                 }
             });
     }
 
-    /// Render the "files skipped during the scan" warning chip. The
-    /// chip itself is one line; clicking expands a scroll area with one
-    /// row per skipped file (filename + reason). Warning color so the
-    /// scan doesn't visually read as failed when results are present.
-    fn render_skipped_files(&mut self, ui: &mut egui::Ui) {
-        let colors = ui::theme::ThemeColors::for_mode(self.theme_mode);
-        // Snapshot to drop the lock before any nested egui calls.
-        let skipped: Vec<SkippedFile> = self
-            .multi_search
-            .skipped
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default();
-        if skipped.is_empty() {
+    /// The places the last search did not search in full, folded into one
+    /// line that opens to the reasons.
+    fn render_notes(&mut self, ui: &mut egui::Ui) {
+        if self.multi_search.notes.is_empty() {
             return;
         }
-        let id = ui.make_persistent_id("multi_search_skipped_files");
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
-            .show_header(ui, |ui| {
-                ui.colored_label(
-                    colors.warning,
-                    format!(
-                        "{} {}",
-                        skipped.len(),
-                        octa::i18n::t("multi_search.files_skipped")
-                    ),
-                );
-            })
-            .body(|ui| {
-                egui::ScrollArea::vertical()
-                    .max_height(140.0)
-                    .auto_shrink([false, true])
-                    .id_salt("multi_search_skipped_scroll")
-                    .show(ui, |ui| {
-                        for sk in &skipped {
-                            let name = sk
-                                .path
-                                .file_name()
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_else(|| sk.path.to_string_lossy().to_string());
-                            let detail = match &sk.reason {
-                                SkipReason::Oversized {
-                                    size_bytes,
-                                    cap_bytes,
-                                } => format!(
-                                    "{} - {} MB ({} {} MB)",
-                                    name,
-                                    size_bytes / (1024 * 1024),
-                                    octa::i18n::t("multi_search.over_cap"),
-                                    cap_bytes / (1024 * 1024),
-                                ),
-                                SkipReason::ParseError(msg) => {
-                                    // Truncate verbose reader errors so one
-                                    // line stays readable; the user can
-                                    // hover for the full message.
-                                    let trimmed = msg.lines().next().unwrap_or(msg);
-                                    let short = if trimmed.chars().count() > 120 {
-                                        let mut s: String = trimmed.chars().take(120).collect();
-                                        s.push_str("...");
-                                        s
-                                    } else {
-                                        trimmed.to_string()
-                                    };
-                                    format!("{} - {}", name, short)
-                                }
-                            };
-                            ui.label(detail)
-                                .on_hover_text(sk.path.to_string_lossy().to_string());
-                        }
-                    });
-            });
+        let colors = ui::theme::ThemeColors::for_mode(self.theme_mode);
+        let id = ui.make_persistent_id("multi_search_notes");
+        let (toggle, _, _) =
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+                .show_header(ui, |ui| {
+                    ui.colored_label(
+                        colors.warning,
+                        t("multi_search.notes")
+                            .replace("{n}", &self.multi_search.notes.len().to_string()),
+                    );
+                })
+                .body(|ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("multi_search_notes_scroll")
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            for line in &self.multi_search.notes {
+                                ui.add(egui::Label::new(line.as_str()).selectable(true).wrap());
+                            }
+                        });
+                });
+        toggle.on_hover_text(t("multi_search.notes_hint"));
     }
 
     fn render_multi_search_results(&mut self, ui: &mut egui::Ui) {
         let colors = ui::theme::ThemeColors::for_mode(self.theme_mode);
-        // Snapshot hits so we drop the lock before any UI interaction
-        // re-enters borrowing the app. Cheap clone - hits are small structs.
+        // Snapshot the hits so the lock is dropped before a click borrows the app.
         let hits: Vec<MultiSearchHit> = self
             .multi_search
             .results
             .lock()
             .map(|r| r.clone())
             .unwrap_or_default();
-
         let mut clicked: Option<MultiSearchHit> = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for hit in &hits {
-                    let label = octa::i18n::t("gui.ms_hit")
+                    let label = t("gui.ms_hit")
                         .replace("{source}", &hit.source_label)
                         .replace("{row}", &(hit.row + 1).to_string())
                         .replace("{column}", &hit.column_name)
@@ -634,153 +518,19 @@ impl OctaApp {
                         clicked = Some(hit.clone());
                     }
                     resp.on_hover_text(
-                        octa::i18n::t("gui.ms_hit_hint")
+                        t("gui.ms_hit_hint")
                             .replace("{row}", &(hit.row + 1).to_string())
                             .replace("{col}", &(hit.col + 1).to_string()),
                     );
                 }
             });
         if let Some(hit) = clicked {
-            self.jump_to_multi_search_hit(hit);
+            let ctx = ui.ctx().clone();
+            self.jump_to_multi_search_hit(&ctx, hit);
         }
     }
 }
 
-/// One directory level, sorted (directories first, files next). Hidden
-/// entries (leading `.`) and entries that aren't files are skipped at
-/// scan time, not here, so the count we surface in the panel matches
-/// what we actually try to read.
-fn collect_directory_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let entries = ui::directory_tree::read_sorted_dir(dir)?;
-    Ok(entries
-        .into_iter()
-        .filter(|p| p.is_file())
-        .filter(|p| {
-            // Hidden files: skip. They're rarely the target of a grep
-            // and frequently editor swap files.
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(|s| !s.starts_with('.'))
-                .unwrap_or(true)
-        })
-        .collect())
-}
-
-/// The shared state a multi-search worker reports into, as one argument.
-///
-/// These five handles are always created, cloned and passed together: they are
-/// the worker's whole connection back to the UI thread. Bundling them keeps
-/// `directory_worker` inside clippy's argument budget without an `#[allow]`,
-/// and means adding a sixth channel is a named field rather than one more
-/// positional `Arc` in a row of them.
-struct WorkerChannels {
-    results: Arc<Mutex<Vec<MultiSearchHit>>>,
-    scanned: Arc<AtomicUsize>,
-    cancel: Arc<AtomicBool>,
-    last_error: Arc<Mutex<Option<String>>>,
-    skipped: Arc<Mutex<Vec<SkippedFile>>>,
-}
-
-fn directory_worker(
-    files: Vec<PathBuf>,
-    query: String,
-    mode: SearchMode,
-    max_file_bytes: u64,
-    channels: WorkerChannels,
-) {
-    let WorkerChannels {
-        results,
-        scanned,
-        cancel,
-        last_error,
-        skipped,
-    } = channels;
-    let matcher = data::search::RowMatcher::new(&query, mode);
-    if matches!(matcher, data::search::RowMatcher::Invalid) {
-        if let Ok(mut e) = last_error.lock() {
-            *e = Some(octa::i18n::t("gui.ms_bad_pattern"));
-        }
-        return;
-    }
-    let registry = FormatRegistry::new();
-    for path in files {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        scanned.fetch_add(1, Ordering::Relaxed);
-
-        // Per-file size cap (`AppSettings::grep_max_file_bytes`, where 0
-        // means no cap). The user sees the file name in the skipped list
-        // so they can either bump the cap or pick a smaller scope.
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        if max_file_bytes > 0 && size > max_file_bytes {
-            push_skip(
-                &skipped,
-                &path,
-                SkipReason::Oversized {
-                    size_bytes: size,
-                    cap_bytes: max_file_bytes,
-                },
-            );
-            continue;
-        }
-
-        let Some(reader) = registry.reader_for_path(&path) else {
-            push_skip(
-                &skipped,
-                &path,
-                SkipReason::ParseError(octa::i18n::t("gui.ms_no_reader")),
-            );
-            continue;
-        };
-        let table = match reader.read_file(&path) {
-            Ok(t) => t,
-            Err(e) => {
-                push_skip(&skipped, &path, SkipReason::ParseError(format!("{e:#}")));
-                continue;
-            }
-        };
-        let label = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.to_string_lossy().to_string());
-        let mut hits = multi_search::search_table(
-            &table,
-            &matcher,
-            &label,
-            Some(path.clone()),
-            None,
-            SNIPPET_CHARS,
-        );
-        if hits.is_empty() {
-            continue;
-        }
-        if hits.len() > MAX_HITS_PER_FILE {
-            hits.truncate(MAX_HITS_PER_FILE);
-        }
-        let mut stop = false;
-        if let Ok(mut all) = results.lock() {
-            let room = MAX_HITS_TOTAL.saturating_sub(all.len());
-            if hits.len() > room {
-                hits.truncate(room);
-                stop = true;
-            }
-            all.extend(hits);
-            if all.len() >= MAX_HITS_TOTAL {
-                stop = true;
-            }
-        }
-        if stop {
-            break;
-        }
-    }
-}
-
-fn push_skip(skipped: &Arc<Mutex<Vec<SkippedFile>>>, path: &Path, reason: SkipReason) {
-    if let Ok(mut s) = skipped.lock() {
-        s.push(SkippedFile {
-            path: path.to_path_buf(),
-            reason,
-        });
-    }
-}
+#[cfg(test)]
+#[path = "multi_search_tests.rs"]
+mod tests;

@@ -87,19 +87,22 @@ lists every flag in one place.
 | `--partition-by COL --out-dir DIR FILE`          | One file per distinct column value        | [→ `--partition-by`](partition.md)                                   |
 | `--batch-convert --to EXT --out-dir DIR FILE...` | Convert many files into one format        | [→ `--batch-convert`](batch-convert.md)                              |
 | `--to-workbook OUT.xlsx FILE...`                 | Write several files as one workbook       | [→ guide](../usage/saving.md#exporting-several-tabs-as-one-workbook) |
+| `--sepa FILE --sepa-out OUT.xml ...`             | Rows as a SEPA transfer file for banking  | [→ `--sepa`](sepa.md)                                                |
 
 ### SQL, databases and APIs
 
-| Flag                                                 | Description                                 | Reference                                                   |
-|------------------------------------------------------|---------------------------------------------|-------------------------------------------------------------|
-| `--sql FILE -q '<query>'`                            | Run a SQL query against a file              | [→ `--sql`](sql.md)                                         |
-| `--sync-sql FILE --sync-table T --sync-on COLS`      | Generate the SQL that would sync a table    | [→ databases](databases.md#generating-the-sync-sql)         |
-| `--db-tables --db CONN`                              | List a live connection's schemas and tables | [→ databases](databases.md#listing-tables)                  |
-| `--db-query SQL --db CONN`                           | Run SQL on a live database server           | [→ databases](databases.md#querying)                        |
-| `--db-write-table SCHEMA.TABLE --db CONN FILE`       | Write a file into a live database table     | [→ databases](databases.md#writing-a-file-into-a-table)     |
-| `--db-copy SCHEMA.TABLE --db CONN --db-copy-to CONN` | Copy a table server to server               | [→ databases](databases.md#copying-a-table-between-servers) |
-| `--db-export SCHEMA --db CONN --out-dir DIR`         | Export a schema's tables to files           | [→ databases](databases.md#exporting-tables-to-files)       |
-| `--api CONNECTION`                                   | Read a saved REST/JSON API endpoint         | [→ api endpoints](api.md)                                   |
+| Flag                                                 | Description                                  | Reference                                                   |
+|------------------------------------------------------|----------------------------------------------|-------------------------------------------------------------|
+| `--sql FILE -q '<query>'`                            | Run a SQL query against a file               | [→ `--sql`](sql.md)                                         |
+| `--sync-sql FILE --sync-table T --sync-on COLS`      | Generate the SQL that would sync a table     | [→ databases](databases.md#generating-the-sync-sql)         |
+| `--db-tables --db CONN`                              | List a live connection's schemas and tables  | [→ databases](databases.md#listing-tables)                  |
+| `--db-overview --in-db CONN[/SCHEMA]`                | Every table and column, from the catalogue   | [→ databases](databases.md#database-overview)               |
+| `--search TEXT --in-db/--in-cloud/--in-folder`       | Find text across databases, buckets, folders | [→ `--search`](search.md)                                   |
+| `--db-query SQL --db CONN`                           | Run SQL on a live database server            | [→ databases](databases.md#querying)                        |
+| `--db-write-table SCHEMA.TABLE --db CONN FILE`       | Write a file into a live database table      | [→ databases](databases.md#writing-a-file-into-a-table)     |
+| `--db-copy SCHEMA.TABLE --db CONN --db-copy-to CONN` | Copy a table server to server                | [→ databases](databases.md#copying-a-table-between-servers) |
+| `--db-export SCHEMA --db CONN --out-dir DIR`         | Export a schema's tables to files            | [→ databases](databases.md#exporting-tables-to-files)       |
+| `--api CONNECTION`                                   | Read a saved REST/JSON API endpoint          | [→ api endpoints](api.md)                                   |
 
 ### Cloud storage and connections
 
@@ -115,27 +118,32 @@ lists every flag in one place.
 | `--add-connection SPEC`      | Add or replace a saved connection               | [→ connections](cloud.md#managing-connections) |
 | `--remove-connection NAME`   | Delete a saved connection and its secret        | [→ connections](cloud.md#managing-connections) |
 | `--list-libraries`           | List saved libraries and how a query names them | [→ libraries](libraries.md)                    |
+| `--download-ocr-models`      | Get what reads scans and pictures               | [→ text recognition](ocr-models.md)            |
 | `--add-library SPEC`         | Add or replace a saved library                  | [→ libraries](libraries.md)                    |
 | `--remove-library NAME`      | Delete a saved library                          | [→ libraries](libraries.md)                    |
 | `--test-library NAME`        | Reach a library's source                        | [→ libraries](libraries.md)                    |
 
 ### Clean and protect
 
-| Flag                                | Description                                   | Reference                             |
-|-------------------------------------|-----------------------------------------------|---------------------------------------|
-| `--test-data FILE [...]`            | Shareable test data shaped like the input     | [→ `--test-data`](test-data.md)       |
-| `--shapes FILE --shapes-column COL` | What a column's values look like              | [→ `--shapes`](shapes.md)             |
-| `--anonymize SPEC FILE`             | Mask / scramble columns per a JSON spec       | [→ `--anonymize`](anonymize.md)       |
-| `--dedupe FILE`                     | Remove duplicate rows                         | [→ `--dedupe`](dedupe.md)             |
-| `--impute COL=STRATEGY FILE`        | Fill missing cells in a column                | [→ `--impute`](impute.md)             |
-| `--hash-columns COL,COL FILE`       | Add a hash column (MD5 / SHA)                 | [→ `--hash-columns`](hash-columns.md) |
-| `--calculate KIND FILE`             | Add a rank, running total or change           | [→ `--calculate`](calculate.md)       |
-| `--bands FILE --bands-column COL`   | Numbers into bands, or bands back to numbers  | [→ `--bands`](bands.md)               |
-| `--reference FILE --ref-mode MODE`  | Currency at the row's date, inflation, places | [→ `--reference`](reference.md)       |
-| `--classify QUESTION FILE`          | Label rows through TypeSafe AI's Jev          | [→ `--classify`](classify.md)         |
-| `--outliers FILE`                   | Flag numeric outlier cells                    | [→ `--outliers`](outliers.md)         |
-| `--detect-pii FILE`                 | Find likely personal-data columns             | [→ `--detect-pii`](pii.md)            |
-| `--check FILE --rules RULES.toml`   | Check values against a rules file             | [→ `--check`](check.md)               |
+| Flag                                       | Description                                   | Reference                               |
+|--------------------------------------------|-----------------------------------------------|-----------------------------------------|
+| `--test-data FILE [...]`                   | Shareable test data shaped like the input     | [→ `--test-data`](test-data.md)         |
+| `--shapes FILE --shapes-column COL`        | What a column's values look like              | [→ `--shapes`](shapes.md)               |
+| `--anonymize SPEC FILE`                    | Mask / scramble columns per a JSON spec       | [→ `--anonymize`](anonymize.md)         |
+| `--pseudonymize COL,COL FILE`              | Values into codes, with a key to undo it      | [→ `--pseudonymize`](pseudonymize.md)   |
+| `--restore-values COL,COL FILE`            | Real values back in place of those codes      | [→ `--restore-values`](pseudonymize.md) |
+| `--dedupe FILE`                            | Remove or merge duplicate rows                | [→ `--dedupe`](dedupe.md)               |
+| `--impute COL=STRATEGY FILE`               | Fill missing cells in a column                | [→ `--impute`](impute.md)               |
+| `--hash-columns COL,COL FILE`              | Add a hash column (MD5 / SHA)                 | [→ `--hash-columns`](hash-columns.md)   |
+| `--calculate KIND FILE`                    | Add a rank, running total or change           | [→ `--calculate`](calculate.md)         |
+| `--bands FILE --bands-column COL`          | Numbers into bands, or bands back to numbers  | [→ `--bands`](bands.md)                 |
+| `--convert-units FILE --to-unit U`         | Measurements into another unit                | [→ `--convert-units`](convert-units.md) |
+| `--reference FILE --ref-mode MODE`         | Currency at the row's date, inflation, places | [→ `--reference`](reference.md)         |
+| `--classify QUESTION FILE`                 | Label rows through TypeSafe AI's Jev          | [→ `--classify`](classify.md)           |
+| `--outliers FILE`                          | Flag numeric outlier cells                    | [→ `--outliers`](outliers.md)           |
+| `--detect-pii FILE`                        | Find likely personal-data columns             | [→ `--detect-pii`](pii.md)              |
+| `--pii-map --in-db/--in-cloud/--in-folder` | Personal data columns across many places      | [→ `--pii-map`](pii-map.md)             |
+| `--check FILE --rules RULES.toml`          | Check values against a rules file             | [→ `--check`](check.md)                 |
 
 ### Combine and split
 
@@ -214,6 +222,13 @@ These apply across actions (where they make sense):
 | `--diff-db-table TABLE`   | `--diff-db`                                                                                                                               | (required)  | Table on that connection, as `SCHEMA.TABLE` or `CATALOG.SCHEMA.TABLE`.                                                                                                  |
 | `--compression CODEC`     | `--convert`, `--batch-convert`                                                                                                            | (settings)  | Parquet codec: `uncompressed`, `snappy`, `zstd`, `gzip`, `lz4`. Ignored by other targets.                                                                               |
 | `--row-group-size N`      | `--convert`, `--batch-convert`                                                                                                            | (settings)  | Rows per Parquet row group.                                                                                                                                             |
+| `--time-zones WAY`        | `--convert`, `--batch-convert`                                                                                                            | (settings)  | What becomes of a time zone the target cannot hold: `lose`, `text` or `column`.                                                                                         |
+| `--encoding NAME`         | `--convert`, `--batch-convert`, `--harmonise`, `--db-export`                                                                              | (settings)  | Character set of CSV, TSV, text and fixed-width output, e.g. `windows-1252`, `utf-8-bom`. A character it cannot store stops the write.                                  |
+| `--replace-unstorable`    | `--encoding`                                                                                                                              | off         | Write the closest plain letter for what `--encoding` cannot store instead of stopping.                                                                                  |
+| `--fwf-widths LIST`       | `--convert`, `--batch-convert`, `--harmonise`, `--db-export`                                                                              | automatic   | Width of every column of a fixed-width target, e.g. `3,10,6`. Numbers right, text left. A value too long stops the write.                                               |
+| `--fwf-no-header`         | `--fwf-widths` or a `.fwf` target                                                                                                         | off         | Leave out the line of column names.                                                                                                                                     |
+| `--fwf-no-gap`            | `--fwf-widths` or a `.fwf` target                                                                                                         | off         | No space between columns, for a layout sheet that gives every position.                                                                                                 |
+| `--fwf-cut`               | `--fwf-widths`                                                                                                                            | off         | Cut values longer than their column instead of stopping.                                                                                                                |
 | `--deep`                  | `--describe`                                                                                                                              | off         | Also report the file's physical layout: row groups, compression, encodings, column statistics. Parquet only.                                                            |
 | `--max-combo N`           | `--unique-columns`                                                                                                                        | `1`         | Max combo size to test (clamped to `[1, 3]`).                                                                                                                           |
 | `--rows` _N_\|`all`       | every action that reads a file                                                                                                            | `2,000,000` | Override the streaming initial-load row cap for this invocation. Pass a number (commas / underscores OK) or `all` to load every row.                                    |

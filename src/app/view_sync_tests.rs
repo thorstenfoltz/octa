@@ -226,3 +226,119 @@ fn a_european_csv_keeps_its_decimal_commas_in_the_raw_text() {
         Some("name;amount\nann;1,5\neve;2,25\ncy;12345678901234567890,12\n")
     );
 }
+
+#[test]
+fn a_raw_edit_on_a_second_table_reads_back_that_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let page = "<table><tr><th>a</th></tr><tr><td>1</td></tr></table>\
+                <table><tr><th>b</th></tr><tr><td>2</td></tr></table>";
+    let mut tab = tab_of(&dir, "p.html", page, ViewMode::Raw);
+    let path = dir.path().join("p.html");
+    let reader = FormatRegistry::new();
+    let reader = reader.reader_for_path(&path).unwrap();
+    let second = reader.list_tables(&path).unwrap().unwrap()[1].name.clone();
+    tab.table = reader.read_table(&path, &second).unwrap();
+    tab.sheet_name = Some(second);
+    edit_text(&mut tab, &page.replace("<td>2</td>", "<td>7</td>"));
+
+    switch(&mut tab, ViewMode::Table);
+
+    assert_eq!(tab.table.columns[0].name, "b");
+    assert_eq!(tab.table.get(0, 0).map(|c| c.to_string()), Some("7".into()));
+}
+
+/// A tab holding a CSV written in `enc`, as a load leaves it: the table read
+/// through the copy, the text decoded in the file's character set.
+fn legacy_tab(
+    dir: &tempfile::TempDir,
+    enc: &'static encoding_rs::Encoding,
+    text: &str,
+) -> TabState {
+    let path = dir.path().join("a.csv");
+    let bytes = match enc.name() {
+        "UTF-16LE" => [
+            &b"\xFF\xFE"[..],
+            &text
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        ]
+        .concat(),
+        _ => enc.encode(text).0.into_owned(),
+    };
+    std::fs::write(&path, bytes).unwrap();
+    let mut tab = TabState::new(SearchMode::Plain);
+    tab.table = FormatRegistry::new()
+        .reader_for_path(&path)
+        .unwrap()
+        .read_file(&path)
+        .unwrap();
+    assert_eq!(tab.table.source_charset, Some(enc.name()));
+    tab.raw_content = Some(text.to_string());
+    tab.raw_content_original = tab.raw_content.clone();
+    tab
+}
+
+const LETTERS: &str = "name,n\nMüller,1\nGrüße,2\nCafé,3\nÆrø,4\n";
+
+#[test]
+fn a_table_edit_in_a_legacy_or_utf16_file_shows_in_the_raw_text() {
+    for enc in [encoding_rs::WINDOWS_1252, encoding_rs::UTF_16LE] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tab = legacy_tab(&dir, enc, LETTERS);
+        tab.table.set(1, 0, CellValue::String("Jürgen".into()));
+
+        switch(&mut tab, ViewMode::Raw);
+
+        assert_eq!(tab.parse_error_banner, None, "{}", enc.name());
+        let raw = tab.raw_content.as_deref().unwrap();
+        assert!(
+            raw.contains("Jürgen") && raw.contains("Müller"),
+            "{}: {raw}",
+            enc.name()
+        );
+    }
+}
+
+#[test]
+fn a_raw_edit_keeps_the_files_character_set() {
+    for enc in [encoding_rs::WINDOWS_1252, encoding_rs::UTF_16LE] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tab = legacy_tab(&dir, enc, LETTERS);
+        tab.view_mode = ViewMode::Raw;
+        tab.synced_view = (ViewMode::Raw, tab.compare_mode);
+        edit_text(&mut tab, &LETTERS.replace("Café", "Zoë"));
+
+        switch(&mut tab, ViewMode::Table);
+
+        assert_eq!(
+            tab.table.get(2, 0).map(|c| c.to_string()),
+            Some("Zoë".into())
+        );
+        // A save writes in it, so losing it would turn the file into UTF-8.
+        assert_eq!(tab.table.source_charset, Some(enc.name()));
+    }
+}
+
+/// The text view shows what a save writes. While Settings asks, the zone is
+/// in it, so nobody takes it for lost before the question came.
+#[test]
+fn the_raw_text_names_a_time_zone_the_file_cannot_hold() {
+    use octa::data::zone_save::ZoneSave;
+
+    for (save, zone_shown) in [(ZoneSave::Ask, true), (ZoneSave::Lose, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "t\n2020-07-01 07:35:48 UTC\n";
+        let mut tab = tab_of(&dir, "a.csv", text, ViewMode::Table);
+        tab.table.columns[0].data_type = octa::data::date_infer::datetime_type(Some("UTC"));
+        tab.table
+            .set(0, 0, CellValue::DateTime("2020-07-02 08:00:00".into()));
+        let mut opts = WriteOptions::default();
+        opts.zones.save = save;
+        tab.view_mode = ViewMode::Raw;
+        tab.sync_views(&FormatRegistry::new(), &opts);
+        let raw = tab.raw_content.as_deref().unwrap();
+        assert!(raw.contains("2020-07-02 08:00:00"), "{raw}");
+        assert_eq!(raw.contains("UTC"), zone_shown, "{save:?}: {raw}");
+    }
+}

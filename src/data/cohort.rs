@@ -199,10 +199,15 @@ fn number(cell: &CellValue) -> Option<f64> {
     }
 }
 
-pub fn collect(table: &DataTable, spec: &CohortSpec) -> Result<Cells, CohortError> {
-    if spec.show == Show::Sum && spec.sum_col.is_none() {
-        return Err(CohortError::NoSumColumn);
-    }
+/// Every counted row as (who, period start, number to add up), each person's
+/// first period, and the rows left out.
+struct Activity {
+    rows: Vec<(String, NaiveDate, f64)>,
+    first: HashMap<String, NaiveDate>,
+    skipped: usize,
+}
+
+fn activity(table: &DataTable, spec: &CohortSpec) -> Activity {
     let mut first: HashMap<String, NaiveDate> = HashMap::new();
     let mut rows: Vec<(String, NaiveDate, f64)> = Vec::new();
     let mut skipped = 0;
@@ -228,6 +233,38 @@ pub fn collect(table: &DataTable, spec: &CohortSpec) -> Result<Cells, CohortErro
             .or_insert(b);
         rows.push((who, b, v));
     }
+    Activity {
+        rows,
+        first,
+        skipped,
+    }
+}
+
+/// The people behind one cell: those whose first period is `cohort` and who
+/// have a row in the period starting `at`. With `at` the cohort itself, the
+/// whole cohort. One pass over the rows, so a result tab keeps no lists.
+pub fn people(
+    table: &DataTable,
+    spec: &CohortSpec,
+    cohort: NaiveDate,
+    at: NaiveDate,
+) -> HashSet<String> {
+    let Activity { rows, first, .. } = activity(table, spec);
+    rows.into_iter()
+        .filter(|(who, period, _)| *period == at && first.get(who) == Some(&cohort))
+        .map(|(who, ..)| who)
+        .collect()
+}
+
+pub fn collect(table: &DataTable, spec: &CohortSpec) -> Result<Cells, CohortError> {
+    if spec.show == Show::Sum && spec.sum_col.is_none() {
+        return Err(CohortError::NoSumColumn);
+    }
+    let Activity {
+        rows,
+        first,
+        skipped,
+    } = activity(table, spec);
     let last = rows.iter().map(|r| r.1).max().ok_or(CohortError::NoRows)?;
     let mut sizes: BTreeMap<NaiveDate, i64> = BTreeMap::new();
     for f in first.values() {

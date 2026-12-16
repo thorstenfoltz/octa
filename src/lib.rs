@@ -1,6 +1,7 @@
 pub mod api;
 pub mod auth;
 pub mod cloud;
+pub mod config_paths;
 pub mod data;
 pub mod db;
 pub mod diagnostics;

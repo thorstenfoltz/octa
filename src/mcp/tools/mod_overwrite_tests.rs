@@ -50,6 +50,14 @@ fn overwriting_tools() -> Vec<(&'static str, Overwrite)> {
                 ]})),
             )
         }),
+        ("pseudonymize", |ctx, f| {
+            // PATH is set everywhere, and it is only ever a password here.
+            pseudonymize::run(
+                ctx,
+                &params(json!({"path": f, "columns": ["name"], "output_path": f,
+                               "key_file": f.with_extension("zip"), "password_env": "PATH"})),
+            )
+        }),
         ("convert", |ctx, f| {
             convert::run(ctx, &params(json!({"input": f, "output": f})))
         }),

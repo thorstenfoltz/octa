@@ -163,3 +163,54 @@ fn time_and_duration_match_in_any_unit() {
     let other_units = cols(&[("start", "Time64(µs)"), ("worked", "Duration(ns)")]);
     assert!(validate_against_schema(&actual, &other_units).identical);
 }
+
+/// A file must pass against the schema exported from it, whatever its exact
+/// column types: JSON Schema says only `integer`, `number` or `string` plus a
+/// format, so validation compares at that resolution. A CSV column of
+/// fractions reads as `Decimal128(p, s)` and a Parquet file carries `Int32`,
+/// `Float32`, `Date64` or nanosecond zoned timestamps; each used to fail its
+/// own exported schema. The report still names the file's own types.
+#[test]
+fn every_type_validates_against_its_own_exported_schema() {
+    let actual = cols(&[
+        ("amount", "Decimal128(5, 2)"),
+        ("small", "Int32"),
+        ("ratio", "Float32"),
+        ("day", "Date64"),
+        ("name", "LargeUtf8"),
+        ("at", "Timestamp(Nanosecond, Some(\"UTC\"))"),
+        ("clock", "Time64(Nanosecond)"),
+    ]);
+    let schema_text = SchemaTarget::JsonSchema.export(&actual, "t");
+    let report = validate_against_json_schema(&actual, &schema_text).unwrap();
+    assert!(report.matches, "{:?}", report.diff);
+    assert_eq!(
+        report.diff.common, actual,
+        "the file's own types are reported"
+    );
+
+    // A month later the amounts have a different shape: still a number.
+    let later = cols(&[("amount", "Decimal128(4, 1)")]);
+    let schema_text = SchemaTarget::JsonSchema.export(&actual[..1], "t");
+    assert!(
+        validate_against_json_schema(&later, &schema_text)
+            .unwrap()
+            .matches
+    );
+}
+
+/// Validation still tells a number from an integer and from text, and the
+/// mismatch names the file's own type.
+#[test]
+fn a_real_type_change_still_fails_and_names_the_files_type() {
+    let expected = cols(&[("amount", "Int64")]);
+    let schema_text = SchemaTarget::JsonSchema.export(&expected, "t");
+    let actual = cols(&[("amount", "Decimal128(5, 2)")]);
+    let report = validate_against_json_schema(&actual, &schema_text).unwrap();
+    assert!(!report.matches);
+    let m = &report.diff.type_mismatches[0];
+    assert_eq!(
+        (m.type_a.as_str(), m.type_b.as_str()),
+        ("Decimal128(5, 2)", "Int64")
+    );
+}

@@ -1,4 +1,5 @@
-//! Which reads on this thread stopped at the row cap.
+//! Which reads on this thread stopped at the row cap, and which folder reads
+//! left files of another format out.
 //!
 //! A table holding part of its file looks exactly like a whole one, and most of
 //! what is computed from one gives no hint: a check says all clear, a conversion
@@ -52,6 +53,74 @@ pub fn note_cut(label: &str, rows: usize) {
 /// The reads remembered since the last call.
 pub fn take() -> Vec<PartialRead> {
     READS.take()
+}
+
+/// A folder read as one table that left out the data files of another
+/// format than most of them (`files`, relative to `dir`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeftOut {
+    pub dir: PathBuf,
+    pub files: Vec<String>,
+}
+
+thread_local! {
+    static LEFT_OUT: RefCell<Vec<LeftOut>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Remember that a read of `dir` left `files` out.
+pub fn note_left_out(dir: &Path, files: Vec<String>) {
+    if files.is_empty() {
+        return;
+    }
+    LEFT_OUT.with_borrow_mut(|left| {
+        if left.len() < MAX_REMEMBERED && !left.iter().any(|l| l.dir == dir) {
+            left.push(LeftOut {
+                dir: dir.to_path_buf(),
+                files,
+            });
+        }
+    });
+}
+
+/// The folder reads that left files out since the last call.
+pub fn take_left_out() -> Vec<LeftOut> {
+    LEFT_OUT.take()
+}
+
+thread_local! {
+    static PAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static LAYOUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn push_note(notes: &'static std::thread::LocalKey<RefCell<Vec<String>>>, path: &Path, note: &str) {
+    let note = format!("{}: {note}", path.display());
+    notes.with_borrow_mut(|notes| {
+        if notes.len() < MAX_REMEMBERED && !notes.contains(&note) {
+            notes.push(note);
+        }
+    });
+}
+
+/// Remember what there is to say about the pages of `path`: scanned ones
+/// that were not read, or were read by text recognition.
+pub fn note_pages(path: &Path, note: &str) {
+    push_note(&PAGES, path, note);
+}
+
+/// The notes about pages since the last call.
+pub fn take_pages() -> Vec<String> {
+    PAGES.take()
+}
+
+/// Remember what Excel hides in the sheet of `path` that was read (rows,
+/// columns, sheets): the table holds them all the same.
+pub fn note_layout(path: &Path, note: &str) {
+    push_note(&LAYOUT, path, note);
+}
+
+/// The notes about what Excel hides since the last call.
+pub fn take_layout() -> Vec<String> {
+    LAYOUT.take()
 }
 
 #[cfg(test)]

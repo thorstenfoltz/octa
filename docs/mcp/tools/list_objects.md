@@ -11,10 +11,11 @@ Read-only analytics (stays available under `--mcp-read-only`).
 
 ## Input schema
 
-| Parameter   | Type   | Required? | Default      | Description                                                                                                                                           |
-|-------------|--------|-----------|--------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `url`       | string | yes       | (no default) | `s3://bucket/prefix`, `az://container/prefix`, `gs://bucket/prefix`, `sftp://user@host/folder/` or `davs://host/folder/` (empty prefix = bucket root) |
-| `recursive` | bool   | no        | `false`      | List everything under the prefix instead of one folder level: flat, files only, at most 100,000 objects                                               |
+| Parameter   | Type   | Required? | Default      | Description                                                                                                                                                                               |
+|-------------|--------|-----------|--------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `url`       | string | yes       | (no default) | `s3://bucket/prefix`, `az://container/prefix`, `gs://bucket/prefix`, `sftp://user@host/folder/`, `davs://host/folder/` or `hf://datasets/owner/name/folder/` (empty prefix = bucket root) |
+| `recursive` | bool   | no        | `false`      | List everything under the prefix instead of one folder level: flat, files only, at most 100,000 objects                                                                                   |
+| `versions`  | bool   | no        | `false`      | `url` names one file: list the versions its bucket keeps of it instead (S3, Azure, Google Cloud with versioning on), newest first                                                         |
 
 ## Credentials
 
@@ -51,6 +52,23 @@ Open a listed file by passing its `url` as the `path` of any read tool. An
 SFTP `url` keeps the `user@` of the address you listed, so it signs in as the
 same user.
 
+With `versions: true` the answer lists the stored versions of one file:
+
+```json
+{
+  "url": "s3://reports/2026/summary.parquet",
+  "count": 2,
+  "versions": [
+    { "id": "3HL4kqtJlcpXroDTDmJ.rmSpXd3dIbrHY", "modified": "2026-11-30T10:00:00+00:00", "size": 81234, "current": true },
+    { "id": "null", "modified": "2026-11-28T09:12:00+00:00", "size": 80911, "current": false }
+  ]
+}
+```
+
+Pass an `id` as [`copy_object`](copy_object.md)'s `version` to copy that
+version, or to restore it by copying it onto the file itself. A store without
+versions says so.
+
 ## Example call
 
 ```json
@@ -66,5 +84,5 @@ same user.
 
 - [`read_table`](read_table.md): open a listed file (pass its `url` as `path`).
 - [`grep_files`](grep_files.md): grep across local files in a directory.
-- In the app: [Cloud Storage](../../usage/cloud-storage.md), [Cloud Inventory](../../usage/cloud-inventory.md)
+- In the app: [Cloud Storage](../../usage/cloud-storage.md), [Cloud Inventory](../../usage/cloud-inventory.md), [Earlier Versions](../../usage/earlier-versions.md#files-in-cloud-storage)
 - Command line: [Cloud storage from the CLI](../../cli/cloud.md)

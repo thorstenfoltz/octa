@@ -135,3 +135,47 @@ fn switching_theme_bypasses_the_memo() {
         "the memo served dark colours for the light theme"
     );
 }
+
+/// Two highlighted editors on screen at once (the raw view beside a SQL
+/// editor) ask in turn every frame. With a one-entry memo each evicted the
+/// other and the big buffer was re-tokenised every frame.
+#[test]
+fn two_buffers_asked_in_turn_both_stay_memoized() {
+    let json = syntax_for_extension("json").expect("json syntax");
+    let sql = syntax_for_extension("sql").expect("sql syntax");
+    let theme = theme_for_mode(ThemeMode::Dark);
+    let font = egui::FontId::new(13.0, egui::FontFamily::Monospace);
+    let big: String = (0..4000)
+        .map(|i| format!("{{\"turn\": {i}, \"other\": \"buffer_{i}\"}}\n"))
+        .collect();
+
+    let t0 = std::time::Instant::now();
+    highlight_layout_job(&big, json, theme, font.clone());
+    let cold = t0.elapsed();
+    highlight_layout_job("SELECT 1 FROM data", sql, theme, font.clone());
+    let t1 = std::time::Instant::now();
+    highlight_layout_job(&big, json, theme, font.clone());
+    let warm = t1.elapsed();
+
+    assert!(
+        warm * 10 < cold,
+        "the big buffer was tokenised again after the SQL one: cold {cold:?}, warm {warm:?}"
+    );
+}
+
+/// The SQL editor's colours: a keyword, a string and a comment do not all
+/// come out in one colour.
+#[test]
+fn sql_gets_more_than_one_colour() {
+    let sql = syntax_for_extension("sql").expect("sql syntax");
+    let font = egui::FontId::new(13.0, egui::FontFamily::Monospace);
+    let job = highlight_layout_job(
+        "SELECT 'x' FROM data -- note\n",
+        sql,
+        super::theme_for_dark(true),
+        font,
+    );
+    let mut colours: Vec<_> = job.sections.iter().map(|s| s.format.color).collect();
+    colours.dedup();
+    assert!(colours.len() > 2, "{colours:?}");
+}

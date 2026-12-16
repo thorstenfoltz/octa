@@ -1,12 +1,10 @@
 //! Session persistence: one pretty-printed JSON file per session under
-//! `<config_dir>/chat_sessions/<id>.json`. The neutral `Message` model already
+//! `<config_dir>/assistant/chat_sessions/<id>.json`. The neutral `Message` model already
 //! derives Serde, so saving is a thin wrapper.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-
-use crate::ui::settings::AppSettings;
 
 use super::session::ChatSessionState;
 use super::types::Message;
@@ -31,9 +29,9 @@ pub struct SessionMeta {
     pub updated_unix: u64,
 }
 
-/// `<config_dir>/chat_sessions`.
+/// `<config_dir>/assistant/chat_sessions`.
 pub fn sessions_dir() -> Option<PathBuf> {
-    AppSettings::config_dir().map(|d| d.join("chat_sessions"))
+    octa::config_paths::CHAT_SESSIONS.path()
 }
 
 fn now_unix() -> u64 {

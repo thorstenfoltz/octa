@@ -168,3 +168,51 @@ fn a_failed_connect_says_octa_could_not_connect() {
         "{err}"
     );
 }
+
+/// A connector that answers `table_facts` itself, as the document stores do.
+struct OwnFacts;
+
+impl DbConnector for OwnFacts {
+    fn list_schemas(&mut self, _: Option<&str>) -> anyhow::Result<Vec<String>> {
+        Ok(vec![])
+    }
+    fn list_tables(&mut self, _: Option<&str>, _: &str) -> anyhow::Result<Vec<String>> {
+        Ok(vec![])
+    }
+    fn query(&mut self, _: &str) -> anyhow::Result<crate::data::DataTable> {
+        anyhow::bail!("no SQL here")
+    }
+    fn engine(&self) -> DbEngine {
+        DbEngine::MongoDb
+    }
+    fn execute(&mut self, _: &str) -> anyhow::Result<u64> {
+        unreachable!()
+    }
+    fn write_table(
+        &mut self,
+        _: Option<&str>,
+        _: &str,
+        _: &str,
+        _: crate::db::DbWriteMode,
+        _: &crate::data::DataTable,
+    ) -> anyhow::Result<crate::db::DbWriteReport> {
+        unreachable!()
+    }
+    fn table_facts(
+        &mut self,
+        _: Option<&str>,
+        schema: &str,
+    ) -> anyhow::Result<crate::db::overview::SchemaFacts> {
+        Ok(crate::db::overview::SchemaFacts {
+            tables: vec![crate::db::overview::TableFacts::named(schema, "own".into())],
+            ..Default::default()
+        })
+    }
+}
+
+#[test]
+fn the_label_passes_table_facts_to_the_connector() {
+    let mut c = labelled(Box::new(OwnFacts), "docs");
+    let f = c.table_facts(None, "app").unwrap();
+    assert_eq!(f.tables[0].table, "own");
+}

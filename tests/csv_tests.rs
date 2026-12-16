@@ -382,17 +382,75 @@ fn test_analyze_healthy_csv_is_none() {
 }
 
 #[test]
-fn test_analyze_flags_bad_encoding() {
+fn test_analyze_leaves_a_legacy_charset_alone() {
     use std::io::Write as _;
     let mut f = NamedTempFile::with_suffix(".csv").unwrap();
-    // Valid header + a Latin-1 0xE9 ("é") byte that isn't valid UTF-8.
+    // Valid header + a Latin-1 0xE9 ("é") byte: Windows-1252, not damage.
     f.write_all(b"name,city\nJose,M\xE9xico\n").unwrap();
+    assert!(analyze_delimited(f.path(), b',').is_none());
+    let table = read_delimited_opts(f.path(), b',', "CSV", &ReadOptions::default()).unwrap();
+    assert_eq!(
+        table.get(0, 1).map(|v| v.to_string()).as_deref(),
+        Some("México")
+    );
+    assert_eq!(table.source_charset, Some("windows-1252"));
+}
+
+/// Damaged UTF-8 is checked as UTF-8: Russian read as Windows-1251 turns the
+/// `И` byte 0x98 into a C1 control and raised a false "stray control
+/// characters". The repair read records it as UTF-8 too.
+#[test]
+fn test_analyze_reads_damaged_utf8_as_utf8() {
+    use std::io::Write as _;
+    let mut f = NamedTempFile::with_suffix(".csv").unwrap();
+    let mut bytes = "имя,город\nИван,Москва\nОльга,Санкт-Петербург\n"
+        .as_bytes()
+        .to_vec();
+    bytes.extend_from_slice(b"\xd0\x9f\xd1\x91\xd1\x82\xd1\x80,\xff\n");
+    f.write_all(&bytes).unwrap();
+    assert!(analyze_delimited(f.path(), b',').is_none());
+    let table = read_delimited_opts(f.path(), b',', "CSV", &ReadOptions::default()).unwrap();
+    let cell = |r, c| table.get(r, c).map(|v| v.to_string()).unwrap_or_default();
+    assert_eq!(cell(0, 0), "Иван");
+    assert_eq!(
+        (cell(2, 0).as_str(), cell(2, 1).as_str()),
+        ("Пётр", "\u{FFFD}")
+    );
+    assert_eq!(table.source_charset, Some("UTF-8"));
+}
+
+#[test]
+fn test_analyze_flags_a_damaged_legacy_file_and_repairs_it_in_its_charset() {
+    use std::io::Write as _;
+    let mut f = NamedTempFile::with_suffix(".csv").unwrap();
+    // Windows-1252 with a stray BEL and a row one field too wide.
+    f.write_all(b"name,city\nJ\xf6rg,K\xf6ln\nAnna,Bonn,extra\nBob\x07,M\xfcnchen\n")
+        .unwrap();
     let plan = analyze_delimited(f.path(), b',').expect("malformed");
-    assert!(plan.options.lossy_utf8);
-    // The repaired read succeeds where a strict read would fail.
+    assert!(
+        plan.issues.iter().any(|i| i.contains("control")),
+        "{:?}",
+        plan.issues
+    );
+    assert!(
+        plan.issues.iter().any(|i| i.contains("inconsistent")),
+        "{:?}",
+        plan.issues
+    );
+    assert!(
+        !plan.issues.iter().any(|i| i.contains("encoding")),
+        "{:?}",
+        plan.issues
+    );
     let table = read_delimited_opts(f.path(), b',', "CSV", &plan.options).unwrap();
-    assert_eq!(table.row_count(), 1);
-    assert_eq!(table.columns.len(), 2);
+    let cell = |r, c| table.get(r, c).map(|v| v.to_string()).unwrap_or_default();
+    assert_eq!(cell(0, 1), "Köln");
+    assert_eq!(cell(1, 2), "extra");
+    assert_eq!(
+        (cell(2, 0).as_str(), cell(2, 1).as_str()),
+        ("Bob", "München")
+    );
+    assert_eq!(table.source_charset, Some("windows-1252"));
 }
 
 #[test]
@@ -596,6 +654,7 @@ fn csv_chunks_resume_where_the_last_one_stopped() {
                 skip_rows,
                 max_rows: 3,
                 num_cols: 2,
+                charset: None,
             },
             ChunkSink {
                 buffer: buffer.clone(),
@@ -611,15 +670,15 @@ fn csv_chunks_resume_where_the_last_one_stopped() {
 
     // The first chunk has no position yet and skips by counting.
     assert_eq!(chunk(1, &resume), ["1", "2", "3"]);
-    assert_eq!(resume.lock().unwrap().as_ref().unwrap().0, 4);
+    assert_eq!(resume.lock().unwrap().at.as_ref().unwrap().0, 4);
     assert_eq!(chunk(4, &resume), ["4", "5", "6"]);
     assert_eq!(chunk(7, &resume), ["7", "8", "9"]);
 
     // The position is really used: keyed to another count, it still wins
     // over counting from the start.
-    let pos = resume.lock().unwrap().clone().unwrap().1;
+    let pos = resume.lock().unwrap().at.clone().unwrap().1;
     let after_six: ChunkResume = Default::default();
-    *after_six.lock().unwrap() = Some((4, pos));
+    after_six.lock().unwrap().at = Some((4, pos));
     assert!(
         chunk(4, &after_six).is_empty(),
         "seeked to the end, not row 4"

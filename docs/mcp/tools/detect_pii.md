@@ -55,7 +55,9 @@ hash).
 
 ## See also
 
+- [`pseudonymize`](pseudonymize.md): codes you can turn back later
 - [`anonymize`](anonymize.md): apply the suggested (or custom) masking
   rules.
+- Many places at once: [`personal_data_map`](personal_data_map.md)
 - In the app: [Detect PII](../../usage/detect-pii.md)
 - Command line: [`--detect-pii`](../../cli/pii.md)

@@ -270,6 +270,26 @@ impl OctaApp {
                 let can_save_in_place = tab.saves_in_place();
                 let is_db_tab = tab.db_origin.is_some();
                 let source_has_more = tab.source_has_more() && !tab.loading_all;
+                let load_all_why = tab
+                    .db_origin
+                    .as_ref()
+                    .and_then(|o| {
+                        self.settings
+                            .db_connections
+                            .iter()
+                            .find(|c| c.id == o.conn_id)
+                    })
+                    .filter(|c| c.engine.stores_documents())
+                    .map(|c| {
+                        octa::i18n::t("greyed.documents_first_page")
+                            .replace("{engine}", c.engine.label())
+                    });
+                // View > Reopen as > Character set: text files only.
+                let charset_reopen_why = match (&tab.table.source_path, &tab.table.format_name) {
+                    (None, _) => Some(octa::i18n::t("greyed.need_file")),
+                    (Some(_), Some(f)) if octa::formats::charset::reopens_in_charset(f) => None,
+                    (Some(_), _) => Some(octa::i18n::t("reopen.charset_text_only")),
+                };
                 let hash_on_server = crate::app::db_view::server_conn(
                     tab,
                     self.settings.db_pushdown,
@@ -300,9 +320,11 @@ impl OctaApp {
                     has_data: tab.table.col_count() > 0,
                     has_edits: tab.table.is_modified(),
                     has_source_path: tab.table.source_path.is_some(),
+                    charset_reopen_why: charset_reopen_why.as_deref(),
                     can_save_in_place,
                     is_db_tab,
                     source_has_more,
+                    load_all_why: load_all_why.as_deref(),
                     hash_on_server,
                     jev_off: !octa::api::jev::enabled(&self.settings),
                     selected_cell: tab.table_state.selected_cell,
@@ -325,6 +347,7 @@ impl OctaApp {
                     has_json: tab.json_value.is_some(),
                     has_yaml: tab.yaml_value.is_some(),
                     chat_profile_available: !self.settings.chat_profiles.is_empty(),
+                    has_db_connections: !self.settings.db_connections.is_empty(),
                     readonly_mode: self.readonly_mode,
                     edits_blocked,
                     show_invisibles: self.settings.show_invisible_chars,

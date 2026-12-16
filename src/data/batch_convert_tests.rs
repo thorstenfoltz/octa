@@ -198,6 +198,7 @@ fn the_report_renders_as_a_table() {
             output: PathBuf::from("/out/a.json"),
             status: BatchStatus::Done { rows: 3 },
             partial: false,
+            zones_lost: Vec::new(),
         }],
         converted: 1,
         failed: 0,
@@ -340,4 +341,61 @@ fn a_copy_of_part_of_a_file_is_marked_in_the_report() {
     let table = report_table(&report);
     assert_eq!(table.rows[0][2], CellValue::String("partial".to_string()));
     assert_eq!(table.rows[1][2], CellValue::String("done".to_string()));
+}
+
+/// A batch asks nobody: it writes what the option says and its report names
+/// the columns whose time zone a file lost.
+#[test]
+fn a_lost_time_zone_is_named_in_the_report() {
+    use crate::data::zone_save::ZoneSave;
+    use crate::formats::FormatReader;
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("trips.parquet");
+    let table = DataTable {
+        columns: vec![ColumnInfo {
+            name: "pickup".into(),
+            data_type: crate::data::date_infer::datetime_type(Some("UTC")),
+        }],
+        rows: vec![vec![CellValue::DateTime("2020-07-01 07:35:48".into())]],
+        ..DataTable::empty()
+    };
+    crate::formats::parquet_reader::ParquetReader
+        .write_file(&input, &table)
+        .unwrap();
+    for (save, ext, note, want) in [
+        (
+            ZoneSave::Ask,
+            "csv",
+            "time zone not kept: pickup",
+            "pickup\n2020-07-01 07:35:48\n",
+        ),
+        (
+            ZoneSave::Text,
+            "tsv",
+            "",
+            "pickup\n2020-07-01 07:35:48 UTC\n",
+        ),
+        (ZoneSave::Ask, "parquet", "", ""),
+    ] {
+        let mut opts = crate::formats::write_options::WriteOptions::default();
+        opts.zones.save = save;
+        let out = dir.path().join(ext);
+        let report = run_batch(
+            plan_batch(std::slice::from_ref(&input), &out, ext, false, false),
+            &|_, _| {},
+            &AtomicBool::new(false),
+            &opts,
+            None,
+        );
+        assert_eq!(report.converted, 1, "{report:?}");
+        let shown = report_table(&report);
+        assert_eq!(shown.rows[0][4], CellValue::String(note.into()), "{ext}");
+        if !want.is_empty() {
+            let file = out.join(format!("trips.{ext}"));
+            // Parquet is read back with its milliseconds.
+            let text = std::fs::read_to_string(file).unwrap().replace(".000", "");
+            assert_eq!(text, want);
+        }
+    }
 }

@@ -10,7 +10,7 @@
 //! and the free-text field beside it works as always.
 
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{LazyLock, Mutex};
 
 use super::ChatProviderKind;
@@ -61,24 +61,11 @@ fn ask(kind: ChatProviderKind, program: &str) -> Vec<String> {
         ChatProviderKind::CopilotCli => &["help", "config"],
         _ => return Vec::new(),
     };
-    let run = |name: &str| {
-        let mut cmd = Command::new(name);
-        cmd.args(args).stdin(Stdio::null()).stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            // No console window flashing up behind Octa.
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        cmd.output()
-    };
-    let out = match run(program) {
-        // npm installs these programs on Windows as `<name>.cmd`.
-        Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::NotFound => {
-            run(&format!("{program}.cmd"))
-        }
-        other => other,
-    };
+    let out = crate::platform::tool_command(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
     let Ok(out) = out else {
         return Vec::new();
     };

@@ -435,7 +435,7 @@ fn alter_add_uses_the_same_dialect_as_create() {
     // Snowflake spells it VARCHAR; the Postgres fallback would say TEXT.
     let alter = alter_add_sql(DbEngine::Snowflake, "s", "t", &col);
     assert!(alter.contains("VARCHAR"), "got: {alter}");
-    let create = crate::db::create_table_sql(DbEngine::Snowflake, "s", "t", &[col]);
+    let create = crate::db::create_table_sql(DbEngine::Snowflake, None, "s", "t", &[col]);
     assert!(create.contains("VARCHAR"), "got: {create}");
 }
 

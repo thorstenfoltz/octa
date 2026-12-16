@@ -57,12 +57,7 @@ impl OctaApp {
         let tab = &mut self.tabs[self.active_tab];
         tab.compare_error = None;
         tab.compare_right_path = Some(path.clone());
-
-        tab.compare_right_raw = if raw_allowed {
-            std::fs::read_to_string(&path).ok()
-        } else {
-            None
-        };
+        tab.compare_right_label = None;
 
         // Best-effort DataTable load via the registry. Failures fall
         // through with `compare_right_table = None` - the row-diff
@@ -80,6 +75,19 @@ impl OctaApp {
                 }
             },
             None => None,
+        };
+        // After the table: the text is read in the character set it found.
+        tab.compare_right_raw = if raw_allowed {
+            match tab.compare_right_table.as_deref() {
+                Some(t) => super::raw_text(&path, t),
+                None => super::raw_text_as(
+                    &path,
+                    None,
+                    self.registry.reader_for_path(&path).map(|r| r.name()),
+                ),
+            }
+        } else {
+            None
         };
 
         // Reset column picks so the user starts from "hash every column"
@@ -198,11 +206,7 @@ impl OctaApp {
         let tab = &mut self.tabs[self.active_tab];
         tab.compare_error = None;
         tab.compare_right_path = Some(path.clone());
-        tab.compare_right_raw = if raw_allowed {
-            String::from_utf8(bytes).ok()
-        } else {
-            None
-        };
+        tab.compare_right_label = None;
         tab.compare_cache = None;
         tab.compare_right_table = match self.registry.reader_for_path(&path) {
             Some(r) => match r.read_file(&path) {
@@ -216,6 +220,19 @@ impl OctaApp {
                 }
             },
             None => None,
+        };
+        // After the table: the text is read in the character set it found.
+        tab.compare_right_raw = if raw_allowed {
+            match tab.compare_right_table.as_deref() {
+                Some(t) => super::raw_text(&path, t),
+                None => super::raw_text_as(
+                    &path,
+                    None,
+                    self.registry.reader_for_path(&path).map(|r| r.name()),
+                ),
+            }
+        } else {
+            None
         };
         tab.compare_columns_left.clear();
         tab.compare_columns_right.clear();
@@ -310,6 +327,7 @@ impl OctaApp {
             .source_path
             .as_ref()
             .map(std::path::PathBuf::from);
+        let right_label = self.tabs[target_idx].name();
         let right_raw = self.tabs[target_idx].raw_content.clone();
         let right_table = self.tabs[target_idx].table.clone();
         let left_has_text = self.tabs[self.active_tab].raw_content.is_some();
@@ -317,6 +335,7 @@ impl OctaApp {
         let tab = &mut self.tabs[self.active_tab];
         tab.compare_error = None;
         tab.compare_right_path = right_path;
+        tab.compare_right_label = Some(right_label);
         tab.compare_right_raw = right_raw;
         tab.compare_cache = None;
         tab.compare_right_table = Some(Box::new(right_table));
@@ -333,3 +352,7 @@ impl OctaApp {
         self.tab_multi_selection.clear();
     }
 }
+
+#[cfg(test)]
+#[path = "compare_tests.rs"]
+mod tests;

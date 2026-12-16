@@ -6,8 +6,17 @@ use std::net::TcpListener;
 /// A one-shot stand-in server: answers each connection with the next canned
 /// response and hands back the request heads it saw.
 pub(crate) fn serve(responses: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    serve_with(|_| responses)
+}
+
+/// [`serve`] whose responses are built once the server's address is known,
+/// for a response that names the server itself (a next-page link).
+pub(crate) fn serve_with(
+    make: impl FnOnce(&str) -> Vec<Vec<u8>>,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let responses = make(&base);
     let handle = std::thread::spawn(move || {
         let mut seen = Vec::new();
         for response in responses {

@@ -19,6 +19,7 @@ fn matches_the_published_signature() {
     let req = Request {
         method: "POST",
         path: "/",
+        query: "",
         host: "example.amazonaws.com",
         headers: &headers,
         payload: b"{}",
@@ -58,6 +59,7 @@ fn session_token_is_signed_and_sent() {
     let req = Request {
         method: "POST",
         path: "/",
+        query: "",
         host: "athena.eu-central-1.amazonaws.com",
         headers: &[],
         payload: b"{}",
@@ -76,4 +78,32 @@ fn session_token_is_signed_and_sent() {
         out[0].1
     );
     assert_eq!(out[2].0, "X-Amz-Security-Token");
+}
+
+/// AWS's `get-vanilla-query-order-key-case`: a GET whose query the caller
+/// has put in canonical order. The S3 version listing signs this shape.
+#[test]
+fn signs_a_query_string() {
+    let req = Request {
+        method: "GET",
+        path: "/",
+        query: "Param1=value1&Param2=value2",
+        host: "example.amazonaws.com",
+        headers: &[],
+        payload: b"",
+    };
+    let out = sign(
+        &example_creds(),
+        "us-east-1",
+        "service",
+        &req,
+        "20150830T123600Z",
+    );
+    assert!(
+        out[0]
+            .1
+            .ends_with("b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500"),
+        "signature was {}",
+        out[0].1
+    );
 }

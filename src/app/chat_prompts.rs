@@ -1,5 +1,5 @@
 //! Saved chat prompts: a small named library of reusable assistant prompts
-//! persisted to `<config_dir>/chat_prompts.json`. Each prompt carries a name,
+//! persisted to `<config_dir>/assistant/chat_prompts.json`. Each prompt carries a name,
 //! a free-text description, and the prompt body itself. The chat panel offers
 //! them in a **Prompts** dropdown (insert into the input) and a "Save current
 //! prompt..." flow. Mirrors `src/app/sql_snippets.rs`.
@@ -14,7 +14,7 @@ pub(crate) struct ChatPrompt {
     pub(crate) text: String,
 }
 
-const FILE: &str = "chat_prompts.json";
+const FILE: octa::config_paths::Item = octa::config_paths::CHAT_PROMPTS;
 
 /// Load saved prompts. Missing / unreadable file -> empty list.
 pub(crate) fn load() -> Vec<ChatPrompt> {

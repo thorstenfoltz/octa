@@ -162,14 +162,27 @@ pub fn render_write_options(
                                 .response
                                 .on_hover_text(crate::i18n::t("wo.decimal_hint"));
                             ui.end_row();
+
+                            ui.label(crate::i18n::t("charset.label"))
+                                .on_hover_text(crate::i18n::t("charset.pick_hint"));
+                            let mut id = crate::formats::charset::choice_id(
+                                &opts.csv.encoding,
+                                opts.csv.bom,
+                            );
+                            let before = id;
+                            crate::ui::charset_combo(ui, "wo_charset", &mut id);
+                            if id != before {
+                                let (encoding, bom) = crate::formats::charset::from_choice(id);
+                                opts.csv.encoding = encoding;
+                                opts.csv.bom = bom;
+                            }
+                            ui.end_row();
                         });
 
                     ui.checkbox(&mut opts.csv.crlf, crate::i18n::t("wo.crlf"))
                         .on_hover_text(crate::i18n::t("wo.crlf_hint"));
                     ui.checkbox(&mut opts.csv.write_header, crate::i18n::t("wo.header"))
                         .on_hover_text(crate::i18n::t("wo.header_hint"));
-                    ui.checkbox(&mut opts.csv.bom, crate::i18n::t("wo.bom"))
-                        .on_hover_text(crate::i18n::t("wo.bom_hint"));
                 });
 
             egui::CollapsingHeader::new(crate::i18n::t("wo.xlsx"))

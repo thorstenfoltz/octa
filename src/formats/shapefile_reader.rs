@@ -47,8 +47,14 @@ pub fn read_with_features(path: &Path) -> Result<(DataTable, Vec<MapFeature>)> {
     // column order from the field descriptors instead.
     let (field_names, field_types) = dbf_fields(path);
 
-    let mut reader = shapefile::Reader::from_path(path)
+    // The `.dbf` through the DBF reader's `open`, so the attributes follow
+    // the `.cpg` and the code page like a plain `.dbf` does.
+    let shapes = shapefile::ShapeReader::from_path(path)
         .with_context(|| format!("opening shapefile {}", path.display()))?;
+    let mut reader = shapefile::Reader::new(
+        shapes,
+        crate::formats::dbf_reader::open(&path.with_extension("dbf"))?,
+    );
 
     let mut columns: Vec<ColumnInfo> = Vec::with_capacity(1 + field_names.len());
     columns.push(ColumnInfo {
@@ -99,7 +105,7 @@ pub fn read_with_features(path: &Path) -> Result<(DataTable, Vec<MapFeature>)> {
 /// only shapefile) or it can't be opened.
 fn dbf_fields(shp_path: &Path) -> (Vec<String>, Vec<String>) {
     let dbf_path = shp_path.with_extension("dbf");
-    let Ok(reader) = dbase::Reader::from_path(&dbf_path) else {
+    let Ok(reader) = crate::formats::dbf_reader::open(&dbf_path) else {
         return (Vec::new(), Vec::new());
     };
     let names = reader.fields().iter().map(|f| f.name().to_string());

@@ -149,10 +149,10 @@ pub(crate) fn with_format(mut t: DataTable, name: &str) -> DataTable {
     t
 }
 
-/// The file as text: UTF-8 (a BOM is honoured), invalid bytes replaced.
+/// The file as text, in its character set: an old vCard or calendar export
+/// is often Windows-1252 or UTF-16.
 pub(crate) fn read_text(path: &std::path::Path) -> anyhow::Result<String> {
-    let bytes = std::fs::read(path)?;
-    Ok(encoding_rs::UTF_8.decode(&bytes).0.into_owned())
+    Ok(crate::data::encoding::read_to_string_detected(path)?)
 }
 
 /// `a; b; c`, empties dropped: several values in one cell.

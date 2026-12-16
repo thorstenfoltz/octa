@@ -11,14 +11,19 @@ use octa::formats::large::ExportFormat;
 use octa::i18n::t;
 
 use crate::app::pushdown::{ServerTask, spawn_local_fallible};
-use crate::app::state::{OctaApp, SaveMode};
+use crate::app::state::{CsvChoice, OctaApp, SaveFix, SaveMode, WriteRefusal};
+use octa::formats::charset::Refusal;
 
 /// A large tab's Save As being written.
 pub(crate) struct LargeExport {
     pub(crate) path: PathBuf,
     /// Open the written file in a new tab once it is complete.
     open: bool,
-    task: ServerTask<usize>,
+    /// What the export ran with, so a refused one can run again.
+    mode: SaveMode,
+    choice: Option<CsvChoice>,
+    fix: SaveFix,
+    task: ServerTask<Result<usize, Refusal>>,
     interrupt: Arc<duckdb::InterruptHandle>,
 }
 
@@ -52,6 +57,8 @@ impl OctaApp {
     pub(crate) fn start_large_export(&mut self, tab_idx: usize, path: PathBuf, mode: SaveMode) {
         let say = |msg: String| Some((msg, std::time::Instant::now()));
         let tab = &mut self.tabs[tab_idx];
+        let choice = tab.csv_save_choice.take();
+        let fix = std::mem::take(&mut tab.save_fix);
         let (filtered, open) = match mode {
             SaveMode::Rebase => (false, true),
             SaveMode::Copy { filtered, open } => (filtered, open),
@@ -70,19 +77,20 @@ impl OctaApp {
             .as_deref()
             .is_some_and(|src| same(std::path::Path::new(src), &path))
         {
-            tab.csv_save_choice = None;
             self.status_message = say(t("largefile.save_over_source"));
             return;
         }
         let delimited = super::save::delimited_target(&path).map(|format_delimiter| {
-            let choice = tab.csv_save_choice.take();
-            let (csv, delimiter) =
+            let (mut csv, delimiter) =
                 tab.delimited_options(&self.settings.write_options.csv, choice, format_delimiter);
-            (delimiter, csv.decimal_comma, csv.bom)
+            csv.replace_unstorable = fix.replace_unstorable;
+            (delimiter, csv)
         });
-        let Some(format) =
-            ExportFormat::for_path(&path, delimited, &self.settings.write_options.parquet)
-        else {
+        let Some(format) = ExportFormat::for_path(
+            &path,
+            delimited.as_ref().map(|(d, csv)| (*d, csv)),
+            &self.settings.write_options.parquet,
+        ) else {
             self.status_message = say(t("largefile.save_formats"));
             self.forget_upload(&path);
             return;
@@ -110,7 +118,16 @@ impl OctaApp {
         tab.large_export = Some(LargeExport {
             path,
             open,
-            task: spawn_local_fallible(job),
+            mode,
+            choice,
+            fix,
+            task: spawn_local_fallible(move || match job() {
+                Ok(n) => Ok(Ok(n)),
+                Err(e) => match Refusal::of(&e) {
+                    Some(r) => Ok(Err(r)),
+                    None => Err(e),
+                },
+            }),
             interrupt,
         });
     }
@@ -130,7 +147,20 @@ impl OctaApp {
             };
             let now = std::time::Instant::now();
             match outcome {
-                Ok(rows) => {
+                Ok(Err(refusal)) => {
+                    // The upload waits for the retry; Cancel drops it.
+                    self.write_refusal = Some(WriteRefusal {
+                        tab: self.tabs[idx].id,
+                        path: job.path.clone(),
+                        mode: job.mode,
+                        choice: job.choice,
+                        fwf: None,
+                        decisions: [None; 3],
+                        fix: job.fix,
+                        refusal,
+                    });
+                }
+                Ok(Ok(rows)) => {
                     self.status_message = Some((
                         t("largefile.saved")
                             .replace("{rows}", &octa::ui::status_bar::format_number(rows))

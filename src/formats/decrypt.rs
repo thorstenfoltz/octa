@@ -35,6 +35,16 @@ impl OpenSecret {
     }
 }
 
+/// Keyring id under which a protected file's passphrase is remembered: the
+/// zip and Access prompts, and the key files of Pseudonymise.
+///
+/// Namespaced so it cannot collide with a chat provider key, and keyed by
+/// the full path: two files with the same name in different folders are
+/// different secrets.
+pub fn keyring_id(path: &Path) -> String {
+    format!("octa-file-passphrase:{}", path.display())
+}
+
 /// Whether any entry in `path` is encrypted.
 ///
 /// Reads the central directory only, so this answers **before** anyone is

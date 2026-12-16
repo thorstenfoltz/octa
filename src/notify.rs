@@ -87,8 +87,7 @@ pub fn register_windows_identity(icon_svg: &str) {
         if crate::platform::package_app_id().is_some() {
             return;
         }
-        let icon =
-            crate::ui::settings::AppSettings::config_dir().map(|d| d.join("octa-notify.png"));
+        let icon = crate::config_paths::NOTIFY_ICON.path();
         let icon = icon.filter(|path| match write_icon_png(icon_svg, path) {
             Ok(()) => true,
             Err(e) => {

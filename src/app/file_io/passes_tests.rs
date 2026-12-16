@@ -84,3 +84,49 @@ fn the_load_passes_type_time_columns_before_dates_and_numbers() {
     assert!(matches!(t.rows[0][0], CellValue::Time(_)));
     assert_eq!(passes.time_casts, [(0, TimeKind::Time)]);
 }
+
+/// A column of `UTC` times keeps its zone at load, and the rows streamed in
+/// behind the first chunk still convert: the chunk cast compares the zoned
+/// type it gave the column, not the zone-less one.
+#[test]
+fn a_zoned_column_keeps_its_zone_and_converts_streamed_rows() {
+    use super::{PassSwitches, run_load_passes};
+    use crate::app::bg_rows::{ChunkCast, cast_chunk};
+    use octa::data::CellValue;
+    let switches = PassSwitches {
+        trim: false,
+        clean_headers: false,
+        dates: true,
+    };
+    let mut t = dated(&["2020-07-01 07:35:48 UTC", "2020-07-02 08:59:31 UTC"]);
+    let passes = run_load_passes(&mut t, switches);
+    assert_eq!(
+        t.columns[0].data_type,
+        r#"Timestamp(Microsecond, Some("UTC"))"#
+    );
+    assert_eq!(
+        t.rows[0][0],
+        CellValue::DateTime("2020-07-01 07:35:48".into())
+    );
+
+    let casts: Vec<_> = passes
+        .dates
+        .casts
+        .iter()
+        .map(|&(c, p)| (c, ChunkCast::Date(p)))
+        .collect();
+    let mut later = vec![
+        vec![CellValue::String("2020-07-03 09:00:00 UTC".into())],
+        vec![CellValue::String("2020-07-03 11:00:00 +02:00".into())],
+    ];
+    cast_chunk(&mut later, &mut t.columns, &casts, false);
+    assert_eq!(
+        later[0][0],
+        CellValue::DateTime("2020-07-03 09:00:00".into())
+    );
+    assert_eq!(
+        later[1][0],
+        CellValue::DateTime("2020-07-03 09:00:00".into()),
+        "a later zone is given as the clock in the column's"
+    );
+}

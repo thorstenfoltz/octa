@@ -23,7 +23,11 @@ A column stays a floating-point number when:
 - the column needs more than 38 digits; when such a value would lose digits as
   a float, the column stays text instead, so nothing is lost
 
-Typed files (Parquet, Arrow, Excel, SQLite) keep the type they declare.
+Typed files (Parquet, Arrow, SQLite, DuckDB) keep the type they declare. A
+decimal column in them reads like any number: `1.50` is 1.5, and `700` in a
+decimal without a fraction is the whole number 700. Excel stores every number
+the same way, so an Excel column whose numbers are all whole opens as whole
+numbers (`Int64`), and any other number column as floating-point numbers.
 
 Zeros at the end of a fraction are not kept: `1.50` is the number 1.5 and
 shows as `1.5`, as in most tools. The value is what counts, so in a number
@@ -34,8 +38,11 @@ column they are different text.
 ## Databases
 
 Decimal columns of a live connection (`DECIMAL`, `NUMERIC`, Oracle `NUMBER`,
-BigQuery `NUMERIC`, Snowflake `NUMBER(p, s)`) open as exact decimals on every
-engine, every digit kept (`99.50` reads as 99.5, like any number). A column of
+BigQuery `NUMERIC`, Snowflake `NUMBER(p, s)`, SAP HANA `DECIMAL`, MongoDB
+`Decimal128`, Cassandra `decimal` and `varint`, DynamoDB numbers) open as exact
+decimals on every engine, every digit kept (`99.50` reads as 99.5, like any
+number). A DynamoDB number or Firestore integer too long for a float reads as
+its digits. A column of
 whole numbers opens as whole numbers. Saving a row writes every digit back.
 
 Two columns still pass through a floating-point number in the database

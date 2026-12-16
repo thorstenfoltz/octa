@@ -254,7 +254,14 @@ pub(crate) fn library_rows(
             }
         };
         let lib_key = format!("lib:{}", info.name);
-        let open = expanded.contains(&lib_key);
+        let hidden = settings
+            .hidden_in_sidebar
+            .contains(&crate::app::sidebar_hidden::key(
+                crate::app::sidebar_hidden::Kind::Library,
+                &lib.id,
+            ));
+        // A hidden library is not drawn, so it asks for no listing either.
+        let open = !hidden && expanded.contains(&lib_key);
         let table = |parts: Vec<String>| {
             let written = parts.join(".");
             LibraryTableRow {
@@ -454,7 +461,9 @@ pub(crate) fn library_rows(
             },
         };
         rows.push(LibraryRow {
+            id: lib.id.clone(),
             name: info.name,
+            hidden,
             kind: info.kind,
             source: info.source,
             write_as: info.write_as,
@@ -499,14 +508,20 @@ impl OctaApp {
         use octa::db::DbEngine;
         use octa::sql::format::FormatDialect;
         let tab = &self.tabs[self.active_tab];
-        let dialect = match tab
+        let target = tab
             .sql_target
             .as_deref()
-            .and_then(|id| self.find_db_conn(id))
-        {
+            .and_then(|id| self.find_db_conn(id));
+        let dialect = match target {
             None => FormatDialect::Postgres,
+            Some(c) if c.engine.query_language() == Some(octa::db::QueryLanguage::MongoShell) => {
+                FormatDialect::MongoShell
+            }
             Some(c) => match c.engine {
-                DbEngine::Postgres | DbEngine::Redshift => FormatDialect::Postgres,
+                DbEngine::Postgres
+                | DbEngine::Redshift
+                | DbEngine::CockroachDb
+                | DbEngine::YugabyteDb => FormatDialect::Postgres,
                 DbEngine::Mssql => FormatDialect::SqlServer,
                 _ => FormatDialect::Generic,
             },

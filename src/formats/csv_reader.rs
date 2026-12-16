@@ -1,6 +1,7 @@
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
-use anyhow::Result;
+use crate::formats::charset::{EncodingWriter, Fitter};
+use anyhow::{Context, Result};
 use std::path::Path;
 
 pub struct CsvReader;
@@ -19,8 +20,7 @@ impl FormatReader for CsvReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let delimiter = detect_delimiter(path).unwrap_or(b',');
-        read_delimited(path, delimiter, "CSV")
+        read_delimited_auto(path, None, "CSV", None)
     }
 
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
@@ -53,7 +53,7 @@ impl FormatReader for TsvReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        read_delimited(path, b'\t', "TSV")
+        read_delimited_auto(path, Some(b'\t'), "TSV", None)
     }
 
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
@@ -73,9 +73,15 @@ impl FormatReader for TsvReader {
 /// Auto-detect the delimiter of a CSV file from its first lines. Reads at
 /// most 1 MB, so a multi-gigabyte file costs what a small one does.
 pub fn detect_delimiter(path: &Path) -> Option<u8> {
-    const SNIFF_BYTES: usize = 1 << 20;
+    use crate::data::encoding::SNIFF_BYTES;
     let raw = read_prefix(path, SNIFF_BYTES)?;
-    let mut text = String::from_utf8_lossy(&raw).into_owned();
+    // A UTF-16 file has a NUL beside every delimiter: decode it first.
+    let enc = crate::data::encoding::sniff(&raw);
+    let mut text = if enc == encoding_rs::UTF_8 {
+        String::from_utf8_lossy(&raw).into_owned()
+    } else {
+        enc.decode(&raw).0.into_owned()
+    };
     // A full buffer most likely cut the last line short, and a short line
     // would break the consistency check below: leave it out.
     let cut = raw.len() == SNIFF_BYTES;
@@ -188,6 +194,52 @@ fn most_common_nonzero(counts: &[usize]) -> Option<usize> {
         .map(|(n, _)| n)
 }
 
+/// Types each text column of a table read from untyped markup (HTML, PDF,
+/// XML, fixed width, Word, Writer) the way this reader types a CSV column:
+/// every cell through [`infer_cell_value`], trimmed, the column through
+/// `column_type_from_cells`. A column that would mix numbers, dates or true
+/// and false keeps its text untouched. Needed because the number pass after
+/// every read skips whole numbers, trusting the reader to have typed them.
+pub(crate) fn type_text_columns(table: &mut DataTable) {
+    let kind = |v: &CellValue| match v {
+        CellValue::Null => 0,
+        CellValue::Date(_) | CellValue::DateTime(_) => 2,
+        CellValue::Bool(_) => 3,
+        _ => 1,
+    };
+    'columns: for c in 0..table.columns.len() {
+        if table.columns[c].data_type != "Utf8" {
+            continue;
+        }
+        let mut typed = Vec::with_capacity(table.rows.len());
+        let mut seen = 0;
+        for row in &table.rows {
+            let cell = match row.get(c) {
+                Some(CellValue::String(s)) => infer_cell_value(s.trim()),
+                Some(CellValue::Null) | None => CellValue::Null,
+                Some(_) => continue 'columns,
+            };
+            match (seen, kind(&cell)) {
+                (_, 0) => {}
+                (0, k) => seen = k,
+                (s, k) if s != k => continue 'columns,
+                _ => {}
+            }
+            typed.push(cell);
+        }
+        let data_type = crate::data::column_type_from_cells(&typed);
+        if data_type == "Utf8" {
+            continue;
+        }
+        for (row, cell) in table.rows.iter_mut().zip(typed) {
+            if let Some(slot) = row.get_mut(c) {
+                *slot = cell;
+            }
+        }
+        table.columns[c].data_type = data_type;
+    }
+}
+
 pub fn infer_cell_value(s: &str) -> CellValue {
     if s.is_empty() {
         return CellValue::Null;
@@ -246,9 +298,6 @@ pub fn infer_cell_value(s: &str) -> CellValue {
 /// standard read (modulo decoding the file into memory).
 #[derive(Debug, Clone, Default)]
 pub struct ReadOptions {
-    /// Decode the file with `from_utf8_lossy` (replacing invalid byte
-    /// sequences) instead of failing on non-UTF-8 input.
-    pub lossy_utf8: bool,
     /// Force a specific delimiter. `None` uses the caller's default.
     pub delimiter: Option<u8>,
     /// Strip a leading UTF-8 BOM and stray control characters (everything
@@ -276,7 +325,94 @@ fn read_delimited(path: &Path, delimiter: u8, format_name: &str) -> Result<DataT
         .has_headers(true)
         .flexible(true)
         .from_path(path)?;
-    build_table_from_reader(rdr, path, format_name, false)
+    build_table_from_reader(rdr, path, format_name, false, super::initial_load_rows())
+}
+
+/// Read a CSV or TSV in whatever character set it is in, or in `forced`.
+/// `delimiter` `None` detects it. UTF-8 streams row by row, as it always
+/// has. Any other character set is transcoded into a UTF-8 temp copy first,
+/// which then streams the same way (row cap and "more rows" sentinel kept).
+///
+/// The app (`encoding::check_whole_file` on) checks the whole file first,
+/// since it loads the rest later and saves all of it. The CLI and MCP check
+/// the head, read, and check the whole file only when the read hits a bad
+/// byte, so a capped read that never reaches one stays plain UTF-8.
+///
+/// ponytail: the ceiling is one extra pass over the file for the app's UTF-8
+/// check and, for a legacy file, one transcode pass plus a temp copy of the
+/// file's size. The copy is gone when this returns; the background chunks
+/// make their own (see [`load_csv_rows_chunk`]).
+pub fn read_delimited_auto(
+    path: &Path,
+    delimiter: Option<u8>,
+    format_name: &str,
+    forced: Option<&'static encoding_rs::Encoding>,
+) -> Result<DataTable> {
+    use crate::data::encoding::{SNIFF_BYTES, check_whole_file, legacy_charset};
+    let utf8 = encoding_rs::UTF_8;
+    let first_look = if check_whole_file() {
+        u64::MAX
+    } else {
+        SNIFF_BYTES as u64
+    };
+    let copy_from = match forced {
+        Some(enc) if enc != utf8 => Some(enc),
+        // UTF-8 forced on a file that is not: only its bad bytes become
+        // U+FFFD, read through a copy like any other character set.
+        Some(_) => legacy_charset(path, first_look)?.map(|_| utf8),
+        None => legacy_charset(path, first_look)?,
+    };
+    let enc = match copy_from {
+        Some(enc) => enc,
+        None => {
+            let delim = delimiter.unwrap_or_else(|| detect_delimiter(path).unwrap_or(b','));
+            match read_delimited(path, delim, format_name) {
+                // A bad byte past what was checked (or the file changed
+                // since): now the whole file decides. Forced UTF-8 stays.
+                Err(e) if is_utf8_error(&e) => match forced {
+                    Some(_) => utf8,
+                    None => legacy_charset(path, u64::MAX)?.unwrap_or(utf8),
+                },
+                other => return other,
+            }
+        }
+    };
+    let copy = utf8_copy(path, enc)?;
+    let delim = delimiter.unwrap_or_else(|| detect_delimiter(&copy).unwrap_or(b','));
+    let mut table = read_delimited(&copy, delim, format_name)?;
+    table.source_path = Some(path.to_string_lossy().to_string());
+    table.source_charset = Some(enc.name());
+    Ok(table)
+}
+
+/// `path`, written in `enc`, transcoded into a UTF-8 temp file with the
+/// same ending. Deleted when the returned handle drops.
+fn utf8_copy(path: &Path, enc: &'static encoding_rs::Encoding) -> Result<tempfile::TempPath> {
+    let suffix = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let copy = tempfile::Builder::new()
+        .suffix(&suffix)
+        .tempfile()
+        .context("creating a temp file for a UTF-8 copy")?
+        .into_temp_path();
+    crate::data::encoding::transcode_to_utf8(path, &copy, enc).with_context(|| {
+        format!(
+            "transcoding {} from {} into a UTF-8 copy",
+            path.display(),
+            enc.name()
+        )
+    })?;
+    Ok(copy)
+}
+
+/// The csv crate's "this is not UTF-8" error, anywhere in the chain.
+fn is_utf8_error(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<csv::Error>()
+            .is_some_and(|c| matches!(c.kind(), csv::ErrorKind::Utf8 { .. }))
+    })
 }
 
 /// Strip a leading UTF-8 BOM and any control characters other than the
@@ -298,12 +434,11 @@ pub fn read_delimited_opts(
     format_name: &str,
     opts: &ReadOptions,
 ) -> Result<DataTable> {
+    // The whole-file check whatever the switch says: only the app gets here.
+    let legacy = crate::data::encoding::legacy_charset(path, u64::MAX)?;
     let raw = std::fs::read(path)?;
-    let mut content = if opts.lossy_utf8 {
-        String::from_utf8_lossy(&raw).into_owned()
-    } else {
-        String::from_utf8(raw).map_err(|e| anyhow::anyhow!("invalid UTF-8: {e}"))?
-    };
+    let (mut content, used) =
+        crate::data::encoding::decode_with(&raw, Some(legacy.unwrap_or(encoding_rs::UTF_8)));
     if opts.strip_bom_controls {
         content = strip_bom_and_controls(&content);
     }
@@ -313,7 +448,16 @@ pub fn read_delimited_opts(
         .has_headers(true)
         .flexible(true)
         .from_reader(content.as_bytes());
-    build_table_from_reader(rdr, path, format_name, opts.preserve_ragged)
+    let mut table = build_table_from_reader(
+        rdr,
+        path,
+        format_name,
+        opts.preserve_ragged,
+        super::initial_load_rows(),
+    )?;
+    // Any answer is a copy, damaged UTF-8 included, as `read_delimited_auto`.
+    table.source_charset = legacy.map(|_| used.name());
+    Ok(table)
 }
 
 /// How many records the width check looks at.
@@ -394,10 +538,10 @@ fn build_table_from_reader<R: std::io::Read>(
     path: &Path,
     format_name: &str,
     preserve_ragged: bool,
+    max_rows: usize,
 ) -> Result<DataTable> {
     let headers: Vec<String> = rdr.headers()?.iter().map(|h| h.to_string()).collect();
     let header_count = headers.len();
-    let max_rows = super::initial_load_rows();
 
     let mut rows: Vec<Vec<CellValue>> = Vec::new();
     let mut notes = NumberNotes::default();
@@ -521,9 +665,7 @@ fn build_table_from_reader<R: std::io::Read>(
 /// that is the auto-detected one, for TSV it is the tab). Only a bounded
 /// prefix is sampled so the check stays cheap even on large files.
 pub fn analyze_delimited(path: &Path, default_delimiter: u8) -> Option<RepairPlan> {
-    const SAMPLE_BYTES: usize = 256 * 1024;
-
-    let raw = read_prefix(path, SAMPLE_BYTES)?;
+    let raw = read_prefix(path, crate::data::encoding::SNIFF_BYTES)?;
     if raw.is_empty() {
         return None;
     }
@@ -534,19 +676,15 @@ pub fn analyze_delimited(path: &Path, default_delimiter: u8) -> Option<RepairPla
         ..Default::default()
     };
 
-    // Encoding: flag only a *genuine* invalid byte sequence, not a multi-byte
-    // codepoint clipped by the sample boundary (error_len() is None for the
-    // truncated-at-end case).
-    let valid_prefix: &str = match std::str::from_utf8(&raw) {
-        Ok(s) => s,
-        Err(e) => {
-            if e.error_len().is_some() {
-                issues.push("Invalid character encoding (not valid UTF-8)".to_string());
-                options.lossy_utf8 = true;
-            }
-            std::str::from_utf8(&raw[..e.valid_up_to()]).unwrap_or("")
-        }
-    };
+    // A character set other than UTF-8 is not a defect either: the readers
+    // decode it, so the checks below look at the text decoded the way the
+    // reader decodes it (damaged UTF-8 as UTF-8).
+    let enc =
+        crate::data::encoding::legacy_charset(path, crate::data::encoding::SNIFF_BYTES as u64)
+            .ok()
+            .flatten()
+            .unwrap_or(encoding_rs::UTF_8);
+    let (text, _, _) = enc.decode(&raw);
 
     // A leading UTF-8 byte order mark is NOT a defect: spreadsheet programs
     // want it, Octa itself writes it on request, and the reader drops it from
@@ -554,7 +692,7 @@ pub fn analyze_delimited(path: &Path, default_delimiter: u8) -> Option<RepairPla
     // included, ask for a repair on every open.
 
     // Stray control characters (anything other than tab / CR / LF).
-    if valid_prefix
+    if text
         .chars()
         .any(|c| c.is_control() && c != '\t' && c != '\n' && c != '\r')
     {
@@ -582,7 +720,7 @@ pub fn analyze_delimited(path: &Path, default_delimiter: u8) -> Option<RepairPla
         .delimiter(delim)
         .has_headers(true)
         .flexible(true)
-        .from_reader(valid_prefix.as_bytes());
+        .from_reader(text.as_bytes());
     let header_len = rdr.headers().map(|h| h.len()).unwrap_or(0);
     if header_len > 0 {
         let ragged = rdr
@@ -644,6 +782,8 @@ pub struct ChunkSpec {
     pub skip_rows: usize,
     pub max_rows: usize,
     pub num_cols: usize,
+    /// The file's character set (`DataTable.source_charset`), `None` = UTF-8.
+    pub charset: Option<&'static str>,
 }
 
 /// Where a background chunk load reports to. Always created and moved
@@ -660,7 +800,18 @@ pub struct ChunkSink {
 }
 
 /// See [`ChunkSink::resume`].
-pub type ChunkResume = std::sync::Arc<std::sync::Mutex<Option<(usize, csv::Position)>>>;
+pub type ChunkResume = std::sync::Arc<std::sync::Mutex<ChunkResumeState>>;
+
+/// What one tab's chunk loads carry from one to the next.
+#[derive(Default)]
+pub struct ChunkResumeState {
+    /// Records read, and the byte position of the next one. In the UTF-8
+    /// copy whenever there is one.
+    pub at: Option<(usize, csv::Position)>,
+    /// A file in another character set, transcoded once by the first chunk
+    /// and read by every chunk after it. Deleted when the state is reset.
+    pub utf8_copy: Option<tempfile::TempPath>,
+}
 
 pub fn load_csv_rows_chunk(
     path: &Path,
@@ -672,6 +823,7 @@ pub fn load_csv_rows_chunk(
         skip_rows,
         max_rows,
         num_cols,
+        charset,
     } = spec;
     let ChunkSink {
         buffer,
@@ -679,17 +831,34 @@ pub fn load_csv_rows_chunk(
         exhausted,
         resume,
     } = sink;
+    // Any charset at all means "read a UTF-8 copy" (`Some("UTF-8")` is a
+    // damaged UTF-8 file); a copy once made is followed by every chunk after.
+    // ponytail: the first chunk after a legacy read transcodes the file a
+    // second time, the read's own copy is gone by then. Hand that copy over
+    // only if the pass ever matters.
+    let source = {
+        let mut state = resume
+            .lock()
+            .map_err(|_| anyhow::anyhow!("chunk state poisoned"))?;
+        if state.utf8_copy.is_none()
+            && let Some(enc) =
+                charset.and_then(|name| encoding_rs::Encoding::for_label(name.as_bytes()))
+        {
+            state.utf8_copy = Some(utf8_copy(path, enc)?);
+        }
+        state.utf8_copy.as_deref().map(Path::to_path_buf)
+    };
     let mut rdr = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .has_headers(true)
         .flexible(true)
-        .from_path(path)?;
+        .from_path(source.as_deref().unwrap_or(path))?;
 
     let mut record = csv::StringRecord::new();
     let resume_at = resume
         .lock()
         .ok()
-        .and_then(|r| r.clone())
+        .and_then(|r| r.at.clone())
         .filter(|(records, _)| skip_rows > 0 && *records == skip_rows);
     if let Some((_, position)) = resume_at {
         rdr.seek(position)?;
@@ -737,7 +906,7 @@ pub fn load_csv_rows_chunk(
     }
 
     if let Ok(mut r) = resume.lock() {
-        *r = Some((skip_rows + loaded, rdr.position().clone()));
+        r.at = Some((skip_rows + loaded, rdr.position().clone()));
     }
     if loaded < max_rows {
         exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -797,20 +966,28 @@ pub(crate) fn write_delimited_slices<T: std::borrow::Borrow<DataTable>>(
     } else {
         opts.delimiter
     };
+    let mut fitter = Fitter::new(opts.target()?, opts.replace_unstorable);
     let mut wtr = delimited_writer(std::fs::File::create(path)?, opts, delimiter)?;
     if opts.write_header {
-        write_delimited_header(&mut wtr, columns)?;
+        write_delimited_header(&mut wtr, columns, &mut fitter)?;
     }
+    let mut next_row = 1;
     for slice in slices {
-        write_delimited_rows(&mut wtr, slice?.borrow(), opts.decimal_comma)?;
+        let slice = slice?;
+        let table = slice.borrow();
+        write_delimited_rows(&mut wtr, table, opts.decimal_comma, &mut fitter, next_row)?;
+        next_row += table.row_count();
     }
     wtr.flush()?;
+    // After every row, so the refusal lists them all; the caller's
+    // `write_atomically` then leaves the target untouched.
+    fitter.finish()?;
     Ok(())
 }
 
 /// The header and the first `rows` rows of `table` as `opts` would write them,
-/// for the Save As dialog's preview. The byte order mark is left out: it is
-/// invisible anyway.
+/// for the Save As dialog's preview. The byte order mark and the character
+/// set are left out: the preview shows the values, not the bytes.
 pub fn preview_delimited(
     table: &DataTable,
     opts: &crate::formats::write_options::CsvOptions,
@@ -819,15 +996,17 @@ pub fn preview_delimited(
     let head = table.clone_with_rows(&(0..rows.min(table.row_count())).collect::<Vec<_>>());
     let opts = crate::formats::write_options::CsvOptions {
         bom: false,
+        encoding: "utf-8".into(),
         ..opts.clone()
     };
     let mut out = Vec::new();
+    let mut fitter = Fitter::new(crate::formats::charset::Target::utf8(), false);
     let written = (|| -> Result<()> {
         let mut wtr = delimited_writer(&mut out, &opts, opts.delimiter)?;
         if opts.write_header {
-            write_delimited_header(&mut wtr, &head.columns)?;
+            write_delimited_header(&mut wtr, &head.columns, &mut fitter)?;
         }
-        write_delimited_rows(&mut wtr, &head, opts.decimal_comma)?;
+        write_delimited_rows(&mut wtr, &head, opts.decimal_comma, &mut fitter, 1)?;
         wtr.flush()?;
         Ok(())
     })();
@@ -837,19 +1016,18 @@ pub fn preview_delimited(
     }
 }
 
-/// A CSV writer over `out` with `opts` applied and, when `opts.bom` asks for
-/// it, the UTF-8 byte order mark already written. Shared with the streaming
-/// database export, which writes one batch at a time into the same writer.
+/// A CSV writer over `out` with `opts` applied, writing `opts`' character
+/// set with its byte order mark (if any) already written. Shared with the
+/// streaming database export, which writes one batch at a time into the
+/// same writer.
 pub(crate) fn delimited_writer<W: std::io::Write>(
-    mut out: W,
+    out: W,
     opts: &crate::formats::write_options::CsvOptions,
     delimiter: u8,
-) -> Result<csv::Writer<W>> {
+) -> Result<csv::Writer<EncodingWriter<W>>> {
     use crate::formats::write_options::QuoteStyle;
 
-    if opts.bom {
-        out.write_all(b"\xEF\xBB\xBF")?;
-    }
+    let out = EncodingWriter::new(out, opts.target()?)?;
     Ok(csv::WriterBuilder::new()
         .delimiter(delimiter)
         .quote_style(match opts.quote_style {
@@ -865,20 +1043,29 @@ pub(crate) fn delimited_writer<W: std::io::Write>(
         .from_writer(out))
 }
 
-/// The header row: one field per column name.
+/// The header row: one field per column name, each past `fitter`.
 pub(crate) fn write_delimited_header<W: std::io::Write>(
     wtr: &mut csv::Writer<W>,
     columns: &[ColumnInfo],
+    fitter: &mut Fitter,
 ) -> Result<()> {
-    wtr.write_record(columns.iter().map(|c| c.name.as_str()))?;
+    let names: Vec<String> = columns
+        .iter()
+        .map(|c| fitter.fit(&c.name, None, Some(&c.name)).into_owned())
+        .collect();
+    wtr.write_record(&names)?;
     Ok(())
 }
 
-/// Every row of `table`, in order.
+/// Every row of `table`, in order, each value past `fitter`. `first_row` is
+/// the written row number of its first row (1 = the first data row of the
+/// file), for the list of characters that do not fit.
 pub(crate) fn write_delimited_rows<W: std::io::Write>(
     wtr: &mut csv::Writer<W>,
     table: &DataTable,
     decimal_comma: bool,
+    fitter: &mut Fitter,
+    first_row: usize,
 ) -> Result<()> {
     let decimal: Vec<bool> = table
         .columns
@@ -888,10 +1075,17 @@ pub(crate) fn write_delimited_rows<W: std::io::Write>(
     for row_idx in 0..table.row_count() {
         let record: Vec<String> = (0..table.col_count())
             .map(|col_idx| {
-                table
+                let text = table
                     .get(row_idx, col_idx)
                     .map(|v| cell_text(v, decimal[col_idx], decimal_comma))
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                fitter
+                    .fit(
+                        &text,
+                        Some(first_row + row_idx),
+                        Some(&table.columns[col_idx].name),
+                    )
+                    .into_owned()
             })
             .collect();
         wtr.write_record(&record)?;
@@ -904,7 +1098,7 @@ pub(crate) fn write_delimited_rows<W: std::io::Write>(
 /// it. Only real numbers change: a float, or the digits of a decimal column
 /// (a number with more digits than a float holds). Text that merely looks like
 /// a number is the user's own text and is written exactly as it is.
-fn cell_text(cell: &CellValue, decimal_column: bool, decimal_comma: bool) -> String {
+pub(crate) fn cell_text(cell: &CellValue, decimal_column: bool, decimal_comma: bool) -> String {
     match cell {
         CellValue::Float(_) if decimal_comma => cell.to_string().replacen('.', ",", 1),
         CellValue::String(s)
@@ -917,3 +1111,7 @@ fn cell_text(cell: &CellValue, decimal_column: bool, decimal_comma: bool) -> Str
         _ => cell.to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "csv_reader_tests.rs"]
+mod tests;

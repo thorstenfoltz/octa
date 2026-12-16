@@ -8,7 +8,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+use crate::platform::tool_command;
 
 /// One file's uncommitted state, straight from `git status --porcelain`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,7 +162,7 @@ pub fn repo_root_of(dir: &Path) -> Option<PathBuf> {
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new("git")
+    let out = tool_command("git")
         .arg("-C")
         .arg(root)
         .args(args)

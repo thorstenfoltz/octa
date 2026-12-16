@@ -43,6 +43,9 @@ pub enum FormatDialect {
     /// Postgres, Redshift and DuckDB (the local workspace).
     Postgres,
     SqlServer,
+    /// MongoDB's shell language, laid out by `db::mongo_shell::format`;
+    /// sqlformat never sees it.
+    MongoShell,
 }
 
 /// The user's formatting style, stored in `settings.toml`.
@@ -134,6 +137,14 @@ impl CommaStyle {
 /// Format `sql` in the given style. Comments are kept; only whitespace,
 /// keyword case and comma placement change, so the statement means the same.
 pub fn format_sql(sql: &str, opts: &SqlFormatOptions, dialect: FormatDialect) -> String {
+    if dialect == FormatDialect::MongoShell {
+        let indent = match opts.indent {
+            IndentStyle::TwoSpaces => "  ",
+            IndentStyle::FourSpaces => "    ",
+            IndentStyle::Tab => "\t",
+        };
+        return crate::db::mongo_shell::format(sql, indent).unwrap_or_else(|| sql.to_string());
+    }
     let options = sqlformat::FormatOptions {
         indent: match opts.indent {
             IndentStyle::TwoSpaces => sqlformat::Indent::Spaces(2),
@@ -158,7 +169,7 @@ pub fn format_sql(sql: &str, opts: &SqlFormatOptions, dialect: FormatDialect) ->
         inline: opts.one_line,
         joins_as_top_level: opts.joins_top_level,
         dialect: match dialect {
-            FormatDialect::Generic => sqlformat::Dialect::Generic,
+            FormatDialect::Generic | FormatDialect::MongoShell => sqlformat::Dialect::Generic,
             FormatDialect::Postgres => sqlformat::Dialect::PostgreSql,
             FormatDialect::SqlServer => sqlformat::Dialect::SQLServer,
         },

@@ -36,13 +36,14 @@ impl OctaApp {
         let dates = self.settings.detect_dates_on_load;
         let tab = &mut self.tabs[self.active_tab];
         match header_rows::use_header_rows(&mut tab.table, first, last, dates) {
-            Ok(()) => {
+            Ok(mixed) => {
                 self.after_header_change();
                 self.record_step(RecipeStep::UseHeaderRows(UseHeaderRows {
                     first: first + 1,
                     last: last + 1,
                     dates,
                 }));
+                self.report_mixed_zones(mixed);
             }
             Err(e) => self.status_message = Some((format!("{e:#}"), std::time::Instant::now())),
         }
@@ -57,12 +58,33 @@ impl OctaApp {
         let dates = self.settings.detect_dates_on_load;
         let tab = &mut self.tabs[self.active_tab];
         match header_rows::header_is_data(&mut tab.table, dates) {
-            Ok(()) => {
+            Ok(mixed) => {
                 self.after_header_change();
                 self.record_step(RecipeStep::HeaderIsData(HeaderIsData { dates }));
+                self.report_mixed_zones(mixed);
             }
             Err(e) => self.status_message = Some((format!("{e:#}"), std::time::Instant::now())),
         }
+    }
+
+    /// Columns the re-typing left as text because their time zones mix get
+    /// the banner opening the file gives them, with its Change type button.
+    fn report_mixed_zones(&mut self, mixed: Vec<header_rows::MixedZones>) {
+        if mixed.is_empty() || !self.settings.warn_on_date_format_change {
+            return;
+        }
+        self.pending_date_parse_warning = Some(crate::app::state::DateParseWarning {
+            tab_idx: self.active_tab,
+            entries: Vec::new(),
+            zones: mixed
+                .into_iter()
+                .map(|(col, column_name, mix)| crate::app::state::ZoneColumn {
+                    col,
+                    column_name,
+                    mix,
+                })
+                .collect(),
+        });
     }
 
     /// The view after the columns and top rows changed under it.
@@ -93,3 +115,7 @@ impl OctaApp {
             (tab.table.row_count() > 0 && tab.table.col_count() > 0).then_some((0, 0));
     }
 }
+
+#[cfg(test)]
+#[path = "header_rows_tests.rs"]
+mod tests;

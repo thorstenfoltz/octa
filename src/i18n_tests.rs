@@ -342,6 +342,11 @@ fn locales_do_not_carry_untranslated_english_sentences() {
 /// a result tab). These must end in an ellipsis, in every language: the "..."
 /// is the promise that something is about to open.
 const OPENS_SOMETHING: &[&str] = &[
+    "pii_map.menu",                // the Where window
+    "enum2.scope_places",          // the Where window
+    "db_overview.menu",            // the Where window
+    "db_overview.tree_entry",      // the Where window's plan, then two tabs
+    "compare.open_table",          // the comparison in a result tab
     "live.auto_refresh",           // the Auto-refresh dialog
     "edit_menu.fill_series",       // the Fill series dialog
     "help_menu.find_command",      // the Find a command box
@@ -351,6 +356,7 @@ const OPENS_SOMETHING: &[&str] = &[
     "file_menu.save_password",     // file picker, then the passphrase dialog
     "file_menu.save_cloud",        // dialog
     "cloud.save_here",             // dialog
+    "cloud.versions",              // dialog
     "binview.menu",                // binary viewer window
     "context_menu.cell_file_tab",  // the cell's file in a new tab
     "header.delete_columns",       // Columns menu: column picker dialog
@@ -358,6 +364,10 @@ const OPENS_SOMETHING: &[&str] = &[
     "hashcols.menu",               // dialog
     "calc.menu",                   // dialog
     "bands.menu",                  // the Number bands dialog
+    "pseudo.menu",                 // the Pseudonymise dialog
+    "pseudo.restore_menu",         // the Put real values back dialog
+    "unitconv.menu",               // the Convert units dialog
+    "sepa.menu",                   // the SEPA transfer file dialog
     "refdata.menu",                // the Reference data dialog
     "classify.menu",               // dialog
     "partition.menu",              // dialog
@@ -443,6 +453,7 @@ const JUST_EXECUTES: &[&str] = &[
     "context_menu.cell_file_open",
     "context_menu.cell_file_reveal",
     "context_menu.cell_file_copy",
+    "context_menu.rows_behind", // filters a tab that is already open
     "tiles.tile",
     "tiles.side_by_side",
     "tiles.stacked",
@@ -457,6 +468,7 @@ const JUST_EXECUTES: &[&str] = &[
     "file_menu.cloud_connections", // toggles the sidebar
     "file_menu.databases",         // toggles the sidebar
     "file_menu.exit",
+    "file_menu.clear_recent",
     "common.save",
     "edit_menu.fit_all_columns",
     "edit_menu.hide_columns",

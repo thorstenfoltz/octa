@@ -5,6 +5,7 @@
 
 mod calculated;
 mod change_type;
+mod convert_units;
 mod delete_columns;
 mod drop_duplicates;
 mod extract;
@@ -12,6 +13,7 @@ mod fill;
 mod fill_missing;
 mod header_is_data;
 mod merge;
+mod merge_duplicates;
 mod rename;
 mod repair_encoding;
 mod replace;
@@ -23,6 +25,7 @@ mod use_header_rows;
 
 pub use calculated::Calculated;
 pub use change_type::ChangeType;
+pub use convert_units::ConvertUnits;
 pub use delete_columns::DeleteColumns;
 pub use drop_duplicates::DropDuplicates;
 pub use extract::Extract;
@@ -30,6 +33,7 @@ pub use fill::Fill;
 pub use fill_missing::FillMissing;
 pub use header_is_data::HeaderIsData;
 pub use merge::Merge;
+pub use merge_duplicates::MergeDuplicates;
 pub use rename::{Rename, RenamePair};
 pub use repair_encoding::RepairEncoding;
 pub use replace::Replace;

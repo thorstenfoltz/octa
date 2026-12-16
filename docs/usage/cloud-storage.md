@@ -148,6 +148,46 @@ Security**. Synology, QNAP and other NAS boxes show their WebDAV address in
 their own settings. Plain `http://` is refused unless you tick **Allow
 HTTP**.
 
+## Hugging Face datasets
+
+**Hugging Face dataset** in the same list reads a dataset from the
+[Hugging Face Hub](https://huggingface.co/datasets), where many public
+datasets live. Its files show up in the sidebar like a bucket's: open them,
+use them in [SQL](sql.md) or a [library](libraries.md), union them, list them
+as a table, or copy them to your own storage.
+
+- **Hugging Face dataset**: the dataset as `owner/name`, for example
+  `nyu-mll/glue`. Pasting its address from the website works too, also one
+  that already points at a branch (`.../tree/v1.0/...`).
+- **Revision**: the branch, tag or commit to read. Empty means `main`.
+- **Mirror**: only for a Hugging Face mirror or a private Hub. Empty means
+  `huggingface.co` (or `HF_ENDPOINT` when it is set).
+- **Access token**: only for private and gated datasets. Public ones need no
+  account. Make a read token under **Settings > Access Tokens** on
+  huggingface.co, and accept a gated dataset's terms on its page first. Without
+  a token in the connection, Octa uses `HF_TOKEN` when it is set, as the Hub's
+  own tools do. The token goes into the system keyring.
+
+A dataset is **read-only** in Octa: Move, Delete, **Save here** and **Allow
+writes on this connection** are greyed. Copying its files to another
+connection works.
+
+Large CSV and JSON datasets usually also have a **Parquet copy** that the Hub
+keeps for you: set **Revision** to `refs/convert/parquet` (or write
+`@~parquet` in an address). Parquet opens faster and keeps the column types.
+
+The same dataset works without a saved connection as an address in DuckDB's
+form, `hf://datasets/owner/name/path/file.parquet`, with `@revision` after the
+name for another branch:
+
+```bash
+octa --head hf://datasets/nyu-mll/glue/cola/train-00000-of-00001.parquet
+octa --cloud-ls "hf://datasets/nyu-mll/glue@~parquet/"
+```
+
+Only datasets are read, not models or spaces. Big datasets stay big: the
+usual row limit and **Load whole table** apply to every file you open.
+
 ## Signing in: CLI or browser
 
 Connections that authenticate a user (rather than using static keys, a SAS
@@ -171,6 +211,10 @@ keeps a long-lived session on disk that it refreshes for you:
 The CLI path needs no setup in Octa and rarely re-prompts (it refreshes
 automatically), so it is recommended on a workstation you control. Its one
 requirement is that the CLI is installed and signed in.
+
+Octa keeps what `az` and `aws` hand it until shortly before it runs out, so it
+does not ask again on every click. After switching to another account in a
+terminal, use **Refresh** on the connection.
 
 When the CLI is missing, the connection shows a **"Sign in needs CLI"** note
 instead of the button (hover it for the reason).
@@ -229,6 +273,14 @@ its bucket root, expand folders to drill in, and click a file to open it.
   [Sidebar Search](sidebar-search.md).
 - To read an opened object again from the bucket, right-click its tab and
   choose **Refresh**. See [Refresh a Tab](refresh-tab.md).
+
+**Hide a connection** you rarely open: right-click it and choose **Hide**.
+It leaves the tree, and a greyed **Hidden (n)** line at the bottom counts what
+is hidden. Click that line to see them, then **Show** beside one (or **Show** on
+its right-click menu) puts it back. Hiding only tidies the tree: the connection
+stays in Settings, in every picker, in the command line and the MCP server, and
+libraries built on it keep working. **Search all** leaves hidden connections
+out.
 
 ## Union several objects
 
@@ -412,6 +464,13 @@ The headless [MCP server](../mcp/index.md) (`octa --mcp`) also writes to cloud
 URLs, using ambient credentials (the same chain its reads use). There is no
 in-app switch for the MCP server; run it with `--mcp-read-only` to drop every
 write tool entirely.
+
+## Earlier versions of a file
+
+With versioning turned on for a bucket, right-click a file and pick
+**Earlier versions...** (or use **File > Earlier versions...** on its tab) to
+open, compare or restore a version the bucket keeps. See
+[Earlier versions: files in cloud storage](earlier-versions.md#files-in-cloud-storage).
 
 ## Save an open table to the cloud or SFTP
 

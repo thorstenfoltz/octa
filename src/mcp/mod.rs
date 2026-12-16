@@ -144,12 +144,15 @@ impl OctaMcpServer {
     #[tool(
         description = "Read a tabular data file and return the column schema and rows. Supports \
 Parquet, CSV, TSV, JSON, JSONL, Excel, SQLite, DuckDB, GeoPackage, Access, ORC, Avro, Arrow IPC, SAS (also \
-transport files), QVD, SPSS, Stata, RDS, HDF5, MATLAB, NetCDF, DBF, Lance, plus text formats (XML, TOML, YAML, Markdown, Jupyter). \
+transport files), QVD, SPSS, Stata, RDS, HDF5, MATLAB, NetCDF, DBF, Lance, e-invoices (XRechnung XML, ZUGFeRD and \
+Factur-X PDFs: `table` Invoice or Invoice lines), Word and Writer documents (their tables: `table` names \
+one), the tables in PDFs and pictures (scanned pages and pictures need the text recognition models: \
+`octa --download-ocr-models`), plus text formats (XML, TOML, YAML, Markdown, Jupyter). \
 Parquet files with very many row groups fall back to a DuckDB-backed reader. \
 Returns JSON with `schema`, `rows`, `row_count`, `truncated`, `total_rows_available`, \
 `cell_truncated`. Pass `limit: 0` for unlimited response rows; pass `unlimited: true` to \
 also lift the 2,000,000-row file-loader cap so every row is read from disk. Use both together \
-to truly return every row. `sort` ([{column, descending}]) and `natural` sort the rows before \
+to truly return every row. `sort` ([{column, descending, order}]) and `natural` sort the rows before \
 `limit` takes the first ones."
     )]
     async fn read_table(
@@ -318,6 +321,30 @@ FROM schema.table). Read-only."
         tools::list_db_tables::handle(self, p).await
     }
 
+    #[tool(description = tools::database_overview::DESCRIPTION)]
+    async fn database_overview(
+        &self,
+        Parameters(p): Parameters<tools::database_overview::Params>,
+    ) -> Result<CallToolResult, McpError> {
+        tools::database_overview::handle(self, p).await
+    }
+
+    #[tool(description = tools::search_sources::DESCRIPTION)]
+    async fn search_sources(
+        &self,
+        Parameters(p): Parameters<tools::search_sources::Params>,
+    ) -> Result<CallToolResult, McpError> {
+        tools::search_sources::handle(self, p).await
+    }
+
+    #[tool(description = tools::personal_data_map::DESCRIPTION)]
+    async fn personal_data_map(
+        &self,
+        Parameters(p): Parameters<tools::personal_data_map::Params>,
+    ) -> Result<CallToolResult, McpError> {
+        tools::personal_data_map::handle(self, p).await
+    }
+
     #[tool(
         description = "Read the foreign keys a live database declares, so you learn how its \
 tables connect without reading a single row. Takes a saved `connection` (see \
@@ -344,7 +371,8 @@ MySQL/MariaDB, or SQL Server - not DuckDB SQL). SELECTs return `{schema, rows, .
 `read_table` (the `limit` param caps the response). Mutations (INSERT/UPDATE/DELETE/DDL) return \
 `{rows_affected}` and are refused unless the connection's \"Allow writes\" switch is on. Only the \
 rows the response returns are fetched, so aggregate in SQL to cover a large table. Pass explain: true to get the query plan \
-instead of running the query."
+instead of running the query. MongoDB takes a mongosh query instead: db.orders.find({...}); \
+Elasticsearch and OpenSearch also take a Dev Tools search: GET index/_search, then a JSON body."
     )]
     async fn query_db(
         &self,
@@ -499,7 +527,7 @@ to get the query plan instead of running the query."
 resolved by file extension. The output extension must map to a writable format - read-only \
 formats (SAS, RDS, HDF5, MATLAB, NetCDF) cannot be a target. The input is read with the streaming \
 initial-load cap (2,000,000 rows by default); pass `unlimited: true` to convert the entire \
-source. `sort` ([{column, descending}]) and `natural` sort the rows first. Returns the \
+source. `sort` ([{column, descending, order}]) and `natural` sort the rows first. Returns the \
 row/column count and the output path on success."
     )]
     async fn convert(
@@ -559,7 +587,10 @@ detection considers every row in the file."
 columns (typos, spacing, reordered words). `key_columns` are compared (averaged); `method` is \
 edit_ratio / jaro_winkler / token_set; `threshold` 0.0..=1.0 (default 0.85). Optional \
 `block_column` only compares rows sharing its exact value. Returns clusters (`{rows, score}`), \
-`compared_rows`, and `capped`. Read-only analytics."
+`compared_rows`, and `capped`. With `merge: true` the response also carries `merged`, the table \
+with each cluster merged into one row by `merge_rules` (column name to first, last, newest, \
+common, largest, smallest, sum, longest or all; default first filled value) and `newest_by`. \
+Read-only analytics."
     )]
     async fn fuzzy_duplicates(
         &self,
@@ -601,7 +632,9 @@ Returns `hits` as `{row, col, column_name, snippet}` objects plus `hit_count` an
         description = "Compare the column schemas of two tabular files. Reads each file's \
 column metadata only (no row data) and returns the four-way diff: `common` (columns with \
 matching name and type), `only_in_a`, `only_in_b`, and `type_mismatches` (same column name, \
-different `data_type`). Pair this with `export_schema` / `validate_against_schema` for \
+different `data_type`). When either side is a text file (CSV, JSON, ...), two decimals of \
+different width are the same type, since a text file's decimal width is read off its values. \
+Pair this with `export_schema` / `validate_against_schema` for \
 schema-drift workflows across file versions. For multi-table sources, pass `table_a` and / \
 or `table_b` to choose specific tables. Returns `{ identical, common, only_in_a, only_in_b, \
 type_mismatches }`."
@@ -632,7 +665,7 @@ unlimited); `unlimited: true` also lifts the 2,000,000-row file-loader cap. Use 
 
     #[tool(
         description = "Compare two or more folders file by file. `folders` are local paths \
-or cloud URLs (s3://, az://, gs://, sftp://, davs://). Files are matched by their path inside each \
+or cloud URLs (s3://, az://, gs://, sftp://, davs://, hf://datasets/). Files are matched by their path inside each \
 folder; copies of equal size are compared by a BLAKE3 hash of their contents. Returns one row per \
 file: path, status (same / different / missing), in, missing from, and size / modified / hash per \
 folder; plus any_difference and the folders whose listing stopped at the file limit \
@@ -1062,6 +1095,22 @@ Returns `{season, forecast}`; `forecast` has `x, forecast, lo80, hi80, lo95, hi9
         tools::bands::handle(self, p).await
     }
 
+    #[tool(description = tools::sepa_transfer::DESCRIPTION)]
+    async fn sepa_transfer(
+        &self,
+        Parameters(p): Parameters<tools::sepa_transfer::Params>,
+    ) -> Result<CallToolResult, McpError> {
+        tools::sepa_transfer::handle(self, p).await
+    }
+
+    #[tool(description = tools::convert_units::DESCRIPTION)]
+    async fn convert_units(
+        &self,
+        Parameters(p): Parameters<tools::convert_units::Params>,
+    ) -> Result<CallToolResult, McpError> {
+        tools::convert_units::handle(self, p).await
+    }
+
     #[tool(description = tools::reference_data::DESCRIPTION)]
     async fn reference_data(
         &self,
@@ -1206,6 +1255,22 @@ targets."
         tools::anonymize::handle(self, p).await
     }
 
+    #[tool(description = tools::pseudonymize::DESCRIPTION)]
+    async fn pseudonymize(
+        &self,
+        Parameters(p): Parameters<tools::pseudonymize::Params>,
+    ) -> Result<CallToolResult, McpError> {
+        tools::pseudonymize::handle(self, p).await
+    }
+
+    #[tool(description = tools::restore_values::DESCRIPTION)]
+    async fn restore_values(
+        &self,
+        Parameters(p): Parameters<tools::restore_values::Params>,
+    ) -> Result<CallToolResult, McpError> {
+        tools::restore_values::handle(self, p).await
+    }
+
     #[tool(
         description = "Append one column holding an MD5 / SHA-256 / SHA-512 hex hash of chosen \
 columns (joined in order with a free delimiter, any type as text, optional NULL text, trim, \
@@ -1275,7 +1340,10 @@ unlimited); `unlimited: true` lifts the 2,000,000-row file-loader cap."
 column names whose combined value forms the duplicate key; omit it (or pass an empty list) to \
 deduplicate on all columns (whole-row equality). `keep` controls which occurrence to retain: \
 `first` (default) keeps the earliest, `last` keeps the latest. Surviving rows are returned in \
-original order. Returns the same `{schema, rows, row_count, truncated, ...}` shape as \
+original order. `merge: true` merges each group into one row instead, column by column by \
+`merge_rules` (column name to first, last, newest, common, largest, smallest, sum, longest or \
+all; default first filled value), `newest_by` naming the column the `newest` rule reads. \
+Returns the same `{schema, rows, row_count, truncated, ...}` shape as \
 `read_table`. `limit` caps response rows (0 = unlimited); `unlimited: true` lifts the \
 2,000,000-row file-loader cap."
     )]
@@ -1331,7 +1399,7 @@ are default anonymise-column rules (full SHA-256 hash) ready to pass to the `ano
     }
 
     #[tool(
-        description = "Split a table into files: one file per distinct value of a column, and/or parts of at most max_rows rows or max_bytes bytes (files then get a part number). Pass at least one of column, max_rows, max_bytes. out_dir is created if absent; format overrides the output extension (defaults to the source file's, required for an open tab without a path). Returns { files: [{value, path, rows}], count, partial }; partial is true when the source was cut at the load cap (pass unlimited: true). This is a write tool and is unavailable in read-only mode."
+        description = "Split a table into files: one file per distinct value of a column, and/or parts of at most max_rows rows or max_bytes bytes (files then get a part number). Pass at least one of column, max_rows, max_bytes. out_dir is created if absent; format overrides the output extension (defaults to the source file's, required for an open tab without a path). Returns { files: [{value, path, rows}], count, partial }; partial is true when the source was cut at the load cap (pass unlimited: true). With one_workbook: true (needs column) it writes ONE .xlsx named <stem>_by_<column>.xlsx into out_dir, a sheet per value, and returns { workbook, sheets: [{value, sheet, rows}], count, partial }. This is a write tool and is unavailable in read-only mode."
     )]
     async fn partition_table(
         &self,
@@ -1370,7 +1438,7 @@ impl ServerHandler for OctaMcpServer {
         let instructions = format!(
             "Octa MCP server - inspect tabular data files (Parquet, CSV, JSON, SQLite, DuckDB, \
              Excel, Access, ORC, Arrow, Avro, SAS (also transport files), QVD, SPSS, Stata, RDS, HDF5, MATLAB, NetCDF, DBF, GeoPackage, Lance, mail \
-             and calendar files, and text formats) and run DuckDB SQL against them.\n\n\
+             and calendar files, Word and Writer documents (their tables), e-invoices, PDFs and pictures (by text recognition, once octa --download-ocr-models has run), and text formats) and run DuckDB SQL against them.\n\n\
              Default response row limit: {row_limit_str}. Default cell-size cap: {cell_cap_str}.\n\
              Streaming formats (Parquet, CSV, TSV) load up to 2,000,000 rows by default.\n\
              Parquet files with very many row groups fall back to a DuckDB-backed reader.\n\n\
