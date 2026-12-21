@@ -228,6 +228,33 @@ pub(crate) fn parse_request(text: &str) -> Option<Result<Request, String>> {
     }))
 }
 
+/// Where requests go. A host written with its scheme is used as it is. A bare
+/// host is HTTPS on every port, since it carries the password; through a jump
+/// host it stays plain HTTP unless on 443 or 9243, because SSH already
+/// encrypts the way and a certificate cannot name the tunnel's end.
+fn address(conn: &DbConnection) -> String {
+    let typed = ["http://", "https://"]
+        .iter()
+        .any(|s| conn.host.trim().starts_with(s));
+    if typed || conn.is_tunnelled() {
+        return super::rest::base_url(conn);
+    }
+    match conn.dial_target() {
+        (host, 443) => format!("https://{host}"),
+        (host, port) => format!("https://{host}:{port}"),
+    }
+}
+
+/// What [`super::rest::refuse_secret_over_http`] would send: nothing for no
+/// sign-in or AWS, which signs each request instead.
+fn secret_of(sign_in: &SignIn) -> Option<&'static str> {
+    match sign_in {
+        SignIn::Basic(_) => Some("the password"),
+        SignIn::ApiKey(_) => Some("the API key"),
+        SignIn::None | SignIn::Aws { .. } => None,
+    }
+}
+
 impl ElasticConnector {
     pub fn connect(conn: &DbConnection, stored: Option<&str>) -> Result<Self> {
         let flavour = match conn.engine {
@@ -272,12 +299,14 @@ impl ElasticConnector {
                 other.kind()
             ),
         };
+        let base = address(conn);
+        super::rest::refuse_secret_over_http(conn, &base, secret_of(&sign_in))?;
         Ok(Self {
             agent: ureq::Agent::config_builder()
                 .http_status_as_error(false)
                 .build()
                 .into(),
-            base: super::rest::base_url(conn),
+            base,
             sign_in,
             flavour,
             engine: conn.engine,
@@ -320,7 +349,12 @@ impl ElasticConnector {
             Some((bytes, _)) => self.agent.run(req.body(bytes)?),
             None => self.agent.run(req.body(())?),
         };
-        let mut resp = sent.with_context(|| format!("reaching {url}"))?;
+        let mut resp = sent
+            .with_context(|| format!("reaching {url}"))
+            .map_err(|e| {
+                let plain = self.base.replacen("https://", "http://", 1);
+                super::rest::plain_http_hint(e, &plain)
+            })?;
         let status = resp.status().as_u16();
         let text = super::rest::read_body_capped(&mut resp)?;
         Ok((status, text))

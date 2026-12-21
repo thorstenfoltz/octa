@@ -211,6 +211,9 @@ pub(crate) struct SaveJob {
     pub(crate) patch: Option<SheetPatch>,
     /// Started by auto-save, which never asks: a refusal only says so.
     pub(crate) automatic: bool,
+    /// What [`TabState::take_server_link`] gave: a database tab moving onto
+    /// this file. It goes back when the file was not written.
+    pub(crate) server: Option<crate::app::state::ServerLink>,
     feed: SliceFeed,
     task: ServerTask<Result<Option<Result<(), String>>, Refused>>,
     stamp: RowsStamp,
@@ -268,6 +271,7 @@ impl SaveJob {
             assistant_backup: false,
             patch: None,
             automatic: false,
+            server: None,
             feed,
             task,
             stamp: RowsStamp::of(table),
@@ -357,8 +361,14 @@ impl OctaApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(30));
                 continue;
             };
-            let job = tab.saving.take().expect("borrowed above");
+            let mut job = tab.saving.take().expect("borrowed above");
             let name = job.file_name();
+            // Not for `Changed`: the rows it names may have moved.
+            if matches!(outcome, Outcome::Refused(_) | Outcome::Failed(_))
+                && job.stamp == RowsStamp::of(&tab.table)
+            {
+                tab.put_server_link(job.server.take());
+            }
             match outcome {
                 Outcome::Changed => {
                     self.status_message =
@@ -409,7 +419,7 @@ impl OctaApp {
                         None => self.finish_table_save(idx, job.save, None, back),
                     }
                     if job.upload {
-                        self.maybe_upload_cloud(idx, &path);
+                        self.maybe_upload_cloud(idx, &path, false);
                     }
                     // Closing waits for the save to have worked, as it did
                     // when the close question saved while the window waited.

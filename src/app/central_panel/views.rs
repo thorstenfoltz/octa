@@ -191,11 +191,32 @@ impl OctaApp {
             return true;
         }
         if self.tabs[self.active_tab].view_mode == ViewMode::JsonTree {
-            view_modes::render_json_tree_view(ui, &mut self.tabs[self.active_tab], self.theme_mode);
+            view_modes::render_json_tree_view(
+                ui,
+                &mut self.tabs[self.active_tab],
+                self.theme_mode,
+                readonly,
+            );
             return true;
         }
         if self.tabs[self.active_tab].view_mode == ViewMode::YamlTree {
-            view_modes::render_yaml_tree_view(ui, &mut self.tabs[self.active_tab], self.theme_mode);
+            view_modes::render_yaml_tree_view(
+                ui,
+                &mut self.tabs[self.active_tab],
+                self.theme_mode,
+                readonly,
+            );
+            return true;
+        }
+        if self.tabs[self.active_tab].view_mode == ViewMode::Graph {
+            let export = view_modes::render_json_graph_view(
+                ui,
+                &mut self.tabs[self.active_tab],
+                self.theme_mode,
+                readonly,
+                self.settings.json_graph_items_cap(),
+            );
+            self.graph_exports.extend(export);
             return true;
         }
         false

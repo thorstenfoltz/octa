@@ -35,7 +35,8 @@ refused for a chat profile without **Allow writes**.
       "status": "done",
       "rows": 1200,
       "error": null,
-      "time_zones_lost": []
+      "time_zones_lost": [],
+      "cells_left_empty": []
     },
     {
       "input": "/data/c.csv",
@@ -43,14 +44,17 @@ refused for a chat profile without **Allow writes**.
       "status": "failed",
       "rows": null,
       "error": "unsupported encoding",
-      "time_zones_lost": []
+      "time_zones_lost": [],
+      "cells_left_empty": []
     }
   ]
 }
 ```
 
-`time_zones_lost` names the columns whose time zone an output does not hold.
-It is empty when nothing was lost.
+`time_zones_lost` names the columns whose time zone an output does not hold,
+`cells_left_empty` the columns with
+[values it has no place for](../limits-and-truncation.md). Both are empty when
+nothing was lost.
 
 One failed file does not stop the run: the rest still convert, and the item
 carries the reason.

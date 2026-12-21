@@ -16,7 +16,7 @@
 //! [`fuzzy_duplicates::normalize`](crate::data::fuzzy_duplicates::normalize).
 
 use crate::data::fuzzy_duplicates::{NormalizeOpts, normalize};
-use crate::data::{CellValue, DataTable};
+use crate::data::{DataTable, value_text};
 use std::collections::HashSet;
 
 /// Unmatched example values kept per side.
@@ -90,7 +90,7 @@ pub struct JoinDiagnosis {
 fn values(t: &DataTable, col: usize, sample: usize) -> Vec<String> {
     (0..t.row_count().min(sample))
         .filter_map(|r| t.get(r, col))
-        .map(CellValue::to_string)
+        .map(value_text)
         .filter(|s| !s.trim().is_empty())
         .collect()
 }
@@ -167,8 +167,10 @@ pub fn diagnose(
     right_col: usize,
     sample: usize,
 ) -> JoinDiagnosis {
-    let lv = values(left, left_col, sample);
-    let rv = values(right, right_col, sample);
+    let on_one =
+        crate::data::join::compared(&[left, right], &[vec![(0, left_col), (1, right_col)]]);
+    let lv = values(&on_one[0], left_col, sample);
+    let rv = values(&on_one[1], right_col, sample);
 
     let ldist: HashSet<&String> = lv.iter().collect();
     let rdist: HashSet<&String> = rv.iter().collect();

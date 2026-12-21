@@ -34,7 +34,9 @@ non-guessable. Null and empty cells pass through unchanged.
 ```
 
 `columns` is one name or an array of names. With a hash strategy and two or more
-names the values are combined into one new column called `new_column`. `output`
+names the values are combined into one new column called `new_column` (default
+`hash_` and the column names, such as `hash_first_last`; a name already taken
+is refused). `output`
 is `in_place` (default, overwrite) or `new_columns` (keep originals, append).
 
 ### Strategies

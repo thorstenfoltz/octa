@@ -299,3 +299,85 @@ fn a_name_both_tables_carry_is_numbered_not_repeated() {
     let two = join_two(("l", &a), ("r", &b), &[cond], JoinType::Inner).unwrap();
     assert_eq!(names(&two), ["id", "city", "city_2", "id_2", "City_3"]);
 }
+
+const UTC: &str = "Timestamp(Microsecond, Some(\"UTC\"))";
+const BERLIN: &str = "Timestamp(µs, \"Europe/Berlin\")";
+
+/// 09:00 in Berlin met 09:00 in UTC, two hours apart, and missed its own moment.
+#[test]
+fn times_in_two_zones_join_by_the_moment() {
+    let at = |s: &str| CellValue::DateTime(s.into());
+    let a = tbl(
+        &[("at", UTC), ("a", "Int64"), ("seen", BERLIN)],
+        vec![
+            vec![
+                at("2024-07-01 07:00:00"),
+                CellValue::Int(1),
+                at("2024-07-01 12:00:00"),
+            ],
+            vec![
+                at("2024-07-01 09:00:00"),
+                CellValue::Int(2),
+                at("2024-07-01 12:00:00"),
+            ],
+        ],
+    );
+    let b = tbl(
+        &[("at", BERLIN), ("b", "Int64")],
+        vec![vec![at("2024-07-01 09:00:00"), CellValue::Int(10)]],
+    );
+    let out = join_tables(&[("t0", &a), ("t1", &b)], &["at".into()], JoinType::Inner).unwrap();
+    assert_eq!(out.row_count(), 1);
+    assert_eq!(out.rows[0][1], CellValue::Int(1));
+    // The key is in UTC; a column that was never compared keeps its own zone.
+    let zones: Vec<_> = out
+        .columns
+        .iter()
+        .map(|c| timestamp_timezone(&c.data_type))
+        .collect();
+    assert_eq!(zones, [Some("UTC"), None, Some("Europe/Berlin"), None]);
+
+    // The key is one column whatever its capitals.
+    let mut shouted = b.clone();
+    shouted.columns[0].name = "AT".into();
+    let tables = [("t0", &a), ("t1", &shouted)];
+    let out = join_tables(&tables, &["at".into()], JoinType::Inner).unwrap();
+    assert_eq!(out.row_count(), 1);
+    assert_eq!(out.rows[0][1], CellValue::Int(1));
+
+    let on = [JoinCond {
+        left_col: "at".into(),
+        op: JoinOp::Eq,
+        right_col: "at".into(),
+    }];
+    let out = join_two(("l", &a), ("r", &b), &on, JoinType::Inner).unwrap();
+    assert_eq!(out.row_count(), 1);
+    assert_eq!(out.rows[0][1], CellValue::Int(1));
+    let zones: Vec<_> = out
+        .columns
+        .iter()
+        .map(|c| timestamp_timezone(&c.data_type))
+        .collect();
+    assert_eq!(
+        zones,
+        [Some("UTC"), None, Some("Europe/Berlin"), Some("UTC"), None]
+    );
+}
+
+/// Ids were compared as floats, where these two are one number.
+#[test]
+fn long_ids_match_only_themselves() {
+    let id = |n: i64| CellValue::Int(1_234_567_890_123_456_700 + n);
+    let a = tbl(&[("id", "Int64")], vec![vec![id(1)], vec![id(2)]]);
+    for other in ["Int64", "UInt64", "Decimal128(20, 0)"] {
+        let b = tbl(&[("ref", other)], vec![vec![id(2)]]);
+        let on = [JoinCond {
+            left_col: "id".into(),
+            op: JoinOp::Eq,
+            right_col: "ref".into(),
+        }];
+        let out = join_two(("l", &a), ("r", &b), &on, JoinType::Inner).unwrap();
+        assert_eq!(out.row_count(), 1, "{other}");
+        assert_eq!(out.rows[0][0], id(2), "{other}");
+    }
+}

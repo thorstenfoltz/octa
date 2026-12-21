@@ -5,7 +5,7 @@
 //! round-trips JSON / CSV with the original field name.
 
 use crate::data::ColumnInfo;
-use crate::data::schema_export::{is_safe_ident, sanitize_ident, type_name, unknown_marker};
+use crate::data::schema_export::{field_names, type_name, unknown_marker};
 
 pub fn export(columns: &[ColumnInfo], table_name: &str) -> String {
     let struct_name = type_name(table_name);
@@ -42,10 +42,11 @@ pub fn export(columns: &[ColumnInfo], table_name: &str) -> String {
     out.push('\n');
     out.push_str("#[derive(Debug, Clone, Serialize, Deserialize)]\n");
     out.push_str(&format!("pub struct {} {{\n", struct_name));
-    for col in columns {
+    // A keyword is no field name (`type` becomes `type_`), nor is `_`.
+    let names = field_names(columns, RUST_KEYWORDS, |n| n);
+    for (col, safe) in columns.iter().zip(&names) {
         let (ty, _) = rust_type(&col.data_type);
-        let safe = sanitize_ident(&col.name);
-        if is_safe_ident(&col.name) {
+        if col.name == *safe {
             out.push_str(&format!("    pub {}: {},\n", safe, ty));
         } else {
             let escaped = col.name.replace('\\', "\\\\").replace('"', "\\\"");
@@ -60,6 +61,15 @@ pub fn export(columns: &[ColumnInfo], table_name: &str) -> String {
     out.push_str("}\n");
     out
 }
+
+/// Rust's keywords, reserved words and `_`, which no field may be called.
+const RUST_KEYWORDS: &[&str] = &[
+    "Self", "_", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
+    "ref", "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
 
 enum TypeKind {
     Date,

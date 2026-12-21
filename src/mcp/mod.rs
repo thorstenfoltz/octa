@@ -554,7 +554,7 @@ JSON Schema document, or a Rust struct. Pick the output with the `target` parame
 
     #[tool(
         description = "Profile a tabular file: per-column statistics via DuckDB's SUMMARIZE \
-- data type, min, max, approximate distinct count, mean, standard deviation, q25/q50/q75, \
+- data type, min, max, approximate distinct count, mean, standard deviation, exact q25/q50/q75, \
 row count, and null percentage. Returns `columns` as an array of per-column stat objects. \
 The fastest way to understand an unfamiliar dataset before reading rows or writing SQL. \
 Stats reflect at most the first 2,000,000 rows by default; pass `unlimited: true` to \
@@ -882,17 +882,7 @@ valid targets here - use `edit_table` or `run_sql` with `write_to`. Returns `row
         tools::write_table::handle(self, p).await
     }
 
-    #[tool(
-        description = "Edit an existing tabular file in place and save it back through its native \
-writer. `set` updates individual cells (`row` is 0-based; `col` is a 0-based index or a column \
-name); `insert_rows` adds rows (`at` is the 0-based insertion index, omit to append; `values` \
-line up with the columns); `delete_rows` removes rows by 0-based index. SQLite / DuckDB sources \
-keep diff-based save semantics - only changed rows are UPDATE/INSERT/DELETE-d - so editing a \
-few cells does not rewrite the whole table. Column changes (rename / add / drop) are not \
-supported. Use `table` to pick the table on multi-table sources, and `unlimited: true` to load \
-the entire file before editing. Returns `cells_set`, `rows_inserted`, `rows_deleted`, and \
-`path`."
-    )]
+    #[tool(description = tools::edit_table::DESCRIPTION)]
     async fn edit_table(
         &self,
         Parameters(p): Parameters<tools::edit_table::Params>,
@@ -1231,8 +1221,9 @@ unparseable files. Returns `hits` (`{file, row, column, snippet}`), `skipped`, `
         description = "Rename, cast, or drop columns of a tabular file and write the result back \
 (the column-level edit `edit_table` does not do). `rename` is `{from, to}` pairs; `cast` is \
 `{column, type}` (Arrow type name) re-typing the column and converting its cells; `drop` is \
-column names. Order: drop, then rename, then cast. Writes to `output_path` (default: overwrite \
-`path`). Database files are not valid sources or targets."
+column names. Order: drop, then rename, then cast. A cast to a number is refused when a text would \
+lose its leading zero (`01067`). Writes to `output_path` (default: overwrite `path`). Database \
+files are not valid sources or targets."
     )]
     async fn transform_columns(
         &self,

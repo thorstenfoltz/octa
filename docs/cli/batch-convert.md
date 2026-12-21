@@ -109,6 +109,9 @@ octa --batch-convert *.csv --to parquet --out-dir out/ --compression zstd
 the run. Without it a note on standard error names the columns of each file
 that lost theirs.
 
+Values a Parquet, Arrow or ORC file has no place for are
+[named in a warning](convert.md#values-that-do-not-fit), per file.
+
 Options a target format cannot honour are ignored rather than rejected,
 since one option set covers the whole batch.
 

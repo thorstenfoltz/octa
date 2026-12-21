@@ -2,8 +2,8 @@
 
 Stack two or more tables vertically into one result, taking the union of
 their columns. Columns missing from a source are filled with nulls; mixed
-numeric types widen to a common number type, otherwise the column falls
-back to text.
+numeric types widen to a common number type, dates and times in two time
+zones become UTC, otherwise the column falls back to text.
 
 ## When to use
 
@@ -21,6 +21,10 @@ back to text.
 | `ignore_case` | boolean  | no        | `false`        | Merge column names differing only in case; the first spelling encountered names the output column                                   |
 | `limit`       | integer  | no        | server default | Max rows to return. `0` = unlimited                                                                                                 |
 | `unlimited`   | bool     | no        | `false`        | Lift the 2,000,000-row file-loader cap so every source row is read                                                                  |
+
+A cast converts the values. `date`, `timestamp`, `bool`, `time` and `duration`
+work as type names beside the Arrow ones. When a value does not read as the
+type, the column stays text with every value as it was.
 
 ## Response shape
 

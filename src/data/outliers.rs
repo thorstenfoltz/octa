@@ -200,11 +200,8 @@ pub fn detect_outliers(
             OutlierMethod::Iqr => {
                 let mut sorted: Vec<f64> = vals.iter().map(|(_, v)| *v).collect();
                 sorted.sort_by(|a, b| a.total_cmp(b));
-                let q = |p: f64| {
-                    let idx = ((sorted.len() - 1) as f64 * p).round() as usize;
-                    sorted[idx]
-                };
-                let (q1, q3) = (q(0.25), q(0.75));
+                let q1 = crate::data::chart::quantile(&sorted, 0.25);
+                let q3 = crate::data::chart::quantile(&sorted, 0.75);
                 let iqr = q3 - q1;
                 let (lo, hi) = (q1 - k * iqr, q3 + k * iqr);
                 for (r, v) in &vals {

@@ -57,10 +57,166 @@ fn stub(
 fn config(base: String) -> JevConfig {
     JevConfig {
         base,
-        key: "sk-test".into(),
+        key: Some("sk-test".into()),
         model: DEFAULT_MODEL.into(),
         parallel: 1,
+        own: None,
     }
+}
+
+/// Settings that name an own server.
+fn with_server(address: &str, model: &str) -> AppSettings {
+    let mut settings = AppSettings::default();
+    settings.jev.server = address.into();
+    settings.jev.server_model = model.into();
+    settings
+}
+
+/// A developer's shell may name a server or a model of its own.
+fn env_names_a_server() -> bool {
+    [SERVER_ENV, MODEL_ENV, ENABLED_ENV]
+        .iter()
+        .any(|v| env(v).is_some())
+}
+
+fn own(address: &str) -> OwnServer {
+    match Destination::of(address) {
+        Destination::Own(own) => own,
+        other => panic!("{address} is {other:?}"),
+    }
+}
+
+#[test]
+fn an_address_is_read_the_way_people_paste_it() {
+    for address in [
+        "http://localhost:8000",
+        " http://localhost:8000/ ",
+        "http://LOCALHOST:8000/v1",
+        "http://localhost:8000/v1/systemone",
+    ] {
+        let own = own(address);
+        assert_eq!(own.base, "http://localhost:8000", "{address}");
+        assert_eq!(own.host, "localhost:8000");
+        assert!(own.local);
+    }
+    assert_eq!(
+        own("https://models.example.org/kev/v1").base,
+        "https://models.example.org/kev"
+    );
+    for (address, local) in [
+        ("http://127.0.0.1:8000", true),
+        ("http://127.8.8.8", true),
+        ("http://[::1]:8000", true),
+        ("http://192.168.1.20:8000", false),
+        ("http://localhost.example.org", false),
+        ("http://0.0.0.0:8000", false),
+    ] {
+        assert_eq!(own(address).local, local, "{address}");
+    }
+}
+
+/// An address nothing can be sent to must not turn into TypeSafe.
+#[test]
+fn an_unusable_address_stops_the_run() {
+    for address in [
+        "localhost:8000",
+        "localhost",
+        "http://",
+        "ftp://localhost",
+        "http://me:secret@localhost:8000",
+        "http://localhost:8000/?key=1",
+        "kev",
+    ] {
+        assert_eq!(Destination::of(address), Destination::Unusable, "{address}");
+        if !env_names_a_server() {
+            let mut settings = with_server(address, "kev");
+            settings.jev.enabled = true;
+            assert_eq!(blocked(&settings), Some(Missing::Address), "{address}");
+        }
+    }
+}
+
+/// Its own address written out gives TypeSafe's data no way around the switch.
+#[test]
+fn typesafe_by_its_address_is_still_typesafe() {
+    for address in [
+        "",
+        "  ",
+        "https://api.typesafe.ai",
+        "https://API.TypeSafe.ai./v1",
+        "http://typesafe.ai:8080",
+    ] {
+        assert_eq!(Destination::of(address), Destination::TypeSafe, "{address}");
+    }
+    for address in ["https://nottypesafe.ai", "https://typesafe.ai.example.org"] {
+        assert!(matches!(Destination::of(address), Destination::Own(_)));
+    }
+}
+
+#[test]
+fn consent_belongs_to_one_destination() {
+    if env_names_a_server() {
+        return;
+    }
+    // An own server runs without the switch, and needs a model name.
+    let mut settings = with_server("http://localhost:8000", "");
+    assert_eq!(blocked(&settings), Some(Missing::Model));
+    settings.jev.server_model = "kev".into();
+    assert_eq!(blocked(&settings), None);
+    // Taking the address out leaves TypeSafe as it was: off.
+    settings.jev.server.clear();
+    assert_eq!(blocked(&settings), Some(Missing::Switch));
+}
+
+#[test]
+fn without_a_key_no_header_is_sent() {
+    let (base, seen) = stub(vec![
+        ("200 OK", "", r#"{"answers":{}}"#.to_string()),
+        ("200 OK", "", r#"["kev"]"#.to_string()),
+    ]);
+    let mut config = config(base.clone());
+    config.key = None;
+    config.own = Some(own(&base));
+    config.sender()(&json!({})).unwrap();
+    config.list_models().unwrap();
+    for request in seen.join().unwrap() {
+        assert_eq!(request[1], "", "{}", request[0]);
+    }
+}
+
+#[test]
+fn an_error_names_the_server_that_answered() {
+    let (base, _seen) = stub(vec![(
+        "500 Internal Server Error",
+        "",
+        r#"{"detail":"out of memory"}"#.to_string(),
+    )]);
+    let mut config = config(base.clone());
+    config.own = Some(own(&base));
+    let text = format!("{:#}", config.sender()(&json!({})).unwrap_err());
+    assert!(text.contains(config.service()), "{text}");
+    assert!(!text.contains("TypeSafe"), "{text}");
+}
+
+/// What the user reads has to match where the cells go.
+#[test]
+fn the_warning_follows_the_destination() {
+    if env_names_a_server() {
+        return;
+    }
+    let (text, warns) = warning(&AppSettings::default());
+    assert!(text.contains("United States") && warns, "{text}");
+
+    let (text, warns) = warning(&with_server("http://localhost:8000", "kev"));
+    assert!(text.contains("localhost:8000") && !warns, "{text}");
+    assert!(text.contains("this computer"), "{text}");
+
+    let (text, warns) = warning(&with_server("http://gpu.example.org", "kev"));
+    assert!(text.contains("gpu.example.org") && warns, "{text}");
+    assert!(!text.contains("this computer"), "{text}");
+
+    let (_, warns) = warning(&with_server("kev", "kev"));
+    assert!(warns);
 }
 
 #[test]
@@ -106,13 +262,14 @@ fn retry_pauses_grow_and_are_capped() {
 
 #[test]
 fn an_error_carries_the_servers_reason() {
-    let e = decode(401, r#"{"detail":"Invalid API key"}"#).unwrap_err();
+    let e = decode("TypeSafe", 401, r#"{"detail":"Invalid API key"}"#).unwrap_err();
     let text = format!("{e:#}");
     assert!(text.contains("HTTP 401"), "{text}");
     assert!(text.contains("Invalid API key"), "{text}");
 
     // A validation failure lists its problems.
     let e = decode(
+        "TypeSafe",
         422,
         r#"{"detail":[{"loc":["body","questions"],"msg":"Field required","type":"missing"}]}"#,
     )
@@ -120,9 +277,9 @@ fn an_error_carries_the_servers_reason() {
     assert!(format!("{e:#}").contains("Field required"));
 
     // Not JSON at all: the first bytes are shown.
-    let e = decode(502, "<html>Bad Gateway</html>").unwrap_err();
+    let e = decode("TypeSafe", 502, "<html>Bad Gateway</html>").unwrap_err();
     assert!(format!("{e:#}").contains("Bad Gateway"));
-    assert!(decode(200, "not json").is_err());
+    assert!(decode("TypeSafe", 200, "not json").is_err());
 }
 
 #[test]
@@ -145,7 +302,7 @@ fn off_by_default_and_the_switch_comes_before_the_key() {
     assert!(!settings.jev.enabled);
     // Unless this machine's environment switches it on, the default refuses,
     // and the refusal is about the switch whether or not a key exists.
-    if env(ENABLED_ENV).is_none() {
+    if !env_names_a_server() {
         assert_eq!(JevConfig::check(&settings).unwrap_err(), Missing::Switch);
         let text = JevConfig::resolve(&settings).unwrap_err().to_string();
         assert!(text.contains("United States"), "{text}");

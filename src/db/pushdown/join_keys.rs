@@ -165,6 +165,9 @@ pub fn run(
     for ((_, cols), from) in tables.iter().zip(&froms) {
         let exprs: Vec<String> = cols
             .iter()
+            // ponytail: compares the server's text, so an INT `10` and a
+            // NUMERIC(10,2) `10.00` differ here while the in-memory finder
+            // (`data::join_keys`) matches them; a number text per dialect if asked.
             .map(|col| dialect::key_text(engine, &engine.quote_ident(&col.name)))
             .collect();
         let s = expr_stats(c, from, &exprs, cancel)?;

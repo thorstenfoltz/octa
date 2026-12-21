@@ -654,6 +654,13 @@ fn same_value(engine: DbEngine, theirs: &CellValue, mine: &CellValue) -> bool {
     if none(theirs) || none(mine) {
         return none(theirs) && none(mine);
     }
+    same_content(theirs, mine)
+}
+
+/// [`same_value`] for two cells that both hold something. Two texts are the
+/// same only when every character is: `0007` is not `7`.
+pub(super) fn same_content(theirs: &CellValue, mine: &CellValue) -> bool {
+    use CellValue as V;
     let dated = |v: &V| matches!(v, V::Date(_) | V::DateTime(_));
     same_cell(theirs, mine)
         || match (theirs, mine) {

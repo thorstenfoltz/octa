@@ -151,6 +151,7 @@ nav:
               - Raw text: usage/view-modes/raw-text.md
               - Markdown: usage/view-modes/markdown.md
               - JSON & YAML tree: usage/view-modes/json-and-yaml-tree.md
+              - Graph: usage/view-modes/graph.md
               - Notebook: usage/view-modes/notebook.md
               - EPUB reader: usage/view-modes/epub-reader.md
               - Map: usage/view-modes/map.md

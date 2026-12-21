@@ -24,7 +24,8 @@ pub(super) fn columns_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut Toolbar
         hide_columns_block,
         source_has_more,
         hash_on_server,
-        jev_off,
+        jev_blocked,
+        jev_own_server,
         edits_blocked,
         current_view_mode,
         ..
@@ -99,8 +100,13 @@ pub(super) fn columns_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut Toolbar
             let why_classify = no_table
                 .clone()
                 .or_else(|| edits_blocked.then(|| t("classify.readonly_hint")))
-                .or_else(|| jev_off.then(|| t("greyed.jev_off")));
-            if entry(ui, "classify.menu", "classify.menu_hint", why_classify) {
+                .or_else(|| jev_blocked.map(|m| t(m.i18n_key())));
+            let classify_hint = if jev_own_server {
+                "classify.menu_hint_own"
+            } else {
+                "classify.menu_hint"
+            };
+            if entry(ui, "classify.menu", classify_hint, why_classify) {
                 action.open_classify = true;
                 ui.close();
             }

@@ -105,7 +105,7 @@ impl FileDb for SqliteFile {
     fn tables_sql(schema: &str) -> String {
         format!(
             "SELECT name FROM {}.sqlite_master \
-             WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+             WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*' ORDER BY name",
             DbEngine::Sqlite.quote_ident(schema)
         )
     }

@@ -1,3 +1,4 @@
+use crate::data::date_infer::{self, StoredDate};
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
 use anyhow::Result;
@@ -76,7 +77,12 @@ impl FormatReader for AvroReader {
         true
     }
 
+    fn types_dates(&self) -> bool {
+        true
+    }
+
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
+        refuse_names(&table.columns)?;
         // A decimal column is a real Avro decimal: every digit, and a reader
         // gets a number. A value that does not fit is refused before the file
         // exists, never written as something else.
@@ -93,6 +99,12 @@ impl FormatReader for AvroReader {
             })
             .collect();
         crate::formats::parquet_reader::refuse_unwritable_decimals(table, &arrow_types)?;
+        let dates: Vec<Option<StoredDate>> = (0..table.col_count())
+            .map(|c| date_infer::stored_date(table, c))
+            .collect();
+        let plain: Vec<apache_avro::Schema> = (0..table.col_count())
+            .map(|c| plain_schema(table, c))
+            .collect();
         let fields: Vec<apache_avro::schema::RecordField> = table
             .columns
             .iter()
@@ -108,8 +120,20 @@ impl FormatReader for AvroReader {
                     })
                 } else if is_time_column(table, col_idx) {
                     apache_avro::Schema::TimeMicros
+                } else if let Some(kind) = dates[col_idx] {
+                    // Octa's dates and times are clocks without a zone, which
+                    // is Avro's `local-timestamp`; `timestamp` is an instant.
+                    match kind {
+                        StoredDate::Date => apache_avro::Schema::Date,
+                        StoredDate::DateTime { nanos: false } => {
+                            apache_avro::Schema::LocalTimestampMicros
+                        }
+                        StoredDate::DateTime { nanos: true } => {
+                            apache_avro::Schema::LocalTimestampNanos
+                        }
+                    }
                 } else {
-                    data_type_to_avro_schema(&col.data_type)
+                    plain[col_idx].clone()
                 };
                 // Wrap in Union with Null to allow nulls
                 let nullable = apache_avro::Schema::Union(
@@ -132,53 +156,62 @@ impl FormatReader for AvroReader {
                 .build(),
         );
 
-        let file = std::fs::File::create(path)?;
-        let mut writer = AvroFileWriter::new(&schema, file)?;
+        crate::formats::write_atomically(path, |tmp| {
+            let file = std::fs::File::create(tmp)?;
+            let mut writer = AvroFileWriter::new(&schema, file)?;
 
-        for row_idx in 0..table.row_count() {
-            let mut record_fields: Vec<(String, AvroValue)> = Vec::new();
-            for (col_idx, col) in table.columns.iter().enumerate() {
-                let cell = table
-                    .get(row_idx, col_idx)
-                    .cloned()
-                    .unwrap_or(CellValue::Null);
-                let avro_val = match cell {
-                    CellValue::Null => AvroValue::Null,
-                    _ if decimals[col_idx].is_some() => {
-                        let (precision, scale) = decimals[col_idx].unwrap_or_default();
-                        // Checked by `refuse_unwritable_decimals` above.
-                        let raw = crate::data::decimal::cell_decimal(&cell, precision, scale)
-                            .unwrap_or_default();
-                        AvroValue::Decimal(apache_avro::Decimal::new(raw.to_be_bytes())?)
-                    }
-                    CellValue::Time(ns) if is_time_column(table, col_idx) => {
-                        AvroValue::TimeMicros(ns / 1_000)
-                    }
-                    // A number in the column's own Avro type: a whole number
-                    // read beside fractions (`3` beside `2.5`) is a Float64
-                    // column's Int cell, and Avro refused the whole file over it.
-                    CellValue::Int(n) => match col.data_type.as_str() {
-                        "Float64" => AvroValue::Double(n as f64),
-                        "Float32" => AvroValue::Float(n as f32),
-                        "Int32" => i32::try_from(n)
-                            .map(AvroValue::Int)
-                            .unwrap_or(AvroValue::Long(n)),
-                        _ => AvroValue::Long(n),
-                    },
-                    CellValue::Float(f) if col.data_type == "Float32" => AvroValue::Float(f as f32),
-                    _ => cell_to_avro(&cell),
-                };
-                // Wrap in Union (index 0 = Null, index 1 = value)
-                let union_val = match avro_val {
-                    AvroValue::Null => AvroValue::Union(0, Box::new(AvroValue::Null)),
-                    other => AvroValue::Union(1, Box::new(other)),
-                };
-                record_fields.push((col.name.clone(), union_val));
+            for row_idx in 0..table.row_count() {
+                let mut record_fields: Vec<(String, AvroValue)> = Vec::new();
+                for (col_idx, col) in table.columns.iter().enumerate() {
+                    let cell = table
+                        .get(row_idx, col_idx)
+                        .cloned()
+                        .unwrap_or(CellValue::Null);
+                    let avro_val = match cell {
+                        CellValue::Null => AvroValue::Null,
+                        _ if decimals[col_idx].is_some() => {
+                            let (precision, scale) = decimals[col_idx].unwrap_or_default();
+                            // Checked by `refuse_unwritable_decimals` above.
+                            let raw = crate::data::decimal::cell_decimal(&cell, precision, scale)
+                                .unwrap_or_default();
+                            AvroValue::Decimal(apache_avro::Decimal::new(raw.to_be_bytes())?)
+                        }
+                        CellValue::Time(ns) if is_time_column(table, col_idx) => {
+                            AvroValue::TimeMicros(ns / 1_000)
+                        }
+                        // Every cell reads, `stored_date` checked it.
+                        _ if dates[col_idx].is_some() => match dates[col_idx] {
+                            Some(StoredDate::Date) => {
+                                AvroValue::Date(date_infer::cell_days(&cell).unwrap_or_default())
+                            }
+                            Some(StoredDate::DateTime { nanos }) => {
+                                let clock =
+                                    date_infer::cell_clock(&cell).unwrap_or_default().and_utc();
+                                if nanos {
+                                    AvroValue::LocalTimestampNanos(
+                                        clock.timestamp_nanos_opt().unwrap_or_default(),
+                                    )
+                                } else {
+                                    AvroValue::LocalTimestampMicros(clock.timestamp_micros())
+                                }
+                            }
+                            None => AvroValue::Null,
+                        },
+                        // `plain_schema` checked that every cell has a value.
+                        _ => plain_value(&cell, &plain[col_idx]).unwrap_or(AvroValue::Null),
+                    };
+                    // Wrap in Union (index 0 = Null, index 1 = value)
+                    let union_val = match avro_val {
+                        AvroValue::Null => AvroValue::Union(0, Box::new(AvroValue::Null)),
+                        other => AvroValue::Union(1, Box::new(other)),
+                    };
+                    record_fields.push((col.name.clone(), union_val));
+                }
+                writer.append_value(AvroValue::Record(record_fields))?;
             }
-            writer.append_value(AvroValue::Record(record_fields))?;
-        }
-        writer.flush()?;
-        Ok(())
+            writer.flush()?;
+            Ok(())
+        })
     }
 }
 
@@ -195,31 +228,67 @@ fn is_time_column(table: &DataTable, col: usize) -> bool {
         })
 }
 
-fn data_type_to_avro_schema(data_type: &str) -> apache_avro::Schema {
-    match data_type {
-        "Boolean" => apache_avro::Schema::Boolean,
-        "Int32" => apache_avro::Schema::Int,
-        "Int64" => apache_avro::Schema::Long,
-        "Float32" => apache_avro::Schema::Float,
-        "Float64" => apache_avro::Schema::Double,
-        "Binary" => apache_avro::Schema::Bytes,
-        _ => apache_avro::Schema::String,
+/// The Avro type of a plain column. A column with a cell its type has no place
+/// for (text typed into a number column) is written as text, so every value is
+/// kept; Avro refuses a value that does not match the schema.
+fn plain_schema(table: &DataTable, col: usize) -> apache_avro::Schema {
+    use apache_avro::Schema;
+    let wanted = match table.columns[col].data_type.as_str() {
+        "Boolean" => Schema::Boolean,
+        "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" => Schema::Int,
+        "Int64" | "UInt32" | "UInt64" => Schema::Long,
+        "Float16" | "Float32" => Schema::Float,
+        "Float64" => Schema::Double,
+        "Binary" => Schema::Bytes,
+        _ => return Schema::String,
+    };
+    let fits = |r| {
+        table
+            .get(r, col)
+            .is_none_or(|cell| plain_value(cell, &wanted).is_some())
+    };
+    if (0..table.row_count()).all(fits) {
+        wanted
+    } else {
+        Schema::String
     }
 }
 
-fn cell_to_avro(cell: &CellValue) -> AvroValue {
-    match cell {
-        CellValue::Null => AvroValue::Null,
-        CellValue::Bool(b) => AvroValue::Boolean(*b),
-        CellValue::Int(i) => AvroValue::Long(*i),
-        CellValue::Float(f) => AvroValue::Double(*f),
-        CellValue::String(s) => AvroValue::String(s.clone()),
-        CellValue::Date(s) => AvroValue::String(s.clone()),
-        CellValue::DateTime(s) => AvroValue::String(s.clone()),
-        CellValue::Time(_) | CellValue::Duration(_) => AvroValue::String(cell.to_string()),
-        CellValue::Binary(b) => AvroValue::Bytes(b.clone()),
-        CellValue::Nested(s) => AvroValue::String(s.clone()),
+/// `cell` as a value of the [`plain_schema`] type, `None` when it is not one.
+fn plain_value(cell: &CellValue, schema: &apache_avro::Schema) -> Option<AvroValue> {
+    use apache_avro::Schema;
+    Some(match (schema, cell) {
+        (_, CellValue::Null) => AvroValue::Null,
+        (Schema::Boolean, CellValue::Bool(b)) => AvroValue::Boolean(*b),
+        (Schema::Int, CellValue::Int(n)) => AvroValue::Int(i32::try_from(*n).ok()?),
+        (Schema::Long, CellValue::Int(n)) => AvroValue::Long(*n),
+        // A whole number read beside fractions (`3` beside `2.5`) is a
+        // Float64 column's Int cell.
+        (Schema::Float, CellValue::Int(n)) => AvroValue::Float(*n as f32),
+        (Schema::Float, CellValue::Float(f)) => AvroValue::Float(*f as f32),
+        (Schema::Double, CellValue::Int(n)) => AvroValue::Double(*n as f64),
+        (Schema::Double, CellValue::Float(f)) => AvroValue::Double(*f),
+        (Schema::Bytes, CellValue::Binary(b)) => AvroValue::Bytes(b.clone()),
+        (Schema::String, cell) => AvroValue::String(cell.to_string()),
+        _ => return None,
+    })
+}
+
+/// Avro allows few characters in a field name, and a reader (Octa's own too)
+/// refuses the whole file over another one.
+fn refuse_names(columns: &[ColumnInfo]) -> Result<()> {
+    for ColumnInfo { name, .. } in columns {
+        if name.starts_with(|c: char| c.is_ascii_digit())
+            || name.is_empty()
+            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            anyhow::bail!(
+                "an Avro file cannot hold the column name '{name}': use letters from a to z, \
+                 digits and _ only, not starting with a digit"
+            );
+        }
     }
+    crate::formats::refuse_repeated_names(columns, "an Avro")
 }
 
 fn avro_type_string(schema: &apache_avro::Schema) -> String {
@@ -239,6 +308,17 @@ fn avro_type_string(schema: &apache_avro::Schema) -> String {
         apache_avro::Schema::Double => "Float64".to_string(),
         apache_avro::Schema::String => "Utf8".to_string(),
         apache_avro::Schema::Bytes => "Binary".to_string(),
+        apache_avro::Schema::Date => date_infer::DATE_TYPE.to_string(),
+        // `timestamp` is an instant, shown on the UTC clock; `local-timestamp`
+        // a clock without a zone, as Octa writes it.
+        apache_avro::Schema::TimestampMillis | apache_avro::Schema::TimestampMicros => {
+            date_infer::datetime_type(Some("UTC"))
+        }
+        apache_avro::Schema::TimestampNanos => r#"Timestamp(Nanosecond, Some("UTC"))"#.to_string(),
+        apache_avro::Schema::LocalTimestampMillis | apache_avro::Schema::LocalTimestampMicros => {
+            date_infer::DATETIME_TYPE.to_string()
+        }
+        apache_avro::Schema::LocalTimestampNanos => "Timestamp(Nanosecond, None)".to_string(),
         apache_avro::Schema::TimeMillis => "Time32(ms)".to_string(),
         apache_avro::Schema::TimeMicros => "Time64(µs)".to_string(),
         apache_avro::Schema::Duration(_) => "Duration(ms)".to_string(),
@@ -288,7 +368,7 @@ fn avro_to_cell(value: &AvroValue) -> CellValue {
         AvroValue::Boolean(b) => CellValue::Bool(*b),
         AvroValue::Int(i) => CellValue::Int(*i as i64),
         AvroValue::Long(i) => CellValue::Int(*i),
-        AvroValue::Float(f) => CellValue::Float(*f as f64),
+        AvroValue::Float(f) => CellValue::Float(crate::data::f32_number(*f)),
         AvroValue::Double(f) => CellValue::Float(*f),
         AvroValue::String(s) => CellValue::String(s.clone()),
         AvroValue::Bytes(b) => CellValue::Binary(b.clone()),
@@ -300,19 +380,12 @@ fn avro_to_cell(value: &AvroValue) -> CellValue {
                 None => CellValue::String(format!("date({})", days)),
             }
         }
-        AvroValue::TimestampMillis(ms) => {
-            let (secs, nsecs) = crate::formats::parquet_reader::epoch_split(*ms, 1_000);
-            match chrono::DateTime::from_timestamp(secs, nsecs) {
-                Some(dt) => CellValue::DateTime(dt.format("%Y-%m-%d %H:%M:%S%.3f").to_string()),
-                None => CellValue::String(format!("ts_ms({})", ms)),
-            }
+        AvroValue::TimestampMillis(n) | AvroValue::LocalTimestampMillis(n) => epoch_cell(*n, 1_000),
+        AvroValue::TimestampMicros(n) | AvroValue::LocalTimestampMicros(n) => {
+            epoch_cell(*n, 1_000_000)
         }
-        AvroValue::TimestampMicros(us) => {
-            let (secs, nsecs) = crate::formats::parquet_reader::epoch_split(*us, 1_000_000);
-            match chrono::DateTime::from_timestamp(secs, nsecs) {
-                Some(dt) => CellValue::DateTime(dt.format("%Y-%m-%d %H:%M:%S%.6f").to_string()),
-                None => CellValue::String(format!("ts_us({})", us)),
-            }
+        AvroValue::TimestampNanos(n) | AvroValue::LocalTimestampNanos(n) => {
+            epoch_cell(*n, 1_000_000_000)
         }
         AvroValue::TimeMillis(ms) => CellValue::Time(i64::from(*ms) * 1_000_000),
         AvroValue::TimeMicros(us) => CellValue::Time(*us * 1_000),
@@ -339,6 +412,19 @@ fn avro_to_cell(value: &AvroValue) -> CellValue {
         }
         _ => CellValue::String(format!("{:?}", value)),
     }
+}
+
+/// A count of `per_second` since 1970 as the clock it reads on in UTC, digits
+/// of a fraction as the Parquet reader shows them.
+fn epoch_cell(n: i64, per_second: i64) -> CellValue {
+    let (secs, nsecs) = crate::formats::parquet_reader::epoch_split(n, per_second);
+    crate::formats::parquet_reader::arrow_instant_to_local(
+        secs,
+        nsecs,
+        None,
+        crate::formats::parquet_reader::datetime_layout(nsecs),
+    )
+    .map_or_else(|| CellValue::String(n.to_string()), CellValue::DateTime)
 }
 
 fn avro_value_to_json(value: &AvroValue) -> serde_json::Value {

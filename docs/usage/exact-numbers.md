@@ -23,7 +23,7 @@ A column stays a floating-point number when:
 - the column needs more than 38 digits; when such a value would lose digits as
   a float, the column stays text instead, so nothing is lost
 
-Typed files (Parquet, Arrow, SQLite, DuckDB) keep the type they declare. A
+Typed files (Parquet, Arrow, ORC, SQLite, DuckDB) keep the type they declare. A
 decimal column in them reads like any number: `1.50` is 1.5, and `700` in a
 decimal without a fraction is the whole number 700. Excel stores every number
 the same way, so an Excel column whose numbers are all whole opens as whole
@@ -32,8 +32,8 @@ numbers (`Int64`), and any other number column as floating-point numbers.
 Zeros at the end of a fraction are not kept: `1.50` is the number 1.5 and
 shows as `1.5`, as in most tools. The value is what counts, so in a number
 column `1`, `1.0` and `1.00` are the same number to sorting, sums,
-**Find duplicates**, **Drop duplicates** and **Unique columns**. In a text
-column they are different text.
+**Find duplicates**, **Drop duplicates**, **Unique columns**, **Compare** and
+**Merge versions**. In a text column they are different text.
 
 ## Databases
 
@@ -67,7 +67,10 @@ Every sum Octa calculates adds each value by the digits it shows:
 
 A floating-point column, such as a Parquet `DOUBLE` or an Excel column, is
 added by the digits it shows in all of these too, so a column that reads 0.1,
-0.2 and 0.3 sums to 0.6.
+0.2 and 0.3 sums to 0.6. A single-precision column (`FLOAT`, `REAL`, a
+Parquet or NumPy float32) shows the number that was written into it, 0.1 and
+not 0.10000000149011612, as DuckDB and pandas show it, and a save writes the
+same value back.
 
 Two limits:
 
@@ -81,8 +84,10 @@ Two limits:
 An average is a division, and 1 / 3 has no end, so an average is never
 exact in every case.
 
-- The status bar's average and a chart's Average divide the exact sum and
-  keep 12 digits after the values' own.
+- The status bar's average, a chart's Average and **Fill missing values**
+  (Mean) divide the exact sum and keep 12 digits after the values' own.
+  Fill missing values' Median of an even count is the exact middle of the
+  two middle values: the median of 0.1 and 0.2 is 0.15.
 - The average in **Summary**, **Pivot** (Avg) and **Time series** (Mean)
   comes from DuckDB's `avg`: a floating-point number, exact to about 15
   significant digits. The average of 0.1, 0.2 and 0.3 is 0.2; of 0.1, 0.2
@@ -121,11 +126,23 @@ SQLite connection runs nothing on the database, so its tab adds like a file.
 | CSV, TSV, JSON       | its digits                                                                            |
 | Excel, ODS           | a number, or text when it has more digits than the program keeps (15)                 |
 | ORC                  | a double when every value is exact as one, else text                                  |
+| SPSS, Stata, dBASE   | a number when every value is exact as one, else text                                  |
+| SAS transport        | a number of about 16 digits                                                           |
 | YAML, TOML           | a float, or quoted text when it has more digits than a float holds (see Known limits) |
 | A database           | its digits, into a `DECIMAL(p, s)` column when Octa creates the table                 |
 
 Converting a CSV file to Parquet used to store such columns as `DOUBLE`. Since
 version 0.22.0 it stores `DECIMAL`, so the digits survive the conversion.
+
+A value with more digits than its decimal column has room for widens the
+column, so a save keeps every digit. Typing 2.5 into a column of whole numbers
+read as `DECIMAL(2,0)` makes it `DECIMAL(3,1)`, and 7.777 in a `DECIMAL(3,2)`
+column makes it `DECIMAL(4,3)`. Before, the save rounded them to 3 and 7.78.
+One Ctrl+Z takes back the value and the wider column together. The same holds
+for rows the MCP tools `edit_table` and `write_table` add. Two things still
+round to the column's places: a float leftover such as 0.30000000000000004,
+which is what 0.1 + 0.2 gives, and a value in a database table, whose column
+keeps the type the database gave it.
 
 ## Known limits
 
@@ -135,9 +152,9 @@ version 0.22.0 it stores `DECIMAL`, so the digits survive the conversion.
   number with more digits than a float holds is written as quoted text, so no
   digit is lost but it is text in the file. To keep such a number exact, quote
   it in the file (`amount: "12345678901234567890.12"`).
-- A value typed into a decimal column of a Parquet or Arrow file that has more
-  digits after the point than the column allows rounds to the column's scale
-  when saved, as databases do.
+- A value typed into a decimal column of a database table that has more digits
+  after the point than the column allows is rounded by the database, as it is
+  for any program. A file's column widens instead (see Saving).
 
 ## See also
 

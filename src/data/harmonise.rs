@@ -435,12 +435,19 @@ fn harmonise_one(
             else {
                 continue; // added-as-null columns have nothing to cast
             };
-            if !table.can_convert_column(idx, to_type) {
+            // A text file holds digits and no width, so a number longer than the
+            // target's decimal loses nothing there.
+            let mut to_type = to_type.clone();
+            if crate::data::times::is_text_format(&table) {
+                let cells = (0..table.row_count()).filter_map(|r| table.get(r, idx));
+                crate::data::decimal::widen_type(&mut to_type, cells);
+            }
+            if !table.can_convert_column(idx, &to_type) {
                 return Err(format!(
                     "column {name} cannot become {to_type} without losing values"
                 ));
             }
-            table.convert_column(idx, to_type);
+            table.convert_column(idx, &to_type);
         }
     }
 

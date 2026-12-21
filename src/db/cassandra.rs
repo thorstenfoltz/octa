@@ -351,8 +351,7 @@ fn cell(v: CqlValue) -> CellValue {
         CqlValue::SmallInt(i) => CellValue::Int(i.into()),
         CqlValue::TinyInt(i) => CellValue::Int(i.into()),
         CqlValue::Double(f) => CellValue::Float(f),
-        // Through its shortest text, so 0.1f32 is 0.1 and not 0.10000000149.
-        CqlValue::Float(f) => CellValue::Float(f.to_string().parse().unwrap_or(f.into())),
+        CqlValue::Float(f) => CellValue::Float(crate::data::f32_number(f)),
         CqlValue::Decimal(d) => {
             let (bytes, scale) = d.as_signed_be_bytes_slice_and_exponent();
             crate::data::decimal::server_decimal_cell(&scaled_text(bytes, scale))

@@ -5,13 +5,15 @@
 //! kept, an edited formula cell becomes a value), adds new rows below, updates
 //! `<dimension>`, asks Excel to recalculate on open and drops the stale
 //! calculation chain. A date going where text or a number stood adds a date
-//! format to the workbook's cell formats (`xlsx_cell_formats`). Every other
-//! part of the package (other sheets, charts, pivot tables, macros) is copied
-//! byte for byte.
+//! format to the workbook's cell formats (`xlsx_cell_formats`). A new name for a
+//! column of an Excel table goes wherever the old one stood
+//! (`xlsx_table_columns`). Every other part of the package (other sheets,
+//! charts, pivot tables, macros) is copied byte for byte.
 
 use crate::data::CellValue;
 use crate::data::sheet_origin::{CellPatch, SheetPatch};
 use crate::formats::xlsx_cell_formats::CellFormats;
+use crate::formats::xlsx_table_columns::Renames;
 use quick_xml::Reader;
 use quick_xml::Writer;
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
@@ -30,6 +32,9 @@ pub enum Refusal {
     SharedFormula(String),
     /// A new row or column would land on a cell that already holds something.
     Occupied(String),
+    /// The cell names a column of an Excel table, which takes no empty, no
+    /// repeated and no overlong name.
+    TableName(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -43,6 +48,12 @@ impl std::fmt::Display for Refusal {
             Refusal::Occupied(c) => write!(
                 f,
                 "cell {c} beside or below the table already holds a value"
+            ),
+            Refusal::TableName(c) => write!(
+                f,
+                "cell {c} names a column of an Excel table, and such a name must be \
+                 filled, used once and at most {} characters long",
+                crate::formats::xlsx_table_columns::MAX_NAME
             ),
         }
     }
@@ -64,7 +75,7 @@ pub fn cell_name(row: u32, col: u32) -> String {
 }
 
 /// 0-based position of an `A1`-style name.
-fn parse_cell_name(name: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_cell_name(name: &str) -> Option<(u32, u32)> {
     let split = name.bytes().position(|b| b.is_ascii_digit())?;
     let (letters, digits) = name.split_at(split);
     if letters.is_empty() {
@@ -138,7 +149,7 @@ fn unescaped(a: &quick_xml::events::attributes::Attribute<'_>) -> Option<String>
 
 /// The package path a relationship `target` names, from the part folder
 /// `base` (`xl`): absolute from the root, else relative with `..` collapsed.
-fn resolve_target(base: &str, target: &str) -> String {
+pub(crate) fn resolve_target(base: &str, target: &str) -> String {
     let (start, rest) = match target.strip_prefix('/') {
         Some(abs) => (Vec::new(), abs),
         None => (base.split('/').filter(|s| !s.is_empty()).collect(), target),
@@ -159,7 +170,7 @@ fn resolve_target(base: &str, target: &str) -> String {
 /// Text as Excel stores it in XML: characters XML cannot hold (and a carriage
 /// return, which a parser would turn into a line feed) as `_xHHHH_`, and the
 /// underscore of a literal `_xHHHH_` as `_x005F_` so it survives the round trip.
-fn xml_safe(s: &str) -> String {
+pub(crate) fn xml_safe(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for (i, c) in s.char_indices() {
         let b = s.as_bytes();
@@ -247,7 +258,7 @@ impl<W: Write> Out<'_, W> {
                 return Ok(());
             }
             CellValue::Bool(b) => (Some("b"), Some(if *b { "1" } else { "0" }.to_string())),
-            CellValue::Int(i) => (None, Some(i.to_string())),
+            CellValue::Int(i) if crate::data::float_holds(*i) => (None, Some(i.to_string())),
             CellValue::Float(f) => (None, number(*f)),
             _ => (None, date),
         };
@@ -796,6 +807,8 @@ pub fn apply(path: &std::path::Path, patch: &SheetPatch) -> anyhow::Result<()> {
         Ok(xml) => CellFormats::read(xml).context("reading the cell formats")?,
         Err(_) => CellFormats::default(),
     };
+    let names = Renames::find(&mut index, &located.sheet_part, patch)?;
+    let patch = &*names.headers_as_text(patch);
     let comment = index.comment().to_vec();
     drop(index);
     crate::formats::write_atomically(path, |tmp| {
@@ -819,21 +832,29 @@ pub fn apply(path: &std::path::Path, patch: &SheetPatch) -> anyhow::Result<()> {
                 // Written last: the sheet says which formats it needs.
                 n if n == chain_part || n == STYLES_PART => {}
                 n if n == located.sheet_part => {
-                    let entry = zip.by_index(i)?;
+                    let entry = std::io::BufReader::new(zip.by_index(i)?);
+                    // Formulas on a renamed table column first, on disk: the
+                    // sheet can be larger than memory should hold.
+                    let xml: Box<dyn BufRead> = if names.is_empty() {
+                        Box::new(entry)
+                    } else {
+                        let mut renamed = tempfile::tempfile().context("making a temp file")?;
+                        names.rewrite(n, entry, std::io::BufWriter::new(&mut renamed))?;
+                        std::io::Seek::rewind(&mut renamed)?;
+                        Box::new(std::io::BufReader::new(renamed))
+                    };
                     out.start_file(n, deflated)?;
-                    rewrite_sheet(
-                        std::io::BufReader::new(entry),
-                        patch,
-                        located.date1904,
-                        &mut formats,
-                        &mut out,
-                    )?;
+                    rewrite_sheet(xml, patch, located.date1904, &mut formats, &mut out)?;
                 }
                 "xl/workbook.xml" | "xl/_rels/workbook.xml.rels" | "[Content_Types].xml" => {
                     let mut bytes = Vec::new();
                     std::io::Read::read_to_end(&mut zip.by_index(i)?, &mut bytes)?;
                     let new = match name.as_str() {
-                        "xl/workbook.xml" => full_calc_on_load(&bytes)?,
+                        "xl/workbook.xml" => {
+                            let mut renamed = Vec::new();
+                            names.rewrite(&name, &bytes[..], &mut renamed)?;
+                            full_calc_on_load(&renamed)?
+                        }
                         "xl/_rels/workbook.xml.rels" => {
                             without_calc_chain(&bytes, "Relationship", "Type", |v| {
                                 v.ends_with("/calcChain")
@@ -845,6 +866,21 @@ pub fn apply(path: &std::path::Path, patch: &SheetPatch) -> anyhow::Result<()> {
                     };
                     out.start_file(name.as_str(), deflated)?;
                     out.write_all(&new)?;
+                }
+                // A part that uses a renamed table column: read once to see
+                // whether it does, so any other is copied as it is.
+                n if !names.is_empty()
+                    && n.ends_with(".xml")
+                    && names
+                        .rewrite(
+                            n,
+                            std::io::BufReader::new(zip.by_index(i)?),
+                            std::io::sink(),
+                        )
+                        .unwrap_or(false) =>
+                {
+                    out.start_file(n, deflated)?;
+                    names.rewrite(n, std::io::BufReader::new(zip.by_index(i)?), &mut out)?;
                 }
                 _ => out
                     .raw_copy_file(zip.by_index_raw(i)?)

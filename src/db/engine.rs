@@ -131,7 +131,8 @@ impl DbEngine {
             DbEngine::MongoDb => 27017,
             DbEngine::Cassandra => 9042,
             DbEngine::Elasticsearch | DbEngine::OpenSearch => 9200,
-            DbEngine::ClickHouse => 8123,
+            // HTTPS, which a bare host speaks; 8123 is the plain HTTP port.
+            DbEngine::ClickHouse => 8443,
             DbEngine::Exasol => 8563,
             // Trino's own default is 8080, but that is the plaintext port a
             // laptop coordinator listens on; a served cluster is TLS.

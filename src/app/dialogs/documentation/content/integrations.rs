@@ -17,6 +17,7 @@ the action flags to perform that action and exit:
 ```
 octa --schema FILE                 # print column schema
 octa --head FILE [-n N]            # print first N rows (default 20)
+octa --head FILE --table NAME      # one table of a file that holds several
 octa --convert IN OUT              # convert formats (extension-driven)
 octa --sql FILE -q '<query>'       # run a SQL query against FILE
 ```
@@ -850,8 +851,9 @@ dialog links to the active profile's provider, or names your local Ollama
 model or your own endpoint when there is no provider to link to.
 
 The same dialog covers **Classify with Jev**: its labels come from TypeSafe
-AI's model, and a **Report to TypeSafe AI** button is always shown. The
-Classify dialog has its own **Report** button that opens it.
+AI's model, and a **Report to TypeSafe AI** button is shown. Only when a
+server of your own answers does it point to that model's publisher instead.
+The Classify dialog has its own **Report** button that opens it.
 
 The second button reports **Octa itself** - a reply displayed wrong, a
 tool doing something unexpected. That is a bug and does get fixed.
@@ -1235,13 +1237,39 @@ insert whose key exists already **replaces that row**, and there are no
 transactions, so a write that stops part way leaves the rows before it
 written. Cassandra has no read-only session either.
 
+## ClickHouse
+
+**The address.** Host and port (8443, ClickHouse's HTTPS port). A bare host
+name is reached over HTTPS on any port, since every request carries the
+password. A server without TLS (port 8123, a local one in Docker, say) needs
+`http://` in front of the host, such as `http://localhost`; Port is added
+unless the address names its own. A bare host on such a server ends in an
+error naming what to write. Through a jump host write the bare host: inside
+the SSH tunnel it stays plain HTTP unless Port is 443 or 8443.
+
+**No password over plain HTTP.** Octa refuses to send the password over an
+`http://` address to another computer and says to use `https://`. A server
+on this computer (localhost), one reached through a jump host and a user
+without a password are fine. For a network you trust, tick **Send the
+password over plain HTTP** in the connection.
+
 ## Elasticsearch and OpenSearch
 
-**The address.** Host and port (9200). A bare host name speaks HTTPS on
-ports 443 and 9243 (Elastic Cloud) and plain HTTP on any other; for TLS on
-another port, type the whole `https://` address with its port in Host, which
-is then used as it is (Port and the jump host are not used). Database is not
-used.
+**The address.** Host and port (9200). A bare host name is reached over
+HTTPS on any port, since every request carries the password. A server
+without TLS (a local one in Docker, say) needs the whole address with
+`http://` and its port in Host, such as `http://localhost:9200`, which is
+then used as it is (Port and the jump host are not used); a bare host on
+such a server ends in an error naming what to write. Through a jump host a
+bare host stays plain HTTP inside the SSH tunnel, which already encrypts the
+way. Database is not used.
+
+**No password over plain HTTP.** Over an `http://` address anyone on the way
+could read the password or API key, so Octa refuses to send one there and
+says to use `https://`. A server on this computer (localhost) and one
+reached through a jump host are fine. For a network you trust, tick **Send
+the password over plain HTTP** in the connection. A server without security
+(empty username) sends nothing secret and is never refused.
 
 **Signing in.** Password signs in with the username and password; leave the
 username empty for a server without security. Elasticsearch also takes an
@@ -1897,7 +1925,9 @@ and both call the same renderer, so a script reviewed here and a write-back
 applied there cannot drift apart.
 
 Numbers are compared as numbers, so a file's `120.50` and a `numeric(12,2)`
-column's `120.50` do not produce a phantom UPDATE. Columns present only in the
+column's `120.50` do not produce a phantom UPDATE, and neither do true and the
+1 SQLite keeps for it. Text is compared letter by letter, so `0007` and `7` are
+a change. An empty text and no value count as the same. Columns present only in the
 file are reported and skipped; this never emits `ALTER TABLE`. Agents can ask
 the same question with the read-only `sync_sql` tool.
 
@@ -2920,6 +2950,16 @@ the background, in blocks, so a big file never has to fit in memory, and
 the status bar reports success or failure. The checkbox is off for every
 new connection, so only the connections you opt in are writable.
 
+Closing the tab, or quitting Octa, waits until the upload has finished and
+then goes on by itself. When that takes more than a moment, a window names the
+file: **Close without waiting** closes right away, and **Cancel** leaves
+everything open. The tab is read-only while it waits. If the upload fails, the
+tab counts as unsaved again and Octa asks what to do with it. Quitting waits
+for files on their way from **Save to cloud/SFTP...** too.
+
+Saving again before the first upload has finished is fine: uploads to the same
+file run one after the other, so the newest save always arrives last.
+
 The same switch also lets the **assistant** write to the cloud: ask it to save
 a result to a cloud URL (e.g. `s3://bucket/out.parquet`) and its write tools
 upload it to a bucket you have saved as a connection. The headless MCP server
@@ -3115,7 +3155,7 @@ The sections, in the order the dialog shows them:
   editors (Alt+click, Ctrl+click or Off; the caret keys are under
   **Shortcuts**), column colours in the raw CSV/TSV view, the warning
   before un-formatting the raw view, and where a notebook's output goes.
-- **SQL**, in seven groups you open as needed:
+- **SQL**, in eight groups you open as needed:
   - **Panel**: open the SQL panel by default, **Keep the SQL editor open**
     (closing a tab or opening a file keeps the editor and your queries;
     on by default), **Ask before deleting a snippet** (on by default; off
@@ -3128,6 +3168,9 @@ The sections, in the order the dialog shows them:
     limit of the template query.
   - **Results**: result rows per page, mutation-change highlight (on/off +
     duration).
+  - **Time zones**: **SQL compares dates by the moment** (off by default:
+    SQL compares the clocks shown) and **Joins compare dates by the moment**
+    (on by default: 09:00 in Berlin finds 07:00 in UTC in summer).
   - **Other open tabs**: query other open tabs, and the row limit above
     which a tab gets a Register button instead.
   - **Query history**: keep the queries you run, how many, and whether a
@@ -3151,9 +3194,10 @@ The sections, in the order the dialog shows them:
 - **MCP**: default row limit (with **Unlimited** toggle) and per-cell
   byte cap for the `octa --mcp` server. Read at server startup, so
   changes require a restart.
-- **Classify with Jev**: the switch that allows sending data to TypeSafe
-  AI (off until you tick it, since its servers are in the United States
-  only), the API key, the model with a **Refresh** button, and the number
+- **Classify with Jev**: the address of a server of your own (Kev, Laya,
+  Von; empty means TypeSafe AI answers), the switch that allows sending data
+  to TypeSafe AI (off until you tick it, since its servers are in the United
+  States only), the API key, the model with a **Refresh** button, and the number
   of parallel requests (4, from 1 to 256). See the **Classify with Jev**
   section.
 - **Online data**: five downloads for the **Reference data** dialog

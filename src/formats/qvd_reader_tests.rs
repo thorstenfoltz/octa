@@ -1,4 +1,5 @@
 use super::*;
+use crate::data::times::NANOS_PER_SEC;
 
 fn int(i: i32) -> Vec<u8> {
     [&[1u8][..], &i.to_le_bytes()].concat()
@@ -135,8 +136,8 @@ fn columns_take_their_types() {
             ("id", "Int64"),
             ("name", "Utf8"),
             ("price", "Float64"),
-            ("day", "Date"),
-            ("stamp", "DateTime"),
+            ("day", "Date32"),
+            ("stamp", "Timestamp(Microsecond, None)"),
             ("clock", "Time64(Microsecond)"),
             ("code", "Utf8"),
         ]
@@ -206,7 +207,7 @@ fn an_interval_longer_than_a_day_stays_a_duration() {
         &[vec![Some(0)]],
     );
     let t = read_bytes(&bytes).unwrap();
-    assert_eq!(t.columns[0].data_type, "Duration(s)");
+    assert_eq!(t.columns[0].data_type, "Duration(Microsecond)");
     assert_eq!(
         t.rows[0][0],
         CellValue::Duration(36 * 3_600 * NANOS_PER_SEC)

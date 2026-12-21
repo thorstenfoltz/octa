@@ -151,6 +151,7 @@ fn with_ca(mode: TlsMode, ca: &tempfile::NamedTempFile) -> DbTls {
         mode,
         ca_file: Some(ca.path().to_string_lossy().into_owned()),
         connect_via: None,
+        ..Default::default()
     }
 }
 
@@ -234,6 +235,7 @@ fn a_ca_file_without_certificates_is_an_error_before_connecting() {
         mode: TlsMode::VerifyFull,
         ca_file: Some(f.path().to_string_lossy().into_owned()),
         connect_via: None,
+        ..Default::default()
     };
     let err = client_config(&tls, TlsMode::VerifyFull).unwrap_err();
     assert!(

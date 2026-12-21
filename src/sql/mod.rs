@@ -28,13 +28,30 @@ pub mod library;
 pub mod problems;
 mod workspace;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use anyhow::Result;
 
 use crate::data::DataTable;
 
+/// Settings > SQL > Compare dates and times by the moment. Process-wide, like
+/// `data::times::detect_on_open`: the GUI sets it at start and on Apply, the
+/// CLI and the MCP server from settings.toml. Read where SQL somebody wrote
+/// gets its workspace ([`SqlWorkspace::set_by_moment`]), never by the queries
+/// Octa builds itself.
+static BY_MOMENT: AtomicBool = AtomicBool::new(false);
+
+pub fn by_moment() -> bool {
+    BY_MOMENT.load(Ordering::Relaxed)
+}
+
+pub fn set_by_moment(on: bool) {
+    BY_MOMENT.store(on, Ordering::Relaxed);
+}
+
 pub use engine::{
     QueryKind, QueryOutcome, first_keyword, has_inner_semicolon, is_mutation, quote_ident,
-    statement_start,
+    renamed_columns, renamed_note, sql_column_names, statement_start,
 };
 pub(crate) use engine::{cell_to_value, query_table};
 pub use workspace::{
@@ -80,6 +97,7 @@ pub fn run_query(table: &DataTable, query: &str) -> Result<QueryOutcome> {
         outcome.table.source_path = table.source_path.clone();
         outcome.table.format_name = table.format_name.clone();
         outcome.table.source_charset = table.source_charset;
+        outcome.table.source_layout = table.source_layout;
         outcome.table.structural_changes = true;
         if let Some(meta) = table.db_meta.as_ref() {
             let row_count = outcome.table.row_count();

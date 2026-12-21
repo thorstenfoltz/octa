@@ -353,3 +353,62 @@ fn a_zoned_date_and_time_column_is_a_timestamp_in_sql() {
         Some("2020-07-01 10:35:48".into())
     );
 }
+
+/// A cell that names its own zone is its own moment in SQL: `+02:00` and
+/// `-05:00` at 09:35 are seven hours apart, not equal. A column with a zone
+/// holds its clock, so such a cell goes in on that clock.
+#[test]
+fn a_cell_naming_its_own_offset_is_its_own_moment_in_sql() {
+    let table = |data_type: &str| DataTable {
+        columns: vec![
+            ColumnInfo {
+                name: "id".into(),
+                data_type: "Int64".into(),
+            },
+            ColumnInfo {
+                name: "ts".into(),
+                data_type: data_type.into(),
+            },
+        ],
+        rows: [
+            "2020-07-01T09:35:48+02:00",
+            "2020-07-01T09:35:48-05:00",
+            "2020-07-01 09:35:48",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            vec![
+                CellValue::Int(i as i64 + 1),
+                CellValue::DateTime(s.to_string()),
+            ]
+        })
+        .collect(),
+        ..DataTable::empty()
+    };
+    let query = "SELECT id, CAST(ts AS VARCHAR) AS ts FROM data ORDER BY ts, id";
+    let rows = |data_type: &str| -> Vec<String> {
+        let out = run_query(&table(data_type), query).unwrap().table;
+        (0..out.row_count())
+            .map(|r| format!("{} {}", out.get(r, 0).unwrap(), out.get(r, 1).unwrap()))
+            .collect()
+    };
+    // No zone in the type: the moments in UTC, a bare clock as written.
+    assert_eq!(
+        rows("Timestamp(Microsecond, None)"),
+        [
+            "1 2020-07-01 07:35:48",
+            "3 2020-07-01 09:35:48",
+            "2 2020-07-01 14:35:48",
+        ]
+    );
+    // A zoned column: on its clock, a bare clock already is one.
+    assert_eq!(
+        rows(r#"Timestamp(Microsecond, Some("+01:00"))"#),
+        [
+            "1 2020-07-01 08:35:48",
+            "3 2020-07-01 09:35:48",
+            "2 2020-07-01 15:35:48",
+        ]
+    );
+}

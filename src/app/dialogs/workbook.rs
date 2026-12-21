@@ -107,7 +107,7 @@ pub(crate) fn render_workbook_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             .zip(state.selected.iter().zip(&state.names))
             .filter(|(_, (ticked, _))| **ticked)
             .flat_map(|(tab, (_, sheet))| {
-                zoned_names(&tab.table)
+                zoned_names(&tab.table, true)
                     .into_iter()
                     .map(move |column| format!("{column} ({sheet})"))
             })
@@ -230,12 +230,13 @@ impl OctaApp {
 
         // Snapshot first: `apply_edits` must not run on the live tables, and
         // the writer needs owned tables to borrow from.
+        let excel = self.registry.reader_by_name("Excel");
         let tables: Vec<octa::data::DataTable> = picks
             .iter()
             .map(|(idx, _)| {
                 let mut snap = self.tabs[*idx].table.clone();
                 snap.apply_edits();
-                octa::data::zone_save::settle(&mut snap, false, &state.zones);
+                octa::data::zone_save::settle(&mut snap, excel, &state.zones);
                 snap
             })
             .collect();

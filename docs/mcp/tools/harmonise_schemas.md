@@ -66,6 +66,9 @@ tells you the folder disagrees with itself, this one fixes it.
 - `status` is `already_matches`, `harmonised` or `refused`.
 - Columns missing from a file are added as nulls; columns not in the
   target are dropped and named per file in `dropped_columns`.
+- Whole numbers fit a decimal column. In a text file such as CSV a decimal
+  longer than the target's is kept in full; a typed file is refused when a value
+  does not fit.
 - A file whose values will not survive a cast is **refused, never
   written with nulls in place of them**. A harmonised folder of silently
   emptied cells looks clean and is not.

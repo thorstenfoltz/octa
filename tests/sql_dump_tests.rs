@@ -262,3 +262,111 @@ fn only_lost_data_is_reported() {
     assert!(report.skipped[0].contains("missing_table"));
     assert!(report.banner().is_some());
 }
+
+/// A backslash before a letter of several bytes took one byte of it, which
+/// wrote a wrong letter and then cut the text in the middle of the right one.
+#[test]
+fn a_backslash_before_an_umlaut_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "-- MySQL dump 10.13\n\
+        CREATE TABLE `t` (`id` int NOT NULL, `size` enum('S (small)','L') DEFAULT NULL, `v` text);\n\
+        INSERT INTO `t` VALUES (1,'S (small)','C:\\Übung \\ß \\😀 a\\\\b');\n";
+    let path = write(dir.path(), "umlaut.sql", body);
+    let table = reader().read_table(&path, "t").unwrap();
+    assert_eq!(table.get(0, 1).unwrap().to_string(), "S (small)");
+    assert_eq!(
+        table.get(0, 2).unwrap().to_string(),
+        "C:\\Übung \\ß \\😀 a\\b"
+    );
+}
+
+/// `#` was a comment anywhere, so a Postgres view using `#>` lost its `;` and
+/// took the next table with it. An empty first value of a `COPY` was taken for
+/// a blank line.
+#[test]
+fn a_postgres_operator_hides_no_table_and_an_empty_first_value_is_a_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "--\n-- PostgreSQL database dump\n--\n\
+        CREATE TABLE public.a (id integer);\n\
+        CREATE VIEW public.v AS SELECT (id #> '{b}') FROM public.a;\n\
+        CREATE TABLE public.b (note text);\n\
+        COPY public.b (note) FROM stdin;\n\nsecond\n\\.\n";
+    let path = write(dir.path(), "operator.sql", body);
+    let table = reader().read_table(&path, "b").unwrap();
+    let notes: Vec<String> = table.rows.iter().map(|r| r[0].to_string()).collect();
+    assert_eq!(notes, ["", "second"]);
+}
+
+/// A dump changed without changing its length showed its old rows.
+#[test]
+fn an_edited_dump_of_the_same_length_is_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = |n: u8| format!("CREATE TABLE t (id integer);\nINSERT INTO t VALUES ({n});\n");
+    let path = write(dir.path(), "same.sql", &body(1));
+    let first = |p| reader().read_table(p, "t").unwrap().rows[0][0].clone();
+    assert_eq!(first(&path), CellValue::Int(1));
+    std::fs::write(&path, body(2)).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    assert_eq!(first(&path), CellValue::Int(2));
+}
+
+/// Bytes the two ways `mysqldump` writes them: raw behind `_binary`, which is
+/// the default and makes the file no UTF-8, and `0x..` with `--hex-blob`. The
+/// raw rows were left out, and `0x6974` came in as the number 26996.
+#[test]
+fn mysql_binary_values_arrive_as_bytes() {
+    let head =
+        "-- MySQL dump 10.13\nCREATE TABLE `t` (`id` int, `name` text, `b` blob, `on` bit(1));\n";
+    let want = vec![0u8, 0xff, b'\'', b'\\', b'\n', b'x'];
+    let mut raw =
+        format!("{head}INSERT INTO `t` VALUES (1,'M\u{fc}ller 0x41',_binary '").into_bytes();
+    raw.extend_from_slice(b"\\0\xff\\'\\\\\\nx',_binary '\x01'),(2,NULL,NULL,_binary '\\0');\n");
+    let hex = format!(
+        "{head}INSERT INTO `t` VALUES (1,'M\u{fc}ller 0x41',0x00FF275C0A78,0x01),(2,NULL,NULL,0x00);\n"
+    );
+    for dump in [raw, hex.into_bytes()] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sql");
+        std::fs::write(&path, dump).unwrap();
+        let t = octa::formats::sql_dump_reader::SqlDumpReader
+            .read_table(&path, "t")
+            .unwrap();
+        let first = [
+            CellValue::Int(1),
+            CellValue::String("M\u{fc}ller 0x41".into()),
+            CellValue::Binary(want.clone()),
+            CellValue::Int(1),
+        ];
+        assert_eq!(t.rows[0], first);
+        assert_eq!(t.rows[1][3], CellValue::Int(0));
+        assert_eq!(t.columns[3].data_type, "Int64");
+    }
+}
+
+#[test]
+fn postgres_bytea_arrives_as_bytes() {
+    let dump = "-- PostgreSQL database dump\nCREATE TABLE public.t (id integer, b bytea, s text);\n\
+        COPY public.t (id, b, s) FROM stdin;\n1\t\\\\x4a00ff\t\\\\x4a\n2\t\\N\tb\n3\t\\\\x\tc\n\\.\n";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.sql");
+    std::fs::write(&path, dump).unwrap();
+    let t = octa::formats::sql_dump_reader::SqlDumpReader
+        .read_table(&path, "t")
+        .unwrap();
+    let bytes: Vec<CellValue> = t.rows.iter().map(|r| r[1].clone()).collect();
+    assert_eq!(
+        bytes,
+        [
+            CellValue::Binary(vec![0x4a, 0, 0xff]),
+            CellValue::Null,
+            CellValue::Binary(Vec::new())
+        ]
+    );
+    assert_eq!(t.rows[0][2], CellValue::String("\\x4a".into()));
+}

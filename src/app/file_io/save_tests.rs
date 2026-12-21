@@ -1,5 +1,5 @@
 use super::{delimited_target, is_csv_path, save_target};
-use crate::app::state::{CsvChoice, TabState};
+use crate::app::state::{CsvChoice, OctaApp, TabState};
 use octa::formats::write_options::CsvOptions;
 use std::path::Path;
 
@@ -277,4 +277,94 @@ fn raw_markup_is_written_in_the_character_set_it_declares() {
     // UTF-8 or nothing declared: as typed.
     tab.raw_content = Some("<a>M\u{fc}ller</a>".into());
     assert_eq!(save(&tab).unwrap(), "<a>M\u{fc}ller</a>".as_bytes());
+}
+
+/// Text went straight over the old file, so a full disk half way left neither.
+/// The second name of the old file shows whether it was written into.
+#[test]
+fn saving_text_never_writes_into_the_file_it_replaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.md");
+    let old = dir.path().join("second-name");
+    std::fs::write(&path, "before").unwrap();
+    std::fs::hard_link(&path, &old).unwrap();
+    let mut app = OctaApp::new(
+        vec![],
+        octa::ui::settings::AppSettings::default(),
+        octa::ui::settings::IconVariant::Rose,
+    );
+    let tab = &mut app.tabs[0];
+    tab.table.source_path = Some(path.to_string_lossy().into_owned());
+    tab.table.format_name = Some("Markdown".into());
+    tab.raw_content = Some("after".into());
+    tab.raw_content_modified = true;
+    app.save_tab(0);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "after");
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), "before");
+    assert!(!app.tabs[0].raw_content_modified);
+}
+
+fn app_with_an_edit(source: Option<&Path>) -> OctaApp {
+    use octa::data::{CellValue, ColumnInfo};
+    let mut app = OctaApp::new(
+        vec![],
+        octa::ui::settings::AppSettings::default(),
+        octa::ui::settings::IconVariant::Rose,
+    );
+    let table = &mut app.tabs[0].table;
+    table.columns = vec![ColumnInfo {
+        name: "id".into(),
+        data_type: "Int64".into(),
+    }];
+    table.rows = vec![vec![CellValue::Int(1)]];
+    table.set(0, 0, CellValue::Int(2));
+    table.source_path = source.map(|p| p.to_string_lossy().into_owned());
+    app
+}
+
+/// The edits are only in the unpacked copy, which goes with the tab, so the
+/// tab must ask before it closes.
+#[test]
+fn a_failed_re_pack_keeps_the_tab_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let temp = dir.path().join("a.csv");
+    std::fs::write(&temp, "id\n1\n").unwrap();
+    let mut app = app_with_an_edit(Some(&temp));
+    app.tabs[0].compressed_origin = Some(crate::app::state::CompressedOrigin {
+        original: dir.path().join("gone/a.csv.gz"),
+        codec: octa::formats::compression::Codec::Gzip,
+        temp: temp.clone(),
+    });
+    app.save_tab(0);
+    assert_eq!(std::fs::read_to_string(&temp).unwrap().trim(), "id\n2");
+    assert!(app.tabs[0].is_modified(), "{:?}", app.status_message);
+}
+
+/// The tab of a server table moved off its server before the file it was to
+/// move to was written.
+#[test]
+fn a_failed_save_as_keeps_the_link_to_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with_an_edit(None);
+    app.tabs[0].db_origin = Some(crate::app::state::DbOrigin {
+        conn_id: "c".into(),
+        catalog: None,
+        schema: "main".into(),
+        table: "orders".into(),
+        identity: None,
+    });
+    app.tabs[0].table.db_meta = Some(octa::data::DbRowMeta {
+        table_name: "orders".into(),
+        schema: None,
+        row_tags: vec![Some(1)],
+        original_columns: vec!["id".into()],
+        original: [(1, vec![octa::data::CellValue::Int(1)])].into(),
+    });
+    app.finish_save_as(0, dir.path().join("gone/a.csv"), false, true, None);
+    assert!(app.tabs[0].db_origin.is_some());
+    assert!(app.tabs[0].table.db_meta.is_some());
+    assert!(app.tabs[0].is_modified());
+    app.finish_save_as(0, dir.path().join("a.csv"), false, true, None);
+    assert!(app.tabs[0].db_origin.is_none() && app.tabs[0].table.db_meta.is_none());
+    assert!(!app.tabs[0].is_modified());
 }

@@ -7,13 +7,14 @@ files, except Octa understands the binary formats too. Default
 ## Synopsis
 
 ```bash
-octa --head FILE [-n N] [--sort-by COLS [--sort-desc COLS] [--natural]] [-f tsv|json|csv]
+octa --head FILE [--table NAME] [-n N] [--sort-by COLS [--sort-desc COLS] [--natural]] [-f tsv|json|csv]
 ```
 
-| Flag                | Default | Meaning                                                         |
-|---------------------|---------|-----------------------------------------------------------------|
-| `-n N`, `--lines N` | `20`    | Number of rows to print. Must be ≥ 0.                           |
-| `-f`, `--format`    | `tsv`   | Output format (see [CLI overview](index.md#output-formatting)). |
+| Flag                | Default | Meaning                                                                 |
+|---------------------|---------|-------------------------------------------------------------------------|
+| `-n N`, `--lines N` | `20`    | Number of rows to print. Must be ≥ 0.                                   |
+| `--table NAME`      | first   | Which table of a file that holds several (SQLite, DuckDB, Excel, HDF5). |
+| `-f`, `--format`    | `tsv`   | Output format (see [CLI overview](index.md#output-formatting)).         |
 
 Sorting flags (also on [`--convert`](convert.md)):
 
@@ -129,9 +130,9 @@ table is loaded into memory and N rows are sliced off the top.
   `wc -l` to count, or use
   [`octa --sql FILE -q 'SELECT count(*) FROM data'`](sql.md).
 - `-n 0` prints just the header row.
-- For multi-table sources (SQLite, DuckDB), Octa loads the first
-  table; the MCP server's `list_tables` tool gives you discovery
-  of the others.
+- For multi-table sources (SQLite, DuckDB, Excel, HDF5), Octa loads
+  the first table unless `--table NAME` names another; the MCP
+  server's `list_tables` tool lists them.
 - TAB and newline characters in cells are replaced with spaces in
   TSV output (TSV has no escape mechanism). For lossless output,
   use `-f csv` or `-f json`.

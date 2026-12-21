@@ -149,3 +149,24 @@ fn cannot_drop_every_column() {
     ])];
     assert!(apply_edit_ops(&mut t, &ops).is_err());
 }
+
+/// An added column copied from a postcode column keeps the zeros: the
+/// engine hands every result back as text, and `01067` is no number.
+#[test]
+fn an_added_column_keeps_leading_zeros() {
+    let mut t = DataTable::empty();
+    t.columns = vec![ColumnInfo {
+        name: "zip".into(),
+        data_type: "Utf8".into(),
+    }];
+    t.rows = vec![
+        vec![CellValue::String("01067".into())],
+        vec![CellValue::String("10115".into())],
+    ];
+    let (values, ty) = compute_column_values(&t, "zip").unwrap();
+    assert_eq!(
+        values,
+        vec![CellValue::String("01067".into()), CellValue::Int(10115)]
+    );
+    assert_eq!(ty, "Utf8");
+}

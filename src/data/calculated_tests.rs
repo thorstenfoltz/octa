@@ -414,3 +414,21 @@ fn the_extra_settings_ride_flat_in_a_recipe_and_default_when_absent() {
     let text = toml::to_string(&by).unwrap();
     assert!(text.contains("abc_a") && !text.contains("offset"), "{text}");
 }
+
+/// Ranks went through a float, where these four ids are one number.
+#[test]
+fn long_ids_are_ranked_by_every_digit() {
+    let id = |n: i64| i(1_234_567_890_123_456_700 + n);
+    let mut t = sales();
+    t.rows = [4, 1, 3, 2].map(|n| vec![s("north"), i(1), id(n)]).into();
+    let ranks = compute(&t, &spec(CalcKind::Rank, Some(2), None, false, vec![])).unwrap();
+    assert_eq!(ranks, [i(4), i(1), i(3), i(2)]);
+    // As digits in text, and as the order column too.
+    for row in &mut t.rows {
+        row[2] = s(&row[2].to_string());
+    }
+    let ranks = compute(&t, &spec(CalcKind::Rank, Some(2), None, false, vec![])).unwrap();
+    assert_eq!(ranks, [i(4), i(1), i(3), i(2)]);
+    let order = compute(&t, &spec(CalcKind::RowNumber, None, Some(2), false, vec![])).unwrap();
+    assert_eq!(order, [i(4), i(1), i(3), i(2)]);
+}

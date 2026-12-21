@@ -510,5 +510,7 @@ is a bug in Octa, and it opens a new issue on the GitHub tracker.
 
 The same window covers [Classify with Jev](classify-with-jev.md): its labels
 come from TypeSafe AI's model, and a **Report to TypeSafe AI** button is
-always shown, whichever assistant profile is active. The Classify dialog has
-its own **Report** button that opens the window.
+shown, whichever assistant profile is active. Only when
+[a server of your own](classify-with-jev.md#your-own-server) answers does the
+window point to that model's publisher instead. The Classify dialog has its own
+**Report** button that opens the window.

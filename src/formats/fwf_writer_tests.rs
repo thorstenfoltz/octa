@@ -175,3 +175,25 @@ fn a_wrong_number_of_widths_says_both_counts() {
         "1 widths given for 2 columns: give one width per column"
     );
 }
+
+/// A line break inside a value or a name would start a new record and shift
+/// every line after it: it is written as a space (CRLF as one).
+#[test]
+fn a_line_break_in_a_value_or_a_name_becomes_a_space() {
+    let mut t = table();
+    t.columns[0].name = "full\nname".into();
+    t.rows[0][0] = CellValue::String("M\u{fc}ller\r\nGmbH".into());
+    t.rows[1][0] = CellValue::String("Li\rLtd".into());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("broken.fwf");
+    write_fwf(&path, &t, &FwfOptions::default(), &CsvOptions::default()).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 4, "{text:?}");
+    assert!(lines[0].starts_with("full name "), "{text:?}");
+    assert!(lines[1].starts_with("M\u{fc}ller GmbH"), "{text:?}");
+    assert!(lines[2].starts_with("Li Ltd "), "{text:?}");
+    // The preview shows what the file holds, widths included.
+    let preview = preview(&t, &FwfOptions::default(), false, 3);
+    assert_eq!(preview, lines[..3]);
+}

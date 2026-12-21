@@ -57,7 +57,7 @@ retried, so Octa never asks.
 
 | Service                   | What to set                                                                                                                                         | Tried                          |
 |---------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------|
-| Elasticsearch, self-run   | Host and Port `9200`; for TLS, the whole `https://` address in Host.                                                                                | Local Docker (Elasticsearch 9) |
+| Elasticsearch, self-run   | Host and Port `9200` (HTTPS); without TLS, the whole `http://` address with its port in Host.                                                       | Local Docker (Elasticsearch 9) |
 | OpenSearch, self-run      | As Elasticsearch, with the OpenSearch engine.                                                                                                       | Local Docker (OpenSearch 3)    |
 | Elastic Cloud             | Host: the deployment's Elasticsearch endpoint, Port `443`. Sign in with an API key (Personal access token) or the `elastic` user's password.        | Not tried                      |
 | Amazon OpenSearch Service | Host: the domain endpoint, Port `443`, OpenSearch engine. Sign in with AWS IAM, or with Password as the master user of fine-grained access control. | Not tried                      |

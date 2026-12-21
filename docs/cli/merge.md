@@ -25,6 +25,8 @@ versions differ conflicts, and rows from any version are kept.
 | `--merge-out`      | no        | Write the merged table to this file. Without it the merge goes to stdout in the `-f` format.               |
 | `--merge-format`   | no        | Format of all the files, for files without an extension. An extension (`csv`) or a file name (git's `%P`). |
 
+`10` and `10.0` are the same in a column that holds numbers in every version.
+
 ## Output
 
 A clean merge prints the merged table, or writes it to `--merge-out` and
@@ -60,6 +62,11 @@ A merge where the branches touched different rows or cells then completes by
 itself. On a real conflict the driver exits 1, git leaves the file marked
 conflicted, and the GUI's **File -> Merge versions...** reads the versions
 from git. See [Merge Versions](../usage/merge-versions.md).
+
+When `--merge-out` is one of the versions, as `%A` is here, a CSV or TSV keeps
+that file's separator, decimal mark, character set and byte order mark, so the
+merge shows up in git as the changed rows only. Any other output file is
+written with commas, points and UTF-8.
 
 ## Exit codes
 

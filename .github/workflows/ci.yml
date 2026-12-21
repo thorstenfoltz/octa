@@ -408,7 +408,9 @@ jobs:
           --health-timeout 10s
           --health-retries 30
       # Access management on, so the read-only test may create a user whose
-      # profile says readonly=2.
+      # profile says readonly=2. No health check: since 26.12 the image has
+      # no shell, and Docker runs every --health-cmd through /bin/sh, so it
+      # could never pass. The start step below waits for /ping instead.
       clickhouse:
         image: clickhouse/clickhouse-server:latest
         env:
@@ -417,11 +419,6 @@ jobs:
           CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
         ports:
           - 8123:8123
-        options: >-
-          --health-cmd "wget -qO- http://127.0.0.1:8123/ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
       # No sign-in. The image's own tpch catalog serves the read tests and
       # its memory catalog the write tests. 8081, as WebDAV holds 8080.
       trino:
@@ -544,9 +541,12 @@ jobs:
       # start, which an Actions service cannot take, so they run here.
       # YugabyteDB maps only its SQL port: 9042 inside it is YCQL, and the
       # Cassandra service holds 9042. The Firestore emulator answers on
-      # 58080, as WebDAV holds 8080.
+      # 58080, as WebDAV holds 8080. The loop also waits for the ClickHouse
+      # service, which has no health check (see the service).
       - name: Start CockroachDB, YugabyteDB and the Firestore emulator
         shell: bash
+        env:
+          CLICKHOUSE: ${{ job.services.clickhouse.id }}
         run: |
           set -euo pipefail
           docker run -d --name crdb -p 26257:26257 cockroachdb/cockroach:latest \
@@ -559,7 +559,8 @@ jobs:
           for _ in $(seq 1 90); do
             if docker exec crdb ./cockroach sql --insecure -e "SELECT 1" >/dev/null 2>&1 \
               && docker exec yb bash -c 'bin/ysqlsh -h "$(hostname)" -c "SELECT 1"' >/dev/null 2>&1 \
-              && curl -fs http://127.0.0.1:58080/ >/dev/null 2>&1; then
+              && curl -fs http://127.0.0.1:58080/ >/dev/null 2>&1 \
+              && curl -fs http://127.0.0.1:8123/ping >/dev/null 2>&1; then
               exit 0
             fi
             sleep 2
@@ -567,7 +568,8 @@ jobs:
           docker logs crdb | tail -20
           docker logs yb | tail -20
           docker logs firestore | tail -20
-          echo "::error::CockroachDB, YugabyteDB or the Firestore emulator did not start"
+          docker logs "$CLICKHOUSE" 2>&1 | tail -20
+          echo "::error::CockroachDB, YugabyteDB, the Firestore emulator or ClickHouse did not start"
           exit 1
 
       # The memory catalog cannot change rows, so the update test needs an
@@ -608,10 +610,10 @@ jobs:
           OCTA_TEST_YUGABYTE_URL: "host=127.0.0.1;port=5433;db=yugabyte;user=yugabyte;pass=any"
           OCTA_TEST_MONGODB_URL: "host=127.0.0.1;port=27017;user=octa;pass=octa_test_pw"
           OCTA_TEST_CASSANDRA_URL: "host=127.0.0.1;port=9042;user=cassandra;pass=cassandra"
-          OCTA_TEST_CLICKHOUSE_URL: "host=127.0.0.1;port=8123;user=octa;pass=octa_test_pw"
+          OCTA_TEST_CLICKHOUSE_URL: "host=http://127.0.0.1;port=8123;user=octa;pass=octa_test_pw"
           OCTA_TEST_TRINO_URL: "host=http://127.0.0.1;port=8081;db=tpch;user=octa"
-          OCTA_TEST_ELASTICSEARCH_URL: "host=127.0.0.1;port=9200"
-          OCTA_TEST_OPENSEARCH_URL: "host=127.0.0.1;port=9201"
+          OCTA_TEST_ELASTICSEARCH_URL: "host=http://127.0.0.1:9200"
+          OCTA_TEST_OPENSEARCH_URL: "host=http://127.0.0.1:9201"
           OCTA_TEST_DYNAMODB_URL: "host=127.0.0.1;port=8000"
           # The emulator accepts any key; this one is base64 for octa_test_key.
           OCTA_TEST_COSMOSDB_URL: "host=127.0.0.1;port=8082;db=octa_live;pass=b2N0YV90ZXN0X2tleQ=="

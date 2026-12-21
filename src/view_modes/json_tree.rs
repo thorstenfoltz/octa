@@ -8,16 +8,16 @@ use egui::{Color32, RichText};
 use ui::theme::ThemeMode;
 
 /// Which TabState field the tree view is bound to, plus how to serialize
-/// edits back into `raw_content`. Lets `render_json_tree_view` and
-/// `render_yaml_tree_view` share one implementation.
+/// edits back into `raw_content`. Lets `render_json_tree_view`,
+/// `render_yaml_tree_view` and the graph share one implementation.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TreeKind {
+pub(super) enum TreeKind {
     Json,
     Yaml,
 }
 
 impl TreeKind {
-    fn value(self, tab: &TabState) -> Option<&serde_json::Value> {
+    pub(super) fn value(self, tab: &TabState) -> Option<&serde_json::Value> {
         match self {
             TreeKind::Json => tab.json_value.as_ref(),
             TreeKind::Yaml => tab.yaml_value.as_ref(),
@@ -29,13 +29,21 @@ impl TreeKind {
             TreeKind::Yaml => tab.yaml_value.as_mut(),
         }
     }
-    fn serialize_pretty(self, value: &serde_json::Value) -> Option<String> {
+    /// `before` is the text the document was read from and `renamed` the
+    /// (old, new) path of a key the edit renamed: YAML keeps each text quoted
+    /// or bare as `before` had it.
+    fn serialize_pretty(
+        self,
+        value: &serde_json::Value,
+        before: &str,
+        renamed: Option<(&str, &str)>,
+    ) -> Option<String> {
         match self {
             // Long numbers were kept as marked strings; written back bare.
             TreeKind::Json => serde_json::to_string_pretty(value)
                 .ok()
                 .map(|t| octa::formats::json_reader::restore_long_numbers(&t)),
-            TreeKind::Yaml => serde_yaml_ng::to_string(value).ok(),
+            TreeKind::Yaml => octa::formats::yaml_reader::tree_to_yaml(value, before, renamed).ok(),
         }
     }
     fn copy_label(self) -> String {
@@ -44,12 +52,134 @@ impl TreeKind {
             TreeKind::Yaml => "views.copy_yaml",
         })
     }
-    fn unavailable_label(self) -> String {
-        octa::i18n::t(match self {
+    pub(super) fn show_unavailable(self, ui: &mut egui::Ui) {
+        let label = octa::i18n::t(match self {
             TreeKind::Json => "views.json_unavailable",
             TreeKind::Yaml => "views.yaml_unavailable",
+        });
+        ui.centered_and_justified(|ui| {
+            let weak = ui.visuals().weak_text_color();
+            ui.label(RichText::new(label).size(16.0).color(weak));
+        });
+    }
+
+    /// Change the document and write the new text. Nothing is written when
+    /// `change` says it did not work. `renamed`: see [`Self::serialize_pretty`].
+    fn edit(
+        self,
+        tab: &mut TabState,
+        renamed: Option<(&str, &str)>,
+        change: impl FnOnce(&mut serde_json::Value) -> bool,
+    ) {
+        if self.value_mut(tab).is_some_and(change)
+            && let Some(text) = self.value(tab).and_then(|v| {
+                self.serialize_pretty(v, tab.raw_content.as_deref().unwrap_or(""), renamed)
+            })
+        {
+            tab.raw_content = Some(text);
+            tab.raw_content_modified = true;
+        }
+    }
+
+    /// Enter in the field of a value: the document takes what was typed.
+    pub(super) fn commit_value(self, tab: &mut TabState) {
+        if let Some(path) = tab.json_edit_path.clone() {
+            // The unfolded document was the *old* value's. Fold rather than
+            // re-parse: the new text may not be JSON any more.
+            tab.json_nested_docs.remove(&path);
+            let typed = std::mem::take(&mut tab.json_edit_buffer);
+            self.edit(tab, None, |root| {
+                json_util::navigate_mut(root, &path).is_ok_and(|value| {
+                    // Nothing typed, nothing written.
+                    let changed = leaf_edit_text(value) != typed;
+                    if changed {
+                        *value = json_util::edited_leaf(value, &typed);
+                    }
+                    changed
+                })
+            });
+        }
+        close_value_field(tab);
+    }
+
+    /// Enter in the field of a key: the key takes the typed name.
+    pub(super) fn commit_key(self, tab: &mut TabState) {
+        if let Some(path) = tab.tree_key_edit_path.clone()
+            && let Some((parent, old_key)) = json_util::parent_and_key(&path)
+        {
+            let new_key = tab.tree_key_edit_buffer.trim().to_string();
+            let new_path = json_util::child_path(&parent, &new_key);
+            let mut renamed = false;
+            self.edit(tab, Some((&path, &new_path)), |root| {
+                renamed = new_key != old_key
+                    && json_util::rename_object_key_at_path(root, &parent, &old_key, &new_key)
+                        .is_ok();
+                renamed
+            });
+            if renamed {
+                move_open_paths(tab, &path, &new_path);
+            }
+        }
+        close_key_field(tab);
+    }
+
+    /// The whole document as text, for the clipboard.
+    fn text(self, tab: &TabState) -> String {
+        tab.raw_content.clone().unwrap_or_else(|| {
+            self.value(tab)
+                .and_then(|v| self.serialize_pretty(v, "", None))
+                .unwrap_or_default()
         })
     }
+
+    /// Right-click copy on `response`, and Ctrl+C while no field is open and
+    /// no text is marked.
+    pub(super) fn offer_copy(self, ui: &egui::Ui, response: &egui::Response, tab: &TabState) {
+        response.context_menu(|ui| self.copy_entry(ui, tab));
+        self.copy_on_ctrl_c(ui, tab);
+    }
+
+    /// The menu entry that copies the whole document.
+    pub(super) fn copy_entry(self, ui: &mut egui::Ui, tab: &TabState) {
+        if ui.button(self.copy_label()).clicked() {
+            ui.ctx().copy_text(self.text(tab));
+            ui.close();
+        }
+    }
+
+    pub(super) fn copy_on_ctrl_c(self, ui: &egui::Ui, tab: &TabState) {
+        if tab.json_edit_path.is_none() && octa::ui::text_selection::copy_pressed(ui.ctx()) {
+            ui.ctx().copy_text(self.text(tab));
+        }
+    }
+}
+
+pub(super) fn close_value_field(tab: &mut TabState) {
+    tab.json_edit_path = None;
+    tab.json_edit_buffer.clear();
+    tab.json_edit_width = None;
+}
+
+pub(super) fn close_key_field(tab: &mut TabState) {
+    tab.tree_key_edit_path = None;
+    tab.tree_key_edit_buffer.clear();
+}
+
+/// A renamed key keeps what was open under it open: its paths follow it.
+fn move_open_paths(tab: &mut TabState, old: &str, new: &str) {
+    let below = |path: &str| {
+        path.strip_prefix(old)
+            .filter(|rest| rest.is_empty() || rest.starts_with(['.', '[', NESTED_MARK]))
+            .map(|rest| format!("{new}{rest}"))
+    };
+    tab.json_tree_expanded = std::mem::take(&mut tab.json_tree_expanded)
+        .into_iter()
+        .map(|p| below(&p).unwrap_or(p))
+        .collect();
+    tab.json_nested_docs = std::mem::take(&mut tab.json_nested_docs)
+        .into_iter()
+        .map(|(p, doc)| (below(&p).unwrap_or(p), doc))
+        .collect();
 }
 
 /// Fixed height of one tree row, in sync with `ScrollArea::show_rows`
@@ -146,12 +276,12 @@ fn nested_json_strings(value: &serde_json::Value, path: &str, out: &mut Vec<(Str
     match value {
         serde_json::Value::Object(map) => {
             for (k, v) in map {
-                nested_json_strings(v, &format!("{path}.{k}"), out);
+                nested_json_strings(v, &json_util::child_path(path, k), out);
             }
         }
         serde_json::Value::Array(arr) => {
             for (i, v) in arr.iter().enumerate() {
-                nested_json_strings(v, &format!("{path}[{i}]"), out);
+                nested_json_strings(v, &json_util::index_path(path, i), out);
             }
         }
         serde_json::Value::String(s) if looks_like_nested_json(s) => {
@@ -189,27 +319,43 @@ fn unfold_nested_json(
 }
 
 /// Render the interactive JSON tree view (Firefox-style collapsible tree).
-pub fn render_json_tree_view(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode) {
-    render_value_tree(ui, tab, theme_mode, TreeKind::Json);
+pub fn render_json_tree_view(
+    ui: &mut egui::Ui,
+    tab: &mut TabState,
+    theme_mode: ThemeMode,
+    readonly: bool,
+) {
+    render_value_tree(ui, tab, theme_mode, TreeKind::Json, readonly);
 }
 
 /// Render the interactive YAML tree view. Shares the JSON tree's renderer -
 /// YAML is parsed once at load time, converted to a `serde_json::Value`, and
 /// stored on `TabState.yaml_value`. Edits are serialized back as YAML when
 /// the user commits a leaf change.
-pub fn render_yaml_tree_view(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode) {
-    render_value_tree(ui, tab, theme_mode, TreeKind::Yaml);
+pub fn render_yaml_tree_view(
+    ui: &mut egui::Ui,
+    tab: &mut TabState,
+    theme_mode: ThemeMode,
+    readonly: bool,
+) {
+    render_value_tree(ui, tab, theme_mode, TreeKind::Yaml, readonly);
 }
 
-fn render_value_tree(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode, kind: TreeKind) {
+fn render_value_tree(
+    ui: &mut egui::Ui,
+    tab: &mut TabState,
+    theme_mode: ThemeMode,
+    kind: TreeKind,
+    readonly: bool,
+) {
+    // A field left open when read-only mode came on would still write on Enter.
+    if readonly {
+        tab.json_edit_path = None;
+        tab.tree_key_edit_path = None;
+        tab.tree_add_key_path = None;
+    }
     if kind.value(tab).is_none() {
-        ui.centered_and_justified(|ui| {
-            ui.label(
-                RichText::new(kind.unavailable_label())
-                    .size(16.0)
-                    .color(ui.visuals().weak_text_color()),
-            );
-        });
+        kind.show_unavailable(ui);
         return;
     }
 
@@ -382,7 +528,8 @@ fn render_value_tree(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMod
             // Rows unfolded out of a string's own JSON document: shown, never
             // edited. They are not in the file, so a rename, a new key or a
             // changed value would have nowhere to go.
-            let read_only = is_nested_path(&row.path);
+            let nested = is_nested_path(&row.path);
+            let read_only = readonly || nested;
             let comma = if row.is_last { "" } else { "," };
             // Highlight background for this node when its key/value matches.
             // Painted as a zero-margin Frame fill so it sits behind the row
@@ -443,14 +590,19 @@ fn render_value_tree(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMod
                                             .font(mono())
                                             .color(colors.text_primary),
                                     );
-                                    if *is_object
-                                        && !read_only
-                                        && ui
-                                            .small_button("+")
-                                            .on_hover_text(octa::i18n::t("view.jt_add_key"))
-                                            .clicked()
-                                    {
-                                        add_key_request = Some(row.path.clone());
+                                    if *is_object && !nested {
+                                        let hint = octa::i18n::t("view.jt_add_key");
+                                        let add = ui
+                                            .add_enabled(!readonly, egui::Button::new("+").small());
+                                        if add.clicked() {
+                                            add_key_request = Some(row.path.clone());
+                                        }
+                                        add.on_hover_text(&hint).on_disabled_hover_text(
+                                            ui::menu_entry::disabled_tip(
+                                                &hint,
+                                                &octa::i18n::t("context_menu.header_row_readonly"),
+                                            ),
+                                        );
                                     }
                                 } else {
                                     let summary = if *is_object {
@@ -520,7 +672,8 @@ fn render_value_tree(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMod
                                 let is_editing = tab.json_edit_path.as_deref() == Some(&row.path);
                                 if is_editing {
                                     if tab.json_edit_width.is_none() {
-                                        let display = leaf_display(value, comma);
+                                        let display =
+                                            format!("{}{comma}", json_util::leaf_text(value));
                                         let measured = ui.fonts_mut(|f| {
                                             f.layout_no_wrap(display, mono(), colors.text_primary)
                                                 .size()
@@ -542,7 +695,7 @@ fn render_value_tree(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMod
                                         RichText::new(comma).font(mono()).color(colors.text_muted),
                                     );
                                 } else {
-                                    let display = leaf_display(value, comma);
+                                    let display = format!("{}{comma}", json_util::leaf_text(value));
                                     let color = json_value_color(value, &colors);
                                     let response = ui.add(
                                         egui::Label::new(
@@ -656,77 +809,30 @@ fn render_value_tree(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMod
         tab.tree_add_key_buffer.clear();
     }
     if edit_commit {
-        if let Some(ref edit_path) = tab.json_edit_path.clone() {
-            // The unfolded document was the *old* value's. Fold rather than
-            // re-parse: the new text may not be JSON any more.
-            tab.json_nested_docs.remove(edit_path);
-            let new_value = json_util::parse_json_edit(&tab.json_edit_buffer);
-            let mutated = match kind.value_mut(tab) {
-                Some(root) => json_util::set_json_value_at_path(root, edit_path, new_value).is_ok(),
-                None => false,
-            };
-            if mutated
-                && let Some(serialized) = kind.value(tab).and_then(|v| kind.serialize_pretty(v))
-            {
-                tab.raw_content = Some(serialized);
-                tab.raw_content_modified = true;
-            }
-        }
-        tab.json_edit_path = None;
-        tab.json_edit_buffer.clear();
-        tab.json_edit_width = None;
+        kind.commit_value(tab);
     } else if edit_cancel {
-        tab.json_edit_path = None;
-        tab.json_edit_buffer.clear();
-        tab.json_edit_width = None;
+        close_value_field(tab);
     }
 
     if key_edit_commit {
-        if let Some(row_path) = tab.tree_key_edit_path.clone() {
-            let new_key = tab.tree_key_edit_buffer.trim().to_string();
-            if let Some((parent_path, old_key)) = split_key_path(&row_path) {
-                let mutated = match kind.value_mut(tab) {
-                    Some(root) => {
-                        json_util::rename_object_key_at_path(root, &parent_path, &old_key, &new_key)
-                            .is_ok()
-                    }
-                    None => false,
-                };
-                if mutated
-                    && let Some(serialized) = kind.value(tab).and_then(|v| kind.serialize_pretty(v))
-                {
-                    tab.raw_content = Some(serialized);
-                    tab.raw_content_modified = true;
-                }
-            }
-        }
-        tab.tree_key_edit_path = None;
-        tab.tree_key_edit_buffer.clear();
+        kind.commit_key(tab);
     } else if key_edit_cancel {
-        tab.tree_key_edit_path = None;
-        tab.tree_key_edit_buffer.clear();
+        close_key_field(tab);
     }
 
     if add_key_commit {
         if let Some(parent_path) = tab.tree_add_key_path.clone() {
             let new_key = tab.tree_add_key_buffer.trim().to_string();
             if !new_key.is_empty() {
-                let mutated = match kind.value_mut(tab) {
-                    Some(root) => json_util::add_object_key_at_path(
+                kind.edit(tab, None, |root| {
+                    json_util::add_object_key_at_path(
                         root,
                         &parent_path,
                         &new_key,
                         serde_json::Value::String(String::new()),
                     )
-                    .is_ok(),
-                    None => false,
-                };
-                if mutated
-                    && let Some(serialized) = kind.value(tab).and_then(|v| kind.serialize_pretty(v))
-                {
-                    tab.raw_content = Some(serialized);
-                    tab.raw_content_modified = true;
-                }
+                    .is_ok()
+                });
             }
         }
         tab.tree_add_key_path = None;
@@ -736,60 +842,11 @@ fn render_value_tree(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMod
         tab.tree_add_key_buffer.clear();
     }
 
-    let copy_label = kind.copy_label();
-    bg_response.context_menu(|ui| {
-        if ui.button(copy_label).clicked() {
-            let s = tab.raw_content.clone().unwrap_or_else(|| {
-                kind.value(tab)
-                    .and_then(|v| kind.serialize_pretty(v))
-                    .unwrap_or_default()
-            });
-            ui.ctx().copy_text(s);
-            ui.close();
-        }
-    });
-
-    if tab.json_edit_path.is_none() && octa::ui::text_selection::copy_pressed(ui.ctx()) {
-        let s = tab.raw_content.clone().unwrap_or_else(|| {
-            kind.value(tab)
-                .and_then(|v| kind.serialize_pretty(v))
-                .unwrap_or_default()
-        });
-        ui.ctx().copy_text(s);
-    }
+    kind.offer_copy(ui, &bg_response, tab);
 }
 
 fn mono() -> egui::FontId {
     egui::FontId::new(13.0, egui::FontFamily::Monospace)
-}
-
-/// Decompose a row path into (parent_path, key). Returns `None` for array
-/// elements (paths ending in `]`) since those are positional, not named.
-/// Examples:
-///   "users[0].name"  -> Some(("users[0]", "name"))
-///   "name"           -> Some(("", "name"))
-///   "users[0]"       -> None
-fn split_key_path(path: &str) -> Option<(String, String)> {
-    if path.ends_with(']') {
-        return None;
-    }
-    if let Some(idx) = path.rfind('.') {
-        let parent = &path[..idx];
-        let key = &path[idx + 1..];
-        Some((parent.to_string(), key.to_string()))
-    } else if let Some(idx) = path.rfind(']') {
-        // path of the form "arr[2].key" handled above; here we'd have
-        // something like "key" - fall through to the no-parent branch.
-        let parent = &path[..idx + 1];
-        let key = &path[idx + 1..];
-        if key.is_empty() {
-            None
-        } else {
-            Some((parent.to_string(), key.to_string()))
-        }
-    } else {
-        Some((String::new(), path.to_string()))
-    }
 }
 
 /// Render a row's key. Returns `Some((row_path, initial_buffer))` when the
@@ -869,22 +926,7 @@ fn json_row_matches(row: &JsonRow, m: &RowMatcher) -> bool {
     }
 }
 
-fn leaf_display(value: &serde_json::Value, comma: &str) -> String {
-    if let serde_json::Value::String(s) = value
-        && let Some(digits) = octa::formats::json_reader::long_number(s)
-    {
-        return format!("{digits}{comma}");
-    }
-    match value {
-        serde_json::Value::String(s) => format!("\"{s}\"{comma}"),
-        serde_json::Value::Number(n) => format!("{n}{comma}"),
-        serde_json::Value::Bool(b) => format!("{b}{comma}"),
-        serde_json::Value::Null => format!("null{comma}"),
-        _ => String::new(),
-    }
-}
-
-fn leaf_edit_text(value: &serde_json::Value) -> String {
+pub(super) fn leaf_edit_text(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(s) => octa::formats::json_reader::long_number(s)
             .unwrap_or(s)
@@ -896,7 +938,10 @@ fn leaf_edit_text(value: &serde_json::Value) -> String {
     }
 }
 
-fn json_value_color(value: &serde_json::Value, colors: &ui::theme::ThemeColors) -> Color32 {
+pub(super) fn json_value_color(
+    value: &serde_json::Value,
+    colors: &ui::theme::ThemeColors,
+) -> Color32 {
     match value {
         serde_json::Value::String(s) if octa::formats::json_reader::long_number(s).is_some() => {
             Color32::from_rgb(30, 100, 200)
@@ -959,14 +1004,9 @@ fn flatten(
             if is_expanded {
                 let n = map.len();
                 for (i, (k, v)) in map.iter().enumerate() {
-                    let child_path = if path.is_empty() {
-                        k.clone()
-                    } else {
-                        format!("{path}.{k}")
-                    };
                     flatten(
                         v,
-                        &child_path,
+                        &json_util::child_path(path, k),
                         NodePos {
                             key: Some(k),
                             is_index: false,
@@ -1005,15 +1045,10 @@ fn flatten(
             if is_expanded {
                 let n = arr.len();
                 for (i, v) in arr.iter().enumerate() {
-                    let child_path = if path.is_empty() {
-                        format!("[{i}]")
-                    } else {
-                        format!("{path}[{i}]")
-                    };
                     let key_owned = i.to_string();
                     flatten(
                         v,
-                        &child_path,
+                        &json_util::index_path(path, i),
                         NodePos {
                             key: Some(&key_owned),
                             is_index: true,

@@ -242,8 +242,10 @@ impl OctaApp {
                 let tab = &mut self.tabs[self.active_tab];
                 view_modes::text_ops::apply_case_to_selection(ctx, sql_id, &mut tab.sql.query, op);
             } else if focused == Some(raw_id) {
+                let readonly = self.is_readonly();
                 let tab = &mut self.tabs[self.active_tab];
-                if let Some(ref mut content) = tab.raw_content
+                if !readonly
+                    && let Some(ref mut content) = tab.raw_content
                     && view_modes::text_ops::apply_case_to_selection(ctx, raw_id, content, op)
                 {
                     tab.raw_content_modified = true;
@@ -435,6 +437,12 @@ impl OctaApp {
             }
             if action_fired(SA::ToggleReadOnly) {
                 self.toggle_readonly();
+            }
+            if action_fired(SA::OpenJsonGraph) {
+                let tab = &mut self.tabs[self.active_tab];
+                if tab.available_view_modes().contains(&ViewMode::Graph) {
+                    tab.view_mode = ViewMode::Graph;
+                }
             }
             if action_fired(SA::ToggleFollow) {
                 self.toggle_follow(self.active_tab);
@@ -1056,7 +1064,7 @@ impl OctaApp {
 
         // --- Handle close request ---
         if ctx.input(|i| i.viewport().close_requested())
-            && self.tabs.iter().any(|t| t.is_modified())
+            && (self.tabs.iter().any(|t| t.is_modified()) || !self.cloud_browser.uploads.is_empty())
             && !self.confirmed_close
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1084,12 +1092,15 @@ impl OctaApp {
         // and would drop an edit made meanwhile. Any job that holds the rows
         // likewise (`TabState::holds_rows`): Detect dates and a picker answer
         // put their columns back by row number, a background save is still
-        // reading them. This is the single
+        // reading them. What closes by itself once an upload has arrived takes
+        // no edits either: nobody would be asked about them. This is the single
         // chokepoint every edit path funnels through, so no other gate is
         // needed.
         self.readonly_mode
+            || self.exit_after_uploads
             || self.tabs.get(idx).is_some_and(|t| {
                 t.large.is_some()
+                    || t.close_after_upload
                     || t.view_task.is_some()
                     || t.holds_rows()
                     || t.db_origin

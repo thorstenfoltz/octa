@@ -26,6 +26,20 @@ fn a_language_saved_under_its_old_code_loads_under_the_new_one() {
 }
 
 #[test]
+fn the_graphs_boxes_show_50_entries_and_unlimited_lifts_it() {
+    let mut s = AppSettings::default();
+    assert_eq!(s.json_graph_items_cap(), 50);
+    let loaded: AppSettings = toml::from_str("json_graph_items = 0").expect("parses");
+    assert_eq!(
+        loaded.json_graph_items_cap(),
+        1,
+        "an empty box says nothing"
+    );
+    s.json_graph_items_unlimited = true;
+    assert_eq!(s.json_graph_items_cap(), usize::MAX);
+}
+
+#[test]
 fn folder_compare_cap_defaults_to_100k_and_unlimited_lifts_it() {
     let mut s = AppSettings::default();
     assert_eq!(s.folder_compare_max_files, 100_000);

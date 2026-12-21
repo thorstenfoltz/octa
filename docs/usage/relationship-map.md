@@ -241,7 +241,9 @@ Assistant can call as well.
   with no orphans there holds for every row today.
 - **Single columns only.** A composite key is not suggested; use
   [`--unique-columns`](../cli/unique-columns.md) for that question.
-- Values are compared as trimmed text, so `1` and `1.0` are different.
+- Values are compared as trimmed text, except between two number columns,
+  where `1` and `1.0` are the same number. A database scan compares the text
+  the server gives.
 - A folder scan reads at most 30 files, and a database scan at most 30
   tables; both say when they stopped.
 - A declared key whose other end is not drawn is counted and reported,

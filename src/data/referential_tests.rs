@@ -119,3 +119,44 @@ fn the_report_table_lists_one_row_per_value() {
     assert_eq!(t.get(0, 1), Some(&CellValue::String("9".into())));
     assert_eq!(t.get(0, 2), Some(&CellValue::Int(2)));
 }
+
+#[test]
+fn a_parent_in_another_zone_is_found_by_the_moment() {
+    let at = |ty: &str, values: &[&str]| {
+        let mut t = table("at", &[]);
+        t.columns[0].data_type = ty.into();
+        t.rows = values
+            .iter()
+            .map(|v| vec![CellValue::DateTime((*v).into())])
+            .collect();
+        t
+    };
+    let parent = at(
+        "Timestamp(Microsecond, Some(\"UTC\"))",
+        &["2024-07-01 07:00:00"],
+    );
+    let child = at(
+        "Timestamp(µs, \"Europe/Berlin\")",
+        &["2024-07-01 09:00:00.000", "2024-07-01 07:00:00.000"],
+    );
+    let r = check(&parent, 0, &child, 0);
+    assert_eq!(r.orphan_rows, 1);
+    // Listed as the child shows it, so it can be found there.
+    assert_eq!(r.orphans[0].value, "2024-07-01 07:00:00.000");
+}
+
+/// A parent id `10` and a child's `10.0` are the same number when both columns
+/// hold numbers; in a text column `10.0` stays its text.
+#[test]
+fn numbers_match_by_value_between_number_columns() {
+    let mut parent = table("id", &[]);
+    parent.columns[0].data_type = "Int64".into();
+    parent.rows = vec![vec![CellValue::Int(10)], vec![CellValue::Int(11)]];
+    let mut child = table("parent_id", &[]);
+    child.columns[0].data_type = "Float64".into();
+    child.rows = vec![vec![CellValue::Float(10.0)], vec![CellValue::Float(11.0)]];
+    assert!(check(&parent, 0, &child, 0).is_clean());
+
+    let text_child = table("parent_id", &[Some("10.0")]);
+    assert_eq!(check(&parent, 0, &text_child, 0).orphan_rows, 1);
+}

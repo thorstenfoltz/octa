@@ -232,7 +232,8 @@ pub(crate) struct LoadPasses {
 }
 
 /// Run the load passes on a freshly read `table`: trim (if on), header
-/// cleaning (if on), times, dates (if on), then numbers. Trimming goes first so
+/// cleaning (if on), times, dates (if on), then numbers. A file that states its
+/// column types keeps them: none of the three applies there. Trimming goes first so
 /// `" 2024-01-02 "` is still a date; numbers go after dates so a promoted
 /// `31.12.2024` is already typed and out of their reach.
 pub(crate) fn run_load_passes(table: &mut DataTable, switches: PassSwitches) -> LoadPasses {
@@ -245,7 +246,7 @@ pub(crate) fn run_load_passes(table: &mut DataTable, switches: PassSwitches) -> 
         0
     };
     let time_casts = octa::data::times::promote_columns(table);
-    let dates = if switches.dates {
+    let dates = if switches.dates && !octa::data::times::states_its_types(table) {
         find_dates(table)
     } else {
         DateFindings::default()

@@ -731,3 +731,38 @@ fn a_zoned_value_put_into_a_zoned_column_reads_the_rest_in_its_zone() {
     );
     assert_eq!(t.rows[1][0], dt("2020-07-01 11:00:00"));
 }
+
+/// Text to number works in general, but never by dropping the zero a value
+/// starts with: that column stays as it is and the value is named.
+#[test]
+fn a_leading_zero_stops_the_change_to_a_number() {
+    for target in [TargetType::Integer, TargetType::Float] {
+        let before = text_col("zip", &[s("10115"), s("n/a"), s("01067"), s("02708")]);
+        let mut t = before.clone();
+        let named = Some((2, "01067".to_string()));
+        assert_eq!(preview_retype(&t, 0, target).leading_zero, named);
+        for strictness in [Strictness::Mixed, Strictness::Strict] {
+            let out = apply_retype_with(&mut t, 0, target, strictness);
+            assert_eq!(out.leading_zero, named);
+            assert_eq!(out.converted, 0);
+            assert_eq!(t.rows, before.rows);
+            assert_eq!(t.columns[0].data_type, "Utf8");
+            assert!(t.undo_stack.is_empty(), "nothing happened, nothing to undo");
+        }
+    }
+}
+
+#[test]
+fn a_leading_zero_matters_to_numbers_only() {
+    let mut t = text_col("t", &[s("0"), s("0.5"), s("12")]);
+    assert_eq!(preview_retype(&t, 0, TargetType::Float).leading_zero, None);
+    let out = apply_retype_with(&mut t, 0, TargetType::Float, Strictness::Strict);
+    assert_eq!((out.converted, out.leading_zero), (3, None));
+
+    let dates = text_col("d", &[s("01.02.2024"), s("02.02.2024")]);
+    let p = preview_retype(&dates, 0, TargetType::Date);
+    assert_eq!((p.convertible, p.leading_zero), (2, None));
+    let zips = text_col("zip", &[s("01067")]);
+    let p = preview_retype(&zips, 0, TargetType::Text);
+    assert_eq!((p.convertible, p.leading_zero), (1, None));
+}

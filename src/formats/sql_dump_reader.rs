@@ -39,7 +39,7 @@ use anyhow::{Context, Result, bail};
 use regex::Regex;
 use rusqlite::Connection;
 
-use crate::data::DataTable;
+use crate::data::{CellValue, DataTable};
 
 use super::{FormatReader, TableInfo};
 use crate::formats::sqlite_reader;
@@ -104,8 +104,8 @@ const REPORT_SLOTS: usize = 8;
 /// ponytail: a `Vec` scanned linearly, not an LRU. Eight entries.
 #[derive(Default)]
 struct Cache {
-    conn: Option<((PathBuf, u64), Connection)>,
-    reports: Vec<((PathBuf, u64), DumpReport)>,
+    conn: Option<(DumpKey, Connection)>,
+    reports: Vec<(DumpKey, DumpReport)>,
 }
 
 fn cache() -> &'static Mutex<Cache> {
@@ -113,11 +113,17 @@ fn cache() -> &'static Mutex<Cache> {
     C.get_or_init(|| Mutex::new(Cache::default()))
 }
 
-/// Identity of a file for the cache: path plus length. Cheap, and a dump that
-/// changed length is a different dump.
-fn cache_key(path: &Path) -> (PathBuf, u64) {
-    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    (path.to_path_buf(), len)
+/// Identity of a file for the cache: path, length and when it was written.
+/// Cheap, and a dump that changed either is a different dump.
+type DumpKey = (PathBuf, u64, Option<std::time::SystemTime>);
+
+fn cache_key(path: &Path) -> DumpKey {
+    let meta = std::fs::metadata(path).ok();
+    (
+        path.to_path_buf(),
+        meta.as_ref().map_or(0, |m| m.len()),
+        meta.and_then(|m| m.modified().ok()),
+    )
 }
 
 /// Replay `path` if it is not already the cached dump, then hand `f` the
@@ -193,6 +199,7 @@ impl FormatReader for SqlDumpReader {
     fn read_table(&self, path: &Path, table: &str) -> Result<DataTable> {
         with_replay(path, |conn| {
             let mut t = sqlite_reader::read_table_conn(conn, table)?;
+            settle_server_types(conn, table, &mut t)?;
             // The rows came out of a scratch database, not out of the file on
             // disk, so nothing here is diff-saveable back to it.
             t.db_meta = None;
@@ -219,11 +226,19 @@ fn replay(path: &Path) -> Result<(Connection, DumpReport)> {
             len
         );
     }
-    let text = crate::data::encoding::read_to_string_detected(path)
+    let bytes = std::fs::read(path)
+        .and_then(|b| crate::data::encoding::refuse_utf32(&b).map(|()| b))
         .with_context(|| format!("reading {}", path.display()))?;
-
+    let (text, charset) = crate::data::encoding::decode_bytes(&bytes);
     let text = if looks_like_mysqldump(&text) {
-        rewrite_mysql_escapes(&text)
+        // PowerShell's `>` writes UTF-16, so its bytes are not the dump's own.
+        let hexed = if charset.starts_with("UTF-16") {
+            hex_mysql_bytes(text.as_bytes())
+        } else {
+            hex_mysql_bytes(&bytes)
+        };
+        drop((text, bytes));
+        rewrite_mysql_escapes(&crate::data::encoding::decode_bytes(&hexed).0)
     } else {
         text
     };
@@ -455,13 +470,15 @@ fn for_each_statement(text: &str, mut f: impl FnMut(Stmt)) {
 /// If `b[i]` opens a quoted run or a comment, return the index just past it.
 /// This is the one place that knows dump syntax, and both the statement
 /// splitter and the column-list splitter go through it.
-fn skip_atom(b: &[u8], i: usize) -> Option<usize> {
+pub(crate) fn skip_atom(b: &[u8], i: usize) -> Option<usize> {
     match b[i] {
         b'\'' => Some(skip_quoted(b, i, b'\'')),
         b'"' => Some(skip_quoted(b, i, b'"')),
         b'`' => Some(skip_quoted(b, i, b'`')),
         b'-' if b.get(i + 1) == Some(&b'-') => Some(skip_line(b, i)),
-        b'#' => Some(skip_line(b, i)),
+        // MySQL's other comment. Only at the start of a line: elsewhere it is a
+        // Postgres operator (`data #> '{a}'`).
+        b'#' if i == 0 || b[i - 1] == b'\n' => Some(skip_line(b, i)),
         b'/' if b.get(i + 1) == Some(&b'*') => {
             let mut j = i + 2;
             while j + 1 < b.len() && !(b[j] == b'*' && b[j + 1] == b'/') {
@@ -543,7 +560,10 @@ fn copy_header(raw: &str) -> Option<(String, Vec<String>)> {
 /// terminator.
 fn take_copy_rows(text: &str, from: usize) -> (Vec<String>, usize) {
     let mut rows = Vec::new();
-    let mut pos = from;
+    // What is left of the header's own line.
+    let mut pos = text[from..]
+        .find('\n')
+        .map_or(text.len(), |nl| from + nl + 1);
     while pos < text.len() {
         let rest = &text[pos..];
         let (line, next) = match rest.find('\n') {
@@ -554,10 +574,7 @@ fn take_copy_rows(text: &str, from: usize) -> (Vec<String>, usize) {
         if trimmed == "\\." {
             return (rows, next);
         }
-        // A leading blank line before the data is formatting, not a row.
-        if !(rows.is_empty() && trimmed.trim().is_empty()) {
-            rows.push(trimmed.to_string());
-        }
+        rows.push(trimmed.to_string());
         pos = next;
     }
     (rows, text.len())
@@ -590,7 +607,7 @@ fn regexes() -> &'static Patterns {
         tz: Regex::new(r"(?i)\b(with|without)\s+time\s+zone\b").unwrap(),
         // MySQL's `enum('a','b')` / `set('a','b')` are not type names SQLite
         // can parse; the values are text either way.
-        enum_set: Regex::new(r"(?is)\b(enum|set)\s*\([^)]*\)").unwrap(),
+        enum_set: Regex::new(r"(?is)\b(enum|set)\s*\((?:[^()']|'(?:[^']|'')*')*\)").unwrap(),
         // Column attributes SQLite has no notion of.
         trailing_junk: Regex::new(
             r"(?is)\bAUTO_INCREMENT\b|\bZEROFILL\b|\bCOLLATE\s+[A-Za-z0-9_]+|\bCHARACTER\s+SET\s+[A-Za-z0-9_]+|\bCOMMENT\s+'(?:[^']|'')*'|\bON\s+UPDATE\s+CURRENT_TIMESTAMP(?:\s*\(\s*\d*\s*\))?",
@@ -883,6 +900,135 @@ fn looks_like_mysqldump(text: &str) -> bool {
     head.contains("/*!") || head.to_ascii_uppercase().contains("MYSQL DUMP")
 }
 
+/// Write a `mysqldump`'s binary values as `X'..'`, which SQLite reads as bytes.
+/// `--hex-blob` writes `0x4A4B`, a number to SQLite; without it they stand raw
+/// behind `_binary`, which SQLite cannot parse, so their rows were left out.
+/// Runs before the file is decoded: raw bytes make all of it no UTF-8.
+fn hex_mysql_bytes(b: &[u8]) -> Vec<u8> {
+    const RAW: &[u8] = b"_binary '";
+    let word = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_';
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        let starts_word = i == 0 || !word(&b[i - 1]);
+        if starts_word && b[i..].starts_with(RAW) {
+            out.extend_from_slice(b"X'");
+            i = mysql_string(b, i + RAW.len() - 1, |byte| {
+                out.extend_from_slice(format!("{byte:02X}").as_bytes());
+            });
+            out.push(b'\'');
+            continue;
+        }
+        if starts_word && b[i..].starts_with(b"0x") {
+            let digits = &b[i + 2..];
+            let digits = &digits[..digits.iter().take_while(|c| word(c)).count()];
+            if !digits.is_empty()
+                && digits.len().is_multiple_of(2)
+                && digits.iter().all(u8::is_ascii_hexdigit)
+            {
+                out.extend_from_slice(b"X'");
+                out.extend_from_slice(digits);
+                out.push(b'\'');
+                i += 2 + digits.len();
+                continue;
+            }
+        }
+        let next = match b[i] {
+            b'\'' => mysql_string(b, i, |_| {}),
+            _ => skip_atom(b, i).unwrap_or(i + 1),
+        };
+        out.extend_from_slice(&b[i..next]);
+        i = next;
+    }
+    out
+}
+
+/// Hand `take` each byte of the MySQL string opening at `b[i]`, and return the
+/// index just past it.
+fn mysql_string(b: &[u8], i: usize, mut take: impl FnMut(u8)) -> usize {
+    let mut j = i + 1;
+    while j < b.len() {
+        let next = b.get(j + 1).copied();
+        match (b[j], next) {
+            (b'\\', Some(escaped)) => {
+                take(match escaped {
+                    b'0' => 0,
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    b't' => b'\t',
+                    b'b' => 8,
+                    b'Z' => 0x1a,
+                    other => other,
+                });
+                j += 2;
+            }
+            (b'\'', Some(b'\'')) => {
+                take(b'\'');
+                j += 2;
+            }
+            (b'\'', _) => return j + 1,
+            (byte, _) => {
+                take(byte);
+                j += 1;
+            }
+        }
+    }
+    b.len()
+}
+
+/// The two types a dump writes as something else: MySQL's `BIT`, a number
+/// written the way bytes are, and Postgres' `bytea`, bytes written as the text
+/// `\x4a4b`.
+fn settle_server_types(conn: &Connection, table: &str, t: &mut DataTable) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT name, lower(type) FROM pragma_table_info(?1)")?;
+    let types: std::collections::HashMap<String, String> = stmt
+        .query_map([table], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for c in 0..t.columns.len() {
+        let declared = types.get(&t.columns[c].name).map_or("", String::as_str);
+        if declared == "bytea" {
+            let bytes: Option<Vec<CellValue>> = t.rows.iter().map(|r| bytea(&r[c])).collect();
+            if let Some(bytes) = bytes {
+                t.columns[c].data_type = "Binary".to_string();
+                t.rows.iter_mut().zip(bytes).for_each(|(r, v)| r[c] = v);
+            }
+            continue;
+        }
+        if !declared.starts_with("bit") {
+            continue;
+        }
+        t.columns[c].data_type = "Int64".to_string();
+        for row in &mut t.rows {
+            if let CellValue::Binary(bytes) = &row[c]
+                && bytes.len() <= 8
+            {
+                let n = bytes.iter().fold(0u64, |n, b| n << 8 | u64::from(*b));
+                // All 64 bits set is past an `Int`: its digits, as elsewhere.
+                row[c] = i64::try_from(n)
+                    .map_or_else(|_| CellValue::String(n.to_string()), CellValue::Int);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `None` for text that is not `\x` and hex digits (`bytea_output = escape`).
+fn bytea(cell: &CellValue) -> Option<CellValue> {
+    match cell {
+        CellValue::String(s) => {
+            let hex = s.strip_prefix("\\x")?.as_bytes();
+            let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
+            hex.len()
+                .is_multiple_of(2)
+                .then(|| hex.chunks(2).map(byte).collect::<Option<Vec<u8>>>())
+                .flatten()
+                .map(CellValue::Binary)
+        }
+        CellValue::Null | CellValue::Binary(_) => Some(cell.clone()),
+        _ => None,
+    }
+}
+
 /// Rewrite MySQL's backslash escapes inside single-quoted strings into SQLite
 /// spelling, so the splitter and SQLite both see plain SQL strings.
 fn rewrite_mysql_escapes(text: &str) -> String {
@@ -921,9 +1067,12 @@ fn rewrite_mysql_escapes(text: &str) -> String {
                         b'0' => {}
                         // `\%` and `\_` stay as they are: MySQL keeps the
                         // backslash outside a LIKE pattern.
+                        // The character after it can be several bytes long.
                         other => {
-                            out.push('\\');
-                            out.push(other as char);
+                            let next = (i + 1 + utf8_len(other)).min(text.len());
+                            out.push_str(&text[i..next]);
+                            i = next;
+                            continue;
                         }
                     }
                     i += 2;

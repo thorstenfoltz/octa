@@ -22,6 +22,7 @@ fn finished_run(partial: &[bool]) -> OctaApp {
             status: BatchStatus::Done { rows: 3 },
             partial: *partial,
             zones_lost: Vec::new(),
+            emptied: Vec::new(),
         })
         .collect();
     let state = BatchConvertState::new(vec![PathBuf::from("/in/0.csv")]);

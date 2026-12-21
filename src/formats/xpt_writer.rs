@@ -71,7 +71,8 @@ fn is_sas_name(name: &str) -> bool {
 /// is not one (an empty cell included).
 fn number(cell: &CellValue, kind: Kind, decimal: bool) -> Option<f64> {
     match (kind, cell) {
-        (Kind::Number, CellValue::Int(i)) => Some(*i as f64),
+        // Past 2^53 only text keeps every digit.
+        (Kind::Number, CellValue::Int(i)) => crate::data::float_holds(*i).then_some(*i as f64),
         (Kind::Number, CellValue::Float(f)) => Some(*f),
         (Kind::Number, CellValue::Bool(b)) => Some(f64::from(u8::from(*b))),
         // An exact decimal too long for a float is held as its digits.
@@ -79,9 +80,9 @@ fn number(cell: &CellValue, kind: Kind, decimal: bool) -> Option<f64> {
         (Kind::Date, CellValue::Date(s)) => {
             parse_date(s).map(|d| (d - SAS_EPOCH).num_days() as f64)
         }
-        (Kind::DateTime, CellValue::DateTime(s)) => parse_datetime(s).map(|d| {
+        (Kind::DateTime, CellValue::DateTime(s)) => parse_datetime(s).and_then(|d| {
             let since = d - SAS_EPOCH.and_time(chrono::NaiveTime::MIN);
-            since.num_milliseconds() as f64 / 1000.0
+            Some(since.num_microseconds()? as f64 / 1e6)
         }),
         (Kind::Time, CellValue::Time(ns) | CellValue::Duration(ns)) => {
             Some(*ns as f64 / NANOS_PER_SEC as f64)

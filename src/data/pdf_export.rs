@@ -557,6 +557,12 @@ pub(crate) fn load_pdf_fonts(fonts: &mut svg2pdf::usvg::fontdb::Database) {
     for id in colour {
         fonts.remove_face(id);
     }
+    load_bundled_fonts(fonts);
+}
+
+/// The faces Octa ships, so a drawing that names one finds it on every
+/// computer.
+pub(crate) fn load_bundled_fonts(fonts: &mut svg2pdf::usvg::fontdb::Database) {
     let bundled: [&'static [u8]; 5] = [
         &crate::fonts::ROBOTO_MEDIUM,
         &crate::fonts::ROBOTO_BOLD,

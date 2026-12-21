@@ -80,6 +80,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
                 "rows": rows,
                 "error": error,
                 "time_zones_lost": i.zones_lost,
+                "cells_left_empty": i.emptied.iter().map(|e| e.to_string()).collect::<Vec<_>>(),
             })
         })
         .collect();

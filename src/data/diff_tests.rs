@@ -50,3 +50,42 @@ fn empty_b_makes_every_a_row_unique() {
     assert!(d.only_in_b.is_empty());
     assert_eq!(d.shared_keys, 0);
 }
+
+/// Rows are told apart by the moment, not by how a file spells it.
+#[test]
+fn one_moment_in_two_files_is_one_row() {
+    let at = |ty: &str, v: &str| {
+        let mut t = table(&[&["x"]]);
+        t.columns[0].data_type = ty.into();
+        t.rows[0][0] = CellValue::DateTime(v.into());
+        t
+    };
+    let utc = at(
+        "Timestamp(Microsecond, Some(\"UTC\"))",
+        "2024-07-01 07:00:00",
+    );
+    let berlin = at(
+        "Timestamp(µs, \"Europe/Berlin\")",
+        "2024-07-01 09:00:00.000",
+    );
+    assert_eq!(diff_rows(&utc, &berlin).shared_keys, 1);
+    let csv = at("Timestamp(Microsecond, None)", "2024-07-01T09:00:00+02:00");
+    assert_eq!(diff_rows(&csv, &berlin).shared_keys, 1);
+}
+
+/// Whole rows match by the number, unless one side's column is text.
+#[test]
+fn a_whole_number_and_its_float_are_one_row() {
+    let one = |ty: &str, cell: CellValue| {
+        let mut t = table(&[&[""]]);
+        t.columns[0].data_type = ty.to_string();
+        t.rows = vec![vec![cell]];
+        t
+    };
+    let whole = one("Int64", CellValue::Int(10));
+    let float = one("Float64", CellValue::Float(10.0));
+    let text = one("Utf8", CellValue::String("10.0".into()));
+    assert_eq!(diff_rows(&whole, &float).shared_keys, 1);
+    assert_eq!(diff_rows(&float, &text).shared_keys, 1);
+    assert_eq!(diff_rows(&whole, &text).shared_keys, 0);
+}

@@ -19,13 +19,14 @@ use super::output::write_table;
 
 pub fn run(
     path: PathBuf,
+    table_name: Option<String>,
     n: usize,
     sort: super::SortArgs,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     // Check the flags before reading, so a typo fails fast.
     let step = sort.step()?;
-    let mut table = super::read_table(&path)?;
+    let mut table = super::read_one(&path, table_name.as_deref())?;
     if let Some(step) = step {
         step.apply(&mut table)?;
     }

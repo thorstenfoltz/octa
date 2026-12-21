@@ -19,11 +19,28 @@ use octa::ui;
 use octa::ui::table_view::TableViewState;
 
 use super::state::{InspectorCacheEntry, OctaApp, TabState};
+
 use crate::view_modes;
 use crate::view_modes::sql::{
     DbAttachEntry, LibraryRow, LibraryRowState, LibraryTableRow, WorkspaceRow,
 };
 use octa::ui::db_drill::NodeListing;
+
+/// The columns of a table copied into SQL as `table` that go by another name
+/// there (see [`octa::sql::sql_column_names`]), one sentence each.
+pub(super) fn renamed_notes(table: &str, columns: &[octa::data::ColumnInfo]) -> Vec<String> {
+    octa::sql::renamed_columns(columns)
+        .iter()
+        .map(|(column, sql)| octa::sql::renamed_note(table, column, sql, false))
+        .collect()
+}
+
+/// Puts `notes` in the status line; none leaves it alone.
+pub(super) fn say_notes(status: &mut Option<(String, std::time::Instant)>, notes: &[String]) {
+    if !notes.is_empty() {
+        *status = Some((notes.join("\n"), std::time::Instant::now()));
+    }
+}
 
 /// Identity of the entry currently selected in the workspace tree. Drives
 /// the inspector pane and the cache key for fetched introspection results.
@@ -505,27 +522,12 @@ impl OctaApp {
     /// dialect of wherever the query runs: DuckDB reads like Postgres, and
     /// SQL Server needs `[bracketed names]` kept whole.
     pub(crate) fn format_sql_editor(&mut self, ctx: &egui::Context) {
-        use octa::db::DbEngine;
-        use octa::sql::format::FormatDialect;
         let tab = &self.tabs[self.active_tab];
         let target = tab
             .sql_target
             .as_deref()
             .and_then(|id| self.find_db_conn(id));
-        let dialect = match target {
-            None => FormatDialect::Postgres,
-            Some(c) if c.engine.query_language() == Some(octa::db::QueryLanguage::MongoShell) => {
-                FormatDialect::MongoShell
-            }
-            Some(c) => match c.engine {
-                DbEngine::Postgres
-                | DbEngine::Redshift
-                | DbEngine::CockroachDb
-                | DbEngine::YugabyteDb => FormatDialect::Postgres,
-                DbEngine::Mssql => FormatDialect::SqlServer,
-                _ => FormatDialect::Generic,
-            },
-        };
+        let dialect = octa::sql::format::FormatDialect::for_target(target.map(|c| c.engine));
         let opts = self.settings.sql_format.clone();
         let tab = &mut self.tabs[self.active_tab];
         crate::view_modes::sql::format_in_editor(ctx, &mut tab.sql, &opts, dialect);
@@ -709,13 +711,38 @@ pub(super) fn register_active_data(tab: &mut TabState) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Make sure the tab has a workspace, and that it compares dates and times the
+/// way Settings says now.
 pub(super) fn ensure_workspace(tab: &mut TabState) {
-    if tab.sql_workspace.is_some() {
+    ensure_workspace_with(tab, octa::sql::by_moment());
+}
+
+fn ensure_workspace_with(tab: &mut TabState, by_moment: bool) {
+    if let Some(ws) = tab.sql_workspace.as_mut() {
+        // While a worker holds the workspace it finishes as it began; the
+        // panel asks again every frame.
+        if tab.sql_job.is_some() || tab.sql_other_tabs.is_some() {
+            return;
+        }
+        match ws.set_by_moment(by_moment) {
+            Ok(false) => {}
+            Ok(true) => {
+                // Every table was copied the other way: copy them again.
+                tab.sql_data_stamp = None;
+                tab.sql_auto_register_sig.clear();
+                tab.sql_inspector_cache.clear();
+            }
+            Err(e) => tab.sql.error = Some(format!("{e:#}")),
+        }
         return;
     }
     // Only the workspace: `data` is copied by a job (`start_sql_job`) when
     // the panel opens and before a Run, off the window thread.
-    match octa::sql::SqlWorkspace::new() {
+    let made = octa::sql::SqlWorkspace::new().and_then(|mut ws| {
+        ws.set_by_moment(by_moment)?;
+        Ok(ws)
+    });
+    match made {
         Ok(ws) => {
             tab.sql_workspace = Some(ws);
         }

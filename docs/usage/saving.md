@@ -20,6 +20,13 @@ by format family; this page covers what to expect for each.
 The status bar shows a `*` next to the tab name when a tab has
 unsaved changes.
 
+A save writes the new file beside the old one and swaps them once it is
+complete, so a full disk or a value the format refuses leaves the old file as
+it was. A link is followed: the file behind it is saved and the link stays.
+When a save cannot reach its place (a cloud object, a `.gz` that cannot be
+packed again), the tab stays unsaved and Octa asks before it closes. A cloud tab
+closed right after **Save** [waits for its upload](cloud-storage.md#saving-back).
+
 ## Format names
 
 Save As names each format with a few words of purpose and lists the everyday
@@ -170,7 +177,52 @@ never ask:
   option for it and say which columns lost their time zone.
 - A [large-file](large-files.md) tab, which writes the offset behind every
   date and time of a CSV.
-- Save to database, which stores the right moment in UTC.
+- Save to database, which stores the right moment in UTC, also for values
+  that show their own offset.
+
+<a id="offsets"></a>**Times that still show their offset.** A CSV keeps a
+value such as `2020-07-01T09:35:48+02:00` the way the file wrote it, so saving
+it as CSV or another text format changes nothing. Parquet, Arrow, DuckDB,
+Lance, Excel, ODS, Avro, ORC, SPSS and dBASE store real dates, and a column of
+real dates has one time zone:
+
+- **Every value has the same offset**: the column becomes a date and time in
+  that time zone, `Timestamp(+02:00)`. Excel, ODS, Avro, ORC, SPSS and dBASE
+  cannot hold the time zone and ask the question above.
+- **The offsets differ, or some values have none**: the column is written as
+  text, every value as it was. [Change type](change-column-type.md#time-zones)
+  turns it into dates in UTC if you want that instead.
+
+## Values that do not fit their column
+
+You can type `n/a` into a column of numbers, and Octa keeps it. Most formats
+keep it too. In a Parquet, Arrow or ORC file every column has one type, and a
+value of another kind has no place there: its cell would be empty. So a save to
+one of those asks first and lists what is at stake:
+
+| Column  | Type     | Cells | First value |
+|---------|----------|-------|-------------|
+| `price` | `Int64`  | 12    | n/a         |
+| `day`   | `Date32` | 1     | next week   |
+
+- **Save anyway** writes the file and leaves these cells empty. Your tab still
+  shows the values. Octa remembers the answer for this tab, so the next Ctrl+S
+  asks only when the list changes.
+- **Cancel** writes nothing. To keep the values, turn the column into text with
+  [Change type](change-column-type.md) and save again.
+
+Typical cases are text in a column of numbers, dates or true/false, `2.5` in a
+column of whole numbers, and a number too large for a small type such as
+`Int8`. An empty text or one of spaces alone does not count. A decimal column is
+stricter: a value that does not fit it
+[stops the save](../getting-started/supported-formats.md#at-a-glance-matrix).
+
+Some things cannot ask and tell you afterwards instead. Save with password,
+Split into files, Harmonise, Batch convert and the SQL panel's export put a
+message above the table, and a database export says it in its window. The
+[command line](../cli/convert.md#values-that-do-not-fit) prints a warning, the
+[MCP tools](../mcp/limits-and-truncation.md) answer with `cells_left_empty`.
+[Auto-save](auto-save.md) leaves the tab unsaved until you answer once.
 
 ## What every new Excel file carries
 
@@ -413,7 +465,10 @@ cells you changed back into those cells:
   of the row above it.
 - A column added after the last one goes beside the table, its name in the
   header row.
-- A renamed column changes its header cell only.
+- A renamed column changes its header cell. If the header belongs to an Excel
+  table (**Insert > Table** in Excel), the table's column gets the new name too,
+  and so does every formula in the workbook that uses it, such as
+  `SUM(Sales[price])`.
 - A column whose type you [changed](change-column-type.md) is written in its
   new type. Text turned into numbers becomes real numbers Excel can sum, and
   text turned into dates becomes real dates. A date going into a cell without
@@ -445,8 +500,10 @@ says what changed and asks:
 
 The same question comes when the file cannot take single cells: it is
 protected with a password or saved as Strict Open XML, the sheet is no longer
-in it, the cell you changed holds a formula that other cells share, or a new
-row or column would land on a filled cell below or beside the table.
+in it, the cell you changed holds a formula that other cells share, a new
+row or column would land on a filled cell below or beside the table, or a
+column of an Excel table would get an empty name, the name of another of its
+columns, or one longer than 255 characters.
 
 [Auto-save](auto-save.md) never asks. It leaves such a tab unsaved, and the
 status bar says why.
@@ -500,6 +557,12 @@ Value labels, formats, and variable labels are preserved when they
 round-trip through `DataTable`'s type system; missing-value codes
 become `null`.
 
+Both keep every number as a floating-point one. A number column with a value
+that does not fit (a whole number past 9,007,199,254,740,992, a decimal with
+more than about 15 digits, text typed into it) is written as text, so nothing
+is rounded or dropped. A text longer than a cell can hold, 2,045 bytes in
+Stata and 32,767 in SPSS, stops the save and names the column.
+
 ### SAS transport (XPT)
 
 Whole-file rewrite of one dataset. Version 5 is written when the table
@@ -515,9 +578,28 @@ Whole-file rewrite. The DBF type system is more constrained than
 generic binary type) and widens `Int64` / `UInt64` to wide Numeric
 because DBF Integer is i32.
 
+dBASE has no empty whole number and no empty date and time. A whole-number
+column with an empty cell is written as Numeric, a date-and-time column with one
+as text, so the cell stays empty. A number the format would round is written as
+text too, and a text of more than 254 bytes stops the save and names the column.
+
 Field names must be ≤ 10 ASCII bytes (DBF spec). Octa will fail the
 save with a clear error if a column name is too long; rename in
 Octa first.
+
+### Column names a format refuses
+
+Avro allows letters without accents, digits and `_` in a column name, and XML
+allows no spaces and no digit at the start. JSON, JSON Lines, YAML, TOML, XML,
+Avro, SPSS, dBASE and SAS transport find a value by its column's name, so they
+cannot hold two columns of the same name. Octa does not rename a column for you:
+the save stops, names the column, and the old file stays as it was. Rename the
+column and save again.
+
+### Jupyter notebooks
+
+A notebook holds cells, not a table, so only a table with the columns `Type`
+and `Source` can be saved as `.ipynb`. Any other table is refused.
 
 ### Database files (SQLite / DuckDB / GeoPackage)
 
@@ -526,8 +608,9 @@ diff-based, never overwrite.**
 
 On open, Octa snapshots:
 
-- Every row's `rowid` (SQLite) or synthetic `__octa_row_id`
-  (DuckDB / GeoPackage). A DuckDB table gets that column at its first
+- Every row's `rowid` (SQLite, GeoPackage) or synthetic `__octa_row_id`
+  (DuckDB). A SQLite table made `WITHOUT ROWID` is followed by its
+  primary key instead. A DuckDB table gets its column at the first
   save, never on open. Rows another program adds later have no value
   there; they open as usual and the next save gives them one.
 - Every row's original cell values.
@@ -540,24 +623,28 @@ On save:
 2. **INSERT** every row whose tag is `None` (i.e. rows the user added
    in Octa).
 3. **UPDATE** only rows whose content differs from the original
-   snapshot. Unchanged rows are skipped, *not* re-written.
+   snapshot, and in them only the cells you changed. Everything else
+   stays in the file exactly as it was.
 
-All in **one transaction**.
+All in **one transaction**. If a row you changed is no longer in the
+file, because another program deleted it since you opened it, the save
+stops, names the row and writes nothing.
 
-!!! warning "Schema changes are rejected"
+!!! warning "Column changes are refused by default"
 
-    DB save explicitly compares the **current column names** to the
-    **original column names**. If they differ (a column was added,
-    renamed, deleted, or reordered), the save fails with a clear
-    error before touching the file.
+    DB save compares the **current column names** to the **original
+    column names**. If they differ (a column was added, renamed,
+    deleted, or reordered), the save is refused before touching the
+    file, as long as **Refuse column changes in database files** is on
+    under [**Settings -> Databases**](../reference/settings.md#databases). It is
+    on by default, because it protects whatever else reads the file
+    from a column suddenly disappearing or being renamed. Switched off,
+    Octa asks how to carry the change into the file before saving.
 
-    To rename / add / drop a column in a SQLite or DuckDB table,
-    open the database in another tool (or run an `ALTER TABLE` via
-    Octa's [SQL panel](sql.md) if you load the database
-    via DuckDB-attach), then reopen the file in Octa.
-
-    This restriction protects downstream consumers from a column
-    suddenly disappearing or being renamed.
+    A column whose values look like dates or numbers but are stored as
+    text stays text when the file opens, so it never counts as a column
+    change. Use **Columns > Detect dates** or **Change type** to turn
+    it into one on purpose.
 
 The diff-on-save flow means:
 
@@ -684,6 +771,9 @@ positions (`1...5....10`), so you can check them against the layout sheet.
 
 A plain **Save** of a fixed-width tab uses the automatic widths, with the
 header and the gaps, so it reads back as it was.
+
+A line break inside a value or a column name would start a new line and move
+every line after it, so it is written as a space.
 
 ### Values longer than their column
 

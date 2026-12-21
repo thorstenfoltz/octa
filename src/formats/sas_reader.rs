@@ -77,8 +77,8 @@ fn logical_type_name(t: LogicalType) -> &'static str {
         LogicalType::Integer => "Int64",
         LogicalType::Float => "Float64",
         LogicalType::String => "Utf8",
-        LogicalType::Date => "Date",
-        LogicalType::DateTime => "DateTime",
+        LogicalType::Date => crate::data::date_infer::DATE_TYPE,
+        LogicalType::DateTime => crate::data::date_infer::DATETIME_TYPE,
         // Read as seconds; `narrow_time_columns` turns a column that stays
         // within one day into a Time column.
         LogicalType::Time => "Duration(s)",
@@ -120,6 +120,18 @@ pub(crate) fn narrow_time_columns(table: &mut DataTable) {
             crate::data::times::narrow_to_time(table, col);
         }
     }
+}
+
+/// A date and time held as a float of seconds since 1970, with the fraction it
+/// has: to the nearest of `per_second` parts, since a float is seldom exactly
+/// on one. For SAS transport, QVD and RDS; a `.sas7bdat` gives whole seconds.
+pub(crate) fn moment_cell(unix_secs: f64, per_second: i64) -> CellValue {
+    let parts = (unix_secs * per_second as f64).round() as i64;
+    let (secs, nanos) = crate::formats::parquet_reader::epoch_split(parts, per_second);
+    CellValue::DateTime(chrono::DateTime::from_timestamp(secs, nanos).map_or_else(
+        || unix_secs.to_string(),
+        |moment| moment.format("%Y-%m-%d %H:%M:%S%.f").to_string(),
+    ))
 }
 
 pub(crate) fn format_unix_secs(secs: i64, fmt: &str) -> String {

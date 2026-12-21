@@ -3,9 +3,10 @@
 //! Pure function so the CLI (`--diff`) and the MCP `diff_tables` tool can both
 //! call it without a GUI. Keying is text-based and matches the convention used
 //! by [`crate::data::duplicates`] and the Compare view's RowHashDiff: each
-//! row's cells are formatted via `CellValue::to_string()` and joined with an
-//! ASCII unit separator (`\x1F`). A Parquet row and a CSV row with the same
-//! displayed values therefore compare equal.
+//! row's cells are formatted via [`compare_text`] and joined with an ASCII unit
+//! separator (`\x1F`). A Parquet row and a CSV row with the same values
+//! therefore compare equal, dates and times in two zones by the moment, and
+//! two number columns by the number (`10` is `10.0`).
 //!
 //! Columns are compared **positionally** (all columns, in order). The two
 //! tables should share the same column order/names for the result to be
@@ -13,7 +14,8 @@
 
 use std::collections::HashMap;
 
-use crate::data::DataTable;
+use crate::data::date_infer::on_one_clock;
+use crate::data::{DataTable, all_numbers, compare_text};
 
 /// Outcome of [`diff_rows`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,12 +28,13 @@ pub struct RowDiff {
     pub shared_keys: usize,
 }
 
-/// Build the whole-row key for `row` (every column, `\x1F`-joined).
-fn row_key(table: &DataTable, row: usize) -> String {
+/// Build the whole-row key for `row` (every column, `\x1F`-joined). `numbers`
+/// says which columns are number columns on both sides.
+fn row_key(table: &DataTable, row: usize, numbers: &[bool]) -> String {
     let mut key = String::new();
     for col in 0..table.col_count() {
         if let Some(v) = table.get(row, col) {
-            key.push_str(&v.to_string());
+            key.push_str(&compare_text(v, numbers.get(col) == Some(&true)));
         }
         key.push('\x1F');
     }
@@ -40,8 +43,23 @@ fn row_key(table: &DataTable, row: usize) -> String {
 
 /// Diff two tables by whole-row content. See module docs for the keying rules.
 pub fn diff_rows(a: &DataTable, b: &DataTable) -> RowDiff {
-    let a_keys: Vec<String> = (0..a.row_count()).map(|r| row_key(a, r)).collect();
-    let b_keys: Vec<String> = (0..b.row_count()).map(|r| row_key(b, r)).collect();
+    let pairs: Vec<_> = (0..a.col_count().min(b.col_count()))
+        .map(|c| vec![(0, c), (1, c)])
+        .collect();
+    let on_one = on_one_clock(&[a, b], &pairs);
+    let (a, b) = (&*on_one[0], &*on_one[1]);
+    let numbers: Vec<bool> = a
+        .columns
+        .iter()
+        .zip(&b.columns)
+        .map(|(a, b)| all_numbers([a, b]))
+        .collect();
+    let keys = |t: &DataTable| -> Vec<String> {
+        (0..t.row_count())
+            .map(|r| row_key(t, r, &numbers))
+            .collect()
+    };
+    let (a_keys, b_keys) = (keys(a), keys(b));
 
     // Distinct-key membership for the "present on the other side?" test.
     let a_set: HashMap<&str, ()> = a_keys.iter().map(|k| (k.as_str(), ())).collect();

@@ -2,6 +2,7 @@ pub(crate) mod chart;
 pub mod compare;
 mod epub_reader;
 pub(crate) mod find_box;
+pub(crate) mod json_graph;
 pub(crate) mod json_tree;
 mod map;
 // `markdown` is `pub(crate)` so the EPUB reading view can reuse
@@ -19,6 +20,7 @@ pub(crate) mod timeline;
 pub use chart::render_chart_view;
 pub use compare::render_compare_view;
 pub use epub_reader::render_epub_view;
+pub use json_graph::render_json_graph_view;
 pub use json_tree::{render_json_tree_view, render_yaml_tree_view};
 pub use map::render_map_view;
 pub use markdown::render_markdown_view;

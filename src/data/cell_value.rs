@@ -6,6 +6,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::data::decimal::decimal_parts;
+
 /// Convert a wildcard pattern to a regex string.
 /// `*` matches any sequence of characters, `?` matches a single character.
 /// Use `\*` for a literal `*` and `\?` for a literal `?`.
@@ -101,14 +103,38 @@ pub fn whole_numbers(rows: &mut [Vec<CellValue>], col: usize) -> bool {
     if !rows.iter().all(|r| whole(r.get(col))) || rows.iter().all(|r| empty(r.get(col))) {
         return false;
     }
+    whole_cells(rows, col);
+    true
+}
+
+/// Turn the whole numbers of a column into integers, whatever else it holds:
+/// for a text column of a workbook, where the number `4711` beside `A12` read
+/// as the text `4711.0`.
+pub fn whole_cells(rows: &mut [Vec<CellValue>], col: usize) {
     for r in rows {
         if let Some(c) = r.get_mut(col)
             && let CellValue::Float(f) = *c
+            && f.fract() == 0.0
+            && f.abs() < 9e15
         {
             *c = CellValue::Int(f as i64);
         }
     }
-    true
+}
+
+/// Whether a float holds exactly this whole number. Past 2^53 it does not, and
+/// a format whose numbers are all floats (Excel, ODS, dBASE, SPSS) keeps such
+/// a number only as its digits in text.
+pub fn float_holds(i: i64) -> bool {
+    i.unsigned_abs() <= 1 << 53
+}
+
+/// A 32-bit float as the number written into it: its shortest text read back,
+/// so `0.1f32` is 0.1 and not 0.10000000149011612, as DuckDB, pandas and Rust
+/// itself show it. Narrowed again by a save it is the same `f32`.
+// ponytail: text round trip per cell; a float32 column of millions pays ~100 ns a cell.
+pub fn f32_number(f: f32) -> f64 {
+    f.to_string().parse().unwrap_or(f.into())
 }
 
 /// The type the delimited reader gives a column from its cells: any text
@@ -354,6 +380,17 @@ pub fn is_right_aligned_type(s: &str) -> bool {
     is_numeric_data_type(s) || crate::data::times::TimeKind::of_type(s).is_some()
 }
 
+/// `s` as a whole number, digit for digit. Anything but plain digits goes
+/// through a float, which holds whole numbers up to 2^53 only; a longer one is
+/// no number here rather than a rounded one.
+fn whole_number(s: &str) -> Option<i64> {
+    s.trim().parse().ok().or_else(|| {
+        crate::data::num_parse::parse_number_relaxed(s)
+            .filter(|v| v.fract() == 0.0 && v.abs() < (1_i64 << 53) as f64)
+            .map(|v| v as i64)
+    })
+}
+
 /// Check if a single CellValue can be converted to the target data type.
 pub fn can_convert_value(val: &CellValue, target_type: &str) -> bool {
     let target_type = one_datetime_type(target_type);
@@ -367,6 +404,14 @@ pub fn can_convert_value(val: &CellValue, target_type: &str) -> bool {
             (CellValue::Duration(_), TimeKind::Duration) => true,
             (CellValue::Duration(ns), TimeKind::Time) => (0..NANOS_PER_DAY).contains(ns),
             _ => false,
+        };
+    }
+    if decimal_parts(target_type).is_some() {
+        return match val {
+            CellValue::Null => true,
+            CellValue::String(s) if s.is_empty() => true,
+            CellValue::String(s) if crate::data::num_parse::loses_leading_zero(s) => false,
+            number => crate::data::decimal::holds(target_type, number),
         };
     }
     match val {
@@ -390,11 +435,12 @@ pub fn can_convert_value(val: &CellValue, target_type: &str) -> bool {
             }
             match target_type {
                 "String" | "Utf8" => true,
+                // A number has no place for the zero `01067` starts with.
+                "Int64" | "Float64" if crate::data::num_parse::loses_leading_zero(s) => false,
                 // `parse_number_relaxed` tries the plain English form first, so
                 // existing behaviour is unchanged, then the European reading,
                 // so "1.234,56" and "3,25" stop being refused.
-                "Int64" => crate::data::num_parse::parse_number_relaxed(s)
-                    .is_some_and(|v| v.fract() == 0.0 && v.abs() < i64::MAX as f64),
+                "Int64" => whole_number(s).is_some(),
                 "Float64" => crate::data::num_parse::parse_number_relaxed(s).is_some(),
                 "Boolean" => matches!(
                     s.to_lowercase().as_str(),
@@ -458,6 +504,14 @@ pub fn timestamp_timezone(type_name: &str) -> Option<&str> {
     (!tz.is_empty()).then_some(tz)
 }
 
+/// Whether a date-and-time type counts nanoseconds, in either spelling
+/// (`Timestamp(Nanosecond, None)`, Arrow's `Timestamp(ns)`).
+pub fn counts_nanoseconds(type_name: &str) -> bool {
+    type_name
+        .strip_prefix("Timestamp(")
+        .is_some_and(|rest| rest.starts_with("Nanosecond") || rest.starts_with("ns"))
+}
+
 /// A column type as the user is shown it. A timestamp shows only its zone,
 /// when it has one: `Timestamp(UTC)`, `Timestamp`. The type name itself
 /// (`Timestamp(Microsecond, Some("UTC"))`, Arrow's `Timestamp(µs, "UTC")`)
@@ -481,6 +535,33 @@ pub fn canonical_datetime(s: &str) -> String {
     )
 }
 
+/// A cell as text to compare it with a cell of another table: what it shows, a date
+/// and time in its one spelling. Parquet shows `09:00:00.000` for what a CSV or a
+/// server has as `09:00:00`, and that is no difference.
+pub fn value_text(cell: &CellValue) -> String {
+    match cell {
+        CellValue::DateTime(s) => canonical_datetime(s),
+        other => other.to_string(),
+    }
+}
+
+/// [`value_text`] of a cell in columns compared with each other. With `numbers`
+/// ([`all_numbers`]) a number counts by its value, so `10` and `10.0` are the same.
+pub fn compare_text(cell: &CellValue, numbers: bool) -> String {
+    numbers
+        .then(|| crate::data::decimal::value_key(cell))
+        .flatten()
+        .unwrap_or_else(|| value_text(cell))
+}
+
+/// Whether all the columns compared with each other hold numbers. Beside a text
+/// column a number stays the text it shows, or `10.0` there and here would differ.
+pub fn all_numbers<'a>(columns: impl IntoIterator<Item = &'a crate::data::ColumnInfo>) -> bool {
+    columns
+        .into_iter()
+        .all(|c| is_numeric_data_type(&c.data_type))
+}
+
 /// The clock part of a datetime cell, in nanoseconds since midnight.
 fn clock_of_datetime(s: &str) -> Option<i64> {
     use chrono::Timelike;
@@ -492,10 +573,13 @@ fn clock_of_datetime(s: &str) -> Option<i64> {
     )
 }
 
-/// Convert a CellValue to a target data type.
-/// Assumes `can_convert_value` has already validated the conversion.
+/// Convert a CellValue to a target data type. A text `can_convert_value`
+/// refuses stays the text it is, never a made-up 0 or `false`.
 pub fn convert_value(val: &CellValue, target_type: &str) -> CellValue {
     let target_type = one_datetime_type(target_type);
+    if matches!(val, CellValue::String(_)) && !can_convert_value(val, target_type) {
+        return val.clone();
+    }
     if let Some(kind) = crate::data::times::TimeKind::of_type(target_type) {
         return match val {
             CellValue::String(s) => {
@@ -536,12 +620,7 @@ pub fn convert_value(val: &CellValue, target_type: &str) -> CellValue {
                 "String" | "Utf8" => val.clone(),
                 // Same parser as `can_convert_value`, so the pair cannot
                 // disagree about what converts.
-                "Int64" => CellValue::Int(
-                    crate::data::num_parse::parse_number_relaxed(s)
-                        .filter(|v| v.fract() == 0.0 && v.abs() < i64::MAX as f64)
-                        .map(|v| v as i64)
-                        .unwrap_or(0),
-                ),
+                "Int64" => whole_number(s).map_or_else(|| val.clone(), CellValue::Int),
                 "Float64" => {
                     CellValue::Float(crate::data::num_parse::parse_number_relaxed(s).unwrap_or(0.0))
                 }
@@ -551,6 +630,9 @@ pub fn convert_value(val: &CellValue, target_type: &str) -> CellValue {
                 }
                 "Date32" => CellValue::Date(s.clone()),
                 "Timestamp(Microsecond, None)" => CellValue::DateTime(canonical_datetime(s)),
+                t if decimal_parts(t).is_some() => {
+                    crate::data::decimal::number_cell(s.trim()).unwrap_or_else(|| val.clone())
+                }
                 _ => val.clone(),
             }
         }
@@ -629,7 +711,17 @@ pub fn cmp_cell_values_in(a: &CellValue, b: &CellValue, order: TextOrder) -> std
 
         (CellValue::String(a), CellValue::String(b)) => cmp_text(a, b, order),
         (CellValue::Date(a), CellValue::Date(b)) => a.cmp(b),
-        (CellValue::DateTime(a), CellValue::DateTime(b)) => a.cmp(b),
+        // Two that name their offset go by the moment: the two 02:30s of an
+        // autumn night, or a CSV's `+02:00` beside its `+00:00`.
+        (CellValue::DateTime(a), CellValue::DateTime(b)) => {
+            match (
+                crate::data::date_infer::zoned_moment(a),
+                crate::data::date_infer::zoned_moment(b),
+            ) {
+                (Some((x, _)), Some((y, _))) => x.cmp(&y).then_with(|| a.cmp(b)),
+                _ => a.cmp(b),
+            }
+        }
         (CellValue::Time(a), CellValue::Time(b)) => a.cmp(b),
         (CellValue::Duration(a), CellValue::Duration(b)) => a.cmp(b),
 

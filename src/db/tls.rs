@@ -131,6 +131,10 @@ pub struct DbTls {
     /// certificate: `127.0.0.1` for a `kubectl port-forward` to a server whose
     /// certificate names its cluster service. libpq's `hostaddr`.
     pub connect_via: Option<String>,
+    /// Elasticsearch, OpenSearch and ClickHouse only: send the password or API key over
+    /// plain `http://` to another computer, on a network the user trusts.
+    /// Off, Octa refuses to, since anyone on the way could read it.
+    pub password_over_http: bool,
 }
 
 impl DbTls {
@@ -147,6 +151,16 @@ impl DbTls {
 
 /// Whether `engine` reads [`DbTls`]: the PostgreSQL-wire engines, MySQL,
 /// HANA, MongoDB and Cassandra.
+/// The engines whose password or API key goes in every request over HTTP,
+/// and so is refused over plain `http://` to another computer unless
+/// [`DbTls::password_over_http`] says the network is trusted.
+pub fn guards_secret_over_http(engine: DbEngine) -> bool {
+    matches!(
+        engine,
+        DbEngine::Elasticsearch | DbEngine::OpenSearch | DbEngine::ClickHouse
+    )
+}
+
 pub fn applies_to(engine: DbEngine) -> bool {
     matches!(
         engine,

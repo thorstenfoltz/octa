@@ -102,6 +102,16 @@ pub fn plan_renames(columns: &[String], pairs: &[(String, String)]) -> RenamePla
     plan
 }
 
+/// The first of `targets` that more than one of `names` carries: the column
+/// names after renames to `targets`, which made a second column of that name.
+/// A file written so has two columns no reader can tell apart.
+pub fn repeated_target<'a>(names: &[String], targets: &[&'a str]) -> Option<&'a str> {
+    targets
+        .iter()
+        .copied()
+        .find(|t| names.iter().filter(|n| n.as_str() == *t).count() > 1)
+}
+
 /// Plan the renames that make every column name unique.
 ///
 /// The first column carrying a name keeps it; every later one gets `_2`,

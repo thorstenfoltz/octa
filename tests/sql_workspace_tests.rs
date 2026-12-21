@@ -893,3 +893,106 @@ fn schema_overview_describes_only_the_tables_wanted() {
         "the cap holds"
     );
 }
+
+/// Every result column was `Utf8`, so `run_sql` into a Parquet file, a join, a pivot
+/// and a resample wrote their numbers and dates as text.
+#[test]
+fn a_result_keeps_its_column_types() {
+    let r = octa::sql::run_query(
+        &DataTable::empty(),
+        "SELECT 1::INTEGER AS i, 1.5::DOUBLE AS d, 120.50::DECIMAL(10,2) AS m, TRUE AS b, \
+         DATE '2026-01-02' AS day, TIMESTAMP '2026-01-02 03:04:05' AS t, 'x' AS s, \
+         [1, 2] AS l, sum(v) AS total, 18446744073709551615::UBIGINT AS big \
+         FROM (VALUES (1), (2)) AS x(v)",
+    )
+    .unwrap()
+    .table;
+    let types: Vec<&str> = r.columns.iter().map(|c| c.data_type.as_str()).collect();
+    assert_eq!(
+        types,
+        [
+            "Int64",
+            "Float64",
+            "Decimal128(10, 2)",
+            "Boolean",
+            "Date32",
+            "Timestamp(µs)",
+            "Utf8",
+            "Utf8",
+            "Int64",
+            "UInt64",
+        ]
+    );
+    // A sum of whole numbers is a number, not its digits as text.
+    assert_eq!(r.rows[0][8], CellValue::Int(3));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.parquet");
+    let registry = octa::formats::FormatRegistry::new();
+    let parquet = registry.reader_for_path(&path).unwrap();
+    parquet.write_file(&path, &r).unwrap();
+    let back = parquet.read_file(&path).unwrap();
+    let shown =
+        |t: &DataTable| -> Vec<String> { t.rows[0].iter().map(octa::data::value_text).collect() };
+    assert_eq!(shown(&back), shown(&r));
+    assert_eq!(back.columns[8].data_type, "Int64");
+    assert_eq!(back.columns[4].data_type, "Date32");
+}
+
+/// Unsigned columns entered DuckDB as text: the largest of 9, 10 and 100 was 9, and
+/// `sum` was refused.
+#[test]
+fn unsigned_columns_are_numbers_in_sql() {
+    for data_type in ["UInt8", "UInt16", "UInt32", "UInt64"] {
+        let t = DataTable {
+            columns: vec![ColumnInfo {
+                name: "n".into(),
+                data_type: data_type.into(),
+            }],
+            rows: [9, 10, 100].map(|n| vec![CellValue::Int(n)]).into(),
+            ..DataTable::empty()
+        };
+        let r = octa::sql::run_query(&t, "SELECT max(n), sum(n), min(n) - max(n) FROM data")
+            .unwrap()
+            .table;
+        assert_eq!(
+            r.rows[0],
+            [
+                CellValue::Int(100),
+                CellValue::Int(119),
+                CellValue::Int(-91)
+            ],
+            "{data_type}"
+        );
+    }
+}
+
+/// A SQLite file took a result's numbers into TEXT columns, which turned them into text.
+#[test]
+fn a_result_written_to_sqlite_keeps_its_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.sqlite");
+    let mut ws = SqlWorkspace::new().unwrap();
+    ws.write_result_to_db(&WriteTarget {
+        path: path.clone(),
+        kind: AttachKind::Sqlite,
+        schema: None,
+        table: "r".into(),
+        mode: WriteMode::Create,
+        create_schema_if_missing: false,
+        source_query: "SELECT 1 AS i, 1.5::DOUBLE AS d, 120.50::DECIMAL(10,2) AS m, \
+                       12345678901234567.89::DECIMAL(19,2) AS exact, 'x' AS s"
+            .into(),
+    })
+    .unwrap();
+    let conn = Connection::open(&path).unwrap();
+    let kinds: String = conn
+        .query_row(
+            "SELECT typeof(i) || ',' || typeof(d) || ',' || typeof(m) || ',' || typeof(exact) \
+             || ',' || exact || ',' || typeof(s) FROM r",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kinds, "integer,real,real,text,12345678901234567.89,text");
+}

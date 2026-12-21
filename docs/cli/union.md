@@ -16,12 +16,15 @@ The positional `FILE` plus every `--union-file` value form the input list
 
 The result has the union of all input columns. Columns missing from a file
 are filled with empty cells for its rows. Mixed numeric types widen to a
-common number type; otherwise the column falls back to text.
+common number type, dates and times in two time zones become UTC; otherwise
+the column falls back to text.
 
 - `--union-drop COL` omits a column from the output (repeatable).
 - `--union-cast COL=TYPE` overrides a column's target Arrow type, e.g.
-  `--union-cast amount=Float64` (repeatable). `time` and `duration` name
-  the clock-time and amount-of-time types (`--union-cast worked=duration`).
+  `--union-cast amount=Float64` (repeatable). `date`, `timestamp` and `bool`
+  work as type names, and `time` and `duration` name the clock-time and
+  amount-of-time types (`--union-cast worked=duration`). The values are
+  converted; when one does not read as the type, the column stays text.
   A Time column read in microseconds in one file and nanoseconds in another
   merges into the finer unit.
 - `--union-ignore-case` treats column names differing only in case as one

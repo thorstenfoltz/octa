@@ -1,10 +1,9 @@
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
-use anyhow::{Context, Result, anyhow};
-use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
+use anyhow::{Context, Result, anyhow, bail};
+use chrono::{Datelike, NaiveDate, Timelike};
 use dbase::{
-    FieldInfo, FieldName, FieldType, FieldValue, Reader, TableWriter, TableWriterBuilder,
-    WritableRecord,
+    FieldInfo, FieldName, FieldType, FieldValue, Reader, TableWriterBuilder, WritableRecord,
 };
 use std::convert::TryFrom;
 use std::path::Path;
@@ -21,6 +20,10 @@ impl FormatReader for DbfReader {
     }
 
     fn supports_write(&self) -> bool {
+        true
+    }
+
+    fn types_dates(&self) -> bool {
         true
     }
 
@@ -60,7 +63,7 @@ impl FormatReader for DbfReader {
     }
 
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
-        write_dbf(path, table)
+        crate::formats::write_atomically(path, |tmp| write_dbf(tmp, table))
     }
 }
 
@@ -70,15 +73,97 @@ impl FormatReader for DbfReader {
 /// header naming none (0x00, or ESRI's 0x57 "the system's ANSI page") is told
 /// by its records: valid UTF-8 is UTF-8 (Octa, QGIS), anything else is
 /// chardetng's guess. Shared with the shapefile reader.
-pub(crate) fn open(path: &Path) -> Result<Reader<std::io::BufReader<std::fs::File>>> {
+pub(crate) fn open(path: &Path) -> Result<Reader<FloatsAsNumeric>> {
     let builder = dbase::ReaderBuilder::new();
     let builder = match unnamed_charset(path) {
         Some(enc) => builder.with_encoding(enc),
         None => builder,
     };
-    builder
-        .open(path)
-        .with_context(|| format!("opening DBF file {}", path.display()))
+    let (source, memo) = FloatsAsNumeric::open(path)
+        .with_context(|| format!("opening DBF file {}", path.display()))?;
+    match memo {
+        Some(memo) => builder.build_with_memo(source, memo),
+        None => builder.build(source),
+    }
+    .with_context(|| format!("opening DBF file {}", path.display()))
+}
+
+/// A DBF file read with every `F` (float) field declared `N` (numeric). Both
+/// store the number as text, but `dbase` parses `F` into an `f32`, so
+/// `1234567.891` read as 1234567.875; dbfread, pyshp and GDAL read a double.
+/// The type byte is swapped as it is read, nothing is written.
+pub(crate) struct FloatsAsNumeric {
+    inner: std::io::BufReader<std::fs::File>,
+    pos: u64,
+    /// Where each `F` type byte stands in the file.
+    marks: Vec<u64>,
+}
+
+impl FloatsAsNumeric {
+    /// The file and, when it has a memo field, its `.dbt` or `.fpt` (the
+    /// crate ignores one its version has no memos for).
+    fn open(path: &Path) -> std::io::Result<(Self, Option<Self>)> {
+        use std::io::Read;
+        let mut head = Vec::new();
+        std::fs::File::open(path)?
+            .take(64 * 1024)
+            .read_to_end(&mut head)?;
+        // 32-byte field descriptors from byte 32 to the 0x0D that ends them,
+        // the type in byte 11, as `dbase` reads them.
+        let (descriptors, _) = head.get(32..).unwrap_or_default().as_chunks::<32>();
+        let types: Vec<u8> = descriptors
+            .iter()
+            .take_while(|d| d[0] != 0x0D)
+            .map(|d| d[11])
+            .collect();
+        let marks = (0..types.len())
+            .filter(|&i| types[i] == b'F')
+            .map(|i| (32 + 32 * i + 11) as u64)
+            .collect();
+        let plain = |path: &Path| -> std::io::Result<Self> {
+            Ok(Self {
+                inner: std::io::BufReader::new(std::fs::File::open(path)?),
+                pos: 0,
+                marks: Vec::new(),
+            })
+        };
+        let memo = match types.contains(&b'M') {
+            true => ["dbt", "fpt"]
+                .map(|ext| path.with_extension(ext))
+                .into_iter()
+                .find(|p| p.is_file())
+                .map(|p| plain(&p))
+                .transpose()?,
+            false => None,
+        };
+        Ok((
+            Self {
+                marks,
+                ..plain(path)?
+            },
+            memo,
+        ))
+    }
+}
+
+impl std::io::Read for FloatsAsNumeric {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        for &at in &self.marks {
+            if let Some(i) = at.checked_sub(self.pos).filter(|&i| i < n as u64) {
+                buf[i as usize] = b'N';
+            }
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for FloatsAsNumeric {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.pos = self.inner.seek(to)?;
+        Ok(self.pos)
+    }
 }
 
 /// The character set of a DBF file whose header names none; `None` lets the
@@ -124,8 +209,8 @@ pub(crate) fn dbf_type_string(info: &FieldInfo) -> &'static str {
         FieldType::Numeric | FieldType::Float | FieldType::Currency | FieldType::Double => {
             "Float64"
         }
-        FieldType::Date => "Date",
-        FieldType::DateTime => "DateTime",
+        FieldType::Date => crate::data::date_infer::DATE_TYPE,
+        FieldType::DateTime => crate::data::date_infer::DATETIME_TYPE,
         FieldType::Character | FieldType::Memo => "Utf8",
     }
 }
@@ -142,7 +227,8 @@ pub(crate) fn field_value_to_cell(value: &FieldValue) -> CellValue {
             CellValue::Date(format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day()))
         }
         FieldValue::Date(None) => CellValue::Null,
-        FieldValue::Float(Some(f)) => CellValue::Float(f64::from(*f)),
+        // `open` reads `F` as `N`; this is for a reader opened some other way.
+        FieldValue::Float(Some(f)) => CellValue::Float(crate::data::f32_number(*f)),
         FieldValue::Float(None) => CellValue::Null,
         FieldValue::Integer(i) => CellValue::Int(i64::from(*i)),
         FieldValue::Currency(c) => CellValue::Float(*c),
@@ -164,130 +250,180 @@ pub(crate) fn field_value_to_cell(value: &FieldValue) -> CellValue {
     }
 }
 
-/// One row pre-converted into `(name, FieldValue)` pairs in declaration order.
-/// Implements `WritableRecord` so we can hand it to the dbase TableWriter.
-struct WriteRow {
-    fields: Vec<FieldValue>,
+/// The widest number field dBASE knows, and the widest text field.
+const NUMBER_WIDTH: usize = 20;
+const TEXT_WIDTH: u8 = 254;
+
+/// How a column is stored. Decided once, from the type and every cell, so the
+/// field the header declares and the values written into it cannot disagree
+/// (`dbase` refuses a value of another kind). A column with a value its type
+/// has no place for is stored as text, which keeps all of them.
+#[derive(Clone, Copy)]
+enum Field {
+    Logical,
+    Integer,
+    Number { decimals: u8 },
+    Date,
+    DateTime,
+    Text,
 }
+
+impl Field {
+    fn of(table: &DataTable, col: usize) -> Result<Self> {
+        let ColumnInfo { name, data_type } = &table.columns[col];
+        let cells = || (0..table.row_count()).filter_map(|r| table.get(r, col));
+        if data_type == "Binary" {
+            bail!("DBF cannot store Binary columns (column '{name}')");
+        }
+        if data_type == "Boolean"
+            && cells().all(|c| matches!(c, CellValue::Bool(_) | CellValue::Null))
+        {
+            return Ok(Self::Logical);
+        }
+        // The binary integer has no empty value, the number field has.
+        if int_field(data_type)
+            && cells().all(|c| matches!(c, CellValue::Int(i) if i32::try_from(*i).is_ok()))
+        {
+            return Ok(Self::Integer);
+        }
+        if crate::data::is_numeric_data_type(data_type)
+            && let Some(decimals) = number_decimals(cells)
+        {
+            return Ok(Self::Number { decimals });
+        }
+        if is_date(data_type)
+            && cells().all(|c| matches!(c, CellValue::Null) || date_value(c).is_some())
+        {
+            return Ok(Self::Date);
+        }
+        // This field has no empty value either: an empty cell became 1970.
+        if is_datetime(data_type) && cells().all(|c| datetime_value(c).is_some()) {
+            return Ok(Self::DateTime);
+        }
+        let longest = cells().map(|c| c.to_string().len()).max().unwrap_or(0);
+        if longest > usize::from(TEXT_WIDTH) {
+            bail!(
+                "a dBASE file holds at most {TEXT_WIDTH} bytes of text in a cell, column \
+                 '{name}' has one of {longest}"
+            );
+        }
+        Ok(Self::Text)
+    }
+
+    /// [`Self::of`] checked that every cell of the column has a value here.
+    fn value(self, cell: &CellValue) -> FieldValue {
+        match (self, cell) {
+            (Self::Logical, CellValue::Bool(b)) => FieldValue::Logical(Some(*b)),
+            (Self::Logical, _) => FieldValue::Logical(None),
+            (Self::Integer, CellValue::Int(i)) => {
+                FieldValue::Integer(i32::try_from(*i).unwrap_or_default())
+            }
+            (Self::Number { .. }, c) => FieldValue::Numeric(number_value(c)),
+            (Self::Date, c) => FieldValue::Date(date_value(c)),
+            (Self::DateTime, c) => match datetime_value(c) {
+                Some(moment) => FieldValue::DateTime(moment),
+                None => FieldValue::Character(None),
+            },
+            (_, CellValue::Null) => FieldValue::Character(None),
+            (_, c) => FieldValue::Character(Some(c.to_string())),
+        }
+    }
+}
+
+/// One row, its values in the order the fields were declared.
+struct WriteRow(Vec<FieldValue>);
 
 impl WritableRecord for WriteRow {
     fn write_using<W: std::io::Write>(
         &self,
         field_writer: &mut dbase::FieldWriter<'_, W>,
     ) -> Result<(), dbase::FieldError> {
-        let mut idx = 0;
-        while field_writer.next_field_name().is_some() {
-            field_writer.write_next_field_value(&self.fields[idx])?;
-            idx += 1;
-        }
-        Ok(())
+        self.0
+            .iter()
+            .try_for_each(|value| field_writer.write_next_field_value(value))
     }
 }
 
 fn write_dbf(path: &Path, table: &DataTable) -> Result<()> {
-    let writer = build_writer_for(path, &table.columns)?;
-    write_rows(writer, table)
-}
-
-fn build_writer_for(
-    path: &Path,
-    columns: &[ColumnInfo],
-) -> Result<TableWriter<std::io::BufWriter<std::fs::File>>> {
+    crate::formats::refuse_repeated_names(&table.columns, "a dBASE")?;
+    let fields: Vec<Field> = (0..table.col_count())
+        .map(|c| Field::of(table, c))
+        .collect::<Result<_>>()?;
     let mut builder = TableWriterBuilder::new();
-    for col in columns {
-        let field_name = FieldName::try_from(col.name.as_str())
-            .map_err(|e| anyhow!("invalid DBF field name '{}': {:?}", col.name, e))?;
-        builder = match col.data_type.as_str() {
-            "Boolean" => builder.add_logical_field(field_name),
-            "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32" => {
-                builder.add_integer_field(field_name)
+    for (col, field) in table.columns.iter().zip(&fields) {
+        let name = FieldName::try_from(col.name.as_str()).map_err(|_| {
+            anyhow!(
+                "a dBASE file cannot hold the column name '{}': use at most 10 characters",
+                col.name
+            )
+        })?;
+        builder = match field {
+            Field::Logical => builder.add_logical_field(name),
+            Field::Integer => builder.add_integer_field(name),
+            Field::Number { decimals } => {
+                builder.add_numeric_field(name, NUMBER_WIDTH as u8, *decimals)
             }
-            // i64/u64 don't fit in DBF Integer (i32) - store as wide Numeric.
-            "Int64" | "UInt64" => builder.add_numeric_field(field_name, 20, 0),
-            "Float32" | "Float64" => builder.add_numeric_field(field_name, 20, 8),
-            t if is_date(t) => builder.add_date_field(field_name),
-            t if is_datetime(t) => builder.add_datetime_field(field_name),
-            "Binary" => {
-                return Err(anyhow!(
-                    "DBF cannot store Binary columns (column '{}')",
-                    col.name
-                ));
-            }
-            // Utf8, Nested, anything else - write as character string.
-            // 254 is the max single-field length in dBase (length is u8).
-            _ => builder.add_character_field(field_name, 254),
+            Field::Date => builder.add_date_field(name),
+            Field::DateTime => builder.add_datetime_field(name),
+            Field::Text => builder.add_character_field(name, TEXT_WIDTH),
         };
     }
-    builder
+    let mut writer = builder
         .build_with_file_dest(path)
-        .with_context(|| format!("creating DBF file {}", path.display()))
-}
-
-fn write_rows(
-    mut writer: TableWriter<std::io::BufWriter<std::fs::File>>,
-    table: &DataTable,
-) -> Result<()> {
-    for (row_idx, row) in table.rows.iter().enumerate() {
-        let mut fields: Vec<FieldValue> = Vec::with_capacity(table.columns.len());
-        for (col_idx, col) in table.columns.iter().enumerate() {
-            let cell = table
-                .edits
-                .get(&(row_idx, col_idx))
-                .or_else(|| row.get(col_idx))
-                .cloned()
-                .unwrap_or(CellValue::Null);
-            fields.push(cell_to_field_value(&cell, &col.data_type));
-        }
+        .with_context(|| format!("creating DBF file {}", path.display()))?;
+    for row in 0..table.row_count() {
+        let values = fields
+            .iter()
+            .enumerate()
+            .map(|(col, field)| field.value(table.get(row, col).unwrap_or(&CellValue::Null)))
+            .collect();
         writer
-            .write_record(&WriteRow { fields })
-            .map_err(|e| anyhow!("writing DBF row {}: {}", row_idx, e))?;
+            .write_record(&WriteRow(values))
+            .map_err(|e| anyhow!("writing DBF row {row}: {e}"))?;
     }
     Ok(())
 }
 
-fn cell_to_field_value(cell: &CellValue, data_type: &str) -> FieldValue {
-    let is_int_field = matches!(
-        data_type,
-        "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32"
-    );
+/// A number cell as the float a number field is written from. `None` for one a
+/// float would round (a long whole number, the digits of an exact decimal
+/// column): those columns are stored as text, digit for digit.
+fn number_value(cell: &CellValue) -> Option<f64> {
     match cell {
-        CellValue::Null => match data_type {
-            "Boolean" => FieldValue::Logical(None),
-            t if is_date(t) => FieldValue::Date(None),
-            t if is_datetime(t) => FieldValue::DateTime(default_datetime()),
-            t if int_field(t) => FieldValue::Integer(0),
-            "Int64" | "UInt64" | "Float32" | "Float64" => FieldValue::Numeric(None),
-            _ => FieldValue::Character(None),
-        },
-        CellValue::Bool(b) => FieldValue::Logical(Some(*b)),
-        CellValue::Int(i) if is_int_field => {
-            FieldValue::Integer((*i).clamp(i32::MIN as i64, i32::MAX as i64) as i32)
-        }
-        CellValue::Int(i) => FieldValue::Numeric(Some(*i as f64)),
-        CellValue::Float(f) if is_int_field => {
-            FieldValue::Integer(f.clamp(i32::MIN as f64, i32::MAX as f64) as i32)
-        }
-        CellValue::Float(f) => FieldValue::Numeric(Some(*f)),
-        CellValue::String(s) => FieldValue::Character(Some(s.clone())),
-        CellValue::Date(s) => parse_date_field(s),
-        CellValue::DateTime(s) => parse_datetime_field(s),
-        CellValue::Time(_) | CellValue::Duration(_) => {
-            FieldValue::Character(Some(cell.to_string()))
-        }
-        CellValue::Binary(_) => FieldValue::Character(None),
-        CellValue::Nested(s) => FieldValue::Character(Some(s.clone())),
+        CellValue::Int(i) if crate::data::float_holds(*i) => Some(*i as f64),
+        CellValue::Float(f) => Some(*f),
+        _ => None,
     }
 }
 
-/// Whether `t` names a date column.
-///
-/// The field declared in the header and the value written into it are decided
-/// in two different places, and they have to agree. They did not: the header
-/// matched the literal string `"Date"` while the value came from the
-/// `CellValue` variant, so a table whose dates were inferred on load - those
-/// columns are spelled `Date32` - declared a Character field and then wrote a
-/// Date into it, which `dbase` rejects. Routing the name through the one
-/// function that knows every spelling Octa uses keeps the two ends together.
+/// The decimals a number field needs for these cells: as many as their values
+/// have, or as many as leave room for the longest one. `None` when one of them
+/// is no number such a field holds.
+fn number_decimals<'a, I: Iterator<Item = &'a CellValue>>(cells: impl Fn() -> I) -> Option<u8> {
+    let (mut whole, mut decimals) = (0, 0);
+    for cell in cells().filter(|c| !matches!(c, CellValue::Null)) {
+        let text = number_value(cell)?.to_string();
+        let (w, d) = text.split_once('.').unwrap_or((&text, ""));
+        whole = whole.max(w.len());
+        decimals = decimals.max(d.len());
+    }
+    if decimals > 0 {
+        decimals = decimals.min(NUMBER_WIDTH.checked_sub(whole + 1)?);
+    }
+    // Rounding to fewer decimals can add a digit in front (9.99 is 10.0).
+    let fits = |d: usize| {
+        cells()
+            .filter_map(number_value)
+            .all(|f| format!("{f:.d$}").len() <= NUMBER_WIDTH)
+    };
+    let decimals = if fits(decimals) {
+        decimals
+    } else {
+        decimals.checked_sub(1).filter(|d| fits(*d))?
+    };
+    u8::try_from(decimals).ok()
+}
+
+/// Whether `t` names a date column, in any spelling Octa uses.
 fn is_date(t: &str) -> bool {
     matches!(
         crate::formats::parquet_reader::data_type_from_string(t),
@@ -310,29 +446,22 @@ fn int_field(t: &str) -> bool {
     )
 }
 
-fn parse_date_field(s: &str) -> FieldValue {
-    let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") else {
-        return FieldValue::Date(None);
+fn date_value(cell: &CellValue) -> Option<dbase::Date> {
+    let (CellValue::Date(s) | CellValue::DateTime(s) | CellValue::String(s)) = cell else {
+        return None;
     };
-    match make_dbase_date(&d) {
-        Some(date) => FieldValue::Date(Some(date)),
-        None => FieldValue::Date(None),
-    }
+    make_dbase_date(&NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()?)
 }
 
-fn parse_datetime_field(s: &str) -> FieldValue {
-    let parsed = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
-        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"));
-    let Ok(ndt) = parsed else {
-        return FieldValue::DateTime(default_datetime());
+fn datetime_value(cell: &CellValue) -> Option<dbase::DateTime> {
+    let (CellValue::Date(s) | CellValue::DateTime(s) | CellValue::String(s)) = cell else {
+        return None;
     };
-    let Some(date) = make_dbase_date(&ndt.date()) else {
-        return FieldValue::DateTime(default_datetime());
-    };
-    let Some(time) = make_dbase_time(ndt.hour(), ndt.minute(), ndt.second()) else {
-        return FieldValue::DateTime(default_datetime());
-    };
-    FieldValue::DateTime(dbase::DateTime::new(date, time))
+    // A value with its own offset is its moment in UTC, as in Parquet; the
+    // field holds whole seconds.
+    let moment = crate::data::date_infer::read_iso(s)?.moment;
+    let time = dbase::Time::new(moment.hour(), moment.minute(), moment.second()).ok()?;
+    Some(dbase::DateTime::new(make_dbase_date(&moment.date())?, time))
 }
 
 /// dbase 0.8 made `Date::new` fallible instead of panicking, and its own range
@@ -342,15 +471,4 @@ fn parse_datetime_field(s: &str) -> FieldValue {
 fn make_dbase_date(d: &NaiveDate) -> Option<dbase::Date> {
     let year = u32::try_from(d.year()).ok()?;
     dbase::Date::new(d.day(), d.month(), year).ok()
-}
-
-fn make_dbase_time(hour: u32, minute: u32, second: u32) -> Option<dbase::Time> {
-    dbase::Time::new(hour, minute, second).ok()
-}
-
-fn default_datetime() -> dbase::DateTime {
-    // 1970-01-01T00:00:00 is inside every range dbase checks, so these cannot fail.
-    let date = dbase::Date::new(1, 1, 1970).expect("epoch date is in range");
-    let time = dbase::Time::new(0, 0, 0).expect("midnight is in range");
-    dbase::DateTime::new(date, time)
 }

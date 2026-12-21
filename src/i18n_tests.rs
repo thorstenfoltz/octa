@@ -454,6 +454,9 @@ const JUST_EXECUTES: &[&str] = &[
     "context_menu.cell_file_reveal",
     "context_menu.cell_file_copy",
     "context_menu.rows_behind", // filters a tab that is already open
+    // The graph's box menu changes the picture in place.
+    "graph.only_branch",
+    "graph.hide_branch",
     "tiles.tile",
     "tiles.side_by_side",
     "tiles.stacked",
@@ -487,6 +490,7 @@ const JUST_EXECUTES: &[&str] = &[
     "edit_menu.insert_row",
     "edit_menu.clear_all_marks",
     "edit_menu.discard_all_edits",
+    "view_menu.graph",     // switches view mode in place
     "view_menu.record",    // switches view mode in place
     "view_menu.timeline",  // switches view mode in place
     "view_menu.reopen_as", // re-reads the file in place
@@ -495,7 +499,7 @@ const JUST_EXECUTES: &[&str] = &[
     "view_menu.split",            // toggles the second row band in place
     "view_menu.split_side",       // same, side by side
     "view_menu.column_navigator", // toggles a docked panel, like SQL / Assistant
-    "view_menu.edit_audit",       // toggles a docked panel, like SQL / Assistant
+    "edit_menu.edit_audit",       // toggles a docked panel, like SQL / Assistant
     "view_menu.add_pane",         // one more band, in place
     "view_menu.remove_pane",
     "view_menu.zoom_reset",

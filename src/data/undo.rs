@@ -4,8 +4,6 @@
 //! reorder rows and columns, `apply_order`/`invert_order`) stay in the core
 //! module; this file only reverses/replays them.
 
-use std::collections::HashMap;
-
 use super::{CellValue, ColumnInfo, DataTable, MarkColor, MarkKey};
 
 /// An undoable action on the data table.
@@ -16,6 +14,10 @@ pub enum UndoAction {
         col: usize,
         old_value: CellValue,
         new_value: CellValue,
+        /// The column's type before this edit widened it to keep every digit
+        /// of the new value (see [`DataTable::widen_to_hold`]), put back with
+        /// the old value.
+        type_before: Option<String>,
     },
     InsertRow {
         index: usize,
@@ -27,6 +29,8 @@ pub enum UndoAction {
         /// Restored alongside the row data on undo so subsequent saves don't
         /// mistake the resurrected row for a fresh INSERT.
         db_tag: Option<i64>,
+        /// The row's own marks and those of its cells, put back by the undo.
+        marks: Vec<(MarkKey, MarkColor)>,
     },
     InsertColumn {
         index: usize,
@@ -40,6 +44,8 @@ pub enum UndoAction {
         data: Vec<CellValue>,
         /// The column's sheet column, put back by the undo.
         col_tag: Option<u32>,
+        /// The column's own marks and those of its cells, put back too.
+        marks: Vec<(MarkKey, MarkColor)>,
     },
     MoveRow {
         from: usize,
@@ -84,6 +90,15 @@ pub enum UndoAction {
     Batch(Vec<UndoAction>),
 }
 
+impl UndoAction {
+    /// Whether taking it back, or doing it again, makes the table differ from
+    /// its file in a way the edits do not show. The action's own change may
+    /// have been saved meanwhile.
+    fn changes_structure(&self) -> bool {
+        !matches!(self, Self::CellEdit { .. } | Self::SetMark { .. })
+    }
+}
+
 impl DataTable {
     /// Undo the last action. Returns true if something was undone.
     pub fn undo(&mut self) -> bool {
@@ -106,77 +121,34 @@ impl DataTable {
             return true;
         }
         if let Some(action) = self.undo_stack.pop() {
+            self.structural_changes |= action.changes_structure();
             match action.clone() {
                 UndoAction::CellEdit {
                     row,
                     col,
                     old_value,
+                    type_before,
                     ..
                 } => {
                     self.edits.insert((row, col), old_value);
-                }
-                UndoAction::InsertRow { index } => {
-                    if index < self.rows.len() {
-                        self.rows.remove(index);
-                        self.hidden_rows_after_remove(index);
-                        if let Some(tags) = self.row_tags_mut()
-                            && index < tags.len()
-                        {
-                            tags.remove(index);
-                        }
-                        // Shift edits back
-                        let mut new_edits = HashMap::new();
-                        for (&(r, c), v) in &self.edits {
-                            if r < index {
-                                new_edits.insert((r, c), v.clone());
-                            } else if r > index {
-                                new_edits.insert((r - 1, c), v.clone());
-                            }
-                        }
-                        self.edits = new_edits;
+                    if let Some(data_type) = type_before
+                        && let Some(column) = self.columns.get_mut(col)
+                    {
+                        column.data_type = data_type;
                     }
                 }
+                UndoAction::InsertRow { index } => self.row_out(index),
                 UndoAction::DeleteRow {
                     index,
                     data,
                     db_tag,
+                    marks,
                 } => {
-                    self.rows.insert(index, data);
-                    self.hidden_rows_after_insert(index);
-                    if let Some(tags) = self.row_tags_mut() {
-                        let ins = index.min(tags.len());
-                        tags.insert(ins, db_tag);
-                    }
-                    // Shift edits forward
-                    let mut new_edits = HashMap::new();
-                    for (&(r, c), v) in &self.edits {
-                        if r < index {
-                            new_edits.insert((r, c), v.clone());
-                        } else {
-                            new_edits.insert((r + 1, c), v.clone());
-                        }
-                    }
-                    self.edits = new_edits;
+                    self.row_in(index, data, db_tag);
+                    self.marks.extend(marks);
                 }
                 UndoAction::InsertColumn { index, .. } => {
-                    if index < self.columns.len() {
-                        self.columns.remove(index);
-                        self.col_tag_remove(index);
-                        for row in &mut self.rows {
-                            if index < row.len() {
-                                row.remove(index);
-                            }
-                        }
-                        let mut new_edits = HashMap::new();
-                        for (&(r, c), v) in &self.edits {
-                            if c < index {
-                                new_edits.insert((r, c), v.clone());
-                            } else if c > index {
-                                new_edits.insert((r, c - 1), v.clone());
-                            }
-                        }
-                        self.edits = new_edits;
-                    }
+                    self.column_out(index);
                 }
                 UndoAction::DeleteColumn {
                     index,
@@ -184,23 +156,10 @@ impl DataTable {
                     data_type,
                     data,
                     col_tag,
+                    marks,
                 } => {
-                    self.columns.insert(index, ColumnInfo { name, data_type });
-                    self.col_tag_insert(index, col_tag);
-                    for (row_idx, row) in self.rows.iter_mut().enumerate() {
-                        let val = data.get(row_idx).cloned().unwrap_or(CellValue::Null);
-                        let ins = index.min(row.len());
-                        row.insert(ins, val);
-                    }
-                    let mut new_edits = HashMap::new();
-                    for (&(r, c), v) in &self.edits {
-                        if c < index {
-                            new_edits.insert((r, c), v.clone());
-                        } else {
-                            new_edits.insert((r, c + 1), v.clone());
-                        }
-                    }
-                    self.edits = new_edits;
+                    self.column_in(index, ColumnInfo { name, data_type }, data, col_tag);
+                    self.marks.extend(marks);
                 }
                 UndoAction::MoveRow { from, to } => {
                     // Reverse the move. Goes through the same helper the
@@ -214,12 +173,10 @@ impl DataTable {
                 UndoAction::ReorderColumns { ref order } => {
                     let inv = Self::invert_order(order);
                     self.apply_order(&inv);
-                    self.structural_changes = true;
                 }
                 UndoAction::ReorderRows { ref order } => {
                     let inv = Self::invert_order(order);
                     self.apply_row_order(&inv);
-                    self.structural_changes = true;
                 }
                 UndoAction::SetMark { key, old_color, .. } => match old_color {
                     Some(c) => {
@@ -261,7 +218,6 @@ impl DataTable {
                 UndoAction::RenameColumn { index, ref old, .. } => {
                     if index < self.columns.len() {
                         self.columns[index].name = old.clone();
-                        self.structural_changes = true;
                     }
                 }
                 UndoAction::Batch(_) => {}
@@ -293,93 +249,31 @@ impl DataTable {
             return true;
         }
         if let Some(action) = self.redo_stack.pop() {
+            self.structural_changes |= action.changes_structure();
             match action.clone() {
                 UndoAction::CellEdit {
                     row,
                     col,
                     new_value,
+                    type_before,
                     ..
                 } => {
+                    if type_before.is_some() {
+                        self.widen_to_hold(col, &new_value);
+                    }
                     self.edits.insert((row, col), new_value);
                 }
                 UndoAction::InsertRow { index } => {
-                    let row = vec![CellValue::Null; self.columns.len()];
-                    let idx = index.min(self.rows.len());
-                    self.rows.insert(idx, row);
-                    self.hidden_rows_after_insert(idx);
-                    if let Some(tags) = self.row_tags_mut() {
-                        tags.insert(idx.min(tags.len()), None);
-                    }
-                    let mut new_edits = HashMap::new();
-                    for (&(r, c), v) in &self.edits {
-                        if r < idx {
-                            new_edits.insert((r, c), v.clone());
-                        } else {
-                            new_edits.insert((r + 1, c), v.clone());
-                        }
-                    }
-                    self.edits = new_edits;
+                    self.row_in(index, vec![CellValue::Null; self.columns.len()], None);
                 }
-                UndoAction::DeleteRow { index, .. } => {
-                    if index < self.rows.len() {
-                        self.rows.remove(index);
-                        self.hidden_rows_after_remove(index);
-                        if let Some(tags) = self.row_tags_mut()
-                            && index < tags.len()
-                        {
-                            tags.remove(index);
-                        }
-                        let mut new_edits = HashMap::new();
-                        for (&(r, c), v) in &self.edits {
-                            if r < index {
-                                new_edits.insert((r, c), v.clone());
-                            } else if r > index {
-                                new_edits.insert((r - 1, c), v.clone());
-                            }
-                        }
-                        self.edits = new_edits;
-                    }
-                }
+                UndoAction::DeleteRow { index, .. } => self.row_out(index),
                 UndoAction::InsertColumn {
                     index,
                     name,
                     data_type,
-                } => {
-                    let idx = index.min(self.columns.len());
-                    self.columns.insert(idx, ColumnInfo { name, data_type });
-                    self.col_tag_insert(idx, None);
-                    for row in &mut self.rows {
-                        row.insert(idx, CellValue::Null);
-                    }
-                    let mut new_edits = HashMap::new();
-                    for (&(r, c), v) in &self.edits {
-                        if c < idx {
-                            new_edits.insert((r, c), v.clone());
-                        } else {
-                            new_edits.insert((r, c + 1), v.clone());
-                        }
-                    }
-                    self.edits = new_edits;
-                }
+                } => self.column_in(index, ColumnInfo { name, data_type }, Vec::new(), None),
                 UndoAction::DeleteColumn { index, .. } => {
-                    if index < self.columns.len() {
-                        self.columns.remove(index);
-                        self.col_tag_remove(index);
-                        for row in &mut self.rows {
-                            if index < row.len() {
-                                row.remove(index);
-                            }
-                        }
-                        let mut new_edits = HashMap::new();
-                        for (&(r, c), v) in &self.edits {
-                            if c < index {
-                                new_edits.insert((r, c), v.clone());
-                            } else if c > index {
-                                new_edits.insert((r, c - 1), v.clone());
-                            }
-                        }
-                        self.edits = new_edits;
-                    }
+                    self.column_out(index);
                 }
                 UndoAction::MoveRow { from, to } => {
                     self.move_row_raw(from, to);
@@ -389,11 +283,9 @@ impl DataTable {
                 }
                 UndoAction::ReorderColumns { ref order } => {
                     self.apply_order(order);
-                    self.structural_changes = true;
                 }
                 UndoAction::ReorderRows { ref order } => {
                     self.apply_row_order(order);
-                    self.structural_changes = true;
                 }
                 UndoAction::SetMark { key, new_color, .. } => match new_color {
                     Some(c) => {
@@ -435,7 +327,6 @@ impl DataTable {
                 UndoAction::RenameColumn { index, ref new, .. } => {
                     if index < self.columns.len() {
                         self.columns[index].name = new.clone();
-                        self.structural_changes = true;
                     }
                 }
                 UndoAction::Batch(_) => {}
@@ -462,3 +353,7 @@ impl DataTable {
 #[cfg(test)]
 #[path = "undo_tests.rs"]
 mod undo_tests;
+
+#[cfg(test)]
+#[path = "undo_random_tests.rs"]
+mod undo_random_tests;

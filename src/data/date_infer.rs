@@ -298,6 +298,24 @@ pub struct Reading {
     pub zone: Option<chrono::FixedOffset>,
 }
 
+/// `s` read with whichever of the two ISO layouts fits, zone or not.
+pub fn read_iso(s: &str) -> Option<Reading> {
+    DateTimeLayout::YmdDashSpace
+        .read(s)
+        .or_else(|| DateTimeLayout::YmdDashT.read(s))
+}
+
+/// The moment in UTC and the offset of a date and time that names its own
+/// zone. A CSV's cells keep the text of the file, `2020-07-01T09:35:48+02:00`,
+/// so a writer that types dates asks this before reading one as a clock.
+pub fn zoned_moment(s: &str) -> Option<(chrono::NaiveDateTime, chrono::FixedOffset)> {
+    if !could_carry_zone(s.trim()) {
+        return None;
+    }
+    let reading = read_iso(s)?;
+    Some((reading.moment, reading.zone?))
+}
+
 /// How a moment is written into a `DateTime` cell: whole seconds bare,
 /// fractions only when there are any.
 pub fn format_moment(m: chrono::NaiveDateTime) -> String {
@@ -330,9 +348,37 @@ pub fn clock_in(utc: chrono::NaiveDateTime, zone: &str) -> chrono::NaiveDateTime
         .map_or(utc, |tz| tz.from_utc_datetime(&utc).naive_local())
 }
 
+/// Whether `clock` shows twice in `tz`: the hour put back in autumn.
+pub fn twice_in(clock: chrono::NaiveDateTime, tz: &chrono_tz::Tz) -> bool {
+    use chrono::TimeZone;
+    matches!(
+        tz.from_local_datetime(&clock),
+        chrono::LocalResult::Ambiguous(..)
+    )
+}
+
+/// `utc` as a `DateTime` cell of a column in `zone` spells it: the clock, with
+/// the offset written out when the zone shows that clock twice. pandas, DuckDB
+/// and Postgres show the offset beside every zoned clock; Octa shows it only
+/// where the clock alone names two moments, and a cell naming its own offset
+/// is its own moment everywhere else in Octa. Without it the second 02:30 of
+/// an autumn night came back as the first, an hour early.
+pub fn clock_text_in(utc: chrono::NaiveDateTime, zone: &str) -> String {
+    use chrono::{Offset, TimeZone};
+    let clock = clock_in(utc, zone);
+    let text = format_moment(clock);
+    match zone.trim().parse::<chrono_tz::Tz>() {
+        Ok(tz) if twice_in(clock, &tz) => {
+            format!("{text}{}", tz.offset_from_utc_datetime(&utc).fix())
+        }
+        _ => text,
+    }
+}
+
 /// The moment `clock` reads in `zone`, in UTC: [`clock_in`] backwards. The
-/// earliest reading for an hour a clock change repeats; `None` for an hour
-/// it skips or a zone nobody knows.
+/// earliest reading for an hour a clock change repeats (as Python, chrono and
+/// JavaScript's Temporal take it; readers write the later one with its offset,
+/// see [`clock_text_in`]); `None` for an hour it skips or a zone nobody knows.
 pub fn utc_of(clock: chrono::NaiveDateTime, zone: &str) -> Option<chrono::NaiveDateTime> {
     use chrono::TimeZone;
     let zone = zone.trim();
@@ -356,12 +402,16 @@ pub fn utc_of(clock: chrono::NaiveDateTime, zone: &str) -> Option<chrono::NaiveD
 /// A date and time `cell` of a column typed `data_type` as the clock in UTC,
 /// for a writer that reads a bare clock as UTC (a server, a database file).
 /// A zoned column's cells are clocks in its zone, so `+02:00` 09:35 goes out
-/// as 07:35. `None` when nothing changes: no zone, UTC already, or a cell
+/// as 07:35. A cell that names its own zone is its own moment, whatever the
+/// column says. `None` when nothing changes: no zone, UTC already, or a cell
 /// that is not a date and time.
 pub fn utc_cell(cell: &CellValue, data_type: &str) -> Option<CellValue> {
     let CellValue::DateTime(s) = cell else {
         return None;
     };
+    if let Some((utc, _)) = zoned_moment(s) {
+        return Some(CellValue::DateTime(format_moment(utc)));
+    }
     let zone = crate::data::timestamp_timezone(data_type).filter(|z| *z != "UTC")?;
     utc_text(s, zone).map(CellValue::DateTime)
 }
@@ -376,23 +426,123 @@ pub fn utc_text(clock: &str, zone: &str) -> Option<String> {
     utc_of(clock, zone).map(format_moment)
 }
 
-/// Every zoned column of `table` moved to UTC, cells and type, for a writer
-/// that takes the clock as it stands (the SQL workspace holds a zoned
-/// column's clock, so a file written from it would keep the clock and lose
-/// the moment).
+/// Every zoned column of `table` moved to UTC, cells and type, and every cell
+/// that names its own zone, for a writer that takes the clock as it stands
+/// (the SQL workspace holds a zoned column's clock, so a file written from it
+/// would keep the clock and lose the moment).
 pub fn zones_to_utc(table: &mut DataTable) {
     for col in 0..table.columns.len() {
-        let data_type = table.columns[col].data_type.clone();
-        if crate::data::timestamp_timezone(&data_type).is_none_or(|z| z == "UTC") {
-            continue;
+        column_to_utc(table, col);
+    }
+}
+
+fn column_to_utc(table: &mut DataTable, col: usize) {
+    let data_type = table.columns[col].data_type.clone();
+    for row in &mut table.rows {
+        if let Some(utc) = row.get(col).and_then(|c| utc_cell(c, &data_type)) {
+            row[col] = utc;
         }
-        for row in &mut table.rows {
-            if let Some(utc) = row.get(col).and_then(|c| utc_cell(c, &data_type)) {
-                row[col] = utc;
-            }
-        }
+    }
+    if crate::data::timestamp_timezone(&data_type).is_some_and(|z| z != "UTC") {
         table.columns[col].data_type = datetime_type(Some("UTC"));
     }
+}
+
+/// `cell` of a column typed `from` as the clock a column typed `to` shows at the same
+/// moment. `None` when nothing changes: `to` names no zone, the cell is no date and
+/// time, or nobody says which zone it is in (it then counts as `to`'s).
+pub fn moved_to_zone(cell: &CellValue, from: &str, to: &str) -> Option<CellValue> {
+    let CellValue::DateTime(s) = cell else {
+        return None;
+    };
+    let zone = crate::data::timestamp_timezone(to)?;
+    let moment = match zoned_moment(s) {
+        Some((utc, _)) => utc,
+        None => {
+            let own = crate::data::timestamp_timezone(from).filter(|z| *z != zone)?;
+            utc_of(read_iso(s)?.moment, own)?
+        }
+    };
+    Some(CellValue::DateTime(clock_text_in(moment, zone)))
+}
+
+/// Give `table`, an answer from SQL, the column types of `columns`, the table its rows
+/// go back into. A cell that SQL answered in another zone than its new column names
+/// (or as text with its own offset, see `sql::by_moment`) moves to that column's clock.
+pub fn take_types(table: &mut DataTable, columns: &[crate::data::ColumnInfo]) {
+    for (col, to) in columns.iter().enumerate().take(table.columns.len()) {
+        if crate::data::timestamp_timezone(&to.data_type).is_none() {
+            continue;
+        }
+        let from = table.columns[col].data_type.clone();
+        for cell in table.rows.iter_mut().filter_map(|row| row.get_mut(col)) {
+            let moved = match &*cell {
+                CellValue::String(s) if zoned_moment(s).is_some() => {
+                    moved_to_zone(&CellValue::DateTime(s.clone()), &from, &to.data_type)
+                }
+                cell => moved_to_zone(cell, &from, &to.data_type),
+            };
+            if let Some(moved) = moved {
+                *cell = moved;
+            }
+        }
+    }
+    table.columns = columns.to_vec();
+}
+
+/// The columns of `tables` that carry one name, as `(table, column)` pairs, for
+/// [`on_one_clock`].
+pub fn named_alike(tables: &[&DataTable]) -> Vec<Vec<(usize, usize)>> {
+    let mut groups: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (t, table) in tables.iter().enumerate() {
+        for (c, column) in table.columns.iter().enumerate() {
+            let group = *at.entry(column.name.as_str()).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[group].push((t, c));
+        }
+    }
+    groups
+}
+
+/// `tables` with the columns of each group on one clock, for code about to compare
+/// them: a cell holds the clock in its column's zone, so `10:00` in Berlin and `09:00`
+/// in London are one moment and two texts. A group whose columns name different zones,
+/// or of which one names a zone and another holds cells that bring their own (a CSV's
+/// `..+02:00`), goes to UTC; a table nothing changes in is handed back as it is. A
+/// column that names no zone keeps its clocks, since nobody knows where they are.
+// ponytail: copies the whole table to move one column; copy the column alone if memory says so.
+pub fn on_one_clock<'a>(
+    tables: &[&'a DataTable],
+    groups: &[Vec<(usize, usize)>],
+) -> Vec<std::borrow::Cow<'a, DataTable>> {
+    use std::borrow::Cow;
+    let mut out: Vec<Cow<'a, DataTable>> = tables.iter().map(|t| Cow::Borrowed(*t)).collect();
+    let zone =
+        |t: usize, c: usize| crate::data::timestamp_timezone(&tables[t].columns[c].data_type);
+    let brings_its_own = |t: usize, c: usize| {
+        is_datetime_type(&tables[t].columns[c].data_type)
+            && (0..tables[t].row_count()).any(|r| {
+                matches!(tables[t].get(r, c), Some(CellValue::DateTime(s)) if zoned_moment(s).is_some())
+            })
+    };
+    for group in groups {
+        let mut zones = group.iter().filter_map(|&(t, c)| zone(t, c));
+        let Some(first) = zones.next() else {
+            continue;
+        };
+        if zones.all(|z| z == first) && !group.iter().any(|&(t, c)| brings_its_own(t, c)) {
+            continue;
+        }
+        for &(t, c) in group {
+            let table = out[t].to_mut();
+            table.apply_edits();
+            column_to_utc(table, c);
+        }
+    }
+    out
 }
 
 /// How many values of a column carry each zone, and how many carry none.
@@ -792,6 +942,67 @@ pub fn promoted_datetime_type(layout: DateTimeLayout, zone: Option<chrono::Fixed
 /// Whether a column type is a date and time, with or without a zone.
 pub fn is_datetime_type(data_type: &str) -> bool {
     data_type.starts_with("Timestamp")
+}
+
+/// How a writer with date types stores a column (ODS, Avro, ORC).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredDate {
+    Date,
+    /// `nanos` when the type counts nanoseconds.
+    DateTime {
+        nanos: bool,
+    },
+}
+
+/// Column `col` as dates or dates and times, or `None` to keep its text: the
+/// type says neither, or a cell does not read as one (a value a change of
+/// type left as text), which a typed column could only drop.
+pub fn stored_date(table: &DataTable, col: usize) -> Option<StoredDate> {
+    let data_type = &table.columns.get(col)?.data_type;
+    // `DateTime` is the name several readers give (SAS, SPSS, dBASE), so it
+    // is asked before the date names it starts like.
+    let kind = if is_datetime_type(data_type) || data_type == "DateTime" {
+        StoredDate::DateTime {
+            nanos: crate::data::counts_nanoseconds(data_type),
+        }
+    } else if data_type.starts_with("Date") {
+        StoredDate::Date
+    } else {
+        return None;
+    };
+    let reads = |cell: &CellValue| match kind {
+        StoredDate::Date => cell_days(cell).is_some(),
+        StoredDate::DateTime { nanos } => {
+            cell_clock(cell).is_some_and(|c| !nanos || c.and_utc().timestamp_nanos_opt().is_some())
+        }
+    };
+    (0..table.row_count())
+        .all(|r| match table.get(r, col) {
+            None | Some(CellValue::Null) => true,
+            Some(cell) => reads(cell),
+        })
+        .then_some(kind)
+}
+
+/// Days since 1970-01-01 of a `Date` cell.
+pub fn cell_days(cell: &CellValue) -> Option<i32> {
+    let CellValue::Date(s) = cell else {
+        return None;
+    };
+    let day = chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()?;
+    i32::try_from((day - chrono::NaiveDate::from_ymd_opt(1970, 1, 1)?).num_days()).ok()
+}
+
+/// The clock of a `DateTime` cell, a `Date` cell at midnight. A cell that
+/// names its own zone gives its moment in UTC.
+pub fn cell_clock(cell: &CellValue) -> Option<chrono::NaiveDateTime> {
+    match cell {
+        CellValue::DateTime(s) => read_iso(s).map(|r| r.moment),
+        CellValue::Date(s) => chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d")
+            .ok()?
+            .and_hms_opt(0, 0, 0),
+        _ => None,
+    }
 }
 
 /// The text of a cell in a text column. The CSV reader types each cell alone,

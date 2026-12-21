@@ -2,7 +2,7 @@
 //! `#[path]`, matching `schema_drift` and `mojibake`.
 
 use super::*;
-use crate::data::ColumnInfo;
+use crate::data::{CellValue, ColumnInfo};
 
 fn one_col(name: &str, vals: &[&str]) -> DataTable {
     let mut t = DataTable::empty();

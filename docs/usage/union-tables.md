@@ -12,6 +12,15 @@ drop it and choose its target type. Columns that appear in only some tables
 are filled with empty cells for the rest. Mixed numeric types widen to a
 common number type; otherwise the column falls back to text.
 
+A chosen type converts the values too, text such as `2024-02-29` or `yes`
+included. When a value does not read as the chosen type, the column stays text
+and every value is kept as it was.
+
+Dates and times in two time zones are moved to UTC, and the column's type
+says so. When one table names a zone and another does not, nobody knows which
+zone the second one means, so the column becomes text and the zoned values
+keep their zone (`2024-07-01 09:00:00+02:00`).
+
 By default column names must match exactly, because to some downstream tools a
 renamed-only-in-case column really is a different column. Tick **Ignore upper
 and lower case in column names** to merge `Amount` and `amount` into one

@@ -33,6 +33,10 @@ Only the schema is read, never the rows: Parquet reads its footer and
 Arrow IPC its header. Other formats fall back to a full read to get
 their columns.
 
+Decimals in text files such as CSV are no drift when only their length
+differs: both files report the longest decimal the folder has for that column.
+Typed files such as Parquet keep the length they state.
+
 A file that cannot be read lands in `skipped` with a reason rather than
 aborting the scan.
 

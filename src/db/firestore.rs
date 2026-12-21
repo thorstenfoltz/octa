@@ -131,7 +131,8 @@ fn json_value(v: &Value) -> Value {
 /// is not finite as Firestore spells it.
 pub(crate) fn cell_value(cell: &CellValue, column: &ColumnInfo) -> Value {
     use base64::Engine as _;
-    // A zoned column's cells are clocks in its zone, a date here is UTC.
+    // A zoned column's cells are clocks in its zone and a cell can name its
+    // own, a date here is UTC.
     let utc = crate::data::date_infer::utc_cell(cell, &column.data_type);
     let cell = utc.as_ref().unwrap_or(cell);
     match cell {
@@ -139,12 +140,7 @@ pub(crate) fn cell_value(cell: &CellValue, column: &ColumnInfo) -> Value {
             json!({ "bytesValue": base64::engine::general_purpose::STANDARD.encode(b) })
         }
         CellValue::DateTime(s) => {
-            let t = s.trim().replacen(' ', "T", 1);
-            let zoned = t.ends_with('Z')
-                || t.rsplit('T')
-                    .next()
-                    .is_some_and(|tm| tm.contains(['+', '-']));
-            json!({ "timestampValue": if zoned { t } else { format!("{t}Z") } })
+            json!({ "timestampValue": format!("{}Z", s.trim().replacen(' ', "T", 1)) })
         }
         CellValue::Float(f) if !f.is_finite() => json!({
             "doubleValue": if f.is_nan() { "NaN" } else if *f > 0.0 { "Infinity" } else { "-Infinity" }

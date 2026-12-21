@@ -1122,12 +1122,7 @@ connection\" for it in Settings > Cloud storage",
         if self.backup_before_modify && !dest.is_cloud() && out_path.exists() {
             octa::formats::backup_existing_file(out_path)?;
         }
-        out_reader.write_file_schema_aware(
-            out_path,
-            table,
-            self.allow_schema_changes,
-            &Default::default(),
-        )?;
+        write_keeping_layout(out_reader, out_path, table, self.allow_schema_changes)?;
         dest.finish()
     }
 
@@ -1349,7 +1344,9 @@ pub fn say_if_partial<E>(run: impl FnOnce() -> Result<Value, E>) -> Result<Value
     octa::formats::partial_reads::take_left_out();
     octa::formats::partial_reads::take_pages();
     octa::formats::partial_reads::take_layout();
+    octa::formats::emptied::take();
     let mut answer = run();
+    let emptied = octa::formats::emptied::take();
     let reads = octa::formats::partial_reads::take();
     let left_out = octa::formats::partial_reads::take_left_out();
     let pages = octa::formats::partial_reads::take_pages();
@@ -1375,10 +1372,16 @@ pub fn say_if_partial<E>(run: impl FnOnce() -> Result<Value, E>) -> Result<Value
         out.entry("scanned_pages_note")
             .or_insert_with(|| pages.join(" ").into());
     }
-    // Excel hides rows, columns or sheets the answer holds all the same.
+    // Excel hides rows, columns or sheets the answer holds all the same, or
+    // a CSV's longer rows got columns of their own.
     if let (Ok(Value::Object(out)), false) = (&mut answer, layout.is_empty()) {
         out.entry("layout_note")
             .or_insert_with(|| layout.join(" ").into());
+    }
+    // A written file has no place for a value that does not fit its column.
+    if let (Ok(Value::Object(out)), false) = (&mut answer, emptied.is_empty()) {
+        let lost: Vec<String> = emptied.iter().map(|e| e.to_string()).collect();
+        out.entry("cells_left_empty").or_insert_with(|| lost.into());
     }
     if let (Ok(Value::Object(out)), Some(first)) = (&mut answer, reads.first()) {
         let files = reads
@@ -1540,18 +1543,19 @@ pub fn cell_from_json(value: &Value, data_type: &str) -> CellValue {
         Value::Null => CellValue::Null,
         Value::Bool(b) => CellValue::Bool(*b),
         Value::Number(n) => {
-            let wants_int = data_type.starts_with("Int") || data_type.starts_with("UInt");
-            // Int column + integral JSON -> Int. Otherwise prefer Float, then
-            // fall back to Int for big integers a column type didn't ask for.
-            if let Some(i) = n.as_i64().filter(|_| wants_int) {
-                CellValue::Int(i)
-            } else if let Some(f) = n.as_f64() {
-                CellValue::Float(f)
+            let digits = n.to_string();
+            let float = || n.as_f64().map(CellValue::Float);
+            // A text column takes the digits as they came: 5 is "5", not "5.0".
+            let cell = if !octa::data::is_numeric_data_type(data_type) {
+                None
+            } else if data_type.starts_with("Float") {
+                float()
             } else if let Some(i) = n.as_i64() {
-                CellValue::Int(i)
+                Some(CellValue::Int(i))
             } else {
-                CellValue::String(n.to_string())
-            }
+                octa::data::decimal::number_cell(&digits).or_else(float)
+            };
+            cell.unwrap_or(CellValue::String(digits))
         }
         Value::String(s) => {
             if let Some(kind) = octa::data::times::TimeKind::of_type(data_type) {
@@ -1621,7 +1625,36 @@ pub fn build_data_table(
     let mut table = DataTable::empty();
     table.columns = column_infos;
     table.rows = table_rows;
+    // A declared `Decimal128(3, 2)` keeps every digit of 7.777 rather than
+    // writing 7.78.
+    table.widen_decimal_columns();
     Ok(table)
+}
+
+/// Write `table` to `path`. Over the text file it came from that file keeps its
+/// separator, decimal mark, byte order mark and character set.
+pub fn write_keeping_layout(
+    writer: &dyn octa::formats::FormatReader,
+    path: &Path,
+    table: &DataTable,
+    allow_schema_changes: bool,
+) -> anyhow::Result<()> {
+    let opts = octa::formats::write_options::WriteOptions::over_source(table, path);
+    writer
+        .write_file_schema_aware(path, table, allow_schema_changes, &opts)
+        .map_err(|e| {
+            if e.chain()
+                .any(|c| c.is::<octa::formats::charset::Unstorable>())
+            {
+                e.context(
+                    "the file keeps its own character set, and some of the new text does not fit \
+                     it. Write the file as UTF-8 first (`convert` with encoding \"utf-8\" to a \
+                     new file), then change that one",
+                )
+            } else {
+                e
+            }
+        })
 }
 
 /// Write options for a tool's `encoding` and `replace_unstorable` (a CSV,

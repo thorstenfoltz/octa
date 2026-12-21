@@ -350,6 +350,10 @@ impl OctaApp {
         mut job: SqlJob,
         mut done: RunDone,
     ) {
+        if let Some(Ok(_)) = &done.copied {
+            let notes = super::renamed_notes("data", &self.tabs[idx].table.columns);
+            super::say_notes(&mut self.status_message, &notes);
+        }
         let tab = &mut self.tabs[idx];
         let feed = job.feed.take();
         let grouped = octa::sql::library_pushed(&done.libraries);

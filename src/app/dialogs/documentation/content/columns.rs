@@ -133,9 +133,23 @@ They keep their original text. They are never blanked and the
 conversion is never refused because of them: a column declared as a
 number can still hold the one cell that reads `n/a`, and that is a far
 more useful answer than either losing the value or being told "no".
+The one exception is a leading zero, see below.
 
 Those cells are flagged as problem cells, so <kbd>F10</kbd> walks
 through them the same way it walks validation failures and outliers.
+
+## Leading zeros
+
+A postcode such as `01067`, a phone number such as `0171 123 456` or a
+part number such as `0007` is a code. A number has no place for the zero
+in front, so a column holding such a value cannot become a whole or
+decimal number. The dialog opens with an error naming the first value and
+its row, and the column stays text. The other ticked columns still
+convert. `0`, `0.5` and `0,5` lose nothing and convert as usual.
+
+If the zeros only pad the numbers to one width (`000123`) and you do want
+them gone, use a cast in the SQL panel, which drops them:
+`SELECT CAST(amount AS BIGINT) AS amount FROM data`.
 
 ## Dates
 
@@ -177,6 +191,15 @@ Save to database stores the right moment, in UTC, on every database
 and in DuckDB and SQLite files.
 In the SQL panel the column is a plain timestamp holding the time
 its cells show.
+
+**The hour that happens twice.** When the clocks go back in autumn, a column
+in a zone with summer time, such as Europe/Berlin, shows the same hour twice.
+Those cells keep their offset, `2024-10-27 02:30:00+02:00` and then
+`2024-10-27 02:30:00+01:00`, so each is saved as its own moment and they sort
+in the order they happened. pandas, DuckDB and Postgres show the offset beside
+every such time; Octa shows it only where the time alone could mean two
+moments. A time typed into that hour without an offset is read as the first
+of the two, as Python and JavaScript read it.
 
 When a column mixes zones, or has values with a zone and values without,
 the dialog says so under the column, with the count per zone ("Mixes
@@ -260,6 +283,10 @@ blocked each, so you can fix them or untick the box.
 
 A column where not a single value converts is never changed, strict or
 not, and the dialog names it too.
+
+The MCP tool `transform_columns` works like strict: with nobody to look at
+the values that would keep their text, a cast where any value does not
+convert is refused and nothing is written.
 
 ## The types
 
@@ -345,6 +372,7 @@ Rules are checked top to bottom and the first match wins (that is the
 "else if" behaviour); reorder them with the ^ / v buttons. If no rule
 matches, the Else value is used. With **Column type** on Automatic, outputs
 that look like numbers become numeric cells and everything else is text.
+An output with a leading zero, such as `007`, stays text and keeps the zero.
 Pick a type there (Text, Whole number, Decimal number, Boolean, Date, Date
 and time) to choose it yourself; values that do not fit keep their text and
 are flagged, so F10 walks them. The result is a new column (name and
@@ -402,7 +430,10 @@ unchanged.
 
 Select several columns in one **Hash** rule to hash them together into one new
 column (a pseudonymous key), for example first + last into person_id. A
-multi-column hash always creates a new column rather than overwriting.
+multi-column hash always creates a new column rather than overwriting. Left
+empty, its name is `hash_` and the column names, `hash_first_last`. A name
+another column already has is refused: **Apply** stays greyed until you pick
+a free one.
 
 ## Output
 
@@ -621,10 +652,16 @@ strategy you pick, so you don't have to fill gaps by hand. Open it via
 
 - **Mean** / **Median** - fill with the average or middle value of the
   column's numbers (numeric columns only).
-- **Mode** - fill with the most common value.
-- **Constant** - fill with a fixed value you type.
+- **Mode** - fill with the most common value, on a tie the one that stands
+  first.
+- **Constant** - fill with a fixed value you type. A value with a leading
+  zero, such as `00000`, is filled in as written, never as the number 0. In
+  a text column the value is always text: `7` among names is the text 7.
 - **Forward fill** - copy the nearest non-empty value from above.
 - **Backward fill** - copy the nearest non-empty value from below.
+
+A whole-number column filled with a value that has decimals, such as the mean
+of 1 and 2, becomes a decimal column, so a save keeps the 1.5.
 
 Only empty/null cells are changed; existing values are left alone. Apply
 writes the result back as a single undoable step. A strategy that doesn't
@@ -658,6 +695,10 @@ As you edit, a live preview shows:
 - **Not found** - old names that do not match any current column.
 - **Collisions** - a new name that clashes with an existing column or is used
   twice. Apply stays disabled until you resolve them.
+
+The same rule holds everywhere a column is renamed: a header renamed in place
+keeps its name when another column already has the new one (the status bar
+says so), and a recipe's rename step refuses such a rename and changes nothing.
 
 **Load from file...** appends more lines from a text file. Applying renames every
 matched column as one step, so a single Undo reverts the whole batch.
@@ -828,7 +869,8 @@ stand out. Open it via **Analyse > Detect outliers...**.
 ## Methods
 
 - **IQR (interquartile range)** - flags cells outside
-  `[Q1 - k*IQR, Q3 + k*IQR]`. The usual `k` is `1.5`.
+  `[Q1 - k*IQR, Q3 + k*IQR]`. The usual `k` is `1.5`. The quartiles are the
+  ones **Summary** shows.
 - **Z-score (standard deviations)** - flags cells whose value is more than
   `k` standard deviations from the mean. The usual `k` is `3`.
 - **Neighbours (for a series over time)** - flags cells that differ from the
@@ -1636,7 +1678,8 @@ flag rows that describe a complaint, or grade free-text feedback.
 The cells of the columns you choose leave your machine and go to TypeSafe
 AI. Its servers are in the United States only, and it names no period after
 which data is deleted. The feature is **off until you switch it on**. Send
-personal or confidential data only if you are allowed to.
+personal or confidential data only if you are allowed to. To keep the data
+in your own hands, let **Your own server** (below) answer instead.
 
 ## Switching it on
 
@@ -1650,6 +1693,32 @@ personal or confidential data only if you are allowed to.
 
 **Parallel requests** (4, from 1 to 256) is how many requests a run sends at
 once. Lower it when you hit a rate limit.
+
+## Your own server
+
+Open models exist that answer the same kind of question, among them **Kev**,
+**Laya** and **Von**. You run such a model yourself, on this computer or on
+another one, and Octa asks it instead of TypeSafe AI. Octa does not download,
+start or stop the model.
+
+1. Start the server and note its address, for example
+   `http://localhost:8000`.
+2. In **Settings > Classify with Jev**, type the address into **Own server
+   (Kev, Laya, Von)**. The line below it says where your cells go from now on.
+3. Click **Refresh** beside **Model**. It fills in the name when the server
+   has only one model. Choose from the list when there are several, or type
+   the name when the server lists none.
+4. Enter an **API key** only if the server asks for one.
+
+Typing the address is your consent for that server. The switch is about
+TypeSafe AI alone and is greyed meanwhile. Take the address out and everything
+is as you left it. The two keys never mix, and a wrong address stops the run
+instead of falling back to TypeSafe AI. A server on this computer is asked
+directly, even when a proxy is set up. Octa waits up to five minutes for an
+answer. An `http://` address on a shared network is not encrypted.
+
+How good the answers are depends on the model and the language of your text,
+so try a few rows first.
 
 ## Running it
 
@@ -1668,6 +1737,8 @@ once. Lower it when you hit a rate limit.
 
 In **Settings > Classify with Jev**:
 
+- **Own server (Kev, Laya, Von)**: the address of a server of your own,
+  starting with `http://` or `https://`. Left empty, TypeSafe AI answers.
 - **Allow sending data to TypeSafe AI**: a tick, once you have read the
   warning and may send this data. Everything below stays greyed without it.
 - **API key**: the key from your TypeSafe account, pasted whole, then
@@ -1735,7 +1806,8 @@ nothing, and the file holds neither your data nor your key.
 The labels are written by TypeSafe AI's Jev model, not by Octa. **Report** at
 the bottom of the dialog (also **Help > Report AI content...**) opens a
 window with a **Report to TypeSafe AI** button for a wrong or inappropriate
-label. See **Chatbot**, Reporting AI content.
+label. With a server of your own it names that model's publisher instead. See
+**Chatbot**, Reporting AI content.
 
 ## Making a run faster
 
@@ -1762,5 +1834,7 @@ The same is available as `octa --classify` and as the MCP tool
 `classify_rows`, which the Assistant can use too. Both obey the same switch.
 Without a Settings window, put `enabled = true` under `[jev]` in
 `settings.toml` or set `OCTA_JEV_ENABLED=1`, and give the key as
-`TYPESAFE_API_KEY`.
+`TYPESAFE_API_KEY`. A server of your own needs `server` and `server_model`
+there, or `OCTA_JEV_SERVER`, `OCTA_JEV_MODEL` and, if it asks for a key,
+`OCTA_JEV_SERVER_KEY`.
 "#;

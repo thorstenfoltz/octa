@@ -47,7 +47,7 @@ For **SELECT** queries:
 {
   "kind": "select",
   "result": {
-    "schema": [{ "name": "<col>", "type": "Utf8" }, …],
+    "schema": [{ "name": "<col>", "type": "<type>" }, …],
     "rows": [[<v>, <v>, …], …],
     "row_count": <n>,
     "truncated": <bool>,
@@ -56,6 +56,10 @@ For **SELECT** queries:
   }
 }
 ```
+
+`type` is the type DuckDB gave the column (`Int64`, `Decimal128(9, 2)`,
+`Date32`, ...), and numbers arrive as JSON numbers. Lists, structs and other
+types without a cell of their own are text.
 
 For **mutation** queries (INSERT / UPDATE / DELETE):
 
@@ -75,8 +79,7 @@ A `CREATE TABLE` / `CREATE VIEW` that adds one table to the workspace is a
 mutation whose `result` holds **that table's rows** rather than `data`, with
 its declared column types, and the response carries `"created": "<name>"`.
 The table is dropped from the workspace again after it is read, so a later
-call cannot query it; `CREATE TABLE x AS SELECT ...` is therefore a way to
-get a typed result set back, not a way to keep state between calls.
+call cannot query it: it is not a way to keep state between calls.
 
 For calls with **`write_to`**:
 
@@ -97,6 +100,13 @@ that could not be used (also put in front of the error when the query
 then fails), and `grouped_on_server`, the tables a SELECT of the query
 counted and grouped on their own server, so only its result was fetched
 (see [Counting and grouping run on the server](../../usage/libraries.md#counting-and-grouping-run-on-the-server)).
+
+A table holding two columns whose names differ only in capitals A to Z
+(`Name` and `name`, or `v` twice) gives the later one the next free number in
+SQL, and the answer lists each as
+`"renamed_columns": [{"table": "data", "column": "name", "sql_name": "name_2"}]`.
+Write `name_2` in the query. See
+[Two columns with one name](../../usage/sql.md#two-columns-with-one-name).
 
 !!! warning "Mutations don't persist"
 
@@ -217,6 +227,9 @@ Each `attach` entry runs DuckDB's `ATTACH` against the target file.
 Every table inside is queryable as `alias.schema.tbl` (DuckDB) or
 `alias.tbl` (SQLite through DuckDB's `sqlite` add-on, downloaded on first
 use). Without it every table is loaded under a name like `alias__table`.
+A table that cannot be loaded that way is left out, and the answer lists it
+as `"tables_left_out": [{"attachment": "shop", "table": "ghost", "reason": "..."}]`;
+when the query fails, the error names it too.
 
 ```json
 {
@@ -409,6 +422,12 @@ answers from its loaded rows instead. See
   message.
 - A query that returns zero rows is reported with `row_count: 0`
   and an empty `rows` array, not an error.
+- Columns in two time zones compare by the clocks they show, not by the
+  moment, so 07:00 in a UTC column and 09:00 in a Berlin column differ in
+  summer. `sql_by_moment = true` in `settings.toml` changes that for every
+  query, see
+  [Two time zones in one query](../../usage/sql.md#two-time-zones-in-one-query).
+  [`join_tables`](join_tables.md) matches by the moment.
 
 ## See also
 

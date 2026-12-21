@@ -74,11 +74,43 @@ enabled.
   it as a table, where a picture with no text reads as `[image/png 640x480]`.
 - **JSON tree** / **YAML tree**: collapsible tree view for JSON / JSONL /
   YAML, and for Jupyter notebooks, which are JSON. Keys are renamable, values editable, and you can add keys to objects
-  in place. A field whose *string* holds a whole JSON document gets a
+  in place. A text stays a text whatever you type, so a postcode keeps its
+  leading zero; any other value, and an empty text, takes the type of what
+  you type. To turn one text into a number, change it in the Raw view or
+  empty it first; for a whole column, use **Change type** in the Table view.
+  In a YAML file every text keeps its quotes as the file had them, so
+  `'NO'` stays quoted and `become: yes` stays bare, and a text you change
+  into a word older YAML readers take for another type (`no`, `12:30`) is
+  quoted. An edit here writes the whole YAML document again, so comments,
+  anchors and tags are not kept. Edit such a file in the Raw view.
+  A field whose *string* holds a whole JSON document gets a
   small `[+]`: click it to unfold that string into a tree of its own,
   keys and all, with every level opened. Display only, so the value
   itself is untouched and the unfolded rows cannot be edited, but they do
-  take part in search.
+  take part in search. In read-only mode (**F8**) nothing in the tree can
+  be edited.
+- **Graph**: the same JSON / YAML document as boxes joined by lines. Every
+  object and list is a box, every entry a row in it. Click a row such as
+  `{} (3 keys)` to open or fold its box; the tree has the same things open.
+  A box shows up to 50 entries (**Settings -> Performance -> Graph view:
+  entries per box**), and a click on its last row, such as `+950`, shows
+  more. The wheel zooms at the pointer, and so do Ctrl + wheel and a pinch;
+  `-`, the percentage (back to 100%) and `+` zoom too, and the window's own
+  zoom (status bar, Ctrl+Plus) makes the graph bigger with the rest. Drag
+  empty space to move the picture. **Fit to window** shows everything that
+  is open. **Zoom to area**, or Ctrl while you drag, draws a rectangle and
+  zooms in until it fills the view.
+  Drag a box to move it, and the boxes it opens move along; hold Shift to
+  move it alone. **Reset layout** puts every box back where Octa placed it.
+  Right-click a box for **Show only this branch** (that box and the boxes it
+  opens) or **Hide this branch** (click its row to bring it back);
+  **Show everything** undoes both.
+  Double-click a value or a key to change it: Enter keeps the change, Escape
+  drops it. Types follow the same rule as in the tree. Search steps through
+  the rows that are shown. **Export PDF / PNG / SVG** saves what the graph
+  shows, also what lies outside the window, so a branch shown alone exports
+  alone; a large picture is written in the background. New keys are added in
+  the tree.
 - **EPUB reader**: chapter-by-chapter reading view for `.epub` files. See
   the **EPUB reader** section for details.
 - **Map view**: slippy-map view for `.geojson` files. See the **Map view**
@@ -107,7 +139,8 @@ still open in Table view.
 ## Unsaved changes in every view
 
 Switching views never needs a save. Change a cell in the Table view, then
-switch to Raw text, the JSON or YAML tree, Markdown or the Compare text diff:
+switch to Raw text, the JSON or YAML tree, the graph, Markdown or the Compare
+text diff:
 the text shows the table the way **Save** would write it. Change the text
 instead and switch back: Table, Record, Chart, Timeline and Map all read the
 edited text. Closing the tab without saving still drops the changes.
@@ -196,8 +229,13 @@ column, and the data columns. The status names the sides by their tab
 names: a changed pair is one row named after each tab, a one-sided row
 reads `only in` and the tab's name (the right one gets ` (2)` when both
 share a name). The command line and the assistant keep the fixed values
-`changed_a`, `changed_b`, `only_in_a`, `only_in_b`. Cross-format comparison works throughout because only the
-textual representation of each cell is compared.
+`changed_a`, `changed_b`, `only_in_a`, `only_in_b`. Cross-format comparison
+works throughout because only the textual representation of each cell is
+compared. A date and time counts by its moment: `09:00:00` and
+`09:00:00.000` are the same, and so are 09:00 in Berlin and 07:00 in UTC on
+a summer day. A number counts by its value: where both sides have a number
+column, `10`, `10.0` and `10.00` are the same, as key and as value. Against a
+text column the text has to match.
 
 ## Tolerance
 
@@ -442,7 +480,8 @@ two full cycles of history. **Advanced** lets you set the season length
 yourself.
 
 The points must be evenly spaced and at least 4. Bucket uneven data first
-with **Analyse > Time series**.
+with **Analyse > Time series**. Monthly, quarterly and yearly forecasts land on
+the same day of the month as the data, and month ends stay month ends.
 
 **Forecast to table** opens the forecast values and ranges in a new tab.
 Exports include the lines; the bands are drawn there as two 95% lines.
@@ -684,13 +723,15 @@ The others speak a form of SQL, so the editor treats them as SQL. Hovering
   Mixed lines all get commented. A `--` after code only goes when the
   selection lies inside that comment.
 - **Format** lays the query (or the marked part) out one clause per line,
-  indented. Comments are kept and the meaning does not change. The style is
+  indented. Comments are kept and the meaning does not change. Strings,
+  numbers and a column called `status` or `month` stay as typed. The style is
   set under **Settings > SQL**, with a live preview: keywords upper, lower or
   as written; 2 spaces, 4 spaces or a tab; commas at the end of a line or at
   the start of the next; `JOIN` level with `FROM` or under it; how long a
   list, a clause or a bracket may be and stay on one line; blank lines
   between statements; a closing semicolon. **Whole query on one line**
-  only tidies spacing and keyword case. **Format
+  only tidies spacing and keyword case, and writes `-- note` as
+  `/* note */`, which would otherwise swallow the rest of the query. **Format
   SQL** can be bound to a key under **Settings > Shortcuts**.
 - The editor has line numbers, syntax-aware case conversion (UPPER / lower)
   via right-click, and a chip-style autocomplete row showing the column
@@ -969,6 +1010,52 @@ first. With Reopen last session on, the editor comes back with your text and
 its file, showing `*` if the two differ. With Keep earlier versions on, Save keeps the replaced file like any
 other save. Files keep their line endings (CRLF stays CRLF). **Open SQL file...**
 and **Save SQL file as...** can get a key under **Settings > Shortcuts**.
+
+## Two columns with one name
+
+SQL does not tell capitals A to Z apart in a column name, so a table holding
+`Name` and `name`, or `v` twice, cannot keep both names. The later column gets
+the next free number: `name_2`, then `name_3`, skipping any name the table
+already has. The status line says so when the table is copied into SQL,
+`octa --sql` prints a `note:` line, and the MCP tool `run_sql` lists them as
+`renamed_columns`. After an `INSERT`, `UPDATE` or `DELETE` the tab keeps its
+own names. A tab in large-file mode and `--stream` are read by DuckDB itself,
+which numbers from `_1` (`name_1`) and does not say so.
+
+## Dates with an offset
+
+A CSV keeps a value such as `2020-07-01T09:35:48+02:00` as the file wrote it.
+In SQL such a value is its moment, on the UTC clock (on the column's own clock
+when the column names a time zone): `09:35+02:00` is `07:35` and `09:35-05:00`
+is `14:35`, so the two sort and compare seven hours apart. A value without an
+offset stays the clock it shows.
+
+## Two time zones in one query
+
+SQL reads a column with a time zone as the clock you see in the table, so it
+compares clocks, not moments. On a summer day `07:00` in a UTC column and
+`09:00` in a Berlin column are the same moment, but in SQL they are different,
+and two rows that both say `09:00` are equal.
+
+To compare by the moment instead, switch on **Settings > SQL > Time zones >
+SQL compares dates by the moment**. Then those two rows are equal in every
+comparison, sort and SQL `JOIN`, every column with a time zone reads in UTC in
+the query and in the result, and a column without one counts as UTC beside a
+column that has one. After an `INSERT`, `UPDATE` or `DELETE` the table shows
+its own time zone again, with the same moments. The setting also holds for
+`octa --sql` and the MCP tool `run_sql`. While it is off, the two times of the
+hour that happens twice in autumn are one clock in SQL, and an `INSERT`,
+`UPDATE` or `DELETE` brings both back as the first of them, so switch it on
+before changing a table that holds that hour.
+
+Files that DuckDB reads by itself always compare by the moment: a tab in
+large-file mode, `--stream`, an attached DuckDB file, a library of Parquet
+files. While the setting is off, such a column reads on the clock of this
+computer, so switch the setting on for a query that puts it beside a loaded
+table.
+
+**Data > Join tables...** has a setting of its own in the same place, and it
+compares by the moment unless you switch it off.
 
 ## Queries from DuckDB 1.x
 

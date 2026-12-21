@@ -47,6 +47,11 @@ variant has no such column. Rows that need attention sort to the top.
 | `missing in N` | N variants do not have the column at all.           |
 | `consistent`   | Same type everywhere.                               |
 
+Decimals in text files such as CSV do not count as drift when only their
+length differs. A CSV states no length, so one file with `2.50` and another
+with `12.50` agree, and both show the longest decimal the folder has for that
+column. A Parquet file does state a length and is held to it.
+
 A file that cannot be read does not stop the scan: it is counted in the
 status line as skipped, and the rest are still compared.
 

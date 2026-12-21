@@ -31,10 +31,10 @@ impl FormatReader for JsonReader {
     }
 
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
+        crate::formats::refuse_repeated_names(&table.columns, "a JSON")?;
         let json = table_to_json_marked(table);
         let content = restore_long_numbers(&serde_json::to_string_pretty(&json)?);
-        std::fs::write(path, content)?;
-        Ok(())
+        crate::formats::write_atomically(path, |tmp| Ok(std::fs::write(tmp, content)?))
     }
 }
 
@@ -64,6 +64,7 @@ impl FormatReader for JsonlReader {
     }
 
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
+        crate::formats::refuse_repeated_names(&table.columns, "a JSON Lines")?;
         let json = table_to_json_marked(table);
         let lines: Vec<String> = json
             .as_array()
@@ -71,8 +72,7 @@ impl FormatReader for JsonlReader {
             .iter()
             .map(|v| restore_long_numbers(&serde_json::to_string(v).unwrap_or_default()))
             .collect();
-        std::fs::write(path, lines.join("\n"))?;
-        Ok(())
+        crate::formats::write_atomically(path, |tmp| Ok(std::fs::write(tmp, lines.join("\n"))?))
     }
 }
 
@@ -111,7 +111,10 @@ pub fn json_to_table(value: Value, path: &Path, format_name: &str) -> Result<Dat
         });
     }
 
-    // Collect all unique keys by flattening objects - preserve insertion order
+    // Every key once, in the order the records give them. A key a record
+    // brings for the first time goes right after the key before it in that
+    // record, not at the end: records leave keys out (a TOML empty cell, a
+    // sparse JSON line), and the first one's gap must not move the column.
     let mut all_keys: Vec<String> = Vec::new();
     let mut seen_keys: HashSet<String> = HashSet::new();
     let mut flat_records: Vec<Vec<(String, Value)>> = Vec::new();
@@ -119,9 +122,21 @@ pub fn json_to_table(value: Value, path: &Path, format_name: &str) -> Result<Dat
     for record in &records {
         let mut flat = Vec::new();
         flatten_value("", record, &mut flat);
-        for (key, _) in &flat {
+        for (i, (key, _)) in flat.iter().enumerate() {
             if seen_keys.insert(key.clone()) {
-                all_keys.push(key.clone());
+                // Only a new key looks for a place, so this costs nothing
+                // per row once every column is known. The key before it in
+                // this record is always placed by now; a first key goes
+                // before the next one already known, else at the end.
+                let place = |k: &String| all_keys.iter().position(|a| a == k);
+                let at = match i.checked_sub(1) {
+                    Some(p) => place(&flat[p].0).map_or(all_keys.len(), |p| p + 1),
+                    None => flat[1..]
+                        .iter()
+                        .find_map(|(k, _)| place(k))
+                        .unwrap_or(all_keys.len()),
+                };
+                all_keys.insert(at, key.clone());
             }
         }
         flat_records.push(flat);
@@ -271,7 +286,7 @@ pub fn table_to_json_array(table: &DataTable) -> Value {
     Value::Array(records)
 }
 
-fn cell_to_json_value(cell: &CellValue) -> Value {
+pub(crate) fn cell_to_json_value(cell: &CellValue) -> Value {
     match cell {
         CellValue::Null => Value::Null,
         CellValue::Bool(b) => Value::Bool(*b),
@@ -281,7 +296,8 @@ fn cell_to_json_value(cell: &CellValue) -> Value {
         CellValue::Date(s) => Value::String(s.clone()),
         CellValue::DateTime(s) => Value::String(s.clone()),
         CellValue::Time(_) | CellValue::Duration(_) => Value::String(cell.to_string()),
-        CellValue::Binary(b) => Value::String(format!("<{} bytes>", b.len())),
+        // The hex the table shows and CSV writes, so the bytes survive.
+        CellValue::Binary(_) => Value::String(cell.to_string()),
         CellValue::Nested(s) => {
             serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone()))
         }

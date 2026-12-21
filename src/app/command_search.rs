@@ -7,6 +7,7 @@ use eframe::egui;
 use egui::text::{LayoutJob, TextFormat};
 use strum::IntoEnumIterator;
 
+use octa::data::ViewMode;
 use octa::i18n::{t, t_english};
 use octa::ui::command_match::rank;
 use octa::ui::settings::{
@@ -54,6 +55,10 @@ pub(crate) const INSIDE: &[(&str, SA)] = &[
     ("calc.kind_next", SA::OpenCalculatedColumn),
     ("calc.kind_session", SA::OpenCalculatedColumn),
     ("calc.kind_abc", SA::OpenCalculatedColumn),
+    ("graph.only_branch", SA::OpenJsonGraph),
+    ("graph.hide_branch", SA::OpenJsonGraph),
+    ("graph.area", SA::OpenJsonGraph),
+    ("graph.reset", SA::OpenJsonGraph),
     ("refdata.mode_currency", SA::OpenReferenceData),
     ("refdata.mode_inflation", SA::OpenReferenceData),
     ("online.inflation", SA::OpenReferenceData),
@@ -78,6 +83,8 @@ pub(crate) const INSIDE: &[(&str, SA)] = &[
     ("settings.copy_hidden_columns", SA::OpenSettings),
     // SQL > Editor: problems marked while writing.
     ("settings.sql_mark_problems", SA::OpenSettings),
+    ("settings.sql_by_moment", SA::OpenSettings),
+    ("settings.join_by_moment", SA::OpenSettings),
     // The Compare view's Ordered and Join results.
     ("compare.open_table", SA::CompareSelectedTabs),
     // The database and cloud connection forms' button.
@@ -95,6 +102,8 @@ pub(crate) const INSIDE: &[(&str, SA)] = &[
     // Chat / Assistant: what the Ask boxes send and keep.
     ("chat.ask_sample_values", SA::OpenSettings),
     ("chat.ask_history_limit", SA::OpenSettings),
+    // Classify with Jev answered by a server of the user's own.
+    ("jev.server", SA::OpenSettings),
     // A Google Cloud connection's key for Delta and Iceberg tables.
     ("cloud.gcs_hmac_id", SA::OpenSettings),
     // The Pivot dialog's button that writes a native Excel pivot table.
@@ -136,6 +145,8 @@ pub(crate) const INSIDE: &[(&str, SA)] = &[
     ("sidebar.hide", SA::ToggleSqlPanel),
     // A BigQuery connection's project that runs and pays for the queries.
     ("db.bq_billing_project", SA::OpenSettings),
+    // An Elasticsearch or OpenSearch connection on a trusted network.
+    ("db.password_over_http", SA::OpenSettings),
 ];
 
 /// A Settings row's label without its closing colon (` :` in French), so
@@ -256,6 +267,9 @@ impl OctaApp {
             SA::ShowRowsBehind => tab
                 .is_none_or(|t| t.drill.is_none())
                 .then(|| t("greyed.not_an_analysis")),
+            SA::OpenJsonGraph => tab
+                .is_none_or(|t| !t.available_view_modes().contains(&ViewMode::Graph))
+                .then(|| t("greyed.view_graph")),
             SA::SaveDbSql | SA::RunSqlOnServer => need_db(),
             SA::ToggleFollow
             | SA::OpenFileVersions

@@ -124,3 +124,19 @@ fn several_zones_and_no_zoneless_value_convert_without_a_key() {
         Some(&CellValue::DateTime("2020-07-01 07:35:48".into()))
     );
 }
+
+#[test]
+fn a_leading_zero_stops_the_replay_by_name() {
+    let mut table = DataTable {
+        columns: vec![ColumnInfo {
+            name: "zip".into(),
+            data_type: "Utf8".into(),
+        }],
+        rows: vec![vec![CellValue::String("01067".into())]],
+        ..DataTable::empty()
+    };
+    let step = ChangeType::new("zip".into(), TargetType::Integer, false);
+    let err = step.apply(&mut table).unwrap_err().to_string();
+    assert!(err.contains("zip") && err.contains("01067"), "{err}");
+    assert_eq!(table.rows[0][0], CellValue::String("01067".into()));
+}

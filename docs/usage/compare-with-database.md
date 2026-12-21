@@ -96,6 +96,9 @@ Tolerance never pairs keys: a number tolerance does not make key `1.0` match
 key `1.001`. When some cells differ only within tolerance, the banner of the
 result tab says "N cells differ only within tolerance".
 
+A number counts by its value: where both sides have a number column, `10`,
+`10.0` and `10.00` are the same, as key and as value.
+
 ## Command line
 
 ```bash

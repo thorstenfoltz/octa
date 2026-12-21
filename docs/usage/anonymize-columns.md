@@ -59,7 +59,9 @@ Select **several** columns in a single **Hash** rule to hash them together into
 one new column (a pseudonymous key). For example, hashing `first` + `last` into
 `person_id` gives every person a stable code without exposing their name. A
 multi-column hash always creates a new column (it never overwrites the sources);
-set its name in the rule.
+set its name in the rule. Left empty, it is `hash_` and the column names,
+`hash_first_last`. A name another column already has is refused: **Apply**
+stays greyed until you pick a free one.
 
 ## Output
 

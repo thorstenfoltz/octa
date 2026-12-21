@@ -46,7 +46,10 @@ impl OctaApp {
             let loaded = table.row_count();
             if loaded < total {
                 match ws.result_page(tab.sql.id, loaded, total - loaded) {
-                    Ok(page) => table.rows.extend(page.rows),
+                    Ok(mut page) => {
+                        octa::data::date_infer::take_types(&mut page, &table.columns);
+                        table.rows.extend(page.rows)
+                    }
                     Err(e) => {
                         tab.sql.error = Some(format!("{e:#}"));
                         return;
@@ -156,7 +159,7 @@ impl OctaApp {
                     // are reset because row/column identity may have changed.
                     let mut mutated = qo.table;
                     if mutated.columns.len() == tab.table.columns.len() {
-                        mutated.columns = tab.table.columns.clone();
+                        octa::data::date_infer::take_types(&mut mutated, &tab.table.columns);
                     }
                     mutated.source_path = tab.table.source_path.clone();
                     mutated.format_name = tab.table.format_name.clone();

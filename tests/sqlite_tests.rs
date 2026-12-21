@@ -269,3 +269,189 @@ fn declared_time_column_reads_as_time() {
     assert_eq!(t.columns[2].data_type, "Utf8");
     assert_eq!(t.get(0, 2), Some(&CellValue::String("09:30:00".into())));
 }
+
+fn seed(path: &std::path::Path, sql: &str) {
+    Connection::open(path).unwrap().execute_batch(sql).unwrap();
+}
+
+/// What `sql` gives, each value as SQLite's own literal, so a value that
+/// changed its storage class shows.
+fn literals(path: &std::path::Path, sql: &str) -> Vec<String> {
+    let conn = Connection::open(path).unwrap();
+    let mut stmt = conn.prepare(sql).unwrap();
+    stmt.query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Save the way the app does: the writer's tags become the new identity.
+fn save_again(path: &std::path::Path, table: &mut DataTable) {
+    table.apply_edits();
+    let tags = SqliteReader
+        .write_file_retagged(path, table, false, &Default::default())
+        .unwrap()
+        .unwrap();
+    table.retag_db_rows(tags);
+}
+
+#[test]
+fn a_table_without_rowid_opens_and_saves() {
+    let f = NamedTempFile::with_suffix(".sqlite").unwrap();
+    seed(
+        f.path(),
+        "CREATE TABLE prices (shop TEXT, item INTEGER, price REAL, PRIMARY KEY (item, shop))
+             WITHOUT ROWID;
+         INSERT INTO prices VALUES ('a', 1, 1.5), ('a', 2, 2.5), ('b', 1, 3.5), ('b', 2, 4.5);",
+    );
+    let mut t = SqliteReader.read_table(f.path(), "prices").unwrap();
+    assert_eq!(t.row_count(), 4);
+    let row = |t: &DataTable, shop: &str, item: i64| {
+        (0..t.row_count())
+            .find(|&r| {
+                t.get(r, 0) == Some(&CellValue::String(shop.into()))
+                    && t.get(r, 1) == Some(&CellValue::Int(item))
+            })
+            .unwrap()
+    };
+    let changed = row(&t, "a", 1);
+    t.set(changed, 2, CellValue::Float(9.5));
+    let moved = row(&t, "b", 1);
+    t.set(moved, 0, CellValue::String("c".into()));
+    t.delete_row(row(&t, "b", 2));
+    let new = t.row_count();
+    t.insert_row(new);
+    for (c, v) in [
+        CellValue::String("d".into()),
+        CellValue::Int(7),
+        CellValue::Float(7.5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        t.set(new, c, v);
+    }
+    save_again(f.path(), &mut t);
+    let all = "SELECT shop || item || ' ' || price FROM prices ORDER BY shop, item";
+    assert_eq!(
+        literals(f.path(), all),
+        ["a1 9.5", "a2 2.5", "c1 3.5", "d7 7.5"]
+    );
+
+    // The new key and the new row are both known to the next save.
+    let (moved, new) = (row(&t, "c", 1), row(&t, "d", 7));
+    t.set(moved, 2, CellValue::Float(0.5));
+    t.set(new, 2, CellValue::Float(1.25));
+    save_again(f.path(), &mut t);
+    assert_eq!(
+        literals(f.path(), all),
+        ["a1 9.5", "a2 2.5", "c1 0.5", "d7 1.25"]
+    );
+}
+
+#[test]
+fn a_column_called_rowid_is_not_taken_for_the_rows_identity() {
+    let f = NamedTempFile::with_suffix(".sqlite").unwrap();
+    seed(
+        f.path(),
+        "CREATE TABLE t (rowid INTEGER, name TEXT);
+         INSERT INTO t VALUES (1, 'a'), (1, 'b'), (NULL, 'c');",
+    );
+    let mut t = SqliteReader.read_table(f.path(), "t").unwrap();
+    t.set(0, 1, CellValue::String("changed".into()));
+    save_again(f.path(), &mut t);
+    assert_eq!(
+        literals(f.path(), "SELECT name FROM t ORDER BY _rowid_"),
+        ["changed", "b", "c"]
+    );
+}
+
+#[test]
+fn a_changed_integer_key_is_known_to_the_next_save() {
+    let f = NamedTempFile::with_suffix(".sqlite").unwrap();
+    seed_users_db(f.path());
+    let mut t = SqliteReader.read_table(f.path(), "users").unwrap();
+    t.set(0, 0, CellValue::Int(10));
+    save_again(f.path(), &mut t);
+    t.set(0, 1, CellValue::String("Alicia".into()));
+    save_again(f.path(), &mut t);
+    assert_eq!(
+        literals(f.path(), "SELECT id || name FROM users ORDER BY id"),
+        ["2Bob", "3Charlie", "10Alicia"]
+    );
+}
+
+#[test]
+fn a_row_that_is_gone_from_the_file_stops_the_save() {
+    let f = NamedTempFile::with_suffix(".sqlite").unwrap();
+    seed_users_db(f.path());
+    let mut t = SqliteReader.read_table(f.path(), "users").unwrap();
+    seed(f.path(), "DELETE FROM users WHERE name = 'Bob'");
+    t.set(0, 1, CellValue::String("Alicia".into()));
+    t.set(1, 1, CellValue::String("Robert".into()));
+    t.apply_edits();
+    let err = SqliteReader.write_file(f.path(), &t).unwrap_err();
+    assert!(format!("{err:#}").contains("row 2"), "{err:#}");
+    assert_eq!(
+        literals(f.path(), "SELECT name FROM users ORDER BY id"),
+        ["Alice", "Charlie"],
+        "nothing is written"
+    );
+}
+
+#[test]
+fn an_edit_leaves_the_other_cells_of_its_row_as_they_were() {
+    let f = NamedTempFile::with_suffix(".sqlite").unwrap();
+    seed(
+        f.path(),
+        "CREATE TABLE shifts (name TEXT, starts TIME, odd TEXT, at TIME);
+         INSERT INTO shifts VALUES ('a', '9:05', CAST(x'ff41' AS TEXT), '08:00:00.500');",
+    );
+    let others = "SELECT quote(starts) || quote(at) || typeof(odd) || hex(odd) FROM shifts";
+    let before = literals(f.path(), others);
+    let mut t = SqliteReader.read_table(f.path(), "shifts").unwrap();
+    t.set(0, 0, CellValue::String("b".into()));
+    save_again(f.path(), &mut t);
+    assert_eq!(literals(f.path(), others), before);
+    assert_eq!(literals(f.path(), "SELECT name FROM shifts"), ["b"]);
+}
+
+#[test]
+fn a_table_whose_name_only_starts_like_sqlites_own_is_listed() {
+    let f = NamedTempFile::with_suffix(".sqlite").unwrap();
+    seed(
+        f.path(),
+        "CREATE TABLE sqlitestats (id INTEGER PRIMARY KEY AUTOINCREMENT);
+         INSERT INTO sqlitestats DEFAULT VALUES;",
+    );
+    let names: Vec<String> = SqliteReader
+        .list_tables(f.path())
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert_eq!(names, ["sqlitestats"]);
+}
+
+/// The edit a script makes: the file opened the way every surface but the
+/// window opens it, one cell changed, saved with column changes refused.
+#[test]
+fn a_text_column_of_numbers_does_not_stop_an_edit_beside_it() {
+    let f = NamedTempFile::with_suffix(".sqlite").unwrap();
+    seed(
+        f.path(),
+        "CREATE TABLE v (id INTEGER PRIMARY KEY, version TEXT, n INT);
+         INSERT INTO v VALUES (1, '1.10', 5), (2, '1.20', 6), (3, '2.0', 7);",
+    );
+    let mut t = octa::formats::read_table_auto(f.path(), None, u64::MAX).unwrap();
+    t.set(0, 2, CellValue::Int(99));
+    save_again(f.path(), &mut t);
+    let t = SqliteReader.read_table(f.path(), "v").unwrap();
+    let version = |r: usize| t.rows[r][1].to_string();
+    assert_eq!(
+        [version(0), version(1), version(2)],
+        ["1.10", "1.20", "2.0"]
+    );
+    assert_eq!(t.rows[0][2], CellValue::Int(99));
+}

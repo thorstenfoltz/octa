@@ -72,6 +72,7 @@ pub fn run(args: Args, format: OutputFormat) -> anyhow::Result<()> {
     // primary file is *always* loaded as `data`; this is the contract the
     // single-file form has carried since the CLI shipped.
     let mut ws = SqlWorkspace::new()?;
+    ws.set_by_moment(octa::sql::by_moment())?;
     let no_file = path.as_os_str().is_empty();
     // Streaming registers `data` as a view over the file, so an aggregate can
     // cover every row of a file far larger than memory. Only the formats
@@ -104,15 +105,22 @@ pub fn run(args: Args, format: OutputFormat) -> anyhow::Result<()> {
             })?;
     }
 
+    for note in ws.renamed_notes() {
+        eprintln!("note: {note}");
+    }
+
     for entry in &attachments {
         let kind = AttachKind::from_path(&entry.path);
-        ws.attach(&entry.path, &entry.name, kind).with_context(|| {
+        let attached = ws.attach(&entry.path, &entry.name, kind).with_context(|| {
             format!(
                 "ATTACHing database '{}' from {}",
                 entry.name,
                 entry.path.display()
             )
         })?;
+        for note in attached.left_out_notes() {
+            eprintln!("warning: {note}");
+        }
     }
 
     // Saved libraries, minus any name a one-off table above already took.

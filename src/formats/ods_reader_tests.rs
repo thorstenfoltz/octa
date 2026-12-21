@@ -29,12 +29,6 @@ fn format_f64_renders_integer_form_when_exact() {
 }
 
 #[test]
-fn format_f64_handles_non_finite() {
-    assert_eq!(format_f64_for_attr(f64::NAN), "0");
-    assert_eq!(format_f64_for_attr(f64::INFINITY), "0");
-}
-
-#[test]
 fn ods_time_and_duration_cells_round_trip_typed() {
     let h = 3_600_000_000_000i64;
     let table = DataTable {
@@ -127,4 +121,22 @@ fn a_column_of_whole_numbers_reads_as_whole_numbers() {
     assert_eq!(back.columns[0].data_type, "Int64");
     assert_eq!(back.columns[1].data_type, "Float64");
     assert_eq!(back.rows[1], [CellValue::Int(-4), CellValue::Float(2.0)]);
+}
+
+/// pandas reads an ODS boolean by its shown text and takes only `TRUE` as
+/// true, so Octa writes the text LibreOffice writes.
+#[test]
+fn a_boolean_shows_the_text_libreoffice_writes() {
+    let mut out = Vec::new();
+    write_bool_cell(&mut out, true).unwrap();
+    write_bool_cell(&mut out, false).unwrap();
+    let xml = String::from_utf8(out).unwrap();
+    assert!(
+        xml.contains("office:boolean-value=\"true\"><text:p>TRUE<"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("office:boolean-value=\"false\"><text:p>FALSE<"),
+        "{xml}"
+    );
 }

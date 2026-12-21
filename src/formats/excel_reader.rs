@@ -128,6 +128,10 @@ impl FormatReader for ExcelReader {
         true
     }
 
+    fn types_dates(&self) -> bool {
+        true
+    }
+
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
         write_excel_styled(path, table, None)
     }
@@ -222,9 +226,11 @@ fn cell_value(cell: Data) -> CellValue {
         }
         // A time-only cell is a serial below 1 (the date part is
         // Excel's day zero); nobody stores a real 1899-12-30 datetime.
-        Data::DateTime(dt) if (0.0..1.0).contains(&dt.as_f64()) => {
-            CellValue::Time(day_fraction_to_nanos(dt.as_f64()))
-        }
+        // Rounding may reach 24:00:00 from 23:59:59.9995 on, which no
+        // clock shows: the day's last millisecond is as close as it gets.
+        Data::DateTime(dt) if (0.0..1.0).contains(&dt.as_f64()) => CellValue::Time(
+            day_fraction_to_nanos(dt.as_f64()).min(crate::data::times::NANOS_PER_DAY - 1_000_000),
+        ),
         Data::DateTime(dt) => excel_date_cell(&dt),
         Data::DateTimeIso(s) => CellValue::DateTime(s),
         Data::DurationIso(s) => crate::data::times::parse_duration(&s)
@@ -728,6 +734,7 @@ fn typed_table(
             );
             kind.data_type(nanos).to_string()
         } else if has_string {
+            crate::data::whole_cells(&mut rows, col_idx);
             "Utf8".to_string()
         } else if has_datetime {
             // A whole day next to date-times is midnight of that day.
@@ -1037,8 +1044,7 @@ fn write_workbook_inner(
             pivot,
         )?;
     }
-    workbook.save(path)?;
-    Ok(())
+    crate::formats::write_atomically(path, |tmp| Ok(workbook.save(tmp)?))
 }
 
 fn write_excel_styled(path: &Path, table: &DataTable, style: Option<&TableStyle>) -> Result<()> {
@@ -1283,17 +1289,24 @@ fn write_cell(
         // failing the save: one junk value in a date column must not cost the
         // user the whole file.
         (CellValue::Date(s) | CellValue::DateTime(s), _) => {
-            match (ExcelDateTime::parse_from_str(s), format) {
-                (Ok(dt), Some(f)) => {
+            // Excel has no zone, so a value with an offset stays its text.
+            // `ExcelDateTime` takes one and drops the seconds before a `+`.
+            let offset = crate::data::date_infer::zoned_moment(s)
+                .is_some_and(|(_, zone)| zone.local_minus_utc() != 0);
+            let date = (!offset)
+                .then(|| ExcelDateTime::parse_from_str(s).ok())
+                .flatten();
+            match (date, format) {
+                (Some(dt), Some(f)) => {
                     worksheet.write_datetime_with_format(row, col, &dt, f)?;
                 }
-                (Ok(dt), None) => {
+                (Some(dt), None) => {
                     worksheet.write_datetime(row, col, &dt)?;
                 }
-                (Err(_), Some(f)) => {
+                (None, Some(f)) => {
                     worksheet.write_string_with_format(row, col, s, f)?;
                 }
-                (Err(_), None) => {
+                (None, None) => {
                     worksheet.write_string(row, col, s)?;
                 }
             }
@@ -1315,10 +1328,10 @@ fn write_cell(
                 None => worksheet.write_number(row, col, days)?,
             };
         }
-        (CellValue::Int(i), Some(f)) => {
+        (CellValue::Int(i), Some(f)) if crate::data::float_holds(*i) => {
             worksheet.write_number_with_format(row, col, *i as f64, f)?;
         }
-        (CellValue::Int(i), None) => {
+        (CellValue::Int(i), None) if crate::data::float_holds(*i) => {
             worksheet.write_number(row, col, *i as f64)?;
         }
         (CellValue::Float(v), Some(f)) => {

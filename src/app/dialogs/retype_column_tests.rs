@@ -556,3 +556,50 @@ fn mixed_pair() -> OctaApp {
     let both = ["2020-07-01 07:35:48 UTC", "2020-07-01 09:35:48 +02:00"];
     app_with(&[("a", &both), ("b", &both)])
 }
+
+/// The user's rule: a text column becomes a number column on the spot, but a
+/// value with a leading zero is an error, said at once and before anything
+/// is converted, while the other columns still go through.
+#[test]
+fn a_leading_zero_is_an_error_and_the_column_stays_text() {
+    let ctx = egui::Context::default();
+    let mut app = app_with(&[("amount", &["12", "7"]), ("zip", &["10115", "01067"])]);
+    let types = |app: &OctaApp| -> Vec<String> {
+        let table = &app.tabs[app.active_tab].table;
+        table.columns.iter().map(|c| c.data_type.clone()).collect()
+    };
+    app.retype_or_prompt(vec![0], TargetType::Integer);
+    assert!(app.retype_dialog.is_none(), "every value converts");
+    assert_eq!(types(&app), ["Int64", "Utf8"]);
+    app.do_undo();
+
+    app.retype_or_prompt(vec![1], TargetType::Integer);
+    let why = octa::i18n::t("retype.leading_zero_column")
+        .replace("{column}", "zip")
+        .replace("{value}", "01067")
+        .replace("{row}", "2");
+    dialog(&ctx, &mut app, vec![]);
+    let texts = dialog(&ctx, &mut app, vec![]);
+    at(&texts, &why);
+    let convert = at(&texts, &octa::i18n::t("retype.apply"));
+    click_dialog(&ctx, &mut app, convert);
+    assert_eq!(types(&app), ["Utf8", "Utf8"]);
+
+    // With a column that converts beside it, that one goes through and the
+    // dialog stays on the other, still saying why.
+    app.retype_dialog = Some(RetypeState::new(vec![0, 1], TargetType::Integer));
+    dialog(&ctx, &mut app, vec![]);
+    let texts = dialog(&ctx, &mut app, vec![]);
+    at(&texts, &why);
+    let convert = at(&texts, &octa::i18n::t("retype.apply"));
+    let texts = click_dialog(&ctx, &mut app, convert);
+    assert_eq!(types(&app), ["Int64", "Utf8"]);
+    assert_eq!(app.retype_dialog.as_ref().expect("stays open").cols, [1]);
+    at(&texts, &why);
+
+    // Another type settles it, and the message goes with the problem.
+    let text = TargetType::ALL.iter().position(|&t| t == TargetType::Text);
+    app.retype_dialog.as_mut().unwrap().target_idx = text.unwrap();
+    let texts = dialog(&ctx, &mut app, vec![]);
+    assert!(!texts.iter().any(|(s, _)| *s == why), "{texts:?}");
+}

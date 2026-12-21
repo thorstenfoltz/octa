@@ -19,6 +19,9 @@ pub enum ViewMode {
     JsonTree,
     /// Collapsible YAML tree view (mirrors JsonTree, fed by the YAML parser).
     YamlTree,
+    /// The same JSON or YAML document as boxes joined by lines; laid out by
+    /// [`json_graph`](super::json_graph).
+    Graph,
     /// Side-by-side comparison of two files. The active tab provides the
     /// left side; the right side is loaded via View -> Compare with...
     /// Two sub-modes toggle within the view (Text Diff / Row Hash Diff).

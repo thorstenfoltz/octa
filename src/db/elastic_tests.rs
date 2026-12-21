@@ -247,3 +247,97 @@ fn cat_indices_figures_are_read_from_text() {
     assert_eq!(f["orders"], (Some(1200), Some(40960)));
     assert_eq!(f["closed"], (None, None));
 }
+
+fn es(host: &str, port: u16, user: &str) -> DbConnection {
+    DbConnection {
+        engine: DbEngine::Elasticsearch,
+        host: host.into(),
+        port,
+        username: user.into(),
+        ..DbConnection::file("t".into(), "es", DbEngine::DuckDb, "", false)
+    }
+}
+
+/// A bare host was plain HTTP on every port but 443 and 9243, so a password on
+/// 9200 crossed the network readable. Now it is HTTPS; a scheme typed in Host
+/// is used as it is, and a jump host keeps plain HTTP inside the tunnel.
+#[test]
+fn a_bare_host_is_https_unless_the_way_is_already_encrypted() {
+    assert_eq!(
+        address(&es("search.example.com", 9200, "")),
+        "https://search.example.com:9200"
+    );
+    assert_eq!(
+        address(&es("search.example.com", 443, "")),
+        "https://search.example.com"
+    );
+    assert_eq!(
+        address(&es("http://10.0.0.5:9200", 9200, "")),
+        "http://10.0.0.5:9200"
+    );
+    let mut tunnelled = es("search.internal", 9200, "");
+    tunnelled.tunnel_port = Some(40123);
+    assert_eq!(address(&tunnelled), "http://127.0.0.1:40123");
+}
+
+/// The password or API key goes in every request, so plain HTTP to another
+/// computer is refused before anything is sent, unless the connection trusts
+/// the network. This computer and a tunnel's end are always fine.
+#[test]
+fn a_secret_never_crosses_plain_http_to_another_computer_unasked() {
+    let refused = |conn: &DbConnection, secret: Option<&str>| {
+        ElasticConnector::connect(conn, secret)
+            .err()
+            .map(|e| format!("{e:#}"))
+    };
+    let far = es("http://10.0.0.5:9200", 9200, "elastic");
+    let err = refused(&far, Some("pw")).expect("a password over plain HTTP is refused");
+    assert!(err.starts_with("Octa did not send this to 'es'"), "{err}");
+    assert!(err.contains("https://"), "{err}");
+    let mut key = far.clone();
+    key.username.clear();
+    key.auth = DbAuth::Token;
+    assert!(
+        refused(&key, Some("id:key"))
+            .unwrap()
+            .contains("the API key")
+    );
+    // No secret, this computer, a tunnel's end, or a trusted network: sent.
+    assert_eq!(refused(&es("http://10.0.0.5:9200", 9200, ""), None), None);
+    assert_eq!(
+        refused(&es("http://localhost:9200", 9200, "elastic"), Some("pw")),
+        None
+    );
+    let mut tunnelled = es("search.internal", 9200, "elastic");
+    tunnelled.tunnel_port = Some(40123);
+    assert_eq!(refused(&tunnelled, Some("pw")), None);
+    let mut trusted = far;
+    trusted.tls.password_over_http = true;
+    assert_eq!(refused(&trusted, Some("pw")), None);
+}
+
+/// A bare host on a server without TLS (a local one in Docker) failed with
+/// rustls' "corrupt message of type InvalidContentType".
+#[test]
+fn a_bare_host_on_a_plain_http_server_says_to_write_http() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+            // Read on until Octa hangs up. Closing with the rest of its TLS
+            // greeting unread resets the connection, and Windows then drops
+            // this answer before Octa has read it (os error 10054).
+            while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
+        }
+    });
+    let mut c = ElasticConnector::connect(&es("127.0.0.1", port, ""), None).unwrap();
+    let err = c.list_tables(None, "main").unwrap_err();
+    assert!(
+        format!("{err:#}").contains(&format!("http://127.0.0.1:{port}")),
+        "{err:#}"
+    );
+}

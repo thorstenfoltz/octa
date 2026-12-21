@@ -356,7 +356,7 @@ pub fn convert(value: f64, from: &Unit, to: &Unit) -> f64 {
 
 /// 12 significant digits: enough for any measurement, and the float noise
 /// of the factors (`2.5399999999999996`) is gone.
-fn tidy(x: f64) -> f64 {
+pub(super) fn tidy(x: f64) -> f64 {
     if !x.is_finite() || x == 0.0 {
         return x;
     }

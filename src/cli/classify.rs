@@ -3,8 +3,8 @@
 //! and its certainty as two new columns. Never modifies FILE. Same engine as
 //! the GUI dialog and the MCP tool `classify_rows`.
 //!
-//! This sends cell data to TypeSafe. It refuses until the feature is switched
-//! on and a key is set (`JevConfig::resolve` says how).
+//! This sends cell data to TypeSafe, or to the server the user has set. It
+//! refuses until that is allowed (`JevConfig::resolve` says how).
 
 use std::path::PathBuf;
 
@@ -73,9 +73,9 @@ pub fn spec_from(o: &Options) -> anyhow::Result<ClassifySpec> {
 }
 
 /// One line for stderr: what was sent and what came back.
-pub fn report_line(r: &RunReport) -> String {
+pub fn report_line(r: &RunReport, service: &str) -> String {
     let mut line = format!(
-        "{} distinct values sent to TypeSafe, {} input tokens",
+        "{} distinct values sent to {service}, {} input tokens",
         r.sent, r.input_tokens
     );
     if r.failed > 0 {
@@ -106,7 +106,7 @@ pub fn run(path: PathBuf, o: Options, format: OutputFormat) -> anyhow::Result<()
         &send,
     )
     .map_err(|e| anyhow::anyhow!("--classify: {e:#}"))?;
-    eprintln!("{}", report_line(&report));
+    eprintln!("{}", report_line(&report, config.service()));
     write_table(&table, format)
 }
 

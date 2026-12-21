@@ -28,7 +28,7 @@ pub mod split;
 
 pub use anonymize::{
     AnonOutput, AnonRule, AnonSource, AnonSpec, AnonStrategy, ColumnsField, FakeKind, HashAlgo,
-    KeepEnd, NamedAnonRule, RedactToken, anonymize_by_name, anonymize_table,
+    KeepEnd, NamedAnonRule, RedactToken, anonymize_by_name, anonymize_table, taken_new_column,
 };
 pub use conditional_value::{
     CaseCond, CaseRule, CaseSpec, build_case_column, infer_case_column_type,

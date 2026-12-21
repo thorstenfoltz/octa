@@ -31,7 +31,9 @@ fn test_write_markdown() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("out.md");
 
+    // A Markdown document's lines, as the reader gives them.
     let mut table = DataTable::empty();
+    table.format_name = Some("Markdown".to_string());
     table.columns = vec![ColumnInfo {
         name: "Line".to_string(),
         data_type: "Utf8".to_string(),
@@ -88,7 +90,9 @@ fn test_markdown_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rt.md");
 
+    // A Markdown document's lines, as the reader gives them.
     let mut table = DataTable::empty();
+    table.format_name = Some("Markdown".to_string());
     table.columns = vec![ColumnInfo {
         name: "Line".to_string(),
         data_type: "Utf8".to_string(),

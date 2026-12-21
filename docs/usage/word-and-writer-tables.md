@@ -56,8 +56,9 @@ name becomes `Column 3`, a repeated one gets `(2)`.
 ## Command line and MCP
 
 Every command that reads a file reads Word and Writer files too, and
-reads the first table. `--describe`, `--validate-schema` and
-`--unique-columns` take `--table` to read another by its name:
+reads the first table. `--head`, `--schema`, `--describe` and the
+other commands that look at one file take `--table` to read another by
+its name:
 
 ```bash
 octa --convert report.docx report.csv

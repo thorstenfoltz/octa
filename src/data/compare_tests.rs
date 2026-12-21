@@ -199,7 +199,7 @@ fn big_integers_and_infinity_are_not_hidden_by_a_tolerance() {
         number_pct: Some(1.0),
         ..opts()
     };
-    let gap = |a: CellValue, b: CellValue| cells_equal(Some(&a), Some(&b), &o);
+    let gap = |a: CellValue, b: CellValue| cells_equal(Some(&a), Some(&b), false, &o);
     // 2^53 + 1 and 2^53 are one f64 apart from nothing; typed or as text.
     let (big, next) = (9_007_199_254_740_993_i64, 9_007_199_254_740_992_i64);
     assert_eq!(
@@ -217,7 +217,7 @@ fn big_integers_and_infinity_are_not_hidden_by_a_tolerance() {
         (CellValue::Int(i64::MIN), CellValue::Int(i64::MAX)),
     ] {
         assert_eq!(
-            cells_equal(Some(&a), Some(&b), &abs_only),
+            cells_equal(Some(&a), Some(&b), false, &abs_only),
             Equality::Different
         );
     }
@@ -388,17 +388,17 @@ fn times_and_durations_within_the_seconds_tolerance() {
     };
     let (ten, ten_01) = (CellValue::Time(36_000 * s), CellValue::Time(36_001 * s));
     assert_eq!(
-        cells_equal(Some(&ten), Some(&ten_01), &opts),
+        cells_equal(Some(&ten), Some(&ten_01), false, &opts),
         Equality::WithinTolerance
     );
     let (five, eight) = (CellValue::Duration(5 * s), CellValue::Duration(8 * s));
     assert_eq!(
-        cells_equal(Some(&five), Some(&eight), &opts),
+        cells_equal(Some(&five), Some(&eight), false, &opts),
         Equality::Different
     );
     let text = CellValue::String("10:00:02".into());
     assert_eq!(
-        cells_equal(Some(&ten), Some(&text), &opts),
+        cells_equal(Some(&ten), Some(&text), false, &opts),
         Equality::WithinTolerance
     );
 }
@@ -427,4 +427,119 @@ fn two_sides_of_one_name_still_read_apart() {
     let labels = CompareLabels::named("data.csv", "data.csv");
     assert_ne!(labels.changed_a, labels.changed_b);
     assert_ne!(labels.only_a, labels.only_b);
+}
+
+fn clocks(data_type: &str, rows: &[(i64, &str)]) -> DataTable {
+    let mut t = DataTable::empty();
+    t.columns = [("id", "Int64"), ("at", data_type)]
+        .map(|(name, ty)| ColumnInfo {
+            name: name.into(),
+            data_type: ty.into(),
+        })
+        .into();
+    t.rows = rows
+        .iter()
+        .map(|(id, at)| vec![CellValue::Int(*id), CellValue::DateTime((*at).into())])
+        .collect();
+    t
+}
+
+const UTC: &str = "Timestamp(Microsecond, Some(\"UTC\"))";
+const BERLIN: &str = "Timestamp(µs, \"Europe/Berlin\")";
+const PLAIN: &str = "Timestamp(Microsecond, None)";
+
+/// Parquet shows `09:00:00.000` for a CSV's `09:00:00`, and every row was "changed".
+#[test]
+fn one_time_in_two_spellings_is_no_change() {
+    let csv = clocks(
+        PLAIN,
+        &[(1, "2024-07-01 09:00:00"), (2, "2024-07-01 09:00:00.25")],
+    );
+    let parquet = clocks(
+        PLAIN,
+        &[
+            (1, "2024-07-01 09:00:00.000"),
+            (2, "2024-07-01 09:00:00.250"),
+        ],
+    );
+    let exact = CompareOptions::default();
+    assert_eq!(compare_ordered(&csv, &parquet, &exact).unchanged, 2);
+    let keyed = compare_join(&csv, &parquet, &["at".into()], &exact).unwrap();
+    assert_eq!((keyed.unchanged, keyed.only_in_a.len()), (2, 0));
+}
+
+#[test]
+fn times_in_two_zones_compare_by_the_moment() {
+    let utc = clocks(
+        UTC,
+        &[(1, "2024-07-01 07:00:00"), (2, "2024-07-01 09:00:00")],
+    );
+    let berlin = clocks(
+        BERLIN,
+        &[
+            (1, "2024-07-01 09:00:00.000"),
+            (2, "2024-07-01 09:00:00.000"),
+        ],
+    );
+    let exact = CompareOptions::default();
+    for r in [
+        compare_ordered(&utc, &berlin, &exact),
+        compare_join(&utc, &berlin, &["id".into()], &exact).unwrap(),
+    ] {
+        assert_eq!(r.unchanged, 1, "the same moment");
+        assert_eq!(r.changed.len(), 1, "one clock, two hours apart");
+        assert_eq!(r.changed[0].row_a, 1);
+    }
+}
+
+/// One column `v` beside an `id`, typed `ty`.
+fn typed(ty: &str, cells: &[CellValue]) -> DataTable {
+    let mut t = table(&["id", "v"], &[]);
+    t.columns[1].data_type = ty.to_string();
+    t.rows = cells
+        .iter()
+        .enumerate()
+        .map(|(i, c)| vec![CellValue::String(i.to_string()), c.clone()])
+        .collect();
+    t
+}
+
+/// `10` read from one file and `10.0` from another is one number. Beside a
+/// text column a number stays the text it shows, so equal text stays equal.
+#[test]
+fn numbers_compare_by_value_in_number_columns() {
+    let whole = typed("Int64", &[CellValue::Int(10), CellValue::Int(7)]);
+    let float = typed("Float64", &[CellValue::Float(10.0), CellValue::Float(7.5)]);
+    let digits = typed(
+        "Decimal128(22, 2)",
+        &[
+            CellValue::String("10.00".into()),
+            CellValue::String("7.00".into()),
+        ],
+    );
+    let text = typed(
+        "Utf8",
+        &[
+            CellValue::String("10.0".into()),
+            CellValue::String("7".into()),
+        ],
+    );
+    let exact = CompareOptions::default();
+    let unchanged = |a: &DataTable, b: &DataTable| {
+        let ordered = compare_ordered(a, b, &exact);
+        let keyed = compare_join(a, b, &["id".into()], &exact).unwrap();
+        assert_eq!(ordered.unchanged, keyed.unchanged);
+        ordered.unchanged
+    };
+    assert_eq!(unchanged(&whole, &float), 1);
+    assert_eq!(unchanged(&whole, &digits), 2);
+    assert_eq!(unchanged(&float, &text), 1, "10.0 and the text 10.0");
+    assert_eq!(unchanged(&whole, &text), 1, "7 and the text 7");
+    // As keys too.
+    let keyed = compare_join(&whole, &float, &["v".into()], &exact).unwrap();
+    assert_eq!((keyed.unchanged, keyed.only_in_a.len()), (1, 1));
+    // Two ids a float cannot tell apart stay two.
+    let long = |n: i64| typed("Int64", &[CellValue::Int(n)]);
+    let (a, b) = (long(9_007_199_254_740_993), long(9_007_199_254_740_992));
+    assert_eq!(unchanged(&a, &b), 0);
 }

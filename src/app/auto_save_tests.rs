@@ -69,3 +69,23 @@ fn raw_markup_holding_a_letter_its_declared_set_lacks_is_skipped() {
     app.tabs[i].raw_content = Some("<a>\u{141}\u{f3}d\u{17a}</a>".into());
     assert!(app.tab_is_auto_saveable(i), "undeclared markup is UTF-8");
 }
+
+/// A folder that is gone or a full disk: the pass counted the tab as saved and
+/// wrote "auto-saved" over the reason it was not.
+#[test]
+fn a_failed_auto_save_says_so() {
+    let (mut app, i) = modified_tab_at("/tmp/octa-no-such/d.csv");
+    app.run_auto_save_pass();
+    assert!(app.tabs[i].is_modified());
+    let said = app.status_message.as_ref().map(|(m, _)| m.clone());
+    let done = octa::i18n::t("auto_save.done").replace("{n}", "1");
+    assert!(said.as_ref().is_some_and(|m| *m != done), "{said:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("d.csv");
+    std::fs::write(&path, "id\n1\n").unwrap();
+    let (mut app, i) = modified_tab_at(&path.to_string_lossy());
+    app.run_auto_save_pass();
+    assert!(!app.tabs[i].is_modified());
+    assert_eq!(app.status_message.map(|(m, _)| m), Some(done));
+}

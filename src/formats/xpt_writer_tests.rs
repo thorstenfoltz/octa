@@ -89,7 +89,13 @@ fn every_kind_of_cell_comes_back() {
     let types: Vec<&str> = back.columns.iter().map(|c| c.data_type.as_str()).collect();
     assert_eq!(
         &types[..5],
-        ["Int64", "Float64", "Int64", "Date", "DateTime"]
+        [
+            "Int64",
+            "Float64",
+            "Int64",
+            "Date32",
+            "Timestamp(Microsecond, None)"
+        ]
     );
     assert_eq!(types[6], "Utf8");
 }

@@ -188,6 +188,21 @@ The **Ordered** and **Join** modes run the same logic as the
 command-line `octa --diff` and the assistant's `diff_tables` tool, so the
 GUI, CLI, and MCP always agree.
 
+## Dates and times
+
+Every mode but Text Diff compares a date and time by its moment, not by how
+a file spells it. `09:00:00` from a CSV and `09:00:00.000` from a Parquet
+file are the same, and so are 09:00 in Berlin and 07:00 in UTC on a summer
+day. The result still shows each side as its file has it. When only one side
+names a time zone, the clocks are compared as they stand.
+
+## Numbers
+
+Every mode but Text Diff compares a number by its value. Where both sides have
+a number column, `10` from one file and `10.0` or `10.00` from another are the
+same, as key and as value. Against a text column the text has to match, so the
+text `10.0` equals the number `10.0` and not the whole number `10`.
+
 ## Tolerance
 
 Open **Tolerance** above the result to count values as the same when they

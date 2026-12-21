@@ -142,11 +142,7 @@ fn tds_cell(data: &tiberius::ColumnData<'static>, offset_as_timestamp: bool) -> 
         D::I16(v) => v.map(|x| CellValue::Int(x.into())),
         D::I32(v) => v.map(|x| CellValue::Int(x.into())),
         D::I64(v) => v.map(CellValue::Int),
-        // Through its shortest text, so a REAL 1.1 reads as 1.1, not as the
-        // 1.100000023841858 a plain widening gives.
-        D::F32(v) => v
-            .and_then(|x| x.to_string().parse().ok())
-            .map(CellValue::Float),
+        D::F32(v) => v.map(|x| CellValue::Float(crate::data::f32_number(x))),
         // FLOAT, and MONEY / SMALLMONEY, which the driver decodes as f64.
         D::F64(v) => v.map(CellValue::Float),
         D::Bit(v) => v.map(CellValue::Bool),

@@ -396,3 +396,129 @@ fn saving_into_a_workbook_keeps_hidden_rows_and_merges() {
     assert_eq!(again.rows[3][2], CellValue::Int(99));
     assert_eq!(again.row_count(), 4);
 }
+
+/// Sheet `Data` with the Excel table `Sales` (item, price, a calculated
+/// total), and formulas on it from the same sheet, another one and a name.
+fn table_workbook(path: &Path) {
+    use rust_xlsxwriter::{Table, TableColumn};
+    let mut wb = Workbook::new();
+    let ws = wb.add_worksheet().set_name("Data").unwrap();
+    for r in 1..=3u32 {
+        ws.write_string(r, 0, format!("i{r}")).unwrap();
+        ws.write_number(r, 1, f64::from(r) * 1.5).unwrap();
+    }
+    let columns = [
+        TableColumn::new().set_header("item"),
+        TableColumn::new().set_header("price"),
+        TableColumn::new()
+            .set_header("total")
+            .set_formula("=Sales[@[price]]*2"),
+    ];
+    let table = Table::new().set_name("Sales").set_columns(&columns);
+    ws.add_table(0, 0, 3, 2, &table).unwrap();
+    let other = wb.add_worksheet().set_name("Other").unwrap();
+    other.write_formula(0, 0, "=SUM(Sales[price])").unwrap();
+    other
+        .write_formula(1, 0, r#"=COUNTIF(Sales[item],"Sales[price]")"#)
+        .unwrap();
+    wb.add_worksheet()
+        .set_name("Plain")
+        .unwrap()
+        .write_formula(0, 0, "=Data!B2")
+        .unwrap();
+    wb.define_name("Prices", "=Sales[price]").unwrap();
+    wb.save(path).unwrap();
+}
+
+/// Read `Data`, change it, save it into the workbook.
+fn change_and_save(path: &Path, change: impl Fn(&mut octa::data::DataTable)) -> anyhow::Result<()> {
+    let mut t = ExcelReader.read_table(path, "Data").unwrap();
+    t.snapshot_sheet_origin();
+    change(&mut t);
+    let p = plan(&t).unwrap().unwrap();
+    xlsx_patch::check(path, &p)?;
+    xlsx_patch::apply(path, &p)
+}
+
+/// Excel keeps a table's column names a second time in the table's own part
+/// and repairs a file where the two differ. A new name goes there too, and
+/// into every formula that uses the old one, as when renaming it in Excel.
+#[test]
+fn renaming_a_column_of_an_excel_table_renames_it_everywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    table_workbook(&path);
+    let before = entries(&path);
+    assert!(sheet_xml(&path, "xl/tables/table1.xml").contains(r#"name="price""#));
+
+    change_and_save(&path, |t| t.rename_column(1, "net [EUR] & tax".into())).unwrap();
+
+    let table = sheet_xml(&path, "xl/tables/table1.xml");
+    assert!(
+        table.contains(r#"name="net [EUR] &amp; tax""#) && !table.contains("price"),
+        "{table}"
+    );
+    let formulas = |part: &str| sheet_xml(&path, part).replace("&apos;", "'");
+    let used = "[net '[EUR'] &amp; tax]]";
+    let data = formulas("xl/worksheets/sheet1.xml");
+    assert!(
+        data.contains(&format!("Sales[[#This Row],{used}*2")) && !data.contains("price"),
+        "{data}"
+    );
+    let other = formulas("xl/worksheets/sheet2.xml");
+    assert!(other.contains(&format!("SUM(Sales[{used})")), "{other}");
+    assert!(
+        other.contains(r#"Sales[price]"#),
+        "quoted text stays: {other}"
+    );
+    let book = formulas("xl/workbook.xml");
+    assert!(book.contains(&format!("Sales[{used}<")), "{book}");
+    assert_eq!(
+        before["xl/worksheets/sheet3.xml"],
+        entries(&path)["xl/worksheets/sheet3.xml"]
+    );
+    let back = ExcelReader.read_table(&path, "Data").unwrap();
+    assert_eq!(back.columns[1].name, "net [EUR] & tax");
+}
+
+#[test]
+fn a_table_whose_names_stay_is_copied_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    table_workbook(&path);
+    let before = entries(&path);
+    change_and_save(&path, |t| t.set(0, 1, CellValue::Float(9.25))).unwrap();
+    let after = entries(&path);
+    for part in ["xl/tables/table1.xml", "xl/worksheets/sheet2.xml"] {
+        assert_eq!(before[part], after[part], "{part}");
+    }
+}
+
+/// Excel takes no empty and no repeated name in a table, capitals aside, so
+/// the save asks instead of writing a file Excel would repair.
+#[test]
+fn a_name_an_excel_table_cannot_have_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    table_workbook(&path);
+    let before = entries(&path);
+    for name in ["ITEM", " ", ""] {
+        let err = change_and_save(&path, |t| t.rename_column(1, name.into())).unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<Refusal>(),
+                Some(Refusal::TableName(cell)) if cell == "B1"
+            ),
+            "{name:?}: {err:#}"
+        );
+        assert_eq!(before, entries(&path), "{name:?}");
+    }
+    // Two names trading places are two names.
+    change_and_save(&path, |t| {
+        t.rename_column(0, "price".into());
+        t.rename_column(1, "item".into());
+    })
+    .unwrap();
+    let other = sheet_xml(&path, "xl/worksheets/sheet2.xml");
+    assert!(other.contains("SUM(Sales[item])"), "{other}");
+}

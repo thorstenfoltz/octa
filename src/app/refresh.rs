@@ -35,6 +35,15 @@ impl ReloadTarget {
     }
 }
 
+/// How a refresh was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RefreshAs {
+    /// Into the same tab, else a new one.
+    pub(crate) in_place: bool,
+    /// See [`ReloadTarget::discard_edits`].
+    pub(crate) discard_edits: bool,
+}
+
 /// What `take_reload_slot` did with a freshly read table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReloadSlot {
@@ -172,16 +181,40 @@ impl OctaApp {
 
     /// Read tab `idx`'s source again, into that tab (`in_place`) or a new one.
     pub(crate) fn refresh_tab(&mut self, idx: usize, in_place: bool, ctx: &egui::Context) {
-        let Some(tab) = self.tabs.get(idx) else {
+        let how = RefreshAs {
+            in_place,
+            discard_edits: false,
+        };
+        self.refresh_tab_as(idx, how, ctx);
+    }
+
+    /// [`Self::refresh_tab`], with leave to throw unsaved edits away. A cloud
+    /// tab whose save is still being uploaded is refreshed once that has
+    /// arrived (`upload_over`): until then the object holds the old file.
+    pub(crate) fn refresh_tab_as(&mut self, idx: usize, how: RefreshAs, ctx: &egui::Context) {
+        let uploading = self.tab_uploading(idx);
+        let Some(tab) = self.tabs.get_mut(idx) else {
             return;
         };
+        if uploading {
+            tab.refresh_after_upload = Some(how);
+            self.status_message = Some((
+                octa::i18n::t("refresh.after_upload"),
+                std::time::Instant::now(),
+            ));
+            return;
+        }
+        let RefreshAs {
+            in_place,
+            discard_edits,
+        } = how;
         let Some(source) = tab.refresh_source() else {
             return;
         };
         self.reload_target = in_place.then_some(ReloadTarget {
             tab: idx,
             source,
-            discard_edits: false,
+            discard_edits,
         });
         let api = tab.api_origin.clone();
         let db = tab.db_origin.clone();

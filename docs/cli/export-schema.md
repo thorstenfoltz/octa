@@ -78,7 +78,8 @@ CREATE TABLE sample (
 ```
 
 Identifiers are emitted bare. A column name that can't work bare, one
-with spaces, punctuation, or a leading digit, is quoted automatically
+with spaces, punctuation, or a leading digit, or a reserved word such as
+`order` or `user`, is quoted automatically
 (`"…"` for Postgres / SQLite / Snowflake, `` `…` `` for MySQL /
 Databricks).
 

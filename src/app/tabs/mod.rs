@@ -62,7 +62,8 @@ impl TabState {
         self.json_value = Some(docs);
         self.json_nested_docs.clear();
         self.json_tree_expanded = std::iter::once(String::new()).collect();
-        self.json_tree_rows = None;
+        self.json_graph = Default::default();
+        self.tree_changed();
         self.json_file_max_depth = depth;
         self.json_expand_depth = 1.min(depth);
         self.json_expand_depth_str = self.json_expand_depth.to_string();
@@ -298,6 +299,7 @@ impl TabState {
             csv_bom: false,
             csv_save_choice: None,
             zone_answer: None,
+            emptied_ok: Vec::new(),
             save_fix: Default::default(),
             fwf_save_choice: None,
             raw_csv_quote: RawCsvQuote::default(),
@@ -314,6 +316,7 @@ impl TabState {
             markdown_render_cache: None,
             json_tree_expanded: std::collections::HashSet::new(),
             json_tree_rows: None,
+            json_graph: Default::default(),
             json_nested_docs: std::collections::HashMap::new(),
             json_value: None,
             yaml_value: None,
@@ -483,6 +486,8 @@ impl TabState {
             chart_server: None,
             cloud_origin: None,
             cloud_file: None,
+            close_after_upload: false,
+            refresh_after_upload: None,
             api_origin: None,
             db_origin: None,
             compressed_origin: None,
@@ -577,6 +582,9 @@ impl TabState {
         }
         if has_yaml {
             modes.push(ViewMode::YamlTree);
+        }
+        if has_json || has_yaml {
+            modes.push(ViewMode::Graph);
         }
         if self.compare_right_path.is_some() {
             modes.push(ViewMode::Compare);

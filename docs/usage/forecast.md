@@ -46,7 +46,8 @@ The season is read from the spacing of the dates:
 A season is only used with at least two full cycles of history; with less,
 the forecast follows the level and trend alone. Monthly, quarterly and yearly
 forecasts step by calendar months, so they land on the same day of the month
-as the data. Under **Advanced**, untick **Season length from the dates** to set
+as the data. Month ends stay month ends: after 31 January and 29 February comes
+31 March. Under **Advanced**, untick **Season length from the dates** to set
 the length yourself.
 
 ### Evenly spaced points

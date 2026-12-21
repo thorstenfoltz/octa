@@ -4,7 +4,8 @@ Merge two or more versions of a table, per row and per cell. With an
 `original` (the table they were all edited from) a change made in one version
 is taken and only different changes to one cell, or a row deleted in one
 version and edited in another, conflict. Without it, every cell where the
-versions differ conflicts and rows from any version are kept.
+versions differ conflicts and rows from any version are kept. `10` and `10.0`
+are the same in a column that holds numbers in every version.
 
 Read-only, so it stays available under `--mcp-read-only`. To save the result,
 pass `merged` on to [`write_table`](write_table.md).

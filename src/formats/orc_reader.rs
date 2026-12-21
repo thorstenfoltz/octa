@@ -1,12 +1,14 @@
+use crate::data::date_infer::{self, StoredDate};
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
+use crate::formats::emptied;
 use anyhow::Result;
 use std::path::Path;
 
 // orc-rust's own arrow, see Cargo.toml.
-use arrow58 as arrow;
-use arrow58::array::*;
-use arrow58::datatypes::{DataType, Field, Schema, TimeUnit};
+use arrow59 as arrow;
+use arrow59::array::*;
+use arrow59::datatypes::{DataType, Field, Schema, TimeUnit};
 
 pub struct OrcReader;
 
@@ -65,17 +67,33 @@ impl FormatReader for OrcReader {
         true
     }
 
+    fn types_dates(&self) -> bool {
+        true
+    }
+
+    fn emptied(&self, table: &DataTable) -> Vec<emptied::Emptied> {
+        emptied::before_writing(table, |col| {
+            let ty = plain_type(&table.columns[col].data_type);
+            if matches!(ty, DataType::Utf8 | DataType::Binary) {
+                return None;
+            }
+            let array = build_array(table, col, &ty);
+            Some(move |row| array.is_null(row))
+        })
+    }
+
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
         use orc_rust::ArrowWriterBuilder;
 
         let schema = build_orc_schema(table);
-        let file = std::fs::File::create(path)?;
-        let mut writer = ArrowWriterBuilder::new(file, schema.clone()).try_build()?;
-
         let batch = build_record_batch(table, &schema)?;
-        writer.write(&batch)?;
-        writer.close()?;
-        Ok(())
+        crate::formats::write_atomically(path, |tmp| {
+            let file = std::fs::File::create(tmp)?;
+            let mut writer = ArrowWriterBuilder::new(file, schema.clone()).try_build()?;
+            writer.write(&batch)?;
+            writer.close()?;
+            Ok(())
+        })
     }
 }
 
@@ -96,8 +114,10 @@ fn arrow_type_to_string(dt: &DataType) -> String {
         DataType::Utf8 | DataType::LargeUtf8 => "Utf8".to_string(),
         DataType::Binary | DataType::LargeBinary => "Binary".to_string(),
         DataType::Date32 | DataType::Date64 => "Date32".to_string(),
-        DataType::Timestamp(_, _) => "Timestamp".to_string(),
-        DataType::Decimal128(_, _) | DataType::Decimal256(_, _) => "Utf8".to_string(),
+        DataType::Timestamp(unit, tz) => format!("Timestamp({unit:?}, {tz:?})"),
+        // Named as the Parquet reader names it, so a decimal is a number
+        // column (sorts, sums, saves as a decimal), not text.
+        DataType::Decimal128(p, s) => format!("Decimal128({p}, {s})"),
         _ => "Utf8".to_string(),
     }
 }
@@ -146,7 +166,7 @@ fn arrow_value_to_cell(array: &dyn Array, row: usize) -> CellValue {
         }
         DataType::Float32 => {
             let a = array.as_any().downcast_ref::<Float32Array>().unwrap();
-            CellValue::Float(a.value(row) as f64)
+            CellValue::Float(crate::data::f32_number(a.value(row)))
         }
         DataType::Float64 => {
             let a = array.as_any().downcast_ref::<Float64Array>().unwrap();
@@ -239,26 +259,22 @@ fn arrow_value_to_cell(array: &dyn Array, row: usize) -> CellValue {
                 secs,
                 nsecs,
                 tz.as_deref(),
-                "%Y-%m-%d %H:%M:%S%.9f",
+                crate::formats::parquet_reader::datetime_layout(nsecs),
             ) {
                 Some(s) => CellValue::DateTime(s),
                 None => CellValue::String(format!("{secs}")),
             }
         }
+        // As the Parquet reader does. A hand-made `int.frac` lost the sign of
+        // every value between -1 and 0: -0.01 read as 0.01.
         DataType::Decimal128(_, scale) => {
             let a = array.as_any().downcast_ref::<Decimal128Array>().unwrap();
-            let v = a.value(row);
-            let scale = *scale as u32;
-            if scale == 0 {
-                CellValue::String(v.to_string())
+            let raw = a.value(row);
+            if *scale == 0 {
+                i64::try_from(raw)
+                    .map_or_else(|_| CellValue::String(raw.to_string()), CellValue::Int)
             } else {
-                let divisor = 10i128.pow(scale);
-                let int_part = v / divisor;
-                let frac_part = (v % divisor).unsigned_abs();
-                CellValue::String(format!(
-                    "{int_part}.{frac_part:0>width$}",
-                    width = scale as usize
-                ))
+                crate::data::decimal::decimal_cell(raw, *scale)
             }
         }
         _ => {
@@ -278,26 +294,12 @@ fn build_orc_schema(table: &DataTable) -> arrow::datatypes::SchemaRef {
         .enumerate()
         .map(|(col_idx, col)| {
             // **Only the types `orc-rust`'s writer can encode may appear
-            // here.** Its `create_encoder` covers signed ints, floats, bool,
-            // Utf8 and Binary and `unimplemented!()`s the rest, so naming a
-            // type it does not know panics the process rather than failing the
-            // write - which is exactly what a `Date32` column used to do.
-            // Unsigned ints widen into the signed type that holds them;
-            // everything else falls back to text, which is what this function
-            // already did for `Timestamp`.
-            // **Two things have to agree here, and only these seven types
-            // satisfy both.** `orc-rust`'s `create_encoder` covers signed
-            // ints, floats, bool, Utf8 and Binary and `unimplemented!()`s the
-            // rest, so naming anything else *panics the process* - which is
-            // what a date column used to do to `octa --convert`. And
-            // `build_record_batch` below builds arrays for Boolean, Int32,
-            // Int64, Float32, Float64, Binary and Utf8 only, so naming an
-            // `Int8` or `Int16` produced a Utf8 array against an Int8 schema
-            // and `RecordBatch::try_new` refused it.
-            //
-            // Narrow ints widen; everything else becomes text, which is what
-            // this function already did for `Timestamp` and which keeps every
-            // value exact where a narrowing cast would not.
+            // here, and `build_record_batch` below must build each one.** Its
+            // `create_encoder` `unimplemented!()`s the rest, so naming another
+            // type panics the process (a date column once did that to
+            // `octa --convert`), and an array of another type than the schema
+            // is refused by `RecordBatch::try_new`. Narrow ints widen; a type
+            // without an encoder becomes text, which keeps every value exact.
             // `orc-rust` cannot write a decimal. One whose every value a
             // double shows exactly (the usual prices and amounts) is a DOUBLE,
             // as it was before Octa read decimals exactly; one holding digits
@@ -309,21 +311,38 @@ fn build_orc_schema(table: &DataTable) -> arrow::datatypes::SchemaRef {
                         None | Some(CellValue::Null | CellValue::Float(_) | CellValue::Int(_))
                     )
                 });
+            // orc-rust 0.9 writes dates and zone-less times (0.8 panicked).
+            // Octa's times are clocks without a zone, ORC's TIMESTAMP.
+            let date = crate::data::date_infer::stored_date(table, col_idx);
             let dt = match col.data_type.as_str() {
                 _ if exact_as_double => DataType::Float64,
-                "Boolean" => DataType::Boolean,
-                "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" => DataType::Int32,
-                "Int64" | "UInt32" => DataType::Int64,
-                "Float32" => DataType::Float32,
-                "Float64" => DataType::Float64,
-                "Binary" => DataType::Binary,
-                _ => DataType::Utf8,
+                _ if date == Some(StoredDate::Date) => DataType::Date32,
+                _ if date == Some(StoredDate::DateTime { nanos: false }) => {
+                    DataType::Timestamp(TimeUnit::Microsecond, None)
+                }
+                _ if date == Some(StoredDate::DateTime { nanos: true }) => {
+                    DataType::Timestamp(TimeUnit::Nanosecond, None)
+                }
+                other => plain_type(other),
             };
             Field::new(&col.name, dt, true)
         })
         .collect();
 
     std::sync::Arc::new(Schema::new(fields))
+}
+
+/// The type of a column that is no date and no decimal, told by its name.
+fn plain_type(data_type: &str) -> DataType {
+    match data_type {
+        "Boolean" => DataType::Boolean,
+        "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" => DataType::Int32,
+        "Int64" | "UInt32" => DataType::Int64,
+        "Float32" => DataType::Float32,
+        "Float64" => DataType::Float64,
+        "Binary" => DataType::Binary,
+        _ => DataType::Utf8,
+    }
 }
 
 fn build_record_batch(
@@ -333,81 +352,12 @@ fn build_record_batch(
     let mut arrays: Vec<ArrayRef> = Vec::new();
 
     for (col_idx, field) in schema.fields().iter().enumerate() {
-        let array: ArrayRef = match field.data_type() {
-            DataType::Boolean => {
-                let values: Vec<Option<bool>> = (0..table.row_count())
-                    .map(|row| match table.get(row, col_idx) {
-                        Some(CellValue::Bool(b)) => Some(*b),
-                        Some(CellValue::Null) | None => None,
-                        Some(v) => v.to_string().parse().ok(),
-                    })
-                    .collect();
-                std::sync::Arc::new(BooleanArray::from(values))
-            }
-            DataType::Int32 => {
-                let values: Vec<Option<i32>> = (0..table.row_count())
-                    .map(|row| cell_to_int(table.get(row, col_idx)).map(|v| v as i32))
-                    .collect();
-                std::sync::Arc::new(Int32Array::from(values))
-            }
-            DataType::Int64 => {
-                let values: Vec<Option<i64>> = (0..table.row_count())
-                    .map(|row| cell_to_int(table.get(row, col_idx)))
-                    .collect();
-                std::sync::Arc::new(Int64Array::from(values))
-            }
-            DataType::Float32 => {
-                let values: Vec<Option<f32>> = (0..table.row_count())
-                    .map(|row| cell_to_float(table.get(row, col_idx)).map(|v| v as f32))
-                    .collect();
-                std::sync::Arc::new(Float32Array::from(values))
-            }
-            DataType::Float64 => {
-                let values: Vec<Option<f64>> = (0..table.row_count())
-                    .map(|row| cell_to_float(table.get(row, col_idx)))
-                    .collect();
-                std::sync::Arc::new(Float64Array::from(values))
-            }
-            DataType::Binary => {
-                let values: Vec<Option<Vec<u8>>> = (0..table.row_count())
-                    .map(|row| match table.get(row, col_idx) {
-                        Some(CellValue::Binary(b)) => Some(b.clone()),
-                        Some(CellValue::Null) | None => None,
-                        Some(v) => Some(v.to_string().into_bytes()),
-                    })
-                    .collect();
-                let refs: Vec<Option<&[u8]>> = values.iter().map(|v| v.as_deref()).collect();
-                std::sync::Arc::new(BinaryArray::from(refs))
-            }
-            DataType::Date32 => {
-                let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-                let values: Vec<Option<i32>> = (0..table.row_count())
-                    .map(|row| match table.get(row, col_idx) {
-                        Some(CellValue::Date(s)) => {
-                            chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
-                                .ok()
-                                .map(|d| d.signed_duration_since(epoch).num_days() as i32)
-                        }
-                        Some(CellValue::Null) | None => None,
-                        _ => None,
-                    })
-                    .collect();
-                std::sync::Arc::new(Date32Array::from(values))
-            }
-            _ => {
-                let values: Vec<Option<String>> = (0..table.row_count())
-                    .map(|row| match table.get(row, col_idx) {
-                        Some(CellValue::Null) | None => None,
-                        Some(v) => Some(v.to_string()),
-                    })
-                    .collect();
-                let refs: Vec<Option<&str>> = values
-                    .iter()
-                    .map(|v: &Option<String>| v.as_deref())
-                    .collect();
-                std::sync::Arc::new(StringArray::from(refs))
-            }
-        };
+        let array = build_array(table, col_idx, field.data_type());
+        if array.null_count() > 0
+            && let Some(lost) = emptied::of(table, col_idx, |row| array.is_null(row))
+        {
+            emptied::note(lost);
+        }
         arrays.push(array);
     }
 
@@ -417,10 +367,99 @@ fn build_record_batch(
     )?)
 }
 
+/// Column `col_idx` as `ty`, one of the types [`build_orc_schema`] names. A value
+/// `ty` has no place for is null.
+fn build_array(table: &DataTable, col_idx: usize, ty: &DataType) -> ArrayRef {
+    match ty {
+        DataType::Boolean => {
+            let values: Vec<Option<bool>> = (0..table.row_count())
+                .map(|row| match table.get(row, col_idx) {
+                    Some(CellValue::Bool(b)) => Some(*b),
+                    Some(CellValue::Null) | None => None,
+                    Some(v) => v.to_string().parse().ok(),
+                })
+                .collect();
+            std::sync::Arc::new(BooleanArray::from(values))
+        }
+        DataType::Int32 => {
+            let values: Vec<Option<i32>> = (0..table.row_count())
+                .map(|row| cell_to_int(table.get(row, col_idx)).and_then(|v| i32::try_from(v).ok()))
+                .collect();
+            std::sync::Arc::new(Int32Array::from(values))
+        }
+        DataType::Int64 => {
+            let values: Vec<Option<i64>> = (0..table.row_count())
+                .map(|row| cell_to_int(table.get(row, col_idx)))
+                .collect();
+            std::sync::Arc::new(Int64Array::from(values))
+        }
+        DataType::Float32 => {
+            let values: Vec<Option<f32>> = (0..table.row_count())
+                .map(|row| cell_to_float(table.get(row, col_idx)).map(|v| v as f32))
+                .collect();
+            std::sync::Arc::new(Float32Array::from(values))
+        }
+        DataType::Float64 => {
+            let values: Vec<Option<f64>> = (0..table.row_count())
+                .map(|row| cell_to_float(table.get(row, col_idx)))
+                .collect();
+            std::sync::Arc::new(Float64Array::from(values))
+        }
+        DataType::Binary => {
+            let values: Vec<Option<Vec<u8>>> = (0..table.row_count())
+                .map(|row| match table.get(row, col_idx) {
+                    Some(CellValue::Binary(b)) => Some(b.clone()),
+                    Some(CellValue::Null) | None => None,
+                    Some(v) => Some(v.to_string().into_bytes()),
+                })
+                .collect();
+            let refs: Vec<Option<&[u8]>> = values.iter().map(|v| v.as_deref()).collect();
+            std::sync::Arc::new(BinaryArray::from(refs))
+        }
+        DataType::Date32 => {
+            let values: Vec<Option<i32>> = (0..table.row_count())
+                .map(|row| table.get(row, col_idx).and_then(date_infer::cell_days))
+                .collect();
+            std::sync::Arc::new(Date32Array::from(values))
+        }
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => {
+            let values: Vec<Option<i64>> = (0..table.row_count())
+                .map(|row| {
+                    let clock = table.get(row, col_idx).and_then(date_infer::cell_clock)?;
+                    clock.and_utc().timestamp_nanos_opt()
+                })
+                .collect();
+            std::sync::Arc::new(TimestampNanosecondArray::from(values))
+        }
+        DataType::Timestamp(_, _) => {
+            let values: Vec<Option<i64>> = (0..table.row_count())
+                .map(|row| {
+                    let clock = table.get(row, col_idx).and_then(date_infer::cell_clock)?;
+                    Some(clock.and_utc().timestamp_micros())
+                })
+                .collect();
+            std::sync::Arc::new(TimestampMicrosecondArray::from(values))
+        }
+        _ => {
+            let values: Vec<Option<String>> = (0..table.row_count())
+                .map(|row| match table.get(row, col_idx) {
+                    Some(CellValue::Null) | None => None,
+                    Some(v) => Some(v.to_string()),
+                })
+                .collect();
+            let refs: Vec<Option<&str>> = values
+                .iter()
+                .map(|v: &Option<String>| v.as_deref())
+                .collect();
+            std::sync::Arc::new(StringArray::from(refs))
+        }
+    }
+}
+
 fn cell_to_int(cell: Option<&CellValue>) -> Option<i64> {
     match cell {
         Some(CellValue::Int(i)) => Some(*i),
-        Some(CellValue::Float(f)) => Some(*f as i64),
+        Some(CellValue::Float(f)) => emptied::whole(*f),
         Some(CellValue::Null) | None => None,
         Some(v) => v.to_string().parse().ok(),
     }

@@ -216,6 +216,11 @@ octa --convert trips.parquet trips.csv --time-zones column
   the last one. It is named after the date column, `pickup_zone`; the ending
   comes from Settings.
 
+A CSV whose times carry an offset (`2020-07-01T09:35:48+02:00`) counts as such a
+column when every value has the same one. Where the offsets differ, or some
+values have none, the column is
+[written as text](../usage/saving.md#offsets).
+
 Without the flag the answer saved in
 [Settings](../usage/saving.md#time-zones) applies. While that is to ask, the
 date and time is written alone and a note on standard error names the columns:
@@ -223,6 +228,21 @@ date and time is written alone and a note on standard error names the columns:
 ```text
 note: trips.csv does not hold the time zone of pickup; --time-zones text or column keeps it
 ```
+
+### Values that do not fit
+
+Every column of a Parquet, Arrow or ORC file has one type. A value of another
+kind, such as text that SQLite lets stand in a column of numbers, is empty in
+the file. The file is still written, and a warning on standard error names each
+column, how many values it was, and the first of them:
+
+```text
+warning: shop.parquet: 12 value(s) in column price do not fit its type Int64 and are empty in the file, the first is n/a
+```
+
+Every action that writes such a file says this, not only `--convert`. To keep
+the values, write a format without column types, such as CSV, or turn the column
+into text first.
 
 ### Fixed width
 

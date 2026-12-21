@@ -51,8 +51,10 @@ pub(crate) fn render_partition_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     let zoned = {
         let table = &app.tabs[app.active_tab].table;
         let target = format!("x.{}", preview_ext(table, &st.format));
-        if writes_one_workbook(table, &st) || app.loses_zones(std::path::Path::new(&target)) {
-            zoned_names(table)
+        let target = std::path::Path::new(&target);
+        let whole = writes_one_workbook(table, &st);
+        if whole || app.loses_zones(target) {
+            zoned_names(table, whole || app.types_dates(target))
         } else {
             Vec::new()
         }
@@ -400,8 +402,12 @@ fn start_split(app: &mut OctaApp, st: &PartitionState, ctx: &egui::Context) -> R
     }
     let stem = source_stem(&snap);
     let whole = writes_one_workbook(&snap, st);
-    let keeps = !whole && !app.loses_zones(&check);
-    octa::data::zone_save::settle(&mut snap, keeps, &st.zones);
+    let writer = if whole {
+        app.registry.reader_by_name("Excel")
+    } else {
+        app.registry.reader_for_path(&check)
+    };
+    octa::data::zone_save::settle(&mut snap, writer, &st.zones);
 
     st.cancel.store(false, Ordering::Relaxed);
     st.progress.store(0, Ordering::Relaxed);
@@ -413,6 +419,7 @@ fn start_split(app: &mut OctaApp, st: &PartitionState, ctx: &egui::Context) -> R
         Arc::clone(&st.result),
     );
     let ctx = ctx.clone();
+    let tab = app.tabs[app.active_tab].id;
     let task = app.long_tasks.start(octa::i18n::t("partition.title"));
     std::thread::spawn(move || {
         let _task = task;
@@ -455,7 +462,7 @@ fn start_split(app: &mut OctaApp, st: &PartitionState, ctx: &egui::Context) -> R
                 },
             )
         })()
-        .map(|o| (o, out_dir))
+        .map(|o| (o, out_dir, tab, octa::formats::emptied::take()))
         .map_err(|e| format!("{e:#}"));
         if let Ok(mut slot) = result.lock() {
             *slot = Some(outcome);
@@ -476,7 +483,7 @@ impl OctaApp {
             return;
         };
         match done {
-            Ok((outcome, dir)) => {
+            Ok((outcome, dir, tab, lost)) => {
                 // A cancelled workbook split returns no sheets, so it reads
                 // "cancelled" through the file branch.
                 let text = if let Some(book) = outcome.parts.first()
@@ -497,6 +504,7 @@ impl OctaApp {
                 };
                 self.status_message = Some((text, std::time::Instant::now()));
                 self.partition_dialog = None;
+                self.warn_emptied(tab, &lost);
             }
             Err(e) => {
                 if st.close_when_done {

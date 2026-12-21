@@ -3,9 +3,10 @@
 //! The Summary tab (Analyse -> Summary) shows one row per source column with
 //! a chosen set of descriptive statistics. The heavy lifting is a single
 //! DuckDB `SUMMARIZE data` pass (min / max / approx-unique / avg / std /
-//! quartiles / count / null-percentage); the few extra figures we surface
-//! (null count, distinct ratio, total rows) are derived from that pass plus
-//! the snapshot's own row count.
+//! count / null-percentage); the few extra figures we surface (null count,
+//! distinct ratio, total rows) are derived from that pass plus the
+//! snapshot's own row count. Its quartiles are estimates, so those come from
+//! the cells ([`quartiles`]).
 //!
 //! Output column headers are stable `snake_case` identifiers
 //! ([`SummaryStat::column_id`]) so the table is easy to reuse; the localized
@@ -16,8 +17,12 @@
 //! row is never anonymous. Modelled one-variant-per-statistic so adding a
 //! statistic is a drop-in (see `feedback_modular_features`).
 
+use std::cmp::Ordering;
+
+use crate::data::date_infer::{cell_clock, clock_in, format_moment, zoned_moment};
+use crate::data::decimal::{Exact, break_tie};
 use crate::data::times::TimeKind;
-use crate::data::{CellValue, ColumnInfo, DataTable};
+use crate::data::{CellValue, ColumnInfo, DataTable, is_numeric_data_type, timestamp_timezone};
 use crate::sql::quote_ident;
 use strum::{EnumIter, IntoEnumIterator};
 
@@ -204,11 +209,15 @@ pub fn num_cell(x: f64) -> CellValue {
 /// becomes `Int`, a finite decimal `Float`, an empty value a blank string, and
 /// anything else (a lexicographic text min/max, a category mode) stays text.
 /// This is what lets a numeric column's min/max/mode group like a number while
-/// a text column's stay verbatim.
+/// a text column's stay verbatim. A number is never written with zeros in
+/// front, so `01067` is a text column's postcode.
 pub(crate) fn typed_cell(s: &str) -> CellValue {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return CellValue::String(String::new());
+    }
+    if crate::data::num_parse::loses_leading_zero(trimmed) {
+        return CellValue::String(s.to_string());
     }
     if let Ok(n) = trimmed.parse::<i64>() {
         return CellValue::Int(n);
@@ -310,7 +319,7 @@ fn extra_aggregates(snap: &DataTable) -> Vec<ExtraAgg> {
             // A number column sums in its own type, which `run_query` makes an
             // exact decimal where the values allow; a cast to DOUBLE would add
             // 0.1 + 0.2 to 0.30000000000000004 again.
-            let sum = if crate::data::is_numeric_data_type(&c.data_type) {
+            let sum = if is_numeric_data_type(&c.data_type) {
                 format!("SUM({q})")
             } else {
                 format!("SUM(TRY_CAST({q} AS DOUBLE))")
@@ -498,9 +507,20 @@ pub fn column_stats(snap: &DataTable, active: &[SummaryStat]) -> anyhow::Result<
         Vec::new()
     };
 
+    let need_quartiles = active.iter().any(|s| {
+        matches!(
+            s,
+            SummaryStat::Median | SummaryStat::Q25 | SummaryStat::Q75 | SummaryStat::Iqr
+        )
+    });
+
     let text = |r: usize, f: &str| cell_str(r, f).map(|s| typed_cell(&s));
     Ok((0..summ.row_count())
         .map(|r| {
+            let [q25, median, q75] = need_quartiles
+                .then(|| quartiles(snap, r))
+                .flatten()
+                .map_or([None, None, None], |q| q.map(Some));
             let agg = extra.get(r).cloned().unwrap_or_default();
             let (mode, mode_count) = modes.get(r).cloned().unwrap_or((None, None));
             let mut s = ColumnStats {
@@ -514,10 +534,10 @@ pub fn column_stats(snap: &DataTable, active: &[SummaryStat]) -> anyhow::Result<
                 min: text(r, "min"),
                 max: text(r, "max"),
                 mean: text(r, "avg"),
-                median: text(r, "q50"),
+                median,
                 std: text(r, "std"),
-                q25: text(r, "q25"),
-                q75: text(r, "q75"),
+                q25,
+                q75,
                 sum: agg.sum,
                 mode: mode.as_deref().map(typed_cell),
                 mode_count,
@@ -538,31 +558,121 @@ pub fn column_stats(snap: &DataTable, active: &[SummaryStat]) -> anyhow::Result<
         .collect())
 }
 
-/// Statistics of a Time or Duration column, read from its cells and given in
-/// its own kind. SUMMARIZE averages and interpolates clock times and gives an
-/// interval nothing but its extremes. Quartiles are values the column holds
-/// (no point between two clock readings); sum and mean only for a Duration,
-/// since clock times have no meaningful average.
-fn time_stats(snap: &DataTable, col: usize, kind: TimeKind, s: &mut ColumnStats) {
-    let mut ns: Vec<i64> = (0..snap.row_count())
+/// The lower quartile, the median and the upper quartile of a column, exact,
+/// where SUMMARIZE estimates them. Between two values it is the point between
+/// them (linear interpolation, what pandas, Excel's QUARTILE.INC and the
+/// servers' PERCENTILE_CONT do), worked out on the digits the values show.
+///
+/// A date is the day the quartile falls on. A Time or Duration is one the
+/// column holds: there is no point between two clock readings. `None` for a
+/// column that is no number, date or time, and for one without a value.
+pub fn quartiles(snap: &DataTable, col: usize) -> Option<[CellValue; 3]> {
+    let data_type = snap.columns.get(col)?.data_type.as_str();
+    let cells = || (0..snap.row_count()).filter_map(|r| snap.get(r, col));
+    if let Some(kind) = TimeKind::of_type(data_type) {
+        return at_quarters(
+            time_values(snap, col),
+            |a, b| a.cmp(b),
+            |low, _, _| kind.cell(low),
+        );
+    }
+    if is_numeric_data_type(data_type) {
+        let numbers = cells()
+            .filter_map(|c| {
+                let n = match c {
+                    CellValue::Int(n) => *n as f64,
+                    CellValue::Float(f) => *f,
+                    CellValue::String(s) => s.trim().parse().ok()?,
+                    _ => return None,
+                };
+                (!n.is_nan()).then_some((n, c))
+            })
+            .collect();
+        let float = data_type.starts_with("Float");
+        return at_quarters(
+            numbers,
+            |a, b| a.0.total_cmp(&b.0).then_with(|| break_tie(a.1, b.1)),
+            |(low, low_cell), (high, high_cell), quarters| {
+                let exact = || {
+                    let low = Exact::of_cell(low_cell)?;
+                    let step = Exact::of_cell(high_cell)?.checked_sub(low)?;
+                    low.checked_add(
+                        step.checked_mul(Exact::from_raw(i128::from(quarters) * 25, 2))?,
+                    )
+                };
+                match exact() {
+                    Some(n) if float => CellValue::Float(n.to_f64()),
+                    Some(n) => n.to_cell(),
+                    None if quarters == 0 => num_cell(low),
+                    None => num_cell(low + (high - low) * f64::from(quarters) / 4.0),
+                }
+            },
+        );
+    }
+    let day = data_type.starts_with("Date");
+    if !day && !data_type.starts_with("Timestamp") {
+        return None;
+    }
+    let zone = timestamp_timezone(data_type).unwrap_or("UTC");
+    let clocks = cells()
+        .filter_map(|c| match c {
+            CellValue::DateTime(s) if zoned_moment(s).is_some() => {
+                zoned_moment(s).map(|(utc, _)| clock_in(utc, zone))
+            }
+            c => cell_clock(c),
+        })
+        .collect();
+    at_quarters(
+        clocks,
+        |a, b| a.cmp(b),
+        |low, high, quarters| {
+            let at = low + (high - low) * quarters / 4;
+            CellValue::String(if day {
+                at.date().to_string()
+            } else {
+                format_moment(at)
+            })
+        },
+    )
+}
+
+/// The three quartiles of `values`: `between` gets the values either side of
+/// each and how many quarters of the way from the lower one it lies.
+fn at_quarters<T: Copy>(
+    mut values: Vec<T>,
+    order: impl Fn(&T, &T) -> Ordering,
+    between: impl Fn(T, T, i32) -> CellValue,
+) -> Option<[CellValue; 3]> {
+    let last = values.len().checked_sub(1)?;
+    values.sort_unstable_by(order);
+    Some([1, 2, 3].map(|k| {
+        let at = last * k;
+        let low = at / 4;
+        between(values[low], values[(low + 1).min(last)], (at % 4) as i32)
+    }))
+}
+
+/// The nanoseconds of every Time and Duration cell of a column.
+fn time_values(snap: &DataTable, col: usize) -> Vec<i64> {
+    (0..snap.row_count())
         .filter_map(|r| match snap.get(r, col) {
             Some(CellValue::Time(v)) | Some(CellValue::Duration(v)) => Some(*v),
             _ => None,
         })
-        .collect();
-    ns.sort_unstable();
-    let at = |p: f64| {
-        ns.get(((ns.len().saturating_sub(1)) as f64 * p).floor() as usize)
-            .map(|v| kind.cell(*v))
-    };
+        .collect()
+}
+
+/// Statistics of a Time or Duration column, read from its cells and given in
+/// its own kind. SUMMARIZE averages clock times and gives an interval nothing
+/// but its extremes. Sum and mean only for a Duration, since clock times have
+/// no meaningful average.
+fn time_stats(snap: &DataTable, col: usize, kind: TimeKind, s: &mut ColumnStats) {
+    let ns = time_values(snap, col);
     let total: i128 = ns.iter().map(|v| i128::from(*v)).sum();
     let duration = |v: i128| i64::try_from(v).ok().map(CellValue::Duration);
     let is_duration = kind == TimeKind::Duration && !ns.is_empty();
-    s.min = at(0.0);
-    s.max = at(1.0);
-    s.q25 = at(0.25);
-    s.median = at(0.5);
-    s.q75 = at(0.75);
+    s.min = ns.iter().min().map(|v| kind.cell(*v));
+    s.max = ns.iter().max().map(|v| kind.cell(*v));
     s.std = None;
     s.mean = is_duration
         .then(|| duration(total / ns.len() as i128))

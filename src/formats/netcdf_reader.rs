@@ -145,7 +145,7 @@ fn data_vector_to_cells(dv: &netcdf3::DataVector) -> (String, Vec<CellValue>) {
                     if x.is_nan() {
                         CellValue::Null
                     } else {
-                        CellValue::Float(x as f64)
+                        CellValue::Float(crate::data::f32_number(x))
                     }
                 })
                 .collect(),

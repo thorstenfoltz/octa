@@ -51,7 +51,10 @@ There are a few optional outbound network calls, all of which you control:
   and which names no period after which data is deleted; that data leaves your
   machine and is handled under TypeSafe's own terms. Each distinct value is
   sent once, and the dialog says how many before it sends them. The API key
-  you enter is stored locally and sent only to TypeSafe.
+  you enter is stored locally and sent only to TypeSafe. If you enter the
+  address of a server of your own, all of this goes to that server instead and
+  nothing goes to TypeSafe. Its key is stored apart and sent only to that
+  server.
 - **Online data (reference downloads).** Five downloads for the **Reference
   data** dialog, each off until you switch it on under **Settings -> Online
   data**. When on, Octa downloads public files and stores them as Parquet in

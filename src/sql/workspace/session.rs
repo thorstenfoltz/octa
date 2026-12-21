@@ -125,13 +125,14 @@ impl SqlWorkspace {
         feeds: Vec<(String, DataFeed)>,
     ) -> impl FnOnce() -> Vec<(String, std::result::Result<usize, String>)> + Send + 'static {
         let runner = self.runner.clone();
+        let by_moment = self.by_moment;
         move || {
             feeds
                 .into_iter()
                 .map(|(name, feed)| {
                     let copied = match runner.lock() {
                         Ok(conn) => Session(&conn)
-                            .copy_into(&name, feed)
+                            .copy_into(&name, feed, by_moment)
                             .map_err(|e| format!("{e:#}")),
                         Err(_) => Err("the SQL worker stopped".to_string()),
                     };
@@ -159,6 +160,7 @@ impl SqlWorkspace {
         Arc<duckdb::InterruptHandle>,
     )> {
         let runner = self.runner.clone();
+        let by_moment = self.by_moment;
         let interrupt = runner
             .lock()
             .map_err(|_| anyhow!("the SQL worker stopped"))?
@@ -175,7 +177,11 @@ impl SqlWorkspace {
                     };
                 };
                 let session = Session(&conn);
-                let copied = feed.map(|f| session.copy_data(f).map_err(|e| format!("{e:#}")));
+                let copied = feed.map(|f| {
+                    session
+                        .copy_into("data", f, by_moment)
+                        .map_err(|e| format!("{e:#}"))
+                });
                 // Only a prepare that was stopped fails: a library that could
                 // not be used says so in its own entry, and the others work.
                 let prepared = match (&copied, prepare) {
@@ -219,28 +225,22 @@ impl SqlWorkspace {
 pub(super) struct Session<'a>(pub(super) &'a Connection);
 
 impl Session<'_> {
-    /// Build `data` from `feed` beside the old one, then swap it in. Returns
-    /// the rows copied.
-    pub(super) fn copy_data(&self, feed: DataFeed) -> Result<usize> {
-        self.copy_into("data", feed)
-    }
-
     /// Build table `target` from `feed` beside any old one, then swap it in,
     /// so a query meanwhile sees the old rows, never half of the new. A
     /// dropped feed leaves the old table as it was. Returns the rows copied.
-    pub(super) fn copy_into(&self, target: &str, feed: DataFeed) -> Result<usize> {
+    pub(super) fn copy_into(&self, target: &str, feed: DataFeed, by_moment: bool) -> Result<usize> {
         let next = format!("__octa_next_{target}");
         let next_q = quote_ident(&next);
         self.0
             .execute(&format!("DROP TABLE IF EXISTS {next_q}"), [])?;
-        create_table_for(self.0, &next, &feed.columns)?;
+        create_table_for(self.0, &next, &feed.columns, by_moment)?;
         let mut rows = 0;
         let filled = (|| -> Result<()> {
             loop {
                 match feed.rows.recv() {
                     Ok(Some(slice)) => {
                         rows += slice.row_count();
-                        append_rows(self.0, &next, &slice, &feed.columns)?;
+                        append_rows(self.0, &next, &slice, &feed.columns, by_moment)?;
                     }
                     Ok(None) => return Ok(()),
                     Err(_) => bail!("copying the table into SQL was stopped"),
@@ -482,9 +482,8 @@ impl Session<'_> {
         Ok(out)
     }
 
-    /// `SELECT *` of `qualified` with the declared column types kept, unlike
-    /// `execute_query`, whose result columns are all `Utf8`. A created table
-    /// becomes a tab, and its INTEGER column should stay a number on Save.
+    /// `SELECT *` of `qualified`; a column `execute_query` calls `Utf8` keeps its
+    /// declared type (`INTEGER[]`), which a save to a `.duckdb` file casts back to.
     fn read_typed(&self, qualified: &str) -> Result<(DataTable, bool)> {
         let (mut table, cut) = execute_query_cut(self.0, &format!("SELECT * FROM {qualified}"))?;
         let mut stmt = self.0.prepare(&format!("DESCRIBE {qualified}"))?;
@@ -492,7 +491,9 @@ impl Session<'_> {
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<std::result::Result<_, _>>()?;
         for (name, ty) in declared {
-            if let Some(col) = table.columns.iter_mut().find(|c| c.name == name) {
+            if let Some(col) = table.columns.iter_mut().find(|c| c.name == name)
+                && col.data_type == "Utf8"
+            {
                 col.data_type = crate::formats::duckdb_reader::duckdb_type_to_arrow(&ty, None);
             }
         }

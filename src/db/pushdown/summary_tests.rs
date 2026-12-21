@@ -35,8 +35,7 @@ fn table() -> DataTable {
     t
 }
 
-/// Stats both paths compute exactly. Quartiles are left out: SUMMARIZE's
-/// are approximate, the server's interpolate; the next test pins those.
+/// Both paths compute every statistic exactly, the quartiles included.
 #[test]
 fn matches_the_in_memory_summary_on_the_same_rows() {
     let t = table();
@@ -46,6 +45,10 @@ fn matches_the_in_memory_summary_on_the_same_rows() {
         SummaryStat::Sum,
         SummaryStat::Mean,
         SummaryStat::Std,
+        SummaryStat::Median,
+        SummaryStat::Iqr,
+        SummaryStat::Q25,
+        SummaryStat::Q75,
         SummaryStat::Mode,
         SummaryStat::ModeCount,
         SummaryStat::NotNullCount,

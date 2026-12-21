@@ -163,6 +163,63 @@ pub(crate) fn base_url(conn: &super::DbConnection) -> String {
     }
 }
 
+/// Whether `base` names this computer, where plain HTTP never leaves it (a
+/// jump host's end is one too).
+fn is_this_computer(base: &str) -> bool {
+    match url::Url::parse(base)
+        .ok()
+        .and_then(|u| u.host().map(|h| h.to_owned()))
+    {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+/// A password or API key (`what`, None when nothing secret goes out) over
+/// plain HTTP to another computer could be read by anyone on the way, so it
+/// is not sent unless the connection says the network is trusted
+/// (`DbTls::password_over_http`). For the engines
+/// [`super::tls::guards_secret_over_http`] names.
+pub(crate) fn refuse_secret_over_http(
+    conn: &super::DbConnection,
+    base: &str,
+    what: Option<&str>,
+) -> anyhow::Result<()> {
+    let Some(what) = what else {
+        return Ok(());
+    };
+    if !base.starts_with("http://") || conn.tls.password_over_http || is_this_computer(base) {
+        return Ok(());
+    }
+    Err(super::Refusal(format!(
+        "Octa did not send this to '{}', because {base} is plain HTTP and {what} would cross \
+         the network unencrypted. Write the host with https:// in front, reach the server \
+         through a jump host, or tick Send the password over plain HTTP for this connection \
+         in Settings > Databases if you trust the network.",
+        conn.name
+    ))
+    .into())
+}
+
+/// A bare host is reached over HTTPS where it carries a password (Trino,
+/// Elasticsearch, OpenSearch). A server without TLS, such as a local one,
+/// answers the handshake in plain HTTP, which rustls reports as a corrupt
+/// message that names neither: say what to type instead. `example` is what
+/// Host could say, since Trino adds Port to a typed address and the search
+/// engines do not.
+pub(crate) fn plain_http_hint(e: anyhow::Error, example: &str) -> anyhow::Error {
+    if format!("{e:#}").contains("InvalidContentType") {
+        e.context(format!(
+            "the server answered in plain HTTP, and Octa spoke HTTPS. For a server \
+             without TLS, write the host with http:// in front, such as {example}"
+        ))
+    } else {
+        e
+    }
+}
+
 /// Poll attempts that fit a `timeout_secs` budget, after subtracting the
 /// `server_wait_secs` the server already spent holding the submit request
 /// open before it answered.

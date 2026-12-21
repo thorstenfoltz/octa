@@ -159,6 +159,23 @@ fn billing_project_is_read_for_bigquery_and_refused_elsewhere() {
 }
 
 #[test]
+fn password_over_http_is_read_for_the_http_engines_and_refused_elsewhere() {
+    let spec = parse_spec("kind=elasticsearch,password_over_http=true").unwrap();
+    assert!(password_over_http_key(DbEngine::Elasticsearch, &spec).unwrap());
+    assert!(password_over_http_key(DbEngine::OpenSearch, &spec).unwrap());
+    let spec = parse_spec("kind=clickhouse,password_over_http=true").unwrap();
+    assert!(password_over_http_key(DbEngine::ClickHouse, &spec).unwrap());
+    let spec = parse_spec("kind=opensearch").unwrap();
+    assert!(!password_over_http_key(DbEngine::OpenSearch, &spec).unwrap());
+    let spec = parse_spec("kind=postgres,password_over_http=true").unwrap();
+    let err = password_over_http_key(DbEngine::Postgres, &spec).unwrap_err();
+    assert!(
+        err.to_string().contains("only applies to elasticsearch"),
+        "{err}"
+    );
+}
+
+#[test]
 fn file_database_kinds_are_recognised() {
     assert_eq!(db_engine("SQLite3"), Some(DbEngine::Sqlite));
     assert_eq!(db_engine("duckdb"), Some(DbEngine::DuckDb));

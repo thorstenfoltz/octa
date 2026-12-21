@@ -57,6 +57,14 @@ This matters more than it sounds. A harmonised folder full of silently
 emptied cells looks perfectly clean, passes every schema check, and has lost
 data. Refusing is the only honest answer.
 
+A date and time given another time zone keeps its moment: 09:00 in Berlin is
+written as 07:00 UTC in summer.
+
+Whole numbers fit a decimal column, so a file with `3` and one with `2.50` in
+the same column harmonise. In a text file such as CSV a decimal longer than the
+target's is kept in full. In a typed file such as Parquet it is refused when it
+does not fit.
+
 ## Combining into one table
 
 Harmonising gives you a folder of files that finally agree. Often what you

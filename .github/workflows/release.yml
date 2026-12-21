@@ -57,7 +57,8 @@ jobs:
   # GitHub does not link: one failing used to leave the others running for
   # ~40 minutes towards a release that could no longer happen. So each ends in
   # "Stop the other builds", which cancels the run (user, 2026-11-24). GitHub
-  # may call such a run "cancelled"; the failed step stays red.
+  # may call such a run "cancelled"; the failed step stays red. A build that
+  # never gets a runner is caught by `watch-builds` instead.
   build-linux:
     needs: preflight
     permissions:
@@ -505,10 +506,55 @@ jobs:
           echo "::error::$GITHUB_JOB failed, so the other builds are cancelled."
           gh run cancel "$GITHUB_RUN_ID"
 
+  # A build that no runner takes runs none of its steps, so its own "Stop the
+  # other builds" never fires: macOS runners are sometimes all busy (0.23.0's
+  # waited 10 minutes for one), and the run then sat queued for up to GitHub's
+  # 24 hours after the other builds had finished. This job fails the release
+  # when a build has no runner after START_LIMIT minutes and cancels the rest,
+  # like the build jobs do (user, 2026-12-20).
+  watch-builds:
+    needs: preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Reading the run's jobs, and `gh run cancel` in the last step.
+      actions: write
+    steps:
+      - name: Wait until every build has a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          START_LIMIT: 30
+        run: |
+          deadline=$(( $(date +%s) + START_LIMIT * 60 ))
+          while :; do
+            # A failed request is asked again, never taken for a build that waits.
+            if waiting=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+                --jq '["build-linux","build-windows","build-macos","docker-build"] - [.jobs[] | select(.status == "in_progress" or .status == "completed") | .name] | join(" ")'); then
+              if [ -z "$waiting" ]; then
+                echo "Every build has a runner."
+                exit 0
+              fi
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::No runner took ${waiting:-a build} within $START_LIMIT minutes, so the release is stopped."
+              exit 1
+            fi
+            sleep 30
+          done
+
+      - name: Stop the other builds
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run cancel "$GITHUB_RUN_ID"
+
   publish:
     # All four builds, the image included: its failing cancels the run, which
-    # must never hit a release half made.
-    needs: [build-linux, build-windows, build-macos, docker-build]
+    # must never hit a release half made. `watch-builds` too, so a build that
+    # starts after the watch gave up cannot publish if the cancel was lost.
+    needs: [build-linux, build-windows, build-macos, docker-build, watch-builds]
     # `build_only` stops here, which also skips `aur-publish` (it needs this
     # job). Use it to exercise a build and collect its artifacts without
     # cutting a public release.

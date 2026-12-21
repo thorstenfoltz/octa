@@ -41,7 +41,7 @@ fn the_report_names_what_got_no_answer() {
         ..RunReport::default()
     };
     assert_eq!(
-        report_line(&clean),
+        report_line(&clean, "TypeSafe"),
         "3 distinct values sent to TypeSafe, 30 input tokens"
     );
     let partial = RunReport {
@@ -50,7 +50,7 @@ fn the_report_names_what_got_no_answer() {
         first_error: Some("HTTP 500".into()),
         input_tokens: 20,
     };
-    let line = report_line(&partial);
+    let line = report_line(&partial, "TypeSafe");
     assert!(line.contains("1 got no answer"), "{line}");
     assert!(line.contains("HTTP 500"), "{line}");
 }

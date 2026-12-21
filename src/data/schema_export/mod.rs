@@ -158,10 +158,106 @@ pub(crate) fn type_name(table_name: &str) -> String {
         "Row".to_string()
     } else if s.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         format!("Row_{}", s)
+    } else if matches!(
+        s.as_str(),
+        "None" | "True" | "False" | "Self" | "String" | "Vec"
+    ) {
+        // A Python constant, or a Rust name the struct's own fields use:
+        // `none.csv` must not give `class None`, nor `string.csv` a
+        // `struct String` whose fields are itself.
+        s + "_"
     } else {
         s
     }
 }
+
+/// One field name per column for a language target, in column order: the
+/// sanitised name, a `keywords` word with `_` after it (`from` -> `from_`),
+/// `fix` applied, then numbered past a name an earlier field took (`a b` and
+/// `a_b` both sanitise to `a_b`). A field that is not its column's name gets
+/// an alias or rename annotation from the caller.
+pub(crate) fn field_names(
+    columns: &[ColumnInfo],
+    keywords: &[&str],
+    fix: impl Fn(String) -> String,
+) -> Vec<String> {
+    let mut taken: Vec<String> = Vec::with_capacity(columns.len());
+    for col in columns {
+        let mut name = sanitize_ident(&col.name);
+        if keywords.contains(&name.as_str()) {
+            name.push('_');
+        }
+        let name = crate::data::unique_name(&fix(name), |n| taken.iter().any(|t| t == n));
+        taken.push(name);
+    }
+    taken
+}
+
+/// Whether `ident` is reserved in any SQL dialect the export writes, so a
+/// column called `order`, `group` or `user` is quoted instead of breaking the
+/// `CREATE TABLE`. One list for all of them: quoting a word one dialect would
+/// have taken bare changes nothing there (see `Dialect::quote_ident`).
+pub(crate) fn is_sql_reserved(ident: &str) -> bool {
+    SQL_RESERVED
+        .binary_search(&ident.to_ascii_uppercase().as_str())
+        .is_ok()
+}
+
+/// The reserved words of Postgres, MySQL 8, SQL Server, Snowflake and
+/// Databricks, and the SQLite keywords its parser refuses as a column name
+/// (each tried against SQLite), upper case and sorted for the binary search.
+#[rustfmt::skip]
+const SQL_RESERVED: &[&str] = &[
+    "ACCESSIBLE", "ACCOUNT", "ADD", "ALL", "ALTER", "ANALYSE", "ANALYZE", "AND", "ANTI", "ANY",
+    "ARRAY", "AS", "ASC", "ASENSITIVE", "ASYMMETRIC", "AUTHORIZATION", "AUTOINCREMENT", "BACKUP",
+    "BEFORE", "BEGIN", "BETWEEN", "BIGINT", "BINARY", "BLOB", "BOTH", "BREAK", "BROWSE", "BULK",
+    "BY", "CALL", "CASCADE", "CASE", "CAST", "CHANGE", "CHAR", "CHARACTER", "CHECK", "CHECKPOINT",
+    "CLOSE", "CLUSTERED", "COALESCE", "COLLATE", "COLLATION", "COLUMN", "COMMIT", "COMPUTE",
+    "CONCURRENTLY", "CONDITION", "CONNECT", "CONNECTION", "CONSTRAINT", "CONTAINS", "CONTAINSTABLE",
+    "CONTINUE", "CONVERT", "CREATE", "CROSS", "CUBE", "CUME_DIST", "CURRENT", "CURRENT_CATALOG",
+    "CURRENT_DATE", "CURRENT_ROLE", "CURRENT_SCHEMA", "CURRENT_TIME", "CURRENT_TIMESTAMP",
+    "CURRENT_USER", "CURSOR", "DATABASE", "DATABASES", "DAY_HOUR", "DAY_MICROSECOND", "DAY_MINUTE",
+    "DAY_SECOND", "DBCC", "DEALLOCATE", "DEC", "DECIMAL", "DECLARE", "DEFAULT", "DEFERRABLE",
+    "DELAYED", "DELETE", "DENSE_RANK", "DENY", "DESC", "DESCRIBE", "DETERMINISTIC", "DISK",
+    "DISTINCT", "DISTINCTROW", "DISTRIBUTED", "DIV", "DO", "DOUBLE", "DROP", "DUAL", "DUMP", "EACH",
+    "ELSE", "ELSEIF", "EMPTY", "ENCLOSED", "END", "ERRLVL", "ESCAPE", "ESCAPED", "EXCEPT", "EXEC",
+    "EXECUTE", "EXISTS", "EXIT", "EXPLAIN", "EXTERNAL", "FALSE", "FETCH", "FILE", "FILLFACTOR",
+    "FIRST_VALUE", "FLOAT", "FLOAT4", "FLOAT8", "FOLLOWING", "FOR", "FORCE", "FOREIGN", "FREETEXT",
+    "FREETEXTTABLE", "FREEZE", "FROM", "FULL", "FULLTEXT", "FUNCTION", "GENERATED", "GET", "GOTO",
+    "GRANT", "GROUP", "GROUPING", "GROUPS", "GSCLUSTER", "HAVING", "HIGH_PRIORITY", "HOLDLOCK",
+    "HOUR_MICROSECOND", "HOUR_MINUTE", "HOUR_SECOND", "IDENTITY", "IDENTITYCOL", "IDENTITY_INSERT",
+    "IF", "IGNORE", "ILIKE", "IN", "INCREMENT", "INDEX", "INFILE", "INITIALLY", "INNER", "INOUT",
+    "INSENSITIVE", "INSERT", "INT", "INT1", "INT2", "INT3", "INT4", "INT8", "INTEGER", "INTERSECT",
+    "INTERVAL", "INTO", "IO_AFTER_GTIDS", "IO_BEFORE_GTIDS", "IS", "ISNULL", "ISSUE", "ITERATE",
+    "JOIN", "JSON_TABLE", "KEY", "KEYS", "KILL", "LAG", "LAST_VALUE", "LATERAL", "LEAD", "LEADING",
+    "LEAVE", "LEFT", "LIKE", "LIMIT", "LINEAR", "LINENO", "LINES", "LOAD", "LOCALTIME",
+    "LOCALTIMESTAMP", "LOCK", "LONG", "LONGBLOB", "LONGTEXT", "LOOP", "LOW_PRIORITY", "MASTER_BIND",
+    "MASTER_SSL_VERIFY_SERVER_CERT", "MATCH", "MAXVALUE", "MEDIUMBLOB", "MEDIUMINT", "MEDIUMTEXT",
+    "MERGE", "MIDDLEINT", "MINUS", "MINUTE_MICROSECOND", "MINUTE_SECOND", "MOD", "MODIFIES",
+    "NATIONAL", "NATURAL", "NOCHECK", "NONCLUSTERED", "NOT", "NOTHING", "NOTNULL",
+    "NO_WRITE_TO_BINLOG", "NTH_VALUE", "NTILE", "NULL", "NULLIF", "NUMERIC", "OF", "OFF", "OFFSET",
+    "OFFSETS", "ON", "ONLY", "OPEN", "OPENDATASOURCE", "OPENQUERY", "OPENROWSET", "OPENXML",
+    "OPTIMIZE", "OPTIMIZER_COSTS", "OPTION", "OPTIONALLY", "OR", "ORDER", "ORGANIZATION", "OUT",
+    "OUTER", "OUTFILE", "OVER", "OVERLAPS", "PARTITION", "PERCENT", "PERCENT_RANK", "PIVOT",
+    "PLACING", "PLAN", "PRECISION", "PRIMARY", "PRINT", "PROC", "PROCEDURE", "PUBLIC", "PURGE",
+    "QUALIFY", "RAISERROR", "RANGE", "RANK", "READ", "READS", "READTEXT", "READ_WRITE", "REAL",
+    "RECONFIGURE", "RECURSIVE", "REFERENCES", "REGEXP", "RELEASE", "RENAME", "REPEAT", "REPLACE",
+    "REPLICATION", "REQUIRE", "RESIGNAL", "RESTORE", "RESTRICT", "RETURN", "RETURNING", "REVERT",
+    "REVOKE", "RIGHT", "RLIKE", "ROLLBACK", "ROW", "ROWCOUNT", "ROWGUIDCOL", "ROWS", "ROW_NUMBER",
+    "RULE", "SAMPLE", "SAVE", "SCHEMA", "SCHEMAS", "SECOND_MICROSECOND", "SECURITYAUDIT", "SELECT",
+    "SEMANTICKEYPHRASETABLE", "SEMANTICSIMILARITYDETAILSTABLE", "SEMANTICSIMILARITYTABLE", "SEMI",
+    "SENSITIVE", "SEPARATOR", "SESSION_USER", "SET", "SETUSER", "SHOW", "SHUTDOWN", "SIGNAL",
+    "SIMILAR", "SMALLINT", "SOME", "SPATIAL", "SPECIFIC", "SQL", "SQLEXCEPTION", "SQLSTATE",
+    "SQLWARNING", "SQL_BIG_RESULT", "SQL_CALC_FOUND_ROWS", "SQL_SMALL_RESULT", "SSL", "START",
+    "STARTING", "STATISTICS", "STORED", "STRAIGHT_JOIN", "SYMMETRIC", "SYSTEM", "SYSTEM_USER",
+    "TABLE", "TABLESAMPLE", "TERMINATED", "TEXTSIZE", "THEN", "TINYBLOB", "TINYINT", "TINYTEXT",
+    "TO", "TOP", "TRAILING", "TRAN", "TRANSACTION", "TRIGGER", "TRUE", "TRUNCATE", "TRY_CAST",
+    "TRY_CONVERT", "TSEQUAL", "UNDO", "UNION", "UNIQUE", "UNLOCK", "UNPIVOT", "UNSIGNED", "UPDATE",
+    "UPDATETEXT", "USAGE", "USE", "USER", "USING", "UTC_DATE", "UTC_TIME", "UTC_TIMESTAMP",
+    "VALUES", "VARBINARY", "VARCHAR", "VARCHARACTER", "VARIADIC", "VARYING", "VERBOSE", "VIEW",
+    "VIRTUAL", "WAITFOR", "WHEN", "WHENEVER", "WHERE", "WHILE", "WINDOW", "WITH", "WITHIN", "WRITE",
+    "WRITETEXT", "XOR", "YEAR_MONTH", "ZEROFILL",
+];
 
 /// Whether `s` is already a valid identifier per [`sanitize_ident`]'s
 /// rules - used to decide whether a generated alias / rename

@@ -254,8 +254,18 @@ impl HuggingFaceProvider {
     }
 
     fn request(&self, url: &str) -> Result<ureq::http::Response<ureq::Body>> {
+        // A name of `..` in a listing would climb out of the dataset.
+        let path = url.split(['?', '#']).next().unwrap_or(url);
+        if path.split('/').any(|s| s == "." || s == "..") {
+            bail!("Octa does not open {path}. A part of a path cannot be named . or ..");
+        }
         let mut req = self.agent.get(url);
-        if let Some(t) = &self.token {
+        // The token is for this endpoint only, wherever a listing's link to
+        // its next page leads.
+        let own = url
+            .strip_prefix(&self.endpoint)
+            .is_some_and(|rest| rest.starts_with('/'));
+        if let Some(t) = self.token.as_ref().filter(|_| own) {
             req = req.header("Authorization", format!("Bearer {t}"));
         }
         let mut resp = req

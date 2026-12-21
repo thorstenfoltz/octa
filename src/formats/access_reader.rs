@@ -163,7 +163,9 @@ fn columns(def: &TableDef) -> Vec<ColumnInfo> {
                     ColumnType::Float | ColumnType::Double => "Float64",
                     ColumnType::Money => "Decimal128(19, 4)",
                     ColumnType::Numeric if decimal_parts(&decimal).is_some() => &decimal,
-                    ColumnType::Timestamp | ColumnType::DateTimeExtended => "DateTime",
+                    ColumnType::Timestamp | ColumnType::DateTimeExtended => {
+                        crate::data::date_infer::DATETIME_TYPE
+                    }
                     ColumnType::Binary | ColumnType::Ole => "Binary",
                     _ => "Utf8",
                 }
@@ -188,7 +190,7 @@ fn table(reader: &mut PageReader, name: &str, page: u32, path: &Path) -> Result<
             _ => true,
         };
         if def.columns[i].col_type == ColumnType::Timestamp && read.rows.iter().all(days_only) {
-            columns[col].data_type = "Date".to_string();
+            columns[col].data_type = crate::data::date_infer::DATE_TYPE.to_string();
         }
     }
     let rows = read
@@ -224,7 +226,7 @@ fn cell(value: Value, data_type: &str) -> CellValue {
         Value::Float(f) => CellValue::Float(f.to_string().parse().unwrap_or(f64::from(f))),
         Value::Double(f) => CellValue::Float(f),
         Value::Money(s) | Value::Numeric(s) => exact(s),
-        Value::Timestamp(ts) if data_type == "Date" => {
+        Value::Timestamp(ts) if data_type == crate::data::date_infer::DATE_TYPE => {
             CellValue::Date(format_timestamp(ts, "%Y-%m-%d"))
         }
         Value::Timestamp(ts) => CellValue::DateTime(format_timestamp(ts, "%Y-%m-%d %H:%M:%S")),

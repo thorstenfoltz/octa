@@ -350,13 +350,7 @@ impl DbConnection {
 
     /// Mint a unique frozen id for a new connection.
     pub fn fresh_id() -> String {
-        format!(
-            "db-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        )
+        format!("db-{}", crate::platform::unique_nanos())
     }
 }
 

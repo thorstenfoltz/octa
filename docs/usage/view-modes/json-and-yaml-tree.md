@@ -20,7 +20,8 @@ on the tab.
 
 You can also open JSON / YAML in [Table view](../table-view.md)
 (the file's key-value pairs become columns) or
-[Raw view](raw-text.md). The tree is just one of several lenses.
+[Raw view](raw-text.md), or draw it as boxes and lines in the
+[Graph](graph.md). The tree is just one of several lenses.
 
 ## Interaction
 
@@ -55,15 +56,39 @@ and values:
   commits; **Escape** cancels. Key order is preserved by rebuilding
   the underlying `serde_json::Map` (otherwise renaming an object
   key would re-alphabetise the document).
-- **Double-click a value** to edit it. Numbers, strings, booleans
-  all parse on commit.
+- **Double-click a value** to edit it. See below for the type it gets.
 - The `+` button next to an expanded `{` opens a small TextEdit
   for adding a new key with a default empty-string value.
 - **Array indices are NOT renamable**, since they're position-based.
+- In [read-only mode](../editing.md#read-only-mode) (**F8**) none of this
+  works, and the `+` button is greyed.
 
 Edits propagate to the underlying buffer (`tab.raw_content`) by
 re-serialising. The tab is flagged as modified; **Ctrl+S** writes
 back (see [Saving](../saving.md) for per-format mechanics).
+
+In a YAML file every text keeps its quotes as the file had them:
+`country: 'NO'` stays quoted and `become: yes` stays bare, so neither
+changes meaning for older YAML readers (YAML 1.1, such as Python's PyYAML
+or Ansible), which read a bare `no` as false and `12:30` as 750. A text
+you change into such a word is quoted, unless the file had a bare word
+in that place. A key written as a number (`200:`) stays a number.
+
+### Which type a changed value gets
+
+- **A text stays a text**, whatever you type. A postcode `"01234"`
+  corrected to `01235` keeps its leading zero.
+- **A number, true, false or null takes the type of what you type**: `42`
+  is a number, `true` and `false` a true/false value, `null` is null, and
+  anything else is a text. Digits with a leading zero are a text too, since
+  JSON has no such number.
+- **An empty text** follows the second rule, so a new key, which starts
+  empty, can hold any of them.
+
+To turn one text into a number, change it in the [Raw view](raw-text.md), or
+empty it first: press **Enter** on the empty field, then type the number. To
+turn a whole column of them into numbers, go to the Table view and use
+[Change type](../change-column-type.md).
 
 ## Expand-to-depth control
 
@@ -93,12 +118,17 @@ sees the data it doesn't care which format produced it. This means:
   document violates an attached schema.
 - **No diff between JSON files.** Use the [Compare view](compare.md)
   with Row Hash Diff or Text Diff.
+- **A YAML edit writes the whole document again.** Comments are dropped,
+  anchors and aliases (`&name`, `*name`) are written out as copies, and
+  tags such as `!Ref` are lost. Edit a file that has them in the
+  [Raw view](raw-text.md).
 - **Cycles aren't expected.** JSON/YAML can't represent cycles, but
   YAML anchors that loop would crash the renderer; `serde_yaml`
   flattens them on load.
 
 ## See also
 
+- [Graph](graph.md) shows the same document as boxes joined by lines.
 - [Settings → Search & text views](../../reference/settings.md#search-text-views)
   for default search mode.
 - [SQL panel](../sql.md): JSON Lines opens as rows, queryable via SQL.

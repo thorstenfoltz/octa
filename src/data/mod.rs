@@ -46,6 +46,7 @@ pub mod inventory;
 pub mod join;
 pub mod join_diag;
 pub mod join_keys;
+pub mod json_graph;
 pub mod json_util;
 pub mod links;
 pub mod lookups;
@@ -126,10 +127,11 @@ mod undo;
 mod view_enums;
 
 pub use cell_value::{
-    BinaryDisplayMode, CellValue, TextOrder, can_convert_value, canonical_datetime,
-    cmp_cell_values, cmp_cell_values_in, column_type_from_cells, convert_value, hex_decode,
-    is_numeric_data_type, is_right_aligned_type, is_variant_type, timestamp_timezone, type_label,
-    whole_numbers, wildcard_to_regex,
+    BinaryDisplayMode, CellValue, TextOrder, all_numbers, can_convert_value, canonical_datetime,
+    cmp_cell_values, cmp_cell_values_in, column_type_from_cells, compare_text, convert_value,
+    counts_nanoseconds, f32_number, float_holds, hex_decode, is_numeric_data_type,
+    is_right_aligned_type, is_variant_type, timestamp_timezone, type_label, value_text,
+    whole_cells, whole_numbers, wildcard_to_regex,
 };
 pub use custom_order::SortSpec;
 pub use marks::{MarkColor, MarkKey};
@@ -137,6 +139,11 @@ pub use undo::UndoAction;
 pub use view_enums::{
     CompareMode, MapMode, MarkdownLayout, SearchMode, SearchResultMode, ViewMode,
 };
+
+/// Where item `i` is once the one at `gone` was taken out; `None` for that one.
+fn without(gone: usize, i: usize) -> Option<usize> {
+    (i != gone).then(|| if i > gone { i - 1 } else { i })
+}
 
 /// `base`, else `base_2`, `base_3`, ...: the first name `taken` says is free.
 /// The caller decides what counts as taken (exact, case-folded, a set).
@@ -202,6 +209,9 @@ pub struct DataTable {
     /// through a UTF-8 copy with those bytes replaced by U+FFFD. `None` = valid UTF-8,
     /// or a format that is not text.
     pub source_charset: Option<&'static str>,
+    /// How the CSV or TSV behind this table was written. Set by its reader,
+    /// `None` for every other source.
+    pub source_layout: Option<TextLayout>,
     /// Whether structural changes have been made (add/delete/move rows/cols)
     pub structural_changes: bool,
     /// Total row count in the source file (when loading was truncated)
@@ -233,6 +243,23 @@ pub struct DataTable {
     pub sheet_origin: Option<SheetOrigin>,
 }
 
+/// The parts of a delimited text file its values do not show, kept so that
+/// writing the file again does not change them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextLayout {
+    pub delimiter: u8,
+    /// Numbers are written `1,5`. Set when the number pass reads a column so.
+    pub decimal_comma: bool,
+    /// The file starts with the UTF-8 byte order mark.
+    pub bom: bool,
+    /// How many fields a row has by the file's own count: the header's, or
+    /// the common width below a title line.
+    pub fields: usize,
+    /// Rows holding more fields than that. Their extra values are kept in
+    /// columns Octa added and named (`column_4`), as Excel keeps them.
+    pub longer_rows: usize,
+}
+
 /// Whether two paths name one file, by any spelling. A file that does not exist yet
 /// is only the same as its own spelling.
 pub fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -252,6 +279,7 @@ impl DataTable {
             source_path: None,
             format_name: None,
             source_charset: None,
+            source_layout: None,
             structural_changes: false,
             total_rows: None,
             row_offset: 0,
@@ -295,6 +323,13 @@ impl DataTable {
     /// these rows can be presented as an answer about the file.
     pub fn is_partial(&self) -> bool {
         self.total_rows.is_some_and(|t| t > self.rows.len())
+    }
+
+    /// Whether these rows were read from `path`.
+    pub fn was_read_from(&self, path: &std::path::Path) -> bool {
+        self.source_path
+            .as_deref()
+            .is_some_and(|s| same_file(std::path::Path::new(s), path))
     }
 
     /// Refuses to write this table over `target` when it was read from that same
@@ -419,6 +454,9 @@ impl DataTable {
             .iter()
             .position(|c| c.name == name)
             .ok_or_else(|| {
+                if self.columns.is_empty() {
+                    return anyhow::anyhow!("no column named \"{name}\", the table has no columns");
+                }
                 let have: Vec<&str> = self.columns.iter().map(|c| c.name.as_str()).collect();
                 anyhow::anyhow!(
                     "no column named \"{name}\", the table has {}",
@@ -445,14 +483,46 @@ impl DataTable {
     pub fn set(&mut self, row: usize, col: usize, value: CellValue) {
         if row < self.rows.len() && col < self.columns.len() {
             let old_value = self.get(row, col).cloned().unwrap_or(CellValue::Null);
+            let type_before = self.widen_to_hold(col, &value);
             self.undo_stack.push(UndoAction::CellEdit {
                 row,
                 col,
                 old_value,
                 new_value: value.clone(),
+                type_before,
             });
             self.redo_stack.clear();
             self.edits.insert((row, col), value);
+        }
+    }
+
+    /// Widen column `col`'s decimal type to keep every digit of `value`
+    /// ([`decimal::wider_to_hold`]), returning the type it had when it
+    /// changed. A save used to round 2.5 in a `Decimal128(2, 0)` column to 3
+    /// and report success. A database table keeps its server's type: the
+    /// server decides there.
+    pub(crate) fn widen_to_hold(&mut self, col: usize, value: &CellValue) -> Option<String> {
+        if self.db_meta.is_some() {
+            return None;
+        }
+        let column = self.columns.get_mut(col)?;
+        let wider = decimal::wider_to_hold(&column.data_type, value)?;
+        Some(std::mem::replace(&mut column.data_type, wider))
+    }
+
+    /// Widen every decimal column to keep every digit of the rows it holds,
+    /// for a table built from rows directly rather than through [`Self::set`]
+    /// (rows appended to a file, a table built from a declared type).
+    pub fn widen_decimal_columns(&mut self) {
+        for col in 0..self.columns.len() {
+            if decimal::decimal_parts(&self.columns[col].data_type).is_none() {
+                continue;
+            }
+            for row in 0..self.rows.len() {
+                if let Some(cell) = self.rows[row].get(col).cloned() {
+                    self.widen_to_hold(col, &cell);
+                }
+            }
         }
     }
 
@@ -477,102 +547,136 @@ impl DataTable {
         }
     }
 
+    /// Move the edits and marks to where their row and column went, `None` for
+    /// one that is gone. Every change of the table's shape comes through here,
+    /// forwards, undone or redone.
+    fn move_overlays(
+        &mut self,
+        row: impl Fn(usize) -> Option<usize>,
+        col: impl Fn(usize) -> Option<usize>,
+    ) {
+        self.edits = std::mem::take(&mut self.edits)
+            .into_iter()
+            .filter_map(|((r, c), v)| Some(((row(r)?, col(c)?), v)))
+            .collect();
+        self.marks = std::mem::take(&mut self.marks)
+            .into_iter()
+            .filter_map(|(key, color)| {
+                let key = match key {
+                    MarkKey::Row(r) => MarkKey::Row(row(r)?),
+                    MarkKey::Column(c) => MarkKey::Column(col(c)?),
+                    MarkKey::Cell(r, c) => MarkKey::Cell(row(r)?, col(c)?),
+                };
+                Some((key, color))
+            })
+            .collect();
+        // They name cells by place (`=B2*C2`), so none holds any more. Kept,
+        // they came back on other cells once a save reset `structural_changes`.
+        self.formulas.clear();
+    }
+
+    /// Put a row in at `index` with everything that belongs to it, recording
+    /// nothing.
+    pub(super) fn row_in(&mut self, index: usize, cells: Vec<CellValue>, tag: Option<i64>) {
+        let idx = index.min(self.rows.len());
+        self.rows.insert(idx, cells);
+        self.hidden_rows_after_insert(idx);
+        if let Some(tags) = self.row_tags_mut() {
+            tags.insert(idx.min(tags.len()), tag);
+        }
+        self.move_overlays(|r| Some(if r < idx { r } else { r + 1 }), Some);
+    }
+
+    /// Take row `index` out with everything that belongs to it, recording
+    /// nothing.
+    pub(super) fn row_out(&mut self, index: usize) {
+        if index >= self.rows.len() {
+            return;
+        }
+        self.rows.remove(index);
+        self.hidden_rows_after_remove(index);
+        if let Some(tags) = self.row_tags_mut()
+            && index < tags.len()
+        {
+            tags.remove(index);
+        }
+        self.move_overlays(|r| without(index, r), Some);
+    }
+
+    /// [`Self::row_in`] for a column; a row `data` has no cell for gets an
+    /// empty one.
+    pub(super) fn column_in(
+        &mut self,
+        index: usize,
+        column: ColumnInfo,
+        data: Vec<CellValue>,
+        tag: Option<u32>,
+    ) {
+        let idx = index.min(self.columns.len());
+        self.columns.insert(idx, column);
+        self.col_tag_insert(idx, tag);
+        let mut data = data.into_iter();
+        for row in &mut self.rows {
+            row.insert(idx.min(row.len()), data.next().unwrap_or(CellValue::Null));
+        }
+        self.move_overlays(Some, |c| Some(if c < idx { c } else { c + 1 }));
+    }
+
+    /// [`Self::row_out`] for a column; hands back its sheet column.
+    pub(super) fn column_out(&mut self, index: usize) -> Option<u32> {
+        if index >= self.columns.len() {
+            return None;
+        }
+        self.columns.remove(index);
+        let tag = self.col_tag_remove(index);
+        for row in &mut self.rows {
+            if index < row.len() {
+                row.remove(index);
+            }
+        }
+        self.move_overlays(Some, |c| without(index, c));
+        tag
+    }
+
+    /// The marks `of` picks, for the undo of what takes them away.
+    fn marks_of(&self, of: impl Fn(&MarkKey) -> bool) -> Vec<(MarkKey, MarkColor)> {
+        let picked = self.marks.iter().filter(|(key, _)| of(key));
+        picked.map(|(key, color)| (key.clone(), *color)).collect()
+    }
+
     /// Insert a new empty row at the given index.
     /// If index >= row_count, appends at the end.
     pub fn insert_row(&mut self, index: usize) {
         self.structural_changes = true;
-        let row = vec![CellValue::Null; self.columns.len()];
-        let idx = index.min(self.rows.len());
-        self.undo_stack.push(UndoAction::InsertRow { index: idx });
+        let index = index.min(self.rows.len());
+        self.undo_stack.push(UndoAction::InsertRow { index });
         self.redo_stack.clear();
-        self.hidden_rows_after_insert(idx);
-        self.rows.insert(idx, row);
-        if let Some(tags) = self.row_tags_mut() {
-            tags.insert(idx.min(tags.len()), None);
-        }
-        // Shift edits at or after the insertion point down by 1
-        let mut new_edits = HashMap::new();
-        for (&(r, c), v) in &self.edits {
-            if r < idx {
-                new_edits.insert((r, c), v.clone());
-            } else {
-                new_edits.insert((r + 1, c), v.clone());
-            }
-        }
-        self.edits = new_edits;
-        // Shift row marks
-        let mark_keys: Vec<MarkKey> = self.marks.keys().cloned().collect();
-        let mut new_marks = HashMap::new();
-        for key in mark_keys {
-            let color = self.marks.remove(&key).unwrap();
-            let new_key = match key {
-                MarkKey::Row(r) if r >= idx => MarkKey::Row(r + 1),
-                MarkKey::Cell(r, c) if r >= idx => MarkKey::Cell(r + 1, c),
-                other => other,
-            };
-            new_marks.insert(new_key, color);
-        }
-        self.marks = new_marks;
+        self.row_in(index, vec![CellValue::Null; self.columns.len()], None);
     }
 
     /// Delete a row by index.
     pub fn delete_row(&mut self, index: usize) {
         self.structural_changes = true;
         if index < self.rows.len() {
-            self.hidden_rows_after_remove(index);
             // Build the full row data (with edits applied) for undo
-            let row_data: Vec<CellValue> = (0..self.columns.len())
+            let data: Vec<CellValue> = (0..self.columns.len())
                 .map(|c| self.get(index, c).cloned().unwrap_or(CellValue::Null))
                 .collect();
             let db_tag = self
-                .db_meta
-                .as_ref()
-                .map(|m| &m.row_tags)
-                .or(self.sheet_origin.as_ref().map(|o| &o.row_tags))
+                .row_tags_mut()
                 .and_then(|tags| tags.get(index).copied())
                 .flatten();
+            let marks = self.marks_of(
+                |key| matches!(key, MarkKey::Row(r) | MarkKey::Cell(r, _) if *r == index),
+            );
             self.undo_stack.push(UndoAction::DeleteRow {
                 index,
-                data: row_data,
+                data,
                 db_tag,
+                marks,
             });
             self.redo_stack.clear();
-            self.rows.remove(index);
-            if let Some(tags) = self.row_tags_mut()
-                && index < tags.len()
-            {
-                tags.remove(index);
-            }
-            // Clean up edits referencing this row or higher
-            let mut new_edits = HashMap::new();
-            for (&(r, c), v) in &self.edits {
-                if r < index {
-                    new_edits.insert((r, c), v.clone());
-                } else if r > index {
-                    new_edits.insert((r - 1, c), v.clone());
-                }
-            }
-            self.edits = new_edits;
-            // Shift row marks
-            let mark_keys: Vec<MarkKey> = self.marks.keys().cloned().collect();
-            let mut new_marks = HashMap::new();
-            for key in mark_keys {
-                let color = self.marks.remove(&key).unwrap();
-                match key {
-                    MarkKey::Row(r) if r == index => continue,
-                    MarkKey::Cell(r, _) if r == index => continue,
-                    MarkKey::Row(r) if r > index => {
-                        new_marks.insert(MarkKey::Row(r - 1), color);
-                    }
-                    MarkKey::Cell(r, c) if r > index => {
-                        new_marks.insert(MarkKey::Cell(r - 1, c), color);
-                    }
-                    other => {
-                        new_marks.insert(other, color);
-                    }
-                }
-            }
-            self.marks = new_marks;
+            self.row_out(index);
         }
     }
 
@@ -611,88 +715,30 @@ impl DataTable {
             data_type: data_type.clone(),
         });
         self.redo_stack.clear();
-        self.columns.insert(idx, ColumnInfo { name, data_type });
-        self.col_tag_insert(idx, None);
-        for row in &mut self.rows {
-            row.insert(idx, CellValue::Null);
-        }
-        // Shift edits at or after the insertion point right by 1
-        let mut new_edits = HashMap::new();
-        for (&(r, c), v) in &self.edits {
-            if c < idx {
-                new_edits.insert((r, c), v.clone());
-            } else {
-                new_edits.insert((r, c + 1), v.clone());
-            }
-        }
-        self.edits = new_edits;
-        // Shift column marks
-        let mark_keys: Vec<MarkKey> = self.marks.keys().cloned().collect();
-        let mut new_marks = HashMap::new();
-        for key in mark_keys {
-            let color = self.marks.remove(&key).unwrap();
-            let new_key = match key {
-                MarkKey::Column(c) if c >= idx => MarkKey::Column(c + 1),
-                MarkKey::Cell(r, c) if c >= idx => MarkKey::Cell(r, c + 1),
-                other => other,
-            };
-            new_marks.insert(new_key, color);
-        }
-        self.marks = new_marks;
+        self.column_in(idx, ColumnInfo { name, data_type }, Vec::new(), None);
     }
 
     /// Delete a column by index.
     pub fn delete_column(&mut self, col_idx: usize) {
         self.structural_changes = true;
         if col_idx < self.columns.len() {
-            let col_tag = self.col_tag_remove(col_idx);
-            let col_info = &self.columns[col_idx];
-            let col_data: Vec<CellValue> = (0..self.rows.len())
+            let data: Vec<CellValue> = (0..self.rows.len())
                 .map(|r| self.get(r, col_idx).cloned().unwrap_or(CellValue::Null))
                 .collect();
+            let marks = self.marks_of(
+                |key| matches!(key, MarkKey::Column(c) | MarkKey::Cell(_, c) if *c == col_idx),
+            );
+            let ColumnInfo { name, data_type } = self.columns[col_idx].clone();
+            let col_tag = self.column_out(col_idx);
             self.undo_stack.push(UndoAction::DeleteColumn {
                 index: col_idx,
-                name: col_info.name.clone(),
-                data_type: col_info.data_type.clone(),
-                data: col_data,
+                name,
+                data_type,
+                data,
                 col_tag,
+                marks,
             });
             self.redo_stack.clear();
-            self.columns.remove(col_idx);
-            for row in &mut self.rows {
-                if col_idx < row.len() {
-                    row.remove(col_idx);
-                }
-            }
-            let mut new_edits = HashMap::new();
-            for (&(r, c), v) in &self.edits {
-                if c < col_idx {
-                    new_edits.insert((r, c), v.clone());
-                } else if c > col_idx {
-                    new_edits.insert((r, c - 1), v.clone());
-                }
-            }
-            self.edits = new_edits;
-            // Shift column marks
-            let mark_keys: Vec<MarkKey> = self.marks.keys().cloned().collect();
-            let mut new_marks = HashMap::new();
-            for key in mark_keys {
-                let color = self.marks.remove(&key).unwrap();
-                match key {
-                    MarkKey::Column(c) if c == col_idx => continue,
-                    MarkKey::Cell(_, c) if c == col_idx => continue,
-                    MarkKey::Column(c) if c > col_idx => {
-                        new_marks.insert(MarkKey::Column(c - 1), color);
-                    }
-                    MarkKey::Cell(r, c) if c > col_idx => {
-                        new_marks.insert(MarkKey::Cell(r, c - 1), color);
-                    }
-                    other => {
-                        new_marks.insert(other, color);
-                    }
-                }
-            }
-            self.marks = new_marks;
         }
     }
 
@@ -790,34 +836,12 @@ impl DataTable {
             }
         }
 
-        // Remap edits: build reverse mapping (old_pos -> new_pos)
+        // Where each old column went (old_pos -> new_pos)
         let mut old_to_new = vec![0usize; n];
         for (new_pos, &old_pos) in order.iter().enumerate() {
             old_to_new[old_pos] = new_pos;
         }
-        let mut new_edits = HashMap::new();
-        for (&(r, c), v) in &self.edits {
-            if c < n {
-                new_edits.insert((r, old_to_new[c]), v.clone());
-            }
-        }
-        self.edits = new_edits;
-
-        // Marks travel with their column. Insert and delete already shift
-        // them; reordering used not to, so a marked cell kept the colour of
-        // whatever column landed on its index.
-        if !self.marks.is_empty() {
-            let mut new_marks = HashMap::new();
-            for (key, color) in std::mem::take(&mut self.marks) {
-                let new_key = match key {
-                    MarkKey::Column(c) if c < n => MarkKey::Column(old_to_new[c]),
-                    MarkKey::Cell(r, c) if c < n => MarkKey::Cell(r, old_to_new[c]),
-                    other => other,
-                };
-                new_marks.insert(new_key, color);
-            }
-            self.marks = new_marks;
-        }
+        self.move_overlays(Some, |c| old_to_new.get(c).copied());
     }
 
     /// Apply a row permutation (`order[new_pos] = old_pos`) to everything
@@ -851,28 +875,7 @@ impl DataTable {
             *tags = order.iter().map(|&old| old_tags[old]).collect();
         }
 
-        if !self.edits.is_empty() {
-            let mut new_edits = HashMap::new();
-            for (&(r, c), v) in &self.edits {
-                if r < n {
-                    new_edits.insert((old_to_new[r], c), v.clone());
-                }
-            }
-            self.edits = new_edits;
-        }
-
-        if !self.marks.is_empty() {
-            let mut new_marks = HashMap::new();
-            for (key, color) in std::mem::take(&mut self.marks) {
-                let new_key = match key {
-                    MarkKey::Row(r) if r < n => MarkKey::Row(old_to_new[r]),
-                    MarkKey::Cell(r, c) if r < n => MarkKey::Cell(old_to_new[r], c),
-                    other => other,
-                };
-                new_marks.insert(new_key, color);
-            }
-            self.marks = new_marks;
-        }
+        self.move_overlays(|r| old_to_new.get(r).copied(), Some);
         self.hidden_rows_after_reorder(&old_to_new);
     }
 
@@ -1023,6 +1026,7 @@ impl DataTable {
             source_path: self.source_path.clone(),
             format_name: self.format_name.clone(),
             source_charset: self.source_charset,
+            source_layout: self.source_layout,
             structural_changes: true,
             ..Self::empty()
         }
@@ -1067,10 +1071,18 @@ impl DataTable {
             .map(|r| self.get(r, col_idx).cloned().unwrap_or(CellValue::Null))
             .collect();
 
+        // A clock moves when the type names another zone: 09:00 in Berlin is 08:00
+        // in London, not 09:00 again.
+        let old_type = self.columns[col_idx].data_type.clone();
+        let convert = |cell: &CellValue| {
+            let cell = convert_value(cell, target_type);
+            date_infer::moved_to_zone(&cell, &old_type, target_type).unwrap_or(cell)
+        };
+
         // Convert row values
         for row in &mut self.rows {
             if col_idx < row.len() {
-                row[col_idx] = convert_value(&row[col_idx], target_type);
+                row[col_idx] = convert(&row[col_idx]);
             }
         }
         // Convert pending edits for this column
@@ -1082,7 +1094,7 @@ impl DataTable {
             .collect();
         for key in edit_keys {
             if let Some(val) = self.edits.get(&key) {
-                let converted = convert_value(val, target_type);
+                let converted = convert(val);
                 self.edits.insert(key, converted);
             }
         }
@@ -1091,12 +1103,11 @@ impl DataTable {
             .map(|r| self.get(r, col_idx).cloned().unwrap_or(CellValue::Null))
             .collect();
 
-        let old_type_str = self.columns[col_idx].data_type.clone();
         self.columns[col_idx].data_type = target_type.to_string();
         self.structural_changes = true;
         self.undo_stack.push(UndoAction::ConvertColumn {
             col_idx,
-            old_type: old_type_str,
+            old_type,
             new_type: target_type.to_string(),
             old_values,
             new_values,
@@ -1106,7 +1117,9 @@ impl DataTable {
     }
 
     /// Evict the first `count` rows from the table, incrementing row_offset.
-    /// Remaps edits: subtracts `count` from row indices, discards edits in evicted range.
+    /// Edits and marks move up with their row, those of evicted rows are gone,
+    /// and so is the undo history: the caller keeps the rows of a table that
+    /// holds unsaved changes.
     ///
     /// `db_meta` is pruned by the same count. Both halves of that matter:
     /// `build_write_back_plan` derives its DELETEs from baseline tags that are
@@ -1127,35 +1140,10 @@ impl DataTable {
                 meta.original.remove(&tag);
             }
         }
-        let mut new_edits = HashMap::new();
-        for (&(r, c), v) in &self.edits {
-            if r >= count {
-                new_edits.insert((r - count, c), v.clone());
-            }
-            // Edits in evicted range (r < count) are discarded
-        }
-        self.edits = new_edits;
-        // Marks shift with their row, same as the edits above; marks on
-        // evicted rows go with them.
-        if !self.marks.is_empty() {
-            let mut new_marks = HashMap::new();
-            for (key, color) in std::mem::take(&mut self.marks) {
-                match key {
-                    MarkKey::Row(r) if r < count => continue,
-                    MarkKey::Cell(r, _) if r < count => continue,
-                    MarkKey::Row(r) => {
-                        new_marks.insert(MarkKey::Row(r - count), color);
-                    }
-                    MarkKey::Cell(r, c) => {
-                        new_marks.insert(MarkKey::Cell(r - count, c), color);
-                    }
-                    other => {
-                        new_marks.insert(other, color);
-                    }
-                }
-            }
-            self.marks = new_marks;
-        }
+        self.move_overlays(|r| r.checked_sub(count), Some);
+        // The history names rows by their old place.
+        self.undo_stack.clear();
+        self.redo_stack.clear();
     }
 
     /// Adopt the row identity a writer just assigned, and take the current

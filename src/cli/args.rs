@@ -1176,7 +1176,9 @@ pub struct Cli {
     /// Sends the cells of `--classify-columns` to TypeSafe AI (servers in the
     /// United States). Off until switched on in Settings > Classify with Jev, with
     /// `enabled = true` under `[jev]` in settings.toml, or OCTA_JEV_ENABLED=1;
-    /// the key comes from TYPESAFE_API_KEY or Settings. With
+    /// the key comes from TYPESAFE_API_KEY or Settings. With the address of
+    /// your own server (Kev, Laya, Von) in Settings or OCTA_JEV_SERVER, the
+    /// cells go there instead. With
     /// `--classify-category` the answer is one of the categories, with
     /// `--classify-levels` a grade on that scale, with neither yes or no.
     #[arg(long = "classify", value_name = "QUESTION", group = "action")]
@@ -1661,8 +1663,10 @@ pub struct Cli {
     #[arg(long = "expect-schema", value_name = "SCHEMA_FILE")]
     pub expect_schema: Option<PathBuf>,
 
-    /// For --validate-schema / --describe / --unique-columns: the
-    /// table name to read from FILE when the source is multi-table.
+    /// For --schema, --head, --tail, --sample, --describe,
+    /// --validate-schema, --unique-columns, --report, --check-references
+    /// and --compare-distributions: the table to read from FILE when it
+    /// holds several. Without it the first table is read.
     #[arg(long = "table", value_name = "NAME")]
     pub table: Option<String>,
 
@@ -1945,7 +1949,10 @@ pub struct Cli {
     /// disabled|preferred|required|verify_identity), sslrootcert (CA file)
     /// and hostaddr (IP address to dial instead of host); mongodb also srv
     /// (true for a mongodb+srv address) and authsource (auth database,
-    /// default admin).
+    /// default admin); elasticsearch, opensearch and clickhouse also
+    /// password_over_http
+    /// (true to send the password or API key over plain http:// to another
+    /// computer, on a network you trust).
     ///
     /// Pass the password / access key via --secret-env, never in the spec.
     #[arg(long = "add-connection", value_name = "SPEC", group = "action")]

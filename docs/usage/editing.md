@@ -187,6 +187,8 @@ mode. Every editing path short-circuits:
 
 - Double-click on a cell doesn't enter edit mode.
 - The [raw text editor](view-modes/raw-text.md) renders non-interactive.
+- The [JSON and YAML tree](view-modes/json-and-yaml-tree.md) still unfolds and
+  copies, but values, keys and new keys cannot be typed.
 - The entries that change data are greyed out in the right-click menus and
   in the **Edit**, **Columns** and **Data** menus, with a line at the top
   saying the tab is read-only.
@@ -445,6 +447,13 @@ A whole number written with a leading zero, such as the postcode `01067` or
 the part number `0007`, is a code, not a number: its column stays text, so
 the zeros survive a save or a conversion to Parquet or Excel. A lone `0` and
 `0.5` are still numbers.
+
+A file that states what each column holds keeps it: text in a Parquet, Arrow,
+ORC, Avro, SQLite or DuckDB file stays text, so a version `1.10` there does not
+become 1.1. So does a text cell of an Excel or ODS workbook, as Excel and
+LibreOffice keep it: a column of numbers stored as text opens as text, dates
+and times written as text too. Use [Change type](change-column-type.md) to
+turn such a column into numbers or dates.
 
 **Saving keeps the convention.** A CSV whose numbers were read the European
 way is written back with decimal commas, so the spreadsheet program it came

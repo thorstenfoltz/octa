@@ -569,3 +569,31 @@ amount = "sum"
     assert_eq!(t.get(0, 1), Some(&CellValue::Int(12)));
     assert!(r.steps[0].describe().contains("id"));
 }
+
+#[test]
+fn a_rename_onto_a_name_in_use_is_refused_and_changes_nothing() {
+    let pair = |from: &str, to: &str| RenamePair {
+        from: from.into(),
+        to: to.into(),
+    };
+    let mut t = table(&["id", "amount", "cust"], &[]);
+    let clash = RecipeStep::Rename(Rename {
+        renames: vec![pair("amount", "cust")],
+    });
+    let err = clash.apply(&mut t).unwrap_err();
+    assert!(format!("{err:#}").contains("`cust`"), "{err:#}");
+    assert_eq!(headers(&t), ["id", "amount", "cust"]);
+    assert!(t.undo_stack.is_empty(), "nothing renamed, nothing to undo");
+
+    // A swap through a spare name is fine.
+    RecipeStep::Rename(Rename {
+        renames: vec![
+            pair("amount", "tmp"),
+            pair("cust", "amount"),
+            pair("tmp", "cust"),
+        ],
+    })
+    .apply(&mut t)
+    .unwrap();
+    assert_eq!(headers(&t), ["id", "cust", "amount"]);
+}

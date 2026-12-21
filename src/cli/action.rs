@@ -19,18 +19,26 @@ use super::sql;
 pub enum Action {
     /// Print a shell completion script to stdout.
     Completions(clap_complete::Shell),
-    Schema(PathBuf),
+    /// `table` names one table of a multi-table file (`--table`) for this
+    /// and the next three; None reads the file's first.
+    Schema {
+        path: PathBuf,
+        table: Option<String>,
+    },
     Head {
         path: PathBuf,
+        table: Option<String>,
         n: usize,
         sort: SortArgs,
     },
     Tail {
         path: PathBuf,
+        table: Option<String>,
         n: usize,
     },
     Sample {
         path: PathBuf,
+        table: Option<String>,
         n: usize,
         seed: u64,
     },

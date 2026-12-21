@@ -5,7 +5,7 @@
 //! values. No settings are required; Advanced can override the season.
 //! Pure; the chart, `--forecast` and the `forecast` MCP tool share it.
 
-use chrono::{DateTime, Months, NaiveDate};
+use chrono::{DateTime, Datelike, Months, NaiveDateTime};
 
 use crate::data::chart::{ChartSeries, XAxisKind, format_days_as_date, format_seconds_as_datetime};
 use crate::data::{CellValue, ColumnInfo, DataTable};
@@ -108,21 +108,45 @@ pub fn spacing(xs: &[f64], kind: XAxisKind) -> Result<Spacing, ForecastError> {
     }
 }
 
-fn next_x(x: f64, sp: &Spacing, kind: XAxisKind) -> f64 {
-    let Some(m) = sp.months else {
-        return x + sp.step;
-    };
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid date");
-    let stepped = match kind {
-        XAxisKind::Date => (epoch + chrono::Duration::days(x.round() as i64))
-            .checked_add_months(Months::new(m))
-            .map(|d| (d - epoch).num_days() as f64),
-        XAxisKind::DateTime => DateTime::from_timestamp(x as i64, 0)
-            .and_then(|d| d.checked_add_months(Months::new(m)))
-            .map(|d| d.timestamp() as f64),
+/// A chart's x as a moment, for the kinds that have a calendar.
+fn moment(x: f64, kind: XAxisKind) -> Option<NaiveDateTime> {
+    match kind {
+        XAxisKind::Date => DateTime::from_timestamp(x.round() as i64 * 86_400, 0),
+        XAxisKind::DateTime => DateTime::from_timestamp(x as i64, 0),
         XAxisKind::Numeric | XAxisKind::Time | XAxisKind::Duration => None,
+    }
+    .map(|d| d.naive_utc())
+}
+
+/// The day of the month a calendar series stands on: the last point's own, or
+/// the one every point has where its month is long enough (31 for month ends).
+fn day_of_series(xs: &[f64], kind: XAxisKind) -> Option<u32> {
+    let days: Vec<NaiveDateTime> = xs.iter().filter_map(|x| moment(*x, kind)).collect();
+    let latest = days.iter().map(|d| d.day()).max()?;
+    if days
+        .iter()
+        .all(|d| d.day() == latest.min(u32::from(d.num_days_in_month())))
+    {
+        return Some(latest);
+    }
+    days.last().map(|d| d.day())
+}
+
+/// The x of the `h`-th period after `last`. Calendar steps are counted from
+/// `last`, so a short month does not move the ones after it.
+fn x_after(last: f64, h: usize, day: Option<u32>, sp: &Spacing, kind: XAxisKind) -> f64 {
+    let calendar = || {
+        let month = moment(last, kind)?
+            .with_day(1)?
+            .checked_add_months(Months::new(sp.months? * h as u32))?;
+        let at = month.with_day(day?.min(u32::from(month.num_days_in_month())))?;
+        let seconds = at.and_utc().timestamp();
+        Some(match kind {
+            XAxisKind::Date => seconds.div_euclid(86_400) as f64,
+            _ => seconds as f64,
+        })
     };
-    stepped.unwrap_or(x + sp.step)
+    calendar().unwrap_or(last + h as f64 * sp.step)
 }
 
 /// Least-squares line over the points, as its two end points.
@@ -279,12 +303,12 @@ pub fn forecast(
         0.0
     };
     let n = y.len();
-    let mut x = *xs.last().expect("spacing checked the length");
+    let last = xs[xs.len() - 1];
+    let day = day_of_series(&xs, kind);
     // ponytail: band = z * sigma * sqrt(h), the textbook approximation;
     // switch to the exact Holt-Winters variance if the bands look too narrow.
     let points = (1..=periods)
         .map(|h| {
-            x = next_x(x, &sp, kind);
             let s = if m > 0 {
                 fit.season[(n + h - 1) % m]
             } else {
@@ -293,7 +317,7 @@ pub fn forecast(
             let value = fit.level + h as f64 * fit.trend + s;
             let w = sigma * (h as f64).sqrt();
             ForecastPoint {
-                x,
+                x: x_after(last, h, day, &sp, kind),
                 value,
                 lo80: value - Z80 * w,
                 hi80: value + Z80 * w,

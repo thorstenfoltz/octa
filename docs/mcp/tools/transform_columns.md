@@ -32,16 +32,28 @@ cast/rename refer to the post-drop column set, and cast uses the new names).
 `type` is an Arrow type name, e.g. `Int64` / `Float64` / `Utf8` / `Boolean` /
 `Date32` / `Time64(Microsecond)` / `Duration(Microsecond)`, or the words
 `time` and `duration` for the last two (see
-[Times and durations](../../usage/times-and-durations.md)); values that cannot
-be converted stay as text. Database files
+[Times and durations](../../usage/times-and-durations.md)). A cast is
+refused, and nothing is written, when any value would not convert (`c1` or
+`10.1` to `Int64`): Parquet and the other typed formats would write such a
+value empty, and without `output_path` that would be the source file. The
+error names the column, how many values and the first of them with its row;
+empty cells do not count. A cast to a number is refused the same way when a
+value would lose a leading zero (`01067`, `0007`), and so is a rename to a
+name another column already has. Database files
 (SQLite / DuckDB / GeoPackage) are not valid sources or targets.
+
+A cast to text keeps a value as it reads in the table: the whole number `1`
+becomes `1`. A CSV or TSV written over itself keeps its separator, decimal
+mark, character set and byte order mark. With an `output_path` to another file,
+a CSV is written with commas, points and UTF-8.
 
 ## Dates and time zones
 
 A cast to `Date32` or a `Timestamp` reads the text the way
 [Change column type](../../usage/change-column-type.md) does: one layout per
-column, zones counted. Values that do not read keep their
-text, and become empty in Parquet and other typed formats. Whatever unit or
+column, zones counted. A value that does not read refuses the cast, as
+above; only the zone-less values that `zoneless_as: "text"` asks for keep
+their text. Whatever unit or
 zone the requested type names, the column comes out as `Date32` or a
 microsecond `Timestamp` whose zone follows the values: none when no value
 has one, the zone every value shares (each cell keeps the time as written,

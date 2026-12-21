@@ -95,6 +95,7 @@ impl eframe::App for OctaApp {
         self.drive_save_jobs(&ctx);
         self.poll_large_exports(&ctx);
         self.poll_large_open(&ctx);
+        self.poll_graph_exports(&ctx);
         self.poll_large_fetches(&ctx);
         // Plain copies of protected opens that failed or were cancelled.
         self.release_unclaimed_protected_origins();

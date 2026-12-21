@@ -21,18 +21,22 @@ impl FormatReader for MarkdownReader {
         true
     }
 
-    /// One column (a Markdown file reads in as its lines) is written back as
-    /// those lines; several are a Markdown table, so no column is dropped.
+    /// A document's lines (a Markdown or text file reads in as one column of
+    /// them, named `Line`) are written back as those lines; any other table
+    /// is a Markdown table, so no column and no column name is dropped.
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
-        if table.col_count() > 1 {
+        let lines = table.col_count() == 1
+            && (table.columns[0].name == "Line"
+                || matches!(table.format_name.as_deref(), Some("Markdown" | "Text")));
+        if !lines {
             let block = crate::data::copy_formats::Block {
                 table,
                 cols: (0..table.col_count()).collect(),
                 rows: (0..table.row_count()).collect(),
                 only: None,
             };
-            std::fs::write(path, crate::data::copy_formats::to_markdown(&block))?;
-            return Ok(());
+            let text = crate::data::copy_formats::to_markdown(&block);
+            return crate::formats::write_atomically(path, |tmp| Ok(std::fs::write(tmp, text)?));
         }
         let mut lines = Vec::with_capacity(table.row_count());
         for row in 0..table.row_count() {
@@ -42,8 +46,7 @@ impl FormatReader for MarkdownReader {
                 None => lines.push(String::new()),
             }
         }
-        std::fs::write(path, lines.join("\n"))?;
-        Ok(())
+        crate::formats::write_atomically(path, |tmp| Ok(std::fs::write(tmp, lines.join("\n"))?))
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {

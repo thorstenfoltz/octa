@@ -47,7 +47,10 @@ are.
 - **Keys are compared as trimmed text**, the same convention the
   [relationship map](relationship-map.md) and the
   [join key finder](join-key-finder.md) use. That is what makes `1` match `1`
-  when one side came from a CSV and the other from a database.
+  when one side came from a CSV and the other from a database. When both
+  columns hold numbers, a number counts by its value, so a parent's `10`
+  matches a child's `10.0`. Dates and times in two time zones are compared by
+  the moment, and an orphan is listed as the child shows it.
 
 ## Command line and MCP
 

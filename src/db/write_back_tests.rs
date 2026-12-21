@@ -511,27 +511,30 @@ fn empty_plan_renders_a_comment_not_an_empty_transaction() {
 }
 
 #[test]
-fn numeric_formatting_alone_is_not_a_change() {
-    // A CSV reads 120.50 as a float; Postgres returns the exact text.
-    assert!(!cells_differ(
-        &CellValue::String("120.50".into()),
-        &CellValue::Float(120.5)
-    ));
-    assert!(!cells_differ(
-        &CellValue::Int(88),
-        &CellValue::String("88.00".into())
-    ));
-    assert!(cells_differ(
-        &CellValue::Float(120.5),
-        &CellValue::Float(120.6)
-    ));
-    // NULL against a value is a change, not a formatting quirk.
-    assert!(cells_differ(&CellValue::Null, &CellValue::Float(1.0)));
-    // Text that merely looks numeric stays a text comparison.
-    assert!(cells_differ(
-        &CellValue::String("007".into()),
-        &CellValue::String("7A".into())
-    ));
+fn a_sync_sees_every_change_and_no_spelling() {
+    use crate::db::upsert::same_content;
+    use CellValue::{Bool, Date, Float, Int, Null};
+    let s = |t: &str| CellValue::String(t.into());
+    for (a, b) in [
+        (s("120.50"), Float(120.5)),
+        (Int(88), s("88.00")),
+        // SQLite has no true and no date.
+        (Int(1), Bool(true)),
+        (s("2024-02-29"), Date("2024-02-29".into())),
+    ] {
+        assert!(same_content(&a, &b), "{a:?} {b:?}");
+    }
+    for (a, b) in [
+        (Float(120.5), Float(120.6)),
+        (Null, Float(1.0)),
+        (Int(0), Bool(true)),
+        // Compared as floats, these were no change and left out of the script.
+        (s("0007"), s("7")),
+        (s("1e3"), s("1000")),
+        (Int(9_007_199_254_740_993), Int(9_007_199_254_740_992)),
+    ] {
+        assert!(!same_content(&a, &b), "{a:?} {b:?}");
+    }
 }
 
 #[test]
@@ -577,13 +580,29 @@ fn comparison_becomes_deletes_updates_and_inserts() {
 fn extra_source_columns_are_reported_not_added() {
     use crate::data::compare::{CompareOptions, compare_join};
 
+    // The table has a column the file lacks, and the other way round.
     let mut server = DataTable::empty();
-    server.columns = vec![col("id", "Int64")];
-    server.rows = vec![vec![CellValue::Int(1)]];
+    server.columns = vec![col("id", "Int64"), col("n", "Int64"), col("kept", "Utf8")];
+    server.rows = vec![
+        vec![
+            CellValue::Int(1),
+            CellValue::Int(5),
+            CellValue::String("k".into()),
+        ],
+        vec![CellValue::Int(2), CellValue::Int(6), CellValue::Null],
+    ];
 
     let mut desired = DataTable::empty();
-    desired.columns = vec![col("id", "Int64"), col("note", "Utf8")];
-    desired.rows = vec![vec![CellValue::Int(1), CellValue::String("hi".into())]];
+    desired.columns = vec![col("note", "Utf8"), col("id", "Int64"), col("n", "Int64")];
+    desired.rows = [(1, 5), (2, 7), (3, 8)]
+        .map(|(id, n)| {
+            vec![
+                CellValue::String("hi".into()),
+                CellValue::Int(id),
+                CellValue::Int(n),
+            ]
+        })
+        .to_vec();
 
     let result = compare_join(
         &server,
@@ -595,6 +614,23 @@ fn extra_source_columns_are_reported_not_added() {
     let synced = plan_from_comparison(&server, &desired, &result, &["id".to_string()]).unwrap();
     assert_eq!(synced.ignored_columns, vec!["note".to_string()]);
     assert!(synced.plan.added_columns.is_empty());
+    // Row 1 is the same in every column both have, and the script names no
+    // other: it wrote `note` too, and the server refused the whole of it.
+    let script = render_plan_sql(
+        DbEngine::Postgres,
+        "public",
+        "t",
+        &synced.columns,
+        &["id".to_string()],
+        &synced.plan,
+    );
+    assert_eq!(synced.plan.updates.len(), 1, "{script}");
+    assert_eq!(synced.plan.inserts.len(), 1, "{script}");
+    assert!(
+        !script.contains("note") && !script.contains("kept"),
+        "{script}"
+    );
+    assert!(script.contains("\"n\" = 7"), "{script}");
 }
 
 #[test]

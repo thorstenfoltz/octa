@@ -7,7 +7,8 @@ readings stand out.
 ## Methods
 
 - **IQR (interquartile range)** - flags cells outside
-  `[Q1 - k*IQR, Q3 + k*IQR]`. The usual `k` is `1.5`.
+  `[Q1 - k*IQR, Q3 + k*IQR]`. The usual `k` is `1.5`. The quartiles are the
+  ones [Summary](summary.md) shows.
 - **Z-score (standard deviations)** - flags cells more than `k` standard
   deviations from the mean. The usual `k` is `3`.
 - **Neighbours (for a series over time)** - flags cells that differ from the

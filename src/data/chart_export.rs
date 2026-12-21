@@ -765,6 +765,7 @@ fn emit_legend(out: &mut String, opts: &ExportOptions) {
 pub fn to_png(svg: &str, scale: f32) -> Result<Vec<u8>, String> {
     let mut opt = resvg::usvg::Options::default();
     opt.fontdb_mut().load_system_fonts();
+    super::pdf_export::load_bundled_fonts(opt.fontdb_mut());
     let tree = resvg::usvg::Tree::from_str(svg, &opt).map_err(|e| e.to_string())?;
     let size = tree.size();
     let w = (size.width() * scale).ceil() as u32;

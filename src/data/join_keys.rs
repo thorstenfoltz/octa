@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use crate::data::DataTable;
+use crate::data::{DataTable, all_numbers, compare_text};
 
 /// Rows read per table before scoring. Enough to be meaningful, small enough
 /// that the dialog answers instantly on a large file.
@@ -44,15 +44,22 @@ pub struct KeyCandidate {
 }
 
 /// Distinct trimmed values of one column, plus how many non-empty values were
-/// seen (the denominator for distinctness).
-pub fn column_values(table: &DataTable, col: usize, sample: usize) -> (HashSet<String>, usize) {
+/// seen (the denominator for distinctness). With `numbers` (both columns of the
+/// pair hold numbers, [`all_numbers`]) a number counts by its value, so `10`
+/// and `10.0` are one key.
+pub fn column_values(
+    table: &DataTable,
+    col: usize,
+    sample: usize,
+    numbers: bool,
+) -> (HashSet<String>, usize) {
     let mut set = HashSet::new();
     let mut seen = 0usize;
     for row in 0..table.row_count().min(sample) {
         let Some(cell) = table.get(row, col) else {
             continue;
         };
-        let s = cell.to_string();
+        let s = compare_text(cell, numbers);
         let s = s.trim();
         if s.is_empty() {
             continue;
@@ -175,12 +182,18 @@ pub fn suggest_keys(tables: &[&DataTable], sample: usize) -> Vec<KeyCandidate> {
     }
 
     // One value set per column, computed once: an N-table run would otherwise
-    // rebuild the same set for every pairing it takes part in.
-    let sets: Vec<Vec<(HashSet<String>, usize)>> = tables
+    // rebuild the same set for every pairing it takes part in. A number column
+    // gets a second set by value, used where it meets another number column.
+    type Values = (HashSet<String>, usize);
+    let sets: Vec<Vec<(Values, Option<Values>)>> = tables
         .iter()
         .map(|t| {
             (0..t.col_count())
-                .map(|c| column_values(t, c, sample))
+                .map(|c| {
+                    let by_value =
+                        all_numbers([&t.columns[c]]).then(|| column_values(t, c, sample, true));
+                    (column_values(t, c, sample, false), by_value)
+                })
                 .collect()
         })
         .collect();
@@ -188,11 +201,16 @@ pub fn suggest_keys(tables: &[&DataTable], sample: usize) -> Vec<KeyCandidate> {
     for ti in 0..tables.len() {
         for tj in (ti + 1)..tables.len() {
             for ci in 0..tables[ti].col_count() {
-                let (left_set, left_seen) = &sets[ti][ci];
-                if left_set.is_empty() {
+                let (left_text, left_numbers) = &sets[ti][ci];
+                if left_text.0.is_empty() {
                     continue;
                 }
-                for (cj, (right_set, right_seen)) in sets[tj].iter().enumerate() {
+                for (cj, (right_text, right_numbers)) in sets[tj].iter().enumerate() {
+                    let ((left_set, left_seen), (right_set, right_seen)) =
+                        match (left_numbers, right_numbers) {
+                            (Some(l), Some(r)) => (l, r),
+                            _ => (left_text, right_text),
+                        };
                     let Some(p) = score_pair(left_set, *left_seen, right_set, *right_seen) else {
                         continue;
                     };

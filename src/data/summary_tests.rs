@@ -346,3 +346,125 @@ fn time_and_duration_columns_summarise_as_their_kind() {
     );
     assert_eq!(cell(1, SummaryStat::Mode), CellValue::Duration(-h / 2));
 }
+
+/// The smallest, largest and most common postcode keep their zeros: the
+/// engine gives them as text, and `01067` is no number.
+#[test]
+fn a_postcode_summary_keeps_leading_zeros() {
+    let t = string_table("zip", &["02708", "01067", "02708"]);
+    let enabled = SummaryStat::default_enabled();
+    let out = build_summary_table(&t, &enabled).unwrap();
+    let active = active_stats(&enabled);
+    let col = |stat: SummaryStat| active.iter().position(|s| *s == stat).unwrap();
+    let name_col = col(SummaryStat::ColumnName);
+    for (stat, want) in [
+        (SummaryStat::Min, "01067"),
+        (SummaryStat::Max, "02708"),
+        (SummaryStat::Mode, "02708"),
+    ] {
+        assert_eq!(
+            col_value(&out, name_col, "zip", col(stat)).as_deref(),
+            Some(want),
+            "{stat:?}"
+        );
+    }
+}
+
+fn quartiles_of(data_type: &str, cells: Vec<CellValue>) -> Option<[String; 3]> {
+    let t = DataTable {
+        columns: vec![ColumnInfo {
+            name: "v".to_string(),
+            data_type: data_type.to_string(),
+        }],
+        rows: cells.into_iter().map(|c| vec![c]).collect(),
+        ..DataTable::empty()
+    };
+    quartiles(&t, 0).map(|q| q.map(|c| c.to_string()))
+}
+
+/// The quartile between two values is the point between them, as pandas and a
+/// server's PERCENTILE_CONT give it, where SUMMARIZE only estimates.
+#[test]
+fn quartiles_are_exact() {
+    let nine = [11.71, 99.5, 25.3, 8.2, 27.5, 11.0, 26.1, 19.9, 41.0];
+    let cells = |v: &[f64]| v.iter().map(|f| CellValue::Float(*f)).collect::<Vec<_>>();
+    assert_eq!(
+        quartiles_of("Float64", cells(&nine)).unwrap(),
+        ["11.71", "25.3", "27.5"]
+    );
+    // Between two values, and by the digits they show: never 0.30000000000000004.
+    assert_eq!(
+        quartiles_of("Float64", cells(&[0.1, 0.2, 0.4, 0.7])).unwrap(),
+        ["0.175", "0.3", "0.475"]
+    );
+    // Order in the column does not matter, nulls and text do not count.
+    let mixed = vec![
+        CellValue::Int(4),
+        CellValue::Null,
+        CellValue::Int(1),
+        CellValue::String("n/a".to_string()),
+        CellValue::Int(3),
+        CellValue::Int(2),
+    ];
+    assert_eq!(
+        quartiles_of("Int64", mixed).unwrap(),
+        ["1.75", "2.5", "3.25"]
+    );
+    assert_eq!(quartiles_of("Int64", vec![CellValue::Null]), None);
+    assert_eq!(
+        quartiles_of("Utf8", vec![CellValue::String("7".to_string())]),
+        None,
+        "a text column has none"
+    );
+}
+
+/// Long ids keep every digit, and a float too large for exact digits still
+/// gets its quartiles.
+#[test]
+fn quartiles_of_very_long_and_very_large_numbers() {
+    let ids = (0..5)
+        .map(|i| CellValue::Int(9_007_199_254_740_993 + 2 * i))
+        .collect();
+    assert_eq!(
+        quartiles_of("Int64", ids).unwrap(),
+        ["9007199254740995", "9007199254740997", "9007199254740999"]
+    );
+    let digits = ["12345678901234567890.10", "12345678901234567890.30"]
+        .map(|s| CellValue::String(s.to_string()))
+        .to_vec();
+    assert_eq!(
+        quartiles_of("Decimal128(22, 2)", digits).unwrap()[1],
+        "12345678901234567890.2"
+    );
+    let huge = vec![CellValue::Float(1e300), CellValue::Float(3e300)];
+    assert_eq!(
+        quartiles_of("Float64", huge).unwrap()[1]
+            .parse::<f64>()
+            .unwrap(),
+        2e300
+    );
+}
+
+/// A date and time is interpolated like a number, a date is the day the
+/// quartile falls on, a clock time one the column holds.
+#[test]
+fn quartiles_of_dates_and_times() {
+    let dates = ["2024-01-09", "2024-01-01", "2024-01-04", "2024-01-02"]
+        .map(|s| CellValue::Date(s.to_string()))
+        .to_vec();
+    assert_eq!(
+        quartiles_of("Date32", dates).unwrap(),
+        ["2024-01-01", "2024-01-03", "2024-01-05"]
+    );
+    let moments = ["2024-01-01 08:00:00", "2024-01-01 09:00:00"]
+        .map(|s| CellValue::DateTime(s.to_string()))
+        .to_vec();
+    assert_eq!(
+        quartiles_of("Timestamp(Microsecond, Some(\"Europe/Berlin\"))", moments).unwrap(),
+        [
+            "2024-01-01 08:15:00",
+            "2024-01-01 08:30:00",
+            "2024-01-01 08:45:00"
+        ]
+    );
+}

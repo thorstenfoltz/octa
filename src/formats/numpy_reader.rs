@@ -201,7 +201,7 @@ fn read_cells(npy: NpyFile<&[u8]>, dtype: &DType) -> Result<Vec<CellValue>> {
         (TypeChar::Float, 4) => npy
             .into_vec::<f32>()?
             .into_iter()
-            .map(|v| CellValue::Float(f64::from(v)))
+            .map(|v| CellValue::Float(crate::data::f32_number(v)))
             .collect(),
         (TypeChar::Float, _) => npy
             .into_vec::<f64>()?

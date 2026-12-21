@@ -117,6 +117,10 @@ fn parse_cell(c: Option<&CellValue>) -> CellValue {
     if t.is_empty() {
         return CellValue::Null;
     }
+    // The engine writes a number without zeros in front, so `01067` was text.
+    if crate::data::num_parse::loses_leading_zero(t) {
+        return CellValue::String(s);
+    }
     if let Ok(i) = t.parse::<i64>() {
         return CellValue::Int(i);
     }

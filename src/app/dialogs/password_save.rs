@@ -58,6 +58,7 @@ impl OctaApp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "data.csv".to_string());
+        octa::formats::emptied::take();
         let result = if tab.saves_text() {
             octa::formats::encrypt::write_bytes_encrypted(
                 tab.raw_content.as_deref().unwrap_or_default().as_bytes(),
@@ -68,8 +69,8 @@ impl OctaApp {
         } else {
             let mut table = tab.table.clone();
             table.apply_edits();
-            let keeps = !self.loses_zones(&st.plain_path);
-            octa::data::zone_save::settle(&mut table, keeps, &st.zones);
+            let writer = self.registry.reader_for_path(&st.plain_path);
+            octa::data::zone_save::settle(&mut table, writer, &st.zones);
             let mut opts = self.settings.write_options.clone();
             if let Some(d) = crate::app::file_io::save::delimited_target(&st.plain_path) {
                 let (csv, delimiter) = tab.delimited_options(&opts.csv, None, d);
@@ -85,6 +86,8 @@ impl OctaApp {
             )
         };
         result.map_err(|e| failed(&format!("{e:#}")))?;
+        let tab = tab.id;
+        self.warn_emptied(tab, &octa::formats::emptied::take());
         Ok(zip)
     }
 }
@@ -103,7 +106,7 @@ pub(crate) fn render_password_save_dialog(app: &mut OctaApp, ctx: &egui::Context
     let file_name = name_of(&st.plain_path);
     let zoned = match app.tabs.get(st.tab_idx) {
         Some(tab) if !tab.saves_text() && app.loses_zones(&st.plain_path) => {
-            zoned_names(&tab.table)
+            zoned_names(&tab.table, app.types_dates(&st.plain_path))
         }
         _ => Vec::new(),
     };

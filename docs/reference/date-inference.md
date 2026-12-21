@@ -2,7 +2,7 @@
 
 With **Settings > Opening files > Detect dates on load** switched on,
 when Octa opens a text-shaped tabular file (CSV, TSV, JSON, JSONL,
-Excel, XML, TOML, YAML, Markdown, DBF), it scans every string
+XML, TOML, YAML, Markdown, DBF), it scans every string
 column for a uniform date layout. If **every non-null value** in a
 column matches the same date pattern, the column is silently
 promoted from `Utf8` to `Date32` (or `Timestamp` if a time
@@ -45,11 +45,15 @@ columns from disk, so Octa preserves the source typing without
 inference. Running inference over them would re-process already-typed
 data and risk corrupting it.
 
+Workbooks (Excel, ODS) say of every cell whether it holds a date, so a date
+there opens as a date. A date written into a cell as text stays text, as
+Excel and LibreOffice keep it; **Columns > Detect dates** or Change type
+turns such a column into dates when you ask.
+
 The text formats that *do* get the inference pass:
 
 - CSV, TSV
 - JSON, JSON Lines
-- Excel (`.xlsx`, since strings come back from `calamine` as `Utf8`)
 - XML, TOML, YAML
 - Markdown table content
 - DBF
@@ -148,9 +152,11 @@ change is followed properly, so the same column reads UTC+2 in June and
 UTC+1 in January.
 
 A date and time written with a zone (`Z`, `UTC`, `+01:00`) is stored as its
-moment in UTC when you save it to Parquet or Arrow IPC. A column converted
-from such text keeps its zone there: the file holds the right moment and
-names the zone, also a fixed offset such as `+02:00`. DuckDB and Lance
+moment in UTC when you save it to Parquet or Arrow IPC, and the column names
+the zone, also a fixed offset such as `+02:00`. A CSV column that was not
+converted and still shows the offset in its values is treated the same way
+when they all share one. Where they differ it is
+[written as text](../usage/saving.md#offsets). DuckDB and Lance
 files store the moment, and so does Save to database, in UTC.
 
 Saving converts back out of that zone and writes the timezone into the

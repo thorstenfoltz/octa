@@ -4,7 +4,7 @@
 //! picked, since each way gives something up.
 
 use eframe::egui;
-use octa::data::zone_save::{ZoneOptions, ZoneSave, names_problem, zoned_columns};
+use octa::data::zone_save::{ZoneOptions, ZoneSave, names_problem, offset_columns, zoned_columns};
 use octa::data::{DataTable, timestamp_timezone};
 use octa::i18n::t;
 use octa::ui::control_row::{control_grid, control_row, control_text_edit};
@@ -49,10 +49,15 @@ pub(crate) fn zone_block(zones: &ZoneOptions, columns: &[String]) -> Option<Stri
     (!columns.is_empty() && zones.save == ZoneSave::Ask).then(|| t("zonesave.pick_first"))
 }
 
-/// The columns of `table` that name a time zone, by name.
-pub(crate) fn zoned_names(table: &DataTable) -> Vec<String> {
-    zoned_columns(&table.columns)
-        .into_iter()
+/// The columns of `table` that name a time zone, by name. For a file that
+/// `types_dates` also those whose text does; any other keeps that text.
+pub(crate) fn zoned_names(table: &DataTable, types_dates: bool) -> Vec<String> {
+    let mut cols = zoned_columns(&table.columns);
+    if types_dates {
+        cols.extend(offset_columns(table));
+        cols.sort_unstable();
+    }
+    cols.into_iter()
         .map(|c| table.columns[c].name.clone())
         .collect()
 }

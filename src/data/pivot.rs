@@ -83,6 +83,10 @@ pub fn pivot_sql(
         let groups: Vec<String> = group.iter().map(|g| quote_ident(g)).collect();
         sql.push_str(&format!(" GROUP BY {}", groups.join(", ")));
     }
+    // PIVOT groups through a hash table, so its rows came back in a new order
+    // on every run; a database tab sorts by the row columns (pushdown::pivot).
+    // They lead the output, so sorting by all of them is that order.
+    sql.push_str(" ORDER BY ALL");
     sql
 }
 

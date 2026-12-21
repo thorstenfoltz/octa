@@ -43,8 +43,10 @@ pub(crate) fn apply_enabled(convertible: usize, readonly: bool) -> bool {
 }
 
 /// Why a conversion leaves a column exactly as it was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LeftAlone {
+    /// As a number this value, in this row, would lose its leading zero.
+    LeadingZero(usize, String),
     /// Not one value in the column converts to the target.
     NothingConverts,
     /// The strict option is on and this many values would not convert.
@@ -54,7 +56,9 @@ pub(crate) enum LeftAlone {
 /// Whether converting under `preview` leaves the column alone, and why.
 /// A column of blanks only is not left alone: it has nothing to refuse.
 pub(crate) fn left_alone(preview: &RetypePreview, strict: bool) -> Option<LeftAlone> {
-    if preview.failed == 0 {
+    if let Some((row, value)) = &preview.leading_zero {
+        Some(LeftAlone::LeadingZero(*row, value.clone()))
+    } else if preview.failed == 0 {
         None
     } else if preview.convertible == 0 {
         Some(LeftAlone::NothingConverts)
@@ -71,10 +75,14 @@ pub(crate) fn left_alone_message(names: &[String], left: &[(usize, LeftAlone)]) 
     let name = |c: usize| names.get(c).cloned().unwrap_or_default();
     let mut lines: Vec<String> = left
         .iter()
-        .map(|&(c, why)| match why {
-            LeftAlone::NothingConverts => t("retype.nothing_column").replace("{column}", &name(c)),
+        .map(|(c, why)| match why {
+            LeftAlone::LeadingZero(row, value) => t("retype.leading_zero_column")
+                .replace("{column}", &name(*c))
+                .replace("{row}", &(row + 1).to_string())
+                .replace("{value}", value),
+            LeftAlone::NothingConverts => t("retype.nothing_column").replace("{column}", &name(*c)),
             LeftAlone::Refused(n) => t("retype.refused_column")
-                .replace("{column}", &name(c))
+                .replace("{column}", &name(*c))
                 .replace("{count}", &n.to_string()),
         })
         .collect();
@@ -317,6 +325,11 @@ pub(crate) fn render_retype_dialog(app: &mut OctaApp, ctx: &egui::Context) {
         st.zones,
     );
     if st.preview_key.as_ref() != Some(&key) {
+        // The message is about the choice just made, not the one before it.
+        // After an Apply there is no key, and its message stays.
+        if st.preview_key.is_some() {
+            st.error = None;
+        }
         let target = st.target();
         st.preview = Some(
             st.cols
@@ -327,7 +340,23 @@ pub(crate) fn render_retype_dialog(app: &mut OctaApp, ctx: &egui::Context) {
         st.preview_key = Some(key);
     }
     let previews = st.preview.clone().unwrap_or_default();
-    let convertible: usize = previews.iter().map(|p| p.convertible).sum();
+    let convertible: usize = previews
+        .iter()
+        .filter(|p| p.leading_zero.is_none())
+        .map(|p| p.convertible)
+        .sum();
+    // A leading zero is an error the moment it is seen, not after Convert.
+    let zeros: Vec<(usize, LeftAlone)> = st
+        .cols
+        .iter()
+        .zip(&previews)
+        .filter(|(_, p)| p.leading_zero.is_some())
+        .filter_map(|(&c, p)| Some((c, left_alone(p, st.strict)?)))
+        .collect();
+    let error = st
+        .error
+        .clone()
+        .or_else(|| (!zeros.is_empty()).then(|| left_alone_message(&col_names, &zeros)));
 
     let mut size = st.size;
     let minimized = size == DialogSize::Minimized;
@@ -361,7 +390,7 @@ pub(crate) fn render_retype_dialog(app: &mut OctaApp, ctx: &egui::Context) {
         egui::Panel::bottom("retype_footer")
             .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(0, 8)))
             .show(ui, |ui| {
-                if let Some(err) = &st.error {
+                if let Some(err) = &error {
                     let colour = ui.visuals().error_fg_color;
                     octa::ui::message::selectable_message(ui, colour, err);
                     ui.add_space(4.0);
@@ -496,7 +525,13 @@ pub(crate) fn render_retype_dialog(app: &mut OctaApp, ctx: &egui::Context) {
 
                     if previews.iter().any(|p| p.failed > 0) {
                         ui.add_space(6.0);
-                        ui.weak(t("retype.keeps_text_note"));
+                        // Only where the column is converted around them.
+                        if previews
+                            .iter()
+                            .any(|p| p.failed > 0 && left_alone(p, st.strict).is_none())
+                        {
+                            ui.weak(t("retype.keeps_text_note"));
+                        }
                         for (&c, p) in st.cols.iter().zip(&previews) {
                             if p.failed == 0 {
                                 continue;

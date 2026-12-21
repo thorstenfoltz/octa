@@ -226,7 +226,7 @@ pub fn facts_sql(engine: DbEngine, catalog: Option<&str>, schema: &str) -> Vec<S
             "SELECT {s} AS table_schema, name AS table_name, \
              CASE WHEN type = 'view' THEN 'view' ELSE 'table' END AS table_kind \
              FROM {}.sqlite_master WHERE type IN ('table', 'view') \
-             AND name NOT LIKE 'sqlite_%' ORDER BY name",
+             AND name NOT GLOB 'sqlite_*' ORDER BY name",
             engine.quote_ident(schema)
         )],
         // Names and kinds only: their figures need a statement per table

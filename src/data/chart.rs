@@ -548,13 +548,27 @@ pub enum ChartError {
     NoYColumn,
     XOutOfRange,
     YOutOfRange,
-    XNotNumeric { col: String },
-    YNotNumeric { col: String },
+    XNotNumeric {
+        col: String,
+    },
+    YNotNumeric {
+        col: String,
+    },
     EmptyAfterFilter,
-    TooManyCategories { count: usize, cap: usize },
+    /// The table itself has no rows: no filter to clear.
+    EmptyTable,
+    TooManyCategories {
+        count: usize,
+        cap: usize,
+    },
     NoRowColumn,
-    TooManyRowCategories { count: usize, cap: usize },
-    XNotDate { col: String },
+    TooManyRowCategories {
+        count: usize,
+        cap: usize,
+    },
+    XNotDate {
+        col: String,
+    },
 }
 
 impl ChartError {
@@ -570,6 +584,7 @@ impl ChartError {
             ChartError::XNotNumeric { col } => t("gui.chart_x_not_numeric").replace("{col}", col),
             ChartError::YNotNumeric { col } => t("gui.chart_y_not_numeric").replace("{col}", col),
             ChartError::EmptyAfterFilter => t("gui.chart_empty_filter"),
+            ChartError::EmptyTable => t("gui.chart_empty_table"),
             ChartError::TooManyCategories { count, cap } => t("gui.chart_too_many_x")
                 .replace("{count}", &count.to_string())
                 .replace("{cap}", &cap.to_string()),
@@ -713,7 +728,13 @@ pub fn build_chart(
     limits: ChartLimits,
 ) -> Result<ChartPrep, ChartError> {
     if filtered_rows.is_empty() {
-        return Err(ChartError::EmptyAfterFilter);
+        // An empty file has no filter to clear: saying so sent people
+        // looking for one (the command line and MCP server have none).
+        return Err(if table.row_count() == 0 {
+            ChartError::EmptyTable
+        } else {
+            ChartError::EmptyAfterFilter
+        });
     }
     match cfg.kind {
         ChartKind::Histogram => build_histogram(table, filtered_rows, cfg, limits.max_points),
@@ -1163,8 +1184,10 @@ fn build_box(
     })
 }
 
-/// sorted ascending.
-fn quantile(values: &[f64], q: f64) -> f64 {
+/// The value `q` of the way through `values`, sorted ascending, reading
+/// between two neighbours where the place falls between them: the quartile
+/// every part of Octa shows.
+pub(crate) fn quantile(values: &[f64], q: f64) -> f64 {
     if values.is_empty() {
         return 0.0;
     }

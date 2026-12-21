@@ -16,7 +16,7 @@
 
 use std::path::PathBuf;
 
-use octa::data::impute::{ImputeStrategy, impute_column};
+use octa::data::impute::{ImputeStrategy, fill_column};
 
 use super::OutputFormat;
 use super::output::write_table;
@@ -67,14 +67,7 @@ pub fn run(path: PathBuf, impute_specs: Vec<String>, format: OutputFormat) -> an
                 )
             })?;
 
-        let imputed = impute_column(&table, col_idx, &strategy)?;
-
-        // Replace the column's cells in the mutable table.
-        for (r, cell) in imputed.into_iter().enumerate() {
-            if r < table.rows.len() && col_idx < table.rows[r].len() {
-                table.rows[r][col_idx] = cell;
-            }
-        }
+        fill_column(&mut table, col_idx, &strategy)?;
         eprintln!(
             "impute: column \"{col_name}\" filled with strategy {:?}",
             strategy

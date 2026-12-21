@@ -1,5 +1,6 @@
-//! "Classify with Jev" dialog: ask TypeSafe AI's decision model one question
-//! about every row and add the answer and its certainty as two columns. The
+//! "Classify with Jev" dialog: ask a decision model (TypeSafe AI's, or the one
+//! on the user's own server) one question about every row and add the answer
+//! and its certainty as two columns. The
 //! work is `octa::data::transform::classify`, shared with `--classify` and the
 //! MCP tool `classify_rows`; the request goes through `octa::api::jev`.
 //!
@@ -15,7 +16,7 @@ use eframe::egui;
 use egui::RichText;
 use serde_json::Value;
 
-use octa::api::jev::JevConfig;
+use octa::api::jev::{self, JevConfig};
 use octa::data::CellValue;
 use octa::data::transform::classify::{
     self as engine, Answer, Category, ClassifyMode, ClassifySpec, Progress, RunReport,
@@ -152,7 +153,7 @@ impl OctaApp {
         };
         if tab.table.col_count() == 0
             || self.is_readonly()
-            || !octa::api::jev::enabled(&self.settings)
+            || jev::blocked(&self.settings).is_some()
         {
             return;
         }
@@ -356,6 +357,9 @@ pub(crate) fn render_classify_dialog(app: &mut OctaApp, ctx: &egui::Context) {
         None
     };
 
+    let own_server = jev::destination(&app.settings) != jev::Destination::TypeSafe;
+    let (warning, warns) = jev::warning(&app.settings);
+
     let mut close = false;
     let mut start = false;
     let mut report = false;
@@ -399,7 +403,11 @@ pub(crate) fn render_classify_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                     if octa::ui::menu_entry::menu_entry(
                         ui,
                         &t("classify.run"),
-                        &t("classify.run_hint"),
+                        &if own_server {
+                            t("classify.run_hint_own")
+                        } else {
+                            t("classify.run_hint")
+                        },
                         why_not.as_deref(),
                     ) {
                         start = true;
@@ -453,7 +461,11 @@ pub(crate) fn render_classify_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                         .color(ui.visuals().weak_text_color()),
                 );
                 ui.add_space(4.0);
-                ui.label(RichText::new(t("jev.warning")).color(ui.visuals().warn_fg_color));
+                let mut warning = RichText::new(warning);
+                if warns {
+                    warning = warning.color(ui.visuals().warn_fg_color);
+                }
+                ui.label(warning);
                 if partial {
                     partial_note_label(ui, &t("classify.partial_note"));
                 }
@@ -524,9 +536,13 @@ pub(crate) fn render_classify_dialog(app: &mut OctaApp, ctx: &egui::Context) {
 
                 ui.add_space(8.0);
                 if !st.spec.columns.is_empty() && !running {
-                    ui.label(
+                    let line = if own_server {
+                        t("classify.will_send_own")
+                    } else {
                         t("classify.will_send")
-                            .replace("{n}", &to_send.to_string())
+                    };
+                    ui.label(
+                        line.replace("{n}", &to_send.to_string())
                             .replace("{tokens}", &tokens.to_string()),
                     );
                 }

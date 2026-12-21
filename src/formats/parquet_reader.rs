@@ -101,6 +101,10 @@ impl FormatReader for ParquetReader {
         true
     }
 
+    fn emptied(&self, table: &DataTable) -> Vec<crate::formats::emptied::Emptied> {
+        emptied_cells(table)
+    }
+
     fn supports_write(&self) -> bool {
         true
     }
@@ -525,7 +529,7 @@ pub fn arrow_value_to_cell(array: &dyn Array, idx: usize) -> CellValue {
         }
         DataType::Float32 => {
             let arr = array.as_any().downcast_ref::<Float32Array>().unwrap();
-            CellValue::Float(arr.value(idx) as f64)
+            CellValue::Float(crate::data::f32_number(arr.value(idx)))
         }
         DataType::Float64 => {
             let arr = array.as_any().downcast_ref::<Float64Array>().unwrap();
@@ -614,7 +618,7 @@ pub fn arrow_value_to_cell(array: &dyn Array, idx: usize) -> CellValue {
                     epoch_split(v, 1_000_000_000)
                 }
             };
-            match arrow_instant_to_local(secs, nsecs, tz.as_deref(), "%Y-%m-%d %H:%M:%S%.3f") {
+            match arrow_instant_to_local(secs, nsecs, tz.as_deref(), datetime_layout(nsecs)) {
                 Some(s) => CellValue::DateTime(s),
                 None => CellValue::String(format!("timestamp({})", secs)),
             }
@@ -734,10 +738,13 @@ fn time_raw(array: &dyn Array, idx: usize) -> (crate::data::times::TimeKind, i64
 
 /// The type name a column carries. A dictionary column (pandas `category`) is
 /// named by its values, which is what its cells hold, so a Save writes them as
-/// that type rather than as text.
+/// that type rather than as text. Bytes of one fixed length (a UUID, a hash)
+/// and the "view" layouts are ordinary bytes and text in a cell too.
 pub fn arrow_type_name(dt: &DataType) -> String {
     match dt {
-        DataType::Dictionary(_, values) => values.to_string(),
+        DataType::Dictionary(_, values) => arrow_type_name(values),
+        DataType::FixedSizeBinary(_) | DataType::BinaryView => "Binary".to_string(),
+        DataType::Utf8View => "Utf8".to_string(),
         DataType::Interval(IntervalUnit::DayTime | IntervalUnit::MonthDayNano) => {
             "Duration(ns)".to_string()
         }
@@ -755,6 +762,19 @@ pub fn epoch_split(value: i64, per_second: i64) -> (i64, u32) {
         value.div_euclid(per_second),
         (value.rem_euclid(per_second) * (1_000_000_000 / per_second)) as u32,
     )
+}
+
+/// The layout of a moment's text: milliseconds as always, more digits only
+/// when the value has them. A fixed three cut every microsecond and
+/// nanosecond column on reading, and a save then wrote the cut value.
+pub(crate) fn datetime_layout(nsecs: u32) -> &'static str {
+    if nsecs.is_multiple_of(1_000_000) {
+        "%Y-%m-%d %H:%M:%S%.3f"
+    } else if nsecs.is_multiple_of(1_000) {
+        "%Y-%m-%d %H:%M:%S%.6f"
+    } else {
+        "%Y-%m-%d %H:%M:%S%.9f"
+    }
 }
 
 /// Format an epoch instant as the datetime string a cell shows, reading it on
@@ -781,7 +801,13 @@ pub fn arrow_instant_to_local(
         return Some(dt.format(fmt).to_string());
     };
     if let Ok(zone) = tz.parse::<chrono_tz::Tz>() {
-        return Some(dt.with_timezone(&zone).format(fmt).to_string());
+        let local = dt.with_timezone(&zone);
+        // The second 02:30 of an autumn night keeps its offset, or it would be
+        // saved back as the first (see `date_infer::clock_text_in`).
+        if crate::data::date_infer::twice_in(local.naive_local(), &zone) {
+            return Some(local.format(&format!("{fmt}%:z")).to_string());
+        }
+        return Some(local.format(fmt).to_string());
     }
     if let Ok(offset) = tz.parse::<chrono::FixedOffset>() {
         return Some(dt.with_timezone(&offset).format(fmt).to_string());
@@ -850,7 +876,11 @@ pub fn data_type_from_string(s: &str) -> DataType {
         "time" => DataType::Time64(TimeUnit::Microsecond),
         "duration" => DataType::Duration(TimeUnit::Microsecond),
         lower if lower.starts_with("timestamp") => DataType::Timestamp(
-            TimeUnit::Microsecond,
+            if crate::data::counts_nanoseconds(s) {
+                TimeUnit::Nanosecond
+            } else {
+                TimeUnit::Microsecond
+            },
             timestamp_tz_from_type_name(s).map(Into::into),
         ),
         "datetime" => DataType::Timestamp(TimeUnit::Microsecond, None),
@@ -889,44 +919,41 @@ pub(crate) fn refuse_unwritable_decimals(table: &DataTable, types: &[DataType]) 
     Ok(())
 }
 
-/// Turn a displayed datetime string back into the epoch microseconds Arrow
-/// stores, reading it on `tz`'s wall clock.
+/// Turn a displayed datetime string back into the moment Arrow stores,
+/// reading it on `tz`'s wall clock.
 ///
 /// The inverse of [`arrow_instant_to_local`], and it has to stay the inverse:
 /// the reader converts an instant into the column's zone, so the writer must
 /// convert it back out, or every save would shift the column by the offset.
 /// A local time that does not exist (the spring-forward hour) or happens twice
 /// (the autumn one) takes the earliest reading, which is what every other
-/// timezone path in Octa does.
-fn local_string_to_micros(s: &str, tz: Option<&str>) -> Option<i64> {
+/// timezone path in Octa does; a reader writes the later one with its offset.
+fn local_string_to_utc(s: &str, tz: Option<&str>) -> Option<chrono::DateTime<chrono::Utc>> {
     use chrono::TimeZone;
     // The one reader of every text the CSV reader types as a date and time:
     // space or `T`, fractions, and an offset or zone word. A value that
     // carries its own zone is already its UTC moment, whatever the column's.
-    use crate::data::date_infer::DateTimeLayout;
-    let reading = DateTimeLayout::YmdDashSpace
-        .read(s)
-        .or_else(|| DateTimeLayout::YmdDashT.read(s))?;
+    let reading = crate::data::date_infer::read_iso(s)?;
     if reading.zone.is_some() {
-        return Some(reading.moment.and_utc().timestamp_micros());
+        return Some(reading.moment.and_utc());
     }
     let naive = reading.moment;
     let Some(tz) = tz.map(str::trim).filter(|t| !t.is_empty()) else {
-        return Some(naive.and_utc().timestamp_micros());
+        return Some(naive.and_utc());
     };
     if let Ok(zone) = tz.parse::<chrono_tz::Tz>() {
         return zone
             .from_local_datetime(&naive)
             .earliest()
-            .map(|dt| dt.timestamp_micros());
+            .map(|dt| dt.to_utc());
     }
     if let Ok(offset) = tz.parse::<chrono::FixedOffset>() {
         return offset
             .from_local_datetime(&naive)
             .earliest()
-            .map(|dt| dt.timestamp_micros());
+            .map(|dt| dt.to_utc());
     }
-    Some(naive.and_utc().timestamp_micros())
+    Some(naive.and_utc())
 }
 
 /// Write a DataTable to a Parquet file.
@@ -1028,7 +1055,7 @@ impl ParquetStreamWriter {
             .types
             .iter()
             .enumerate()
-            .map(|(col_idx, ty)| build_arrow_array(ty, batch, col_idx, num_rows))
+            .map(|(col_idx, ty)| build_noted(ty, batch, col_idx, num_rows))
             .collect();
         let batch = arrow::record_batch::RecordBatch::try_new(self.schema.clone(), arrays)?;
         self.writer.write(&batch)?;
@@ -1040,6 +1067,45 @@ impl ParquetStreamWriter {
         self.writer.close()?;
         Ok(())
     }
+}
+
+/// [`build_arrow_array`] for a file being written: a value it has no place for
+/// is remembered, so the surface that asked for the file can say so.
+pub(crate) fn build_noted(
+    arrow_type: &DataType,
+    table: &DataTable,
+    col_idx: usize,
+    num_rows: usize,
+) -> Arc<dyn Array> {
+    let array = build_arrow_array(arrow_type, table, col_idx, num_rows);
+    if array.null_count() > 0
+        && let Some(mut lost) =
+            crate::formats::emptied::of(table, col_idx, |row| array.is_null(row))
+    {
+        // The file keeps the types of its first batch, whatever this one says.
+        if data_type_from_string(&lost.data_type) != *arrow_type {
+            lost.data_type = format!("{arrow_type:?}");
+        }
+        crate::formats::emptied::note(lost);
+    }
+    array
+}
+
+/// What a Parquet or Arrow file of `table` would leave empty.
+pub(crate) fn emptied_cells(table: &DataTable) -> Vec<crate::formats::emptied::Emptied> {
+    crate::formats::emptied::before_writing(table, |col| {
+        let ty = data_type_from_string(&table.columns[col].data_type);
+        let takes_any = matches!(
+            ty,
+            DataType::Utf8 | DataType::LargeUtf8 | DataType::Binary | DataType::LargeBinary
+        );
+        // A decimal is refused by name instead (`refuse_unwritable_decimals`).
+        if takes_any || matches!(ty, DataType::Decimal128(..)) {
+            return None;
+        }
+        let array = build_arrow_array(&ty, table, col, table.row_count());
+        Some(move |row| array.is_null(row))
+    })
 }
 
 /// Outcome of coercing one cell to `f64` for the float builders.
@@ -1072,7 +1138,7 @@ where
     for row in 0..num_rows {
         let wide: Option<i64> = match table.get(row, col_idx) {
             Some(CellValue::Int(v)) => Some(*v),
-            Some(CellValue::Float(v)) => Some(*v as i64),
+            Some(CellValue::Float(v)) => crate::formats::emptied::whole(*v),
             Some(CellValue::Duration(ns)) => Some(ns.div_euclid(1_000)),
             Some(CellValue::Null) | None => None,
             Some(v) => v.to_string().parse::<i64>().ok(),
@@ -1096,7 +1162,7 @@ where
     for row in 0..num_rows {
         let wide: Option<u64> = match table.get(row, col_idx) {
             Some(CellValue::Int(v)) => u64::try_from(*v).ok(),
-            Some(CellValue::Float(v)) if *v >= 0.0 => Some(*v as u64),
+            Some(CellValue::Float(v)) if *v >= 0.0 && v.fract() == 0.0 => Some(*v as u64),
             Some(CellValue::Null) | None => None,
             Some(v) => v.to_string().parse::<u64>().ok(),
         };
@@ -1281,7 +1347,7 @@ pub fn build_arrow_array(
                         .and_then(|d| d.and_hms_opt(0, 0, 0))
                         .map(|dt| dt.and_utc().timestamp_millis()),
                     Some(CellValue::DateTime(s)) => {
-                        local_string_to_micros(s, None).map(|us| us.div_euclid(1000))
+                        local_string_to_utc(s, None).map(|dt| dt.timestamp_millis())
                     }
                     _ => None,
                 };
@@ -1292,28 +1358,27 @@ pub fn build_arrow_array(
             }
             Arc::new(builder.finish())
         }
-        DataType::Timestamp(_, tz) => {
-            let mut builder = TimestampMicrosecondBuilder::with_capacity(num_rows);
-            for row in 0..num_rows {
-                match table.get(row, col_idx) {
-                    Some(CellValue::DateTime(s)) => {
-                        // The cell holds the wall clock of the column's own
-                        // zone (that is what the reader wrote), so the instant
-                        // has to be recovered on that clock. Reading it as UTC
-                        // would shift every value by the offset on each save.
-                        match local_string_to_micros(s, tz.as_deref()) {
-                            Some(us) => builder.append_value(us),
-                            None => builder.append_null(),
-                        }
-                    }
-                    Some(CellValue::Null) | None => builder.append_null(),
-                    _ => builder.append_null(),
-                }
-            }
-            let array = builder.finish();
-            match tz {
-                Some(tz) => Arc::new(array.with_timezone(tz.to_string())),
-                None => Arc::new(array),
+        DataType::Timestamp(unit, tz) => {
+            // The cell holds the wall clock of the column's own zone (that is
+            // what the reader wrote), so the instant has to be recovered on
+            // that clock. Reading it as UTC would shift every value by the
+            // offset on each save.
+            let instant = |row| match table.get(row, col_idx) {
+                Some(CellValue::DateTime(s)) => local_string_to_utc(s, tz.as_deref()),
+                _ => None,
+            };
+            if *unit == TimeUnit::Nanosecond {
+                // Such a column reaches from 1677 to 2262; anything else in
+                // it is named like every value a column has no place for.
+                let array: TimestampNanosecondArray = (0..num_rows)
+                    .map(|row| instant(row)?.timestamp_nanos_opt())
+                    .collect();
+                Arc::new(array.with_timezone_opt(tz.clone()))
+            } else {
+                let array: TimestampMicrosecondArray = (0..num_rows)
+                    .map(|row| Some(instant(row)?.timestamp_micros()))
+                    .collect();
+                Arc::new(array.with_timezone_opt(tz.clone()))
             }
         }
         DataType::LargeUtf8 => {

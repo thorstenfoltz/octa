@@ -242,3 +242,51 @@ fn test_json_bool_column_type() {
     let table = json_to_table(val, &test_path(), "JSON").unwrap();
     assert_eq!(table.columns[0].data_type, "Boolean");
 }
+
+/// A key a record leaves out keeps its column in place: the column order is
+/// the records' own, merged, not "first seen, then appended".
+#[test]
+fn a_key_missing_from_the_first_record_keeps_its_column_in_place() {
+    let names = |v: serde_json::Value| -> Vec<String> {
+        octa::formats::json_reader::json_to_table(v, std::path::Path::new("t.json"), "JSON")
+            .unwrap()
+            .columns
+            .into_iter()
+            .map(|c| c.name)
+            .collect()
+    };
+    let gap = serde_json::json!([{"a": 1, "c": 3}, {"a": 1, "b": 2, "c": 3}]);
+    assert_eq!(names(gap), ["a", "b", "c"]);
+    let first = serde_json::json!([{"b": 2}, {"a": 1, "b": 2}]);
+    assert_eq!(names(first), ["a", "b"]);
+    // Records with nothing in common still append, as before.
+    let apart = serde_json::json!([{"a": 1, "b": 2}, {"c": 3, "d": 4}]);
+    assert_eq!(names(apart), ["a", "b", "c", "d"]);
+}
+
+/// serde_json's default float parse is off by a bit for some values; Octa
+/// asks for its exact one (`float_roundtrip`). Python, DuckDB and pandas all
+/// read these as written.
+#[test]
+fn small_and_large_exponents_read_exactly() {
+    let mut f = tempfile::NamedTempFile::with_suffix(".jsonl").unwrap();
+    std::io::Write::write_all(
+        &mut f,
+        b"{\"v\": 1.5e-300}\n{\"v\": 1.23e250}\n{\"v\": 2.2250738585072014e-308}\n",
+    )
+    .unwrap();
+    let table = octa::formats::FormatRegistry::new()
+        .reader_for_path(f.path())
+        .unwrap()
+        .read_file(f.path())
+        .unwrap();
+    let got: Vec<f64> = table
+        .rows
+        .iter()
+        .map(|r| match &r[0] {
+            octa::data::CellValue::Float(x) => *x,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(got, [1.5e-300, 1.23e250, 2.2250738585072014e-308]);
+}

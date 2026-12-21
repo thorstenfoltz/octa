@@ -5,7 +5,8 @@
 //! numeric stats) and `SUMMARIZE data` is run. The result - one row per
 //! source column - is reshaped into an object keyed by SUMMARIZE's own
 //! column names (`min`, `max`, `avg`, `std`, `q25`/`q50`/`q75`,
-//! `approx_unique`, `count`, `null_percentage`, ...).
+//! `approx_unique`, `count`, `null_percentage`, ...). Its quartiles are
+//! estimates, so the Summary tab's exact ones take their place.
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -15,7 +16,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use octa::data::summary::SummaryStat;
+use octa::data::summary::{SummaryStat, quartiles};
 use octa::data::{CellValue, DataTable};
 use octa::db::pushdown::ServerSource;
 use octa::sql::run_query;
@@ -25,7 +26,7 @@ use crate::mcp::OctaMcpServer;
 use super::{TableSnapshot, ToolContext, source_from};
 
 pub const DESCRIPTION: &str = "Profile a tabular file or open tab: per-column statistics via DuckDB SUMMARIZE - type, min, \
-max, approximate distinct count, mean, standard deviation, quartiles, row count, and null \
+max, approximate distinct count, mean, standard deviation, exact quartiles, row count, and null \
 percentage. The fastest way to understand an unfamiliar dataset.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -116,7 +117,20 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     if dt.col_count() == 0 {
         anyhow::bail!("file has no columns to profile");
     }
-    let summary = run_query(&dt, "SUMMARIZE data")?.table;
+    let mut summary = run_query(&dt, "SUMMARIZE data")?.table;
+    let at: Vec<Option<usize>> = ["q25", "q50", "q75"]
+        .map(|name| summary.columns.iter().position(|c| c.name == name))
+        .to_vec();
+    for (col, row) in summary.rows.iter_mut().enumerate() {
+        let exact = quartiles(&dt, col).map_or([const { CellValue::Null }; 3], |q| {
+            q.map(|c| CellValue::String(c.to_string()))
+        });
+        for (at, cell) in at.iter().zip(exact) {
+            if let Some(at) = at {
+                row[*at] = cell;
+            }
+        }
+    }
     let columns = columns_of(&summary);
 
     let mut out = Map::new();

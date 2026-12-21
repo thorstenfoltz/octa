@@ -42,22 +42,6 @@ pub struct TrinoConnector {
     in_flight: InFlight,
 }
 
-/// A bare host is HTTPS (it carries the password). A coordinator without
-/// TLS, such as a local one on 8080, answers the handshake in plain HTTP,
-/// which rustls reports as a corrupt message that names neither: say what
-/// to type instead.
-fn plain_http_hint(e: anyhow::Error) -> anyhow::Error {
-    if format!("{e:#}").contains("InvalidContentType") {
-        e.context(
-            "the server answered in plain HTTP, and a host without a scheme is reached \
-             over HTTPS. Write the host with http:// in front, such as \
-             http://localhost, for a coordinator without TLS",
-        )
-    } else {
-        e
-    }
-}
-
 impl TrinoConnector {
     pub fn connect(conn: &DbConnection, secret: Option<&str>) -> Result<Self> {
         let host = conn.host.trim().trim_end_matches('/');
@@ -132,7 +116,7 @@ impl TrinoConnector {
             .client
             .post_raw("v1/statement", sql.as_bytes(), "text/plain", &self.headers)
             .with_context(|| format!("submitting to '{}'", self.conn_label))
-            .map_err(plain_http_hint)?;
+            .map_err(|e| super::rest::plain_http_hint(e, "http://localhost"))?;
 
         let mut columns: Vec<ColumnInfo> = Vec::new();
         let mut rows: Vec<Vec<CellValue>> = Vec::new();

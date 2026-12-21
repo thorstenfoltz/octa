@@ -176,6 +176,28 @@ impl SettingsDialog {
                 });
                 ui.end_row();
 
+                let hint = crate::i18n::t("settings_hint.json_graph_items");
+                ui.label(crate::i18n::t("settings.json_graph_items"))
+                    .on_hover_text(&hint);
+                crate::ui::control_row::control_line(ui, |ui| {
+                    ui.add_enabled(
+                        !self.draft.json_graph_items_unlimited,
+                        egui::TextEdit::singleline(&mut self.json_graph_items_buf)
+                            .desired_width(120.0)
+                            .hint_text("50"),
+                    )
+                    .on_hover_text(&hint)
+                    .on_disabled_hover_text(crate::i18n::t(
+                        "settings_hint.retype_layout_sample_off",
+                    ));
+                    ui.checkbox(
+                        &mut self.draft.json_graph_items_unlimited,
+                        crate::i18n::t("settings.unlimited"),
+                    )
+                    .on_hover_text(crate::i18n::t("settings_hint.json_graph_items_unlimited"));
+                });
+                ui.end_row();
+
                 let hint = crate::i18n::t("settings_hint.pii_map_sample_rows");
                 ui.label(crate::i18n::t("settings.pii_map_sample_rows"))
                     .on_hover_text(&hint);

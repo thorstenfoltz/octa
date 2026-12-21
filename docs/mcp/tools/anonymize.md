@@ -27,8 +27,10 @@ This is a **write** tool, so it is removed under `--mcp-read-only` (alongside
 
 `columns` is one column name or an array of names. With a **hash** strategy and
 two or more names, the values are combined into one new column named
-`new_column` (a pseudonymous key). For mask / redact / fake, multiple names
-apply the strategy to each column.
+`new_column` (a pseudonymous key; default `hash_` and the column names, such
+as `hash_first_last`). A `new_column` another column already has, or another
+rule already chose, is refused and nothing is written. For mask / redact /
+fake, multiple names apply the strategy to each column.
 
 Database files (SQLite / DuckDB / GeoPackage) are not valid sources or targets.
 Null and empty cells always pass through unchanged.

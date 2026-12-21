@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use rmcp::ErrorData as McpError;
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use octa::db::pushdown::ServerSource;
 use octa::formats::FormatRegistry;
@@ -312,6 +312,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         return run_on_server(ctx, p, src);
     }
     let mut ws = SqlWorkspace::new_for_agent()?;
+    ws.set_by_moment(octa::sql::by_moment())?;
     // The one that matters most: registering a big file as a view over the
     // scan means an aggregate covers every row of it, where loading it would
     // answer from the first few million or run out of memory trying not to.
@@ -375,11 +376,14 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
             ws.add_table_from_file(&entry.path, entry.table.as_deref(), &sql_name)?;
         }
     }
+    let mut left_out = Vec::new();
     for entry in attach {
         ctx.ensure_readable(&entry.path)?;
         let kind = AttachKind::from_path(&entry.path);
-        ws.attach(&entry.path, &entry.alias, kind)?;
+        left_out.push(ws.attach(&entry.path, &entry.alias, kind)?);
     }
+    left_out.retain(|a| !a.left_out.is_empty());
+    let renamed = ws.renamed_columns();
 
     // The libraries the query names, reached before the seal: their files are
     // the user's own grants, and the seal keeps exactly those readable.
@@ -423,10 +427,63 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
             octa::i18n::t_english,
         )
     });
-    match used {
+    let answer = match used {
         Some(used) => with_library_notes(answer, used.notes, used.pushed),
         None => answer,
+    };
+    with_tables_left_out(with_renamed_columns(answer, renamed), left_out)
+}
+
+/// Tables of an attached SQLite file that could not be copied (DuckDB's
+/// SQLite add-on missing, so each is read on its own) are listed beside the
+/// answer as `tables_left_out`, and named in the error too, since a query on
+/// one fails with only "does not exist".
+fn with_tables_left_out(
+    answer: anyhow::Result<Value>,
+    attached: Vec<octa::sql::Attachment>,
+) -> anyhow::Result<Value> {
+    if attached.is_empty() {
+        return answer;
     }
+    match answer {
+        Ok(Value::Object(mut out)) => {
+            let list = attached
+                .iter()
+                .flat_map(|a| {
+                    a.left_out.iter().map(|(table, reason)| {
+                        json!({"attachment": a.alias, "table": table, "reason": reason})
+                    })
+                })
+                .collect();
+            out.insert("tables_left_out".to_string(), Value::Array(list));
+            Ok(Value::Object(out))
+        }
+        Ok(other) => Ok(other),
+        Err(e) => Err(e.context(
+            attached
+                .iter()
+                .flat_map(octa::sql::Attachment::left_out_notes)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )),
+    }
+}
+
+/// Columns SQL knows by another name (a later `name` beside an earlier `Name`
+/// is `name_2`) are listed beside the answer, so a query can use that name.
+fn with_renamed_columns(
+    answer: anyhow::Result<Value>,
+    renamed: Vec<(String, String, String)>,
+) -> anyhow::Result<Value> {
+    let mut answer = answer?;
+    if let (Value::Object(out), false) = (&mut answer, renamed.is_empty()) {
+        let list = renamed
+            .into_iter()
+            .map(|(table, column, sql)| json!({"table": table, "column": column, "sql_name": sql}))
+            .collect();
+        out.insert("renamed_columns".to_string(), Value::Array(list));
+    }
+    Ok(answer)
 }
 
 /// A library that failed is why the query cannot find its table, so its note

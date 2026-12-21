@@ -677,10 +677,158 @@ fn zones_to_utc_moves_each_zoned_column_and_leaves_the_rest() {
         ],
         ..DataTable::empty()
     };
+    // Text from a CSV that names its own zone, in a column that names none.
+    t.rows
+        .push(vec![CellValue::Null, dt("2020-07-01T09:35:48+02:00")]);
     zones_to_utc(&mut t);
+    assert_eq!(t.rows[2][1], dt("2020-07-01 07:35:48"));
     assert_eq!(t.columns[0].data_type, datetime_type(Some("UTC")));
     assert_eq!(t.rows[0][0], dt("2020-07-01 07:35:48"));
     assert_eq!(t.rows[1][0], CellValue::Null);
     assert_eq!(t.columns[1].data_type, DATETIME_TYPE);
     assert_eq!(t.rows[0][1], dt("2020-07-01 09:35:48"));
+}
+
+/// A cell can name its own zone (the CSV reader keeps the text it read). Its
+/// moment is then known, whatever the column says.
+#[test]
+fn a_cell_naming_its_own_zone_goes_out_as_its_moment() {
+    let dt = |s: &str| CellValue::DateTime(s.into());
+    for text in [
+        "2020-07-01T09:35:48+02:00",
+        "2020-07-01 02:35:48-0500",
+        "2020-07-01T07:35:48Z",
+        "2020-07-01 07:35:48 UTC",
+    ] {
+        for data_type in [DATETIME_TYPE.to_string(), datetime_type(Some("-05:00"))] {
+            assert_eq!(
+                utc_cell(&dt(text), &data_type),
+                Some(dt("2020-07-01 07:35:48")),
+                "{text} in {data_type}"
+            );
+        }
+    }
+    assert_eq!(
+        utc_cell(&dt("2020-07-01T09:35:48.25+02:00"), DATETIME_TYPE),
+        Some(dt("2020-07-01 07:35:48.250"))
+    );
+    assert_eq!(
+        utc_cell(&dt("2020-07-01 07:35:48 CET"), DATETIME_TYPE),
+        None
+    );
+}
+
+const UTC: &str = "Timestamp(Microsecond, Some(\"UTC\"))";
+const BERLIN: &str = "Timestamp(µs, \"Europe/Berlin\")";
+
+fn clocks(data_type: &str, values: &[&str]) -> DataTable {
+    let mut t = DataTable::empty();
+    t.columns = vec![ColumnInfo {
+        name: "at".into(),
+        data_type: data_type.into(),
+    }];
+    t.rows = values
+        .iter()
+        .map(|v| vec![CellValue::DateTime((*v).into())])
+        .collect();
+    t
+}
+
+/// A cell holds the clock in its column's zone, and only the type changed: harmonise
+/// wrote 09:00 in Berlin as 09:00 UTC, two hours off.
+#[test]
+fn a_column_given_another_zone_keeps_its_moments() {
+    let mut t = clocks(BERLIN, &["2024-07-01 09:00:00.000", "2024-01-01 09:00:00"]);
+    assert!(t.convert_column(0, UTC));
+    assert_eq!(
+        t.rows[0][0],
+        CellValue::DateTime("2024-07-01 07:00:00".into())
+    );
+    assert_eq!(
+        t.rows[1][0],
+        CellValue::DateTime("2024-01-01 08:00:00".into())
+    );
+    assert!(t.convert_column(0, BERLIN));
+    assert_eq!(
+        t.rows[0][0],
+        CellValue::DateTime("2024-07-01 09:00:00".into())
+    );
+    t.undo();
+    t.undo();
+    assert_eq!(
+        t.rows[0][0],
+        CellValue::DateTime("2024-07-01 09:00:00.000".into())
+    );
+    assert_eq!(t.columns[0].data_type, BERLIN);
+
+    // A cell that names its own zone is its own moment; one nobody placed counts as UTC.
+    let mut t = clocks(
+        DATETIME_TYPE,
+        &["2024-07-01T09:00:00+02:00", "2024-07-01 09:00:00"],
+    );
+    assert!(t.convert_column(0, UTC));
+    assert_eq!(
+        t.rows[0][0],
+        CellValue::DateTime("2024-07-01 07:00:00".into())
+    );
+    assert_eq!(
+        t.rows[1][0],
+        CellValue::DateTime("2024-07-01 09:00:00".into())
+    );
+}
+
+#[test]
+fn one_clock_only_where_zones_differ() {
+    use std::borrow::Cow;
+    let group = [vec![(0, 0), (1, 0), (2, 0)]];
+    let utc = clocks(UTC, &["2024-07-01 07:00:00"]);
+    let berlin = clocks(BERLIN, &["2024-07-01 09:00:00.000"]);
+    let csv = clocks(DATETIME_TYPE, &["2024-07-01T08:00:00+01:00"]);
+    let plain = clocks(DATETIME_TYPE, &["2024-07-01 07:00:00"]);
+
+    for table in on_one_clock(&[&utc, &berlin, &csv], &group).iter() {
+        let cell = table.get(0, 0).map(crate::data::value_text);
+        assert_eq!(cell.as_deref(), Some("2024-07-01 07:00:00"));
+    }
+    // One zone, or nobody saying which: nothing is copied, nothing moves.
+    let same = on_one_clock(&[&berlin, &berlin, &plain], &group);
+    assert!(same.iter().all(|t| matches!(t, Cow::Borrowed(_))));
+    let none = on_one_clock(&[&csv, &plain, &csv], &group);
+    assert!(none.iter().all(|t| matches!(t, Cow::Borrowed(_))));
+}
+
+/// The hour Berlin puts back on 27 October 2024 shows 02:30 twice. Each keeps
+/// its offset, and each comes back as its own moment.
+#[test]
+fn a_clock_shown_twice_keeps_its_offset() {
+    let utc = |h, m| {
+        chrono::NaiveDate::from_ymd_opt(2024, 10, 27)
+            .unwrap()
+            .and_hms_opt(h, m, 0)
+            .unwrap()
+    };
+    let first = clock_text_in(utc(0, 30), "Europe/Berlin");
+    let second = clock_text_in(utc(1, 30), "Europe/Berlin");
+    assert_eq!(first, "2024-10-27 02:30:00+02:00");
+    assert_eq!(second, "2024-10-27 02:30:00+01:00");
+    // Outside the doubled hour, and in a fixed zone, the clock stands alone.
+    assert_eq!(
+        clock_text_in(utc(2, 30), "Europe/Berlin"),
+        "2024-10-27 03:30:00"
+    );
+    assert_eq!(clock_text_in(utc(1, 30), "+01:00"), "2024-10-27 02:30:00");
+    let back = |s: &str| {
+        utc_cell(
+            &CellValue::DateTime(s.into()),
+            "Timestamp(Microsecond, Some(\"Europe/Berlin\"))",
+        )
+    };
+    assert_eq!(
+        back(&first),
+        Some(CellValue::DateTime("2024-10-27 00:30:00".into()))
+    );
+    assert_eq!(
+        back(&second),
+        Some(CellValue::DateTime("2024-10-27 01:30:00".into()))
+    );
 }

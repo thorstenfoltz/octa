@@ -187,3 +187,14 @@ fn the_new_column_lands_right_after_its_source() {
     assert_eq!(t.columns[2].data_type, "Int64");
     assert_eq!(t.get(0, 2), Some(&CellValue::Int(18)));
 }
+
+/// Equal widths of amounts are cut at the number the label shows.
+#[test]
+fn decimal_edges_carry_no_float_noise() {
+    let values = [-97.11, 21.18, 494.34].map(CellValue::Float);
+    let bands = to_bands(&values, &BandBy::Width(5)).unwrap();
+    assert_eq!(
+        shown(&bands),
+        ["[-97.11, 21.18)", "[21.18, 139.47)", "[376.05, 494.34]"]
+    );
+}

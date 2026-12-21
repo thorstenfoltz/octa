@@ -280,8 +280,8 @@ pub fn section_table(table: &DataTable) -> Option<DataTable> {
     let mut out = DataTable::empty();
     out.columns = [
         ("column", "Utf8"),
-        ("gap_after", "DateTime"),
-        ("gap_before", "DateTime"),
+        ("gap_after", crate::data::date_infer::DATETIME_TYPE),
+        ("gap_before", crate::data::date_infer::DATETIME_TYPE),
         ("missing_steps", "Int64"),
         ("kind", "Utf8"),
     ]

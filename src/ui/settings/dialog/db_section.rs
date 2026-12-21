@@ -725,6 +725,15 @@ impl SettingsDialog {
             ui.checkbox(&mut self.db_form_dto_as_timestamp, t("db.dto_as_timestamp"))
                 .on_hover_text(t("db.dto_as_timestamp_hint"));
         }
+        if crate::db::tls::guards_secret_over_http(self.db_form_engine) {
+            // An engine option, like SQL Server's: whether a trusted network
+            // may carry the password in plain HTTP.
+            ui.checkbox(
+                &mut self.db_form_password_over_http,
+                t("db.password_over_http"),
+            )
+            .on_hover_text(t("db.password_over_http_hint"));
+        }
         if self.db_form_engine == DbEngine::MongoDb {
             // Engine fields, like Athena's: how MongoDB finds its servers and
             // where the user is defined.
@@ -1060,9 +1069,15 @@ impl SettingsDialog {
                     mode: self.db_form_ssl_mode,
                     ca_file: trim_opt(&self.db_form_ca_file),
                     connect_via: trim_opt(&self.db_form_connect_via),
+                    password_over_http: false,
                 }
             } else {
-                Default::default()
+                crate::db::tls::DbTls {
+                    password_over_http: crate::db::tls::guards_secret_over_http(
+                        self.db_form_engine,
+                    ) && self.db_form_password_over_http,
+                    ..Default::default()
+                }
             },
             // A live tunnel's port; never comes from the form.
             tunnel_port: None,
@@ -1173,6 +1188,7 @@ impl SettingsDialog {
         self.db_form_athena_workgroup = conn.athena_workgroup.clone().unwrap_or_default();
         self.db_form_athena_output = conn.athena_output_location.clone().unwrap_or_default();
         self.db_form_dto_as_timestamp = conn.datetimeoffset_as_timestamp;
+        self.db_form_password_over_http = conn.tls.password_over_http;
         self.db_form_bq_billing = conn.billing_project.clone().unwrap_or_default();
         self.db_form_srv = conn.srv;
         self.db_form_auth_database = conn.auth_database.clone().unwrap_or_default();
@@ -1299,6 +1315,7 @@ impl SettingsDialog {
         self.db_form_athena_workgroup.clear();
         self.db_form_athena_output.clear();
         self.db_form_dto_as_timestamp = false;
+        self.db_form_password_over_http = false;
         self.db_form_bq_billing.clear();
         self.db_form_srv = false;
         self.db_form_auth_database.clear();

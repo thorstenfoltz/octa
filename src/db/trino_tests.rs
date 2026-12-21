@@ -89,6 +89,10 @@ fn a_bare_host_on_a_plain_http_coordinator_says_to_write_http() {
             let mut buf = [0u8; 1024];
             let _ = s.read(&mut buf);
             let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+            // Read on until Octa hangs up. Closing with the rest of its TLS
+            // greeting unread resets the connection, and Windows then drops
+            // this answer before Octa has read it (os error 10054).
+            while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
         }
     });
     let conn = DbConnection {

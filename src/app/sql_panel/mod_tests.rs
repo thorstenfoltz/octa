@@ -324,3 +324,22 @@ fn a_mongodb_result_opens_as_a_tab_and_exports() {
     assert!(written.contains("6650a1b2c3d4e5f601234567"), "{written}");
     assert!(written.contains("19.5"), "{written}");
 }
+
+/// Changing the setting copies the tables again, the way they compare now.
+#[test]
+fn the_panel_follows_the_time_zone_setting() {
+    let mut tab = tab_with_names(&[]);
+    tab.table.columns[0].data_type = "Timestamp(Microsecond, Some(\"Europe/Berlin\"))".into();
+    tab.table.rows = vec![vec![CellValue::DateTime("2024-07-01 09:00:00".into())]];
+    let clock = "SELECT strftime(name, '%H:%M') FROM data";
+    ensure_workspace_with(&mut tab, false);
+    assert_eq!(data_cell(&mut tab, clock), "09:00");
+    tab.sql_auto_register_sig = "copied".into();
+    ensure_workspace_with(&mut tab, false);
+    assert!(!job::data_is_stale(&tab), "nothing changed");
+
+    ensure_workspace_with(&mut tab, true);
+    assert!(job::data_is_stale(&tab));
+    assert!(tab.sql_auto_register_sig.is_empty());
+    assert_eq!(data_cell(&mut tab, clock), "07:00");
+}

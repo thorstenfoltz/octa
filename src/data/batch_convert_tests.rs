@@ -199,6 +199,7 @@ fn the_report_renders_as_a_table() {
             status: BatchStatus::Done { rows: 3 },
             partial: false,
             zones_lost: Vec::new(),
+            emptied: Vec::new(),
         }],
         converted: 1,
         failed: 0,
@@ -398,4 +399,35 @@ fn a_lost_time_zone_is_named_in_the_report() {
             assert_eq!(text, want);
         }
     }
+}
+
+/// The item that left a value empty says so, the one beside it does not.
+#[test]
+fn a_value_left_empty_is_told_per_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = |name: &str, price: &str| {
+        let path = dir.path().join(name);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE t (price INTEGER); INSERT INTO t VALUES ({price});"
+            ))
+            .unwrap();
+        path
+    };
+    let inputs = [db("bad.sqlite", "'n/a'"), db("good.sqlite", "5")];
+    let report = run_batch(
+        plan_batch(&inputs, &dir.path().join("out"), "parquet", false, false),
+        &|_, _| {},
+        &std::sync::atomic::AtomicBool::new(false),
+        &Default::default(),
+        None,
+    );
+    let counts: Vec<usize> = report.items.iter().map(|i| i.emptied.len()).collect();
+    assert_eq!(counts, [1, 0], "{:?}", report.items);
+    let table = report_table(&report);
+    assert_eq!(
+        table.get(0, 4).unwrap().to_string(),
+        "values left empty: price"
+    );
 }

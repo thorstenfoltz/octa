@@ -13,6 +13,21 @@ pub struct DuckDbReader;
 
 const ROW_ID_COL: &str = "__octa_row_id";
 
+/// The name a table's column goes by while DuckDB's own `rowid` is needed: a
+/// column called that hides it, and its values say nothing about which row
+/// they are in.
+fn beside_rowid(name: &str) -> &str {
+    if name.eq_ignore_ascii_case("rowid") {
+        "__octa_user_rowid"
+    } else {
+        name
+    }
+}
+
+fn hides_rowid(column: &ColumnInfo) -> bool {
+    beside_rowid(&column.name) != column.name
+}
+
 impl FormatReader for DuckDbReader {
     fn name(&self) -> &str {
         "DuckDB"
@@ -73,7 +88,7 @@ impl FormatReader for DuckDbReader {
         let mut conn = Connection::open(path)
             .with_context(|| format!("opening DuckDB at {}", path.display()))?;
         let schema = meta.schema.as_deref().unwrap_or("main");
-        ensure_row_id_column(&conn, schema, &meta.table_name)?;
+        ensure_row_id_column(&mut conn, schema, &meta.table_name)?;
 
         // Detect schema changes against the LIVE DB columns (not the in-memory
         // baseline), excluding the synthetic id column.
@@ -204,7 +219,8 @@ impl FormatReader for DuckDbReader {
                         .map(|&c| cell_to_duckdb_value_tz(&row_vals[c], write_zones[c].as_deref()))
                         .collect();
                     params.push(duckdb::types::Value::BigInt(*tag));
-                    tx.execute(&sql, duckdb::params_from_iter(params))?;
+                    let rows = tx.execute(&sql, duckdb::params_from_iter(params))?;
+                    super::refuse_unless_one_row(rows, table.row_offset + row_idx)?;
                 }
             }
         }
@@ -257,10 +273,18 @@ impl FormatReader for DuckDbReader {
         // make). Files that were saved before keep using their id column.
         let has_row_id = has_row_id_column(&conn, schema_str, &table_name)?;
 
-        let columns = read_table_columns(&conn, schema_str, &table_name)?
-            .into_iter()
-            .filter(|c| c.name != ROW_ID_COL)
-            .collect::<Vec<_>>();
+        let mut columns = read_table_columns(&conn, schema_str, &table_name)?;
+        let table_q = qualified_quote(schema_str, &table_name);
+        let from = if columns.iter().any(hides_rowid) {
+            let names: Vec<String> = columns
+                .iter()
+                .map(|c| quote_ident(beside_rowid(&c.name)))
+                .collect();
+            format!("{table_q} AS octa_table({})", names.join(", "))
+        } else {
+            table_q.clone()
+        };
+        columns.retain(|c| c.name != ROW_ID_COL);
         if columns.is_empty() {
             bail!("Table '{table}' has no columns");
         }
@@ -268,10 +292,12 @@ impl FormatReader for DuckDbReader {
         let types = raw_types(&conn, schema_str, &table_name)?;
         let select_cols = columns
             .iter()
-            .map(|c| select_item(&c.name, types.get(&c.name).map_or("", String::as_str)))
+            .map(|c| {
+                let ty = types.get(&c.name).map_or("", String::as_str);
+                select_item(beside_rowid(&c.name), ty)
+            })
             .collect::<Vec<_>>()
             .join(", ");
-        let table_q = qualified_quote(schema_str, &table_name);
         let tag_col = if has_row_id {
             format!(
                 "COALESCE({ROW_ID_COL}, {})",
@@ -280,7 +306,7 @@ impl FormatReader for DuckDbReader {
         } else {
             "rowid".to_string()
         };
-        let sql = format!("SELECT {tag_col}, {select_cols} FROM {table_q} ORDER BY 1");
+        let sql = format!("SELECT {tag_col}, {select_cols} FROM {from} ORDER BY 1");
         let mut stmt = conn.prepare(&sql)?;
         let col_count = columns.len();
 
@@ -463,25 +489,57 @@ fn has_row_id_column(conn: &Connection, schema: &str, table: &str) -> Result<boo
 /// `MAX+1`. This sidesteps the fact that DuckDB's rowid is not stable across
 /// deletes. When the column exists, rows without an id get
 /// [`missing_id_sql`]'s.
-fn ensure_row_id_column(conn: &Connection, schema: &str, table: &str) -> Result<()> {
+fn ensure_row_id_column(conn: &mut Connection, schema: &str, table: &str) -> Result<()> {
     let table_q = qualified_quote(schema, table);
-    if has_row_id_column(conn, schema, table)? {
-        conn.execute(
-            &format!(
-                "UPDATE {table_q} SET {ROW_ID_COL} = {} WHERE {ROW_ID_COL} IS NULL",
-                missing_id_sql(conn, &table_q)?
-            ),
+    let has_ids = has_row_id_column(conn, schema, table)?;
+    if has_ids
+        && !conn.query_row(
+            &format!("SELECT COUNT(*) > 0 FROM {table_q} WHERE {ROW_ID_COL} IS NULL"),
             [],
-        )?;
+            |r| r.get::<_, bool>(0),
+        )?
+    {
         return Ok(());
     }
-    conn.execute(
-        &format!("ALTER TABLE {table_q} ADD COLUMN {ROW_ID_COL} BIGINT"),
+    // An UPDATE cannot name its columns anew, so a column that hides `rowid`
+    // gives up its name for as long as this takes.
+    let hides = read_table_columns(conn, schema, table)?
+        .into_iter()
+        .find(hides_rowid);
+    let tx = conn.transaction()?;
+    let rename = |from: &str, to: &str| {
+        tx.execute(
+            &format!(
+                "ALTER TABLE {table_q} RENAME COLUMN {} TO {}",
+                quote_ident(from),
+                quote_ident(to)
+            ),
+            [],
+        )
+        .with_context(|| format!("setting the column '{from}' of '{table}' aside"))
+    };
+    if let Some(c) = &hides {
+        rename(&c.name, beside_rowid(&c.name))?;
+    }
+    let ids = if has_ids {
+        missing_id_sql(&tx, &table_q)?
+    } else {
+        tx.execute(
+            &format!("ALTER TABLE {table_q} ADD COLUMN {ROW_ID_COL} BIGINT"),
+            [],
+        )?;
+        // The current rowid: it must match the tags the read path collected
+        // for this load, not an arbitrary row-number sequence.
+        "rowid".to_string()
+    };
+    tx.execute(
+        &format!("UPDATE {table_q} SET {ROW_ID_COL} = {ids} WHERE {ROW_ID_COL} IS NULL"),
         [],
     )?;
-    // Backfill with the current rowid: it must match the tags the read path
-    // collected for this load, not an arbitrary row-number sequence.
-    conn.execute(&format!("UPDATE {table_q} SET {ROW_ID_COL} = rowid"), [])?;
+    if let Some(c) = &hides {
+        rename(beside_rowid(&c.name), &c.name)?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -510,7 +568,9 @@ fn arrow_to_duckdb_type(arrow: &str) -> String {
         Some(crate::data::times::TimeKind::Duration) => return "INTERVAL".to_string(),
         None => {}
     }
-    if arrow.starts_with("Int") || arrow.starts_with("UInt") {
+    if arrow == "UInt64" {
+        "UBIGINT"
+    } else if arrow.starts_with("Int") || arrow.starts_with("UInt") {
         "BIGINT"
     } else if arrow.starts_with("Float") {
         "DOUBLE"
@@ -524,6 +584,8 @@ fn arrow_to_duckdb_type(arrow: &str) -> String {
         // Written with its offset (`cell_to_duckdb_value_tz`), so the moment is
         // exact; DuckDB shows it on the clock of whoever opens the file.
         "TIMESTAMP WITH TIME ZONE"
+    } else if crate::data::counts_nanoseconds(arrow) {
+        "TIMESTAMP_NS"
     } else if arrow.starts_with("Timestamp") {
         "TIMESTAMP"
     } else {
@@ -613,9 +675,13 @@ pub(crate) fn duckdb_type_to_arrow(ty: &str, session_tz: Option<&str>) -> String
         "Time64(µs)".into()
     } else if upper == "INTERVAL" {
         "Duration(µs)".into()
+    } else if upper == "UBIGINT" {
+        "UInt64".into()
+    } else if upper.contains("HUGEINT") {
+        // Not `Int64`: a value past it would be left out of a Parquet copy.
+        "Decimal128(38, 0)".into()
     } else if upper.contains("BIGINT")
         || upper.contains("INTEGER")
-        || upper.contains("HUGEINT")
         || upper.starts_with("INT")
         || upper.contains("SMALLINT")
         || upper.contains("TINYINT")
@@ -637,11 +703,20 @@ pub(crate) fn duckdb_type_to_arrow(ty: &str, session_tz: Option<&str>) -> String
     } else if upper.contains("TIMESTAMP") || upper.contains("DATETIME") {
         match session_tz.filter(|_| upper.contains("WITH TIME ZONE")) {
             Some(tz) => format!("Timestamp(Microsecond, Some({tz:?}))"),
+            None if upper == "TIMESTAMP_NS" => "Timestamp(Nanosecond, None)".into(),
             None => "Timestamp(Microsecond, None)".into(),
         }
     } else {
         "Utf8".into()
     }
+}
+
+/// A whole number wider than an `Int` cell: the number while it fits, its digits as
+/// text past that, as a Parquet `UInt64` is read.
+fn whole_number<T: Copy + ToString + TryInto<i64>>(value: T) -> CellValue {
+    value
+        .try_into()
+        .map_or_else(|_| CellValue::String(value.to_string()), CellValue::Int)
 }
 
 /// As [`duckdb_value_to_cell`], reading a timestamp on `tz`'s wall clock.
@@ -654,13 +729,13 @@ pub(crate) fn duckdb_value_to_cell_tz(v: ValueRef<'_>, tz: Option<&str>) -> Cell
         V::SmallInt(i) => CellValue::Int(i as i64),
         V::Int(i) => CellValue::Int(i as i64),
         V::BigInt(i) => CellValue::Int(i),
-        V::HugeInt(i) => CellValue::String(i.to_string()),
-        V::UHugeInt(i) => CellValue::String(i.to_string()),
+        V::HugeInt(i) => whole_number(i),
+        V::UHugeInt(i) => whole_number(i),
         V::UTinyInt(i) => CellValue::Int(i as i64),
         V::USmallInt(i) => CellValue::Int(i as i64),
         V::UInt(i) => CellValue::Int(i as i64),
-        V::UBigInt(i) => CellValue::String(i.to_string()),
-        V::Float(f) => CellValue::Float(f as f64),
+        V::UBigInt(i) => whole_number(i),
+        V::Float(f) => CellValue::Float(crate::data::f32_number(f)),
         V::Double(f) => CellValue::Float(f),
         // A number, read as a server's decimal is: `700` is the whole number,
         // `120.50` the float 120.5, only digits a float would round stay text.
@@ -804,7 +879,7 @@ fn cell_to_duckdb_value_tz(v: &CellValue, tz: Option<&str>) -> duckdb::types::Va
         CellValue::Bool(b) => Value::Boolean(*b),
         CellValue::Int(n) => Value::BigInt(*n),
         CellValue::Float(f) => Value::Double(*f),
-        CellValue::DateTime(s) => match tz.and_then(|tz| local_datetime_to_utc_text(s, tz)) {
+        CellValue::DateTime(s) => match instant_text(s, tz) {
             Some(utc) => Value::Text(utc),
             None => Value::Text(s.clone()),
         },
@@ -822,11 +897,17 @@ fn cell_to_duckdb_value_tz(v: &CellValue, tz: Option<&str>) -> duckdb::types::Va
     }
 }
 
-/// Read a displayed datetime on `tz`'s clock and spell it back as UTC with an
-/// explicit offset. `None` when the text is not a datetime Octa wrote, which
-/// leaves the original string for DuckDB to interpret as it always did.
-fn local_datetime_to_utc_text(s: &str, tz: &str) -> Option<String> {
-    crate::data::date_infer::utc_text(s, tz).map(|utc| format!("{utc}+00:00"))
+/// Read a displayed datetime on `tz`'s clock, or by the offset it names
+/// itself, and spell it back as UTC with an explicit offset. `None` when
+/// neither says which moment it is, which leaves the original string for
+/// DuckDB to interpret as it always did.
+fn instant_text(s: &str, tz: Option<&str>) -> Option<String> {
+    use crate::data::date_infer::{format_moment, utc_text, zoned_moment};
+    let utc = match zoned_moment(s) {
+        Some((utc, _)) => format_moment(utc),
+        None => utc_text(s, tz?)?,
+    };
+    Some(format!("{utc}+00:00"))
 }
 
 /// Make the DB table's user columns match `target` by dropping columns that are

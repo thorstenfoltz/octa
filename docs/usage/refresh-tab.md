@@ -44,6 +44,10 @@ The read happens in the background like any other open, and the tab only
 changes once the fresh data has arrived. If the read fails, the tab keeps
 what it had.
 
+A cloud tab refreshed while its **Save** is still being uploaded waits for the
+upload first, because until then the bucket holds the old file. If the upload
+fails, the tab is not refreshed and keeps your changes as unsaved.
+
 ## Follow a growing file
 
 A program that appends to a file, such as a log writer or a data logger, can be

@@ -266,13 +266,7 @@ impl Library {
 }
 
 pub fn fresh_id() -> String {
-    format!(
-        "lib-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    )
+    format!("lib-{}", crate::platform::unique_nanos())
 }
 
 /// Why a name cannot be a library's name.

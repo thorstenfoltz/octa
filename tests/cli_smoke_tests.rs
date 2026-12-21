@@ -87,6 +87,7 @@ impl Fx {
             // A developer who switched Classify with Jev on in their shell
             // must not have a test run send data to TypeSafe.
             .env_remove("OCTA_JEV_ENABLED")
+            .env_remove("OCTA_JEV_SERVER")
             .envs(env.iter().copied())
             .current_dir(self.dir.path())
             .output()
@@ -2625,6 +2626,57 @@ fn recipe_replays_by_name_and_refuses_a_partial_run() {
     assert!(!std::path::Path::new(&dest).exists());
 }
 
+/// `--merge-out %A` (a git merge driver) and `--recipe-out` over the input write
+/// the file back as it was: separator, decimal comma, byte order mark.
+#[test]
+fn merge_and_recipe_write_a_file_back_as_it_was() {
+    let fx = Fx::new();
+    let rows = |two: &str, three: &str| {
+        format!("\u{feff}id;preis;name\n1;1,5;a\n2;{two};b\n3;3,75;{three}\n")
+    };
+    write(fx.dir.path(), "base", &rows("2,25", "c"));
+    write(fx.dir.path(), "ours", &rows("9,99", "c"));
+    write(fx.dir.path(), "theirs", &rows("2,25", "C"));
+    let p = |n: &str| fx.path(n);
+    fx.run(&[
+        "--merge",
+        &p("ours"),
+        &p("theirs"),
+        "--merge-original",
+        &p("base"),
+        "--merge-key",
+        "id",
+        "--merge-format",
+        "x.csv",
+        "--merge-out",
+        &p("ours"),
+    ])
+    .ok("--merge over a version");
+    assert_eq!(
+        std::fs::read_to_string(p("ours")).unwrap(),
+        rows("9,99", "C")
+    );
+
+    write(
+        fx.dir.path(),
+        "r.ocp",
+        "version = 1\n\n[[steps]]\nstep = \"rename\"\nrenames = [{ from = \"name\", to = \"n\" }]\n",
+    );
+    write(fx.dir.path(), "de.csv", &rows("2,25", "c"));
+    fx.run(&[
+        "--recipe",
+        &p("r.ocp"),
+        &p("de.csv"),
+        "--recipe-out",
+        &p("de.csv"),
+    ])
+    .ok("--recipe over its input");
+    assert_eq!(
+        std::fs::read_to_string(p("de.csv")).unwrap(),
+        rows("2,25", "c").replace(";name", ";n")
+    );
+}
+
 /// `--test-data`: the asked number of rows, the same header, repeatable with
 /// `--seed`; several inputs write one file each into a folder.
 #[test]
@@ -4418,6 +4470,84 @@ fn a_start_sorts_the_config_folder() {
     assert_eq!(copies, 2, "the old copy and the one of this start");
 }
 
+/// A CSV whose times carry an offset. One shared by the whole column is kept
+/// as the column's zone; where they differ the column stays the text it was.
+/// CSV to CSV changes nothing.
+#[test]
+fn converting_a_csv_keeps_the_offsets_of_its_times() {
+    use octa::data::{CellValue, timestamp_timezone};
+
+    let fx = Fx::new();
+    let source = "id,same,mixed\n\
+                  1,2020-07-01T09:35:48+02:00,2020-07-01T09:35:48+02:00\n\
+                  2,,2020-07-01T02:35:48-05:00\n\
+                  3,2020-12-31T23:59:59.250+02:00,2020-07-01T07:35:48\n";
+    let csv = fx.path("offsets.csv");
+    std::fs::write(&csv, source).unwrap();
+    let registry = octa::formats::FormatRegistry::new();
+    let convert = |name: &str, args: &[&str]| {
+        let path = fx.path(name);
+        let out = fx.run(&[&["--convert", &csv, &path], args].concat());
+        out.ok(name);
+        (path, out.stderr)
+    };
+    let read = |path: &str| {
+        let path = std::path::Path::new(path);
+        registry
+            .reader_for_path(path)
+            .unwrap()
+            .read_file(path)
+            .unwrap()
+    };
+    let mixed = [
+        "2020-07-01T09:35:48+02:00",
+        "2020-07-01T02:35:48-05:00",
+        "2020-07-01T07:35:48",
+    ];
+
+    let (path, said) = convert("same.csv", &[]);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+    assert!(!said.contains("time zone"), "{said}");
+
+    for name in ["o.parquet", "o.arrow"] {
+        let (path, said) = convert(name, &[]);
+        let back = read(&path);
+        assert_eq!(
+            timestamp_timezone(&back.columns[1].data_type),
+            Some("+02:00"),
+            "{name}: {}",
+            back.columns[1].data_type
+        );
+        assert_eq!(
+            back.get(0, 1).unwrap().to_string(),
+            "2020-07-01 09:35:48.000"
+        );
+        assert_eq!(back.get(1, 1), Some(&CellValue::Null));
+        for (r, want) in mixed.iter().enumerate() {
+            assert_eq!(back.get(r, 2), Some(&CellValue::String((*want).into())));
+        }
+        assert!(!said.contains("does not hold"), "{said}");
+    }
+
+    // Excel takes real dates and has no zone, so the zone is named as lost.
+    let (path, said) = convert("o.xlsx", &[]);
+    let back = read(&path);
+    assert_eq!(
+        back.get(0, 1),
+        Some(&CellValue::DateTime("2020-07-01 09:35:48".into()))
+    );
+    for (r, want) in mixed.iter().enumerate() {
+        assert_eq!(back.get(r, 2), Some(&CellValue::String((*want).into())));
+    }
+    assert!(said.contains("time zone of same;"), "{said}");
+    let (path, said) = convert("t.xlsx", &["--time-zones", "text"]);
+    assert_eq!(
+        read(&path).get(0, 1).unwrap().to_string(),
+        "2020-07-01 09:35:48+02:00"
+    );
+    assert!(!said.contains("does not hold"), "{said}");
+}
+
 /// A time zone the format cannot hold is named on stderr, and `--time-zones`
 /// keeps it as text or in a column of its own.
 #[test]
@@ -4494,4 +4624,147 @@ fn conversions_say_which_time_zones_they_lose() {
     );
     let stray = fx.run(&["--head", &zoned, "--time-zones", "text"]);
     assert_eq!(stray.code, Some(1), "{}", stray.stderr);
+}
+
+/// SQLite lets text stand in a whole-number column, Parquet does not: the
+/// value is empty in the file, and every way to write it says so.
+#[test]
+fn a_value_parquet_has_no_place_for_is_named_on_stderr() {
+    let fx = Fx::new();
+    let db = fx.path("shop.sqlite");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE t (id INTEGER, price INTEGER);
+             INSERT INTO t VALUES (1, 5), (2, 'n/a');",
+        )
+        .unwrap();
+    let parquet = fx.path("shop.parquet");
+    let out = fx.run(&["--convert", &db, &parquet]);
+    out.ok("--convert");
+    let want = "shop.parquet: 1 value(s) in column price do not fit its type Int64";
+    assert!(out.stderr.contains(want), "{}", out.stderr);
+
+    let dir = fx.path("out");
+    let out = fx.run(&["--batch-convert", "--to", "parquet", "--out-dir", &dir, &db]);
+    out.ok("--batch-convert");
+    assert_eq!(out.stderr.matches(want).count(), 1, "{}", out.stderr);
+
+    let out = fx.run(&["--convert", &db, &fx.path("shop.csv")]);
+    out.ok("--convert");
+    assert!(!out.stderr.contains("warning"), "{}", out.stderr);
+}
+
+/// Settings > SQL decides whether SQL and joins compare two time zones by the moment
+/// or by the clock. By default SQL compares clocks and joins compare moments.
+#[test]
+fn the_settings_say_how_two_time_zones_compare() {
+    use octa::data::{CellValue, ColumnInfo, DataTable};
+    let fx = Fx::new();
+    let file = |name: &str, zone: &str, clocks: &[&str]| {
+        let column = |name: &str, data_type: String| ColumnInfo {
+            name: name.into(),
+            data_type,
+        };
+        let table = DataTable {
+            columns: vec![
+                column("at", format!("Timestamp(Microsecond, Some(\"{zone}\"))")),
+                column("n", "Int64".into()),
+            ],
+            rows: (1..)
+                .zip(clocks)
+                .map(|(n, c)| vec![CellValue::DateTime((*c).into()), CellValue::Int(n)])
+                .collect(),
+            ..DataTable::empty()
+        };
+        let path = fx.path(name);
+        octa::formats::FormatRegistry::new()
+            .reader_for_path(std::path::Path::new(&path))
+            .unwrap()
+            .write_file(std::path::Path::new(&path), &table)
+            .unwrap();
+        path
+    };
+    let utc = file(
+        "utc.parquet",
+        "UTC",
+        &["2024-07-01 07:00:00", "2024-07-01 09:00:00"],
+    );
+    let berlin = file("berlin.parquet", "Europe/Berlin", &["2024-07-01 09:00:00"]);
+    let other = format!("o={berlin}");
+    let matched = || {
+        let sql = fx.run(&[
+            "--sql",
+            &utc,
+            "--sql-table",
+            &other,
+            "-q",
+            "SELECT d.n FROM data d JOIN o ON d.at = o.at",
+        ]);
+        sql.ok("--sql over two zones");
+        let join = fx.run(&[
+            "--join",
+            &utc,
+            "--join-file",
+            &berlin,
+            "--join-on",
+            "at",
+            "--join-type",
+            "inner",
+        ]);
+        join.ok("--join over two zones");
+        let row = join.stdout.lines().nth(1).unwrap_or_default().to_string();
+        (
+            sql.stdout.lines().nth(1).unwrap_or_default().to_string(),
+            row,
+        )
+    };
+    let (sql, join) = matched();
+    assert_eq!(sql, "2", "SQL compares the clocks");
+    assert_eq!(
+        join, "2024-07-01 07:00:00\t1\t1",
+        "joins compare the moments"
+    );
+
+    let config = fx.dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    write(
+        &config,
+        "settings.toml",
+        "sql_by_moment = true\njoin_by_moment = false\n",
+    );
+    let (sql, join) = matched();
+    assert_eq!(sql, "1", "SQL compares the moments");
+    assert_eq!(
+        join, "2024-07-01 09:00:00\t2\t1",
+        "joins compare the clocks"
+    );
+}
+
+/// `--table` reached only six actions; `--head` and the rest of the file
+/// viewers printed the first table whatever it named.
+#[test]
+fn the_file_viewers_read_the_table_named_by_table() {
+    let fx = Fx::new();
+    let h5 = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/h5_nested.h5");
+    for flag in ["--head", "--tail", "--sample"] {
+        let out = fx.run(&[flag, h5, "--table", "/sensors/temperature"]);
+        out.ok(flag);
+        assert_eq!(out.first_line(), "col_0\tcol_1", "{flag}");
+    }
+    let out = fx.run(&["--schema", h5, "--table", "/site/north/readings"]);
+    out.ok("--schema");
+    assert!(out.stdout.contains("tag\tUtf8"), "{}", out.stdout);
+    let out = fx.run(&["--head", h5, "--table", "/nope"]);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+    assert!(out.stderr.contains("/nope"), "{}", out.stderr);
+    let out = fx.run(&[
+        "--convert",
+        &fx.path("a.csv"),
+        &fx.path("x.parquet"),
+        "--table",
+        "t",
+    ]);
+    assert_ne!(out.code, Some(0));
+    assert!(out.stderr.contains("--table works with"), "{}", out.stderr);
 }

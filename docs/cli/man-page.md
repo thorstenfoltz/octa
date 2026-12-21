@@ -66,27 +66,27 @@ options that belong to it alone. Options several actions share (`-f`,
 
 ### Look at a file
 
-`--schema FILE`
+`--schema FILE [--table NAME]`
 :   Print the column schema of *FILE* as a two-column table (column
     name, data type). For streaming formats (Parquet, CSV, TSV) the
     reader loads the initial-row batch (**2,000,000 rows** by default)
     and projects the schema from that. See [`octa --schema`](schema.md).
 
-`--head FILE [-n N] [--sort-by COLS [--sort-desc COLS] [--natural]]`
+`--head FILE [--table NAME] [-n N] [--sort-by COLS [--sort-desc COLS] [--natural]]`
 :   Print the first *N* rows of *FILE* to standard output. *N* defaults
     to 20 and is set with `-n` / `--lines`. For streaming formats the
     reader stops at the initial-load cap and *N* is a slice off that,
     so this is fast on large files. With `--sort-by` the rows are
     sorted before the first *N* are taken. See [`octa --head`](head.md).
 
-`--tail FILE [-n N]`
+`--tail FILE [--table NAME] [-n N]`
 :   Print the last *N* rows of *FILE*. *N* defaults to 20 and is set
     with `-n` / `--lines`. Streaming formats load with the standard row
     cap, so the tail reflects the end of the loaded window; raise
     `--rows` to tail the true end of a very large file. See
     [`octa --tail`](tail.md).
 
-`--sample FILE [-n N] [--seed N]`
+`--sample FILE [--table NAME] [-n N] [--seed N]`
 :   Print a random *N*-row sample of *FILE* (without replacement,
     original row order preserved). *N* defaults to 20 (`-n` /
     `--lines`). The sample is reproducible for a given `--seed`
@@ -827,7 +827,9 @@ options that belong to it alone. Options several actions share (`-f`,
     the chosen columns to TypeSafe AI, whose servers are in the United
     States only, so it is refused until switched on: in Settings, with
     `enabled = true` under `[jev]` in `settings.toml`, or with
-    `OCTA_JEV_ENABLED=1`. With `--classify-category` the answer is one
+    `OCTA_JEV_ENABLED=1`. With the address of your own server in
+    Settings or `OCTA_JEV_SERVER` they go there instead. With
+    `--classify-category` the answer is one
     of the categories, with `--classify-levels` a grade on that scale,
     with neither yes or no. Each distinct combination of values is sent
     once. See [`octa --classify`](classify.md).
@@ -1182,7 +1184,8 @@ options that belong to it alone. Options several actions share (`-f`,
         After attachment every inner table is queryable as
         `alias.schema.tbl` (DuckDB) or `alias.tbl` (SQLite, through
         DuckDB's sqlite add-on, downloaded on first use; without it every
-        table is loaded as `alias__table`).
+        table is loaded as `alias__table`, and one that cannot be read is
+        named in a `warning:` line with the reason).
 
     `--sql-write-to PATH`
     :   Persist the SELECT result to *PATH* instead of printing it. The
@@ -1370,7 +1373,8 @@ These actions work on a saved database connection, managed in
     changes must be reviewed as a script rather than applied by a tool.
 
     Numbers are compared as numbers, so a file's `120.50` and a
-    `numeric(12,2)` column's `120.50` are not a change. Columns present
+    `numeric(12,2)` column's `120.50` are not a change. Text is compared
+    letter by letter, so `0007` and `7` are. Columns present
     only in the file are reported on stderr and skipped: this never
     emits `ALTER TABLE`. Only the rows loaded under the initial-load cap
     are compared; use `--rows` to raise it.
@@ -1482,7 +1486,10 @@ URL, else the ambient chain. See [Cloud CLI](cloud.md).
     user was created in, default `admin`). BigQuery also takes
     `billing_project` (the project queries run in and are billed to;
     default the `database` project, which a public dataset such as
-    `bigquery-public-data` cannot be). A spec value cannot hold a
+    `bigquery-public-data` cannot be). Elasticsearch, OpenSearch and
+    ClickHouse also take `password_over_http` (`true` to send the password or API
+    key over a plain `http://` address to another computer, on a network
+    you trust; refused otherwise). A spec value cannot hold a
     comma, so `host` names one server; list several in the Settings
     dialog. File database (`kind=duckdb|sqlite`): `file` (the
     path, which must exist) and `allow_writes`; other keys and
@@ -1676,8 +1683,12 @@ library, or `--test-library` runs. See [Libraries](../usage/libraries.md).
     letter, the default.
 
 `--table NAME`
-:   For `--describe`, `--validate-schema`, `--unique-columns`: the
-    table to read from *FILE* when the source is multi-table.
+:   For `--schema`, `--head`, `--tail`, `--sample`, `--describe`,
+    `--validate-schema`, `--unique-columns`, `--report`,
+    `--check-references` and `--compare-distributions`: the table to read
+    from *FILE* when it holds several (SQLite, DuckDB, Excel, HDF5 and
+    others). Without it the first table is read. Any other action refuses
+    it.
 
 `--table-a NAME`, `--table-b NAME`
 :   For `--compare-schemas`, `--compare-distributions` and
@@ -2206,6 +2217,13 @@ for.
     Settings switch, `OCTA_JEV_MODEL` names the model for one run, and
     `TYPESAFE_API_KEY` is the key, taking precedence over the one saved
     in Settings. See [Classify with Jev](../usage/classify-with-jev.md).
+
+`OCTA_JEV_SERVER`, `OCTA_JEV_SERVER_KEY`
+:   The address of a server of your own (Kev, Laya, Von) that answers
+    `--classify` and `classify_rows` instead of TypeSafe AI, for example
+    `http://localhost:8000`, and its key if it asks for one. Both take
+    precedence over Settings. `OCTA_JEV_MODEL` names its model. See
+    [Your own server](../usage/classify-with-jev.md#your-own-server).
 
 `OCTA_NO_KEYRING`
 :   Set to 1 to skip the OS keyring entirely, so secrets are read from

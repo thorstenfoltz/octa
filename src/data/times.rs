@@ -524,15 +524,64 @@ const TEXT_FORMATS: &[&str] = &[
     "Writer",
     "MessagePack",
     "BSON",
+    // For its numbers, read as exact decimals by the digits shown. Its text
+    // cells stay text: ODS is in `TYPED_FORMATS` too.
     "ODS",
 ];
+
+/// Formats whose file says what it holds, of every column (databases among
+/// them) or of every cell (Excel, ODS): text there is text, even where it
+/// reads as a date or a number. A version `1.10` became 1.1 on converting a
+/// Parquet file, and a database file with such a column refused every save,
+/// which looked like a changed column. A spreadsheet's text cell stays text as
+/// it does in Excel, LibreOffice, openpyxl and pandas (2026-12-19).
+const TYPED_FORMATS: &[&str] = &[
+    "Excel",
+    "ODS",
+    "Parquet",
+    "Arrow IPC",
+    "ORC",
+    "Avro",
+    "Lance",
+    "Delta Lake",
+    "Apache Iceberg",
+    "Dataset (Parquet)",
+    "SQLite",
+    "DuckDB",
+    "GeoPackage",
+    "SQL dump",
+    "Access",
+    "SAS",
+    "SAS transport",
+    "SPSS",
+    "Stata",
+    "R Dataset",
+    "HDF5",
+    "NetCDF",
+    "NumPy",
+    "MATLAB",
+];
+
+/// Whether `table` was read from one of the [`TYPED_FORMATS`], so that no
+/// column of it is given another type on opening.
+pub fn states_its_types(table: &DataTable) -> bool {
+    table
+        .format_name
+        .as_deref()
+        .is_some_and(|name| TYPED_FORMATS.contains(&name))
+}
 
 /// Whether `table` was read from one of the [`TEXT_FORMATS`].
 pub fn is_text_format(table: &DataTable) -> bool {
     table
         .format_name
         .as_deref()
-        .is_some_and(|f| TEXT_FORMATS.contains(&f))
+        .is_some_and(is_text_format_name)
+}
+
+/// [`is_text_format`] by the reader's name.
+pub fn is_text_format_name(name: &str) -> bool {
+    TEXT_FORMATS.contains(&name)
 }
 
 /// Type the clock and duration columns of a freshly read text table, if the
@@ -544,7 +593,7 @@ pub fn promote_columns(table: &mut DataTable) -> Vec<(usize, TimeKind)> {
 /// [`promote_columns`] with the switch passed in, for tests and callers
 /// that already read it.
 pub fn promote_columns_with(table: &mut DataTable, detect: bool) -> Vec<(usize, TimeKind)> {
-    if !detect || !is_text_format(table) {
+    if !detect || !is_text_format(table) || states_its_types(table) {
         return Vec::new();
     }
     let mut out = Vec::new();

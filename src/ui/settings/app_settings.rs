@@ -192,6 +192,14 @@ pub struct AppSettings {
     /// listed with a Register button instead of being copied automatically.
     #[serde(default = "default_sql_auto_register_max_rows")]
     pub sql_auto_register_max_rows: usize,
+    /// SQL compares the dates and times of two zones by the moment instead of
+    /// by the clocks shown (`crate::sql::by_moment`). Off by default: every
+    /// column then reads in SQL as it does in its table.
+    #[serde(default)]
+    pub sql_by_moment: bool,
+    /// Joins do that (`crate::data::join::set_by_moment`). On by default.
+    #[serde(default = "default_true")]
+    pub join_by_moment: bool,
     /// One-time note in the SQL panel naming the open tabs it registered.
     /// Dismissing it sets this to false; it explains a behaviour the user did
     /// not ask for, so it has to be visible at least once.
@@ -363,6 +371,14 @@ pub struct AppSettings {
     /// When `true`, Compare folders lists every file. Default `false`.
     #[serde(default)]
     pub folder_compare_max_files_unlimited: bool,
+    /// Entries of one object or list the Graph view shows before its `+N`
+    /// row. Default 50. Overridden by
+    /// [`json_graph_items_unlimited`](Self::json_graph_items_unlimited).
+    #[serde(default = "default_json_graph_items")]
+    pub json_graph_items: usize,
+    /// When `true`, a box of the Graph view shows every entry. Default `false`.
+    #[serde(default)]
+    pub json_graph_items_unlimited: bool,
     /// Rows of each table and file the Personal data map reads (GUI,
     /// `--pii-map`, `personal_data_map`). Default 1,000. Overridden by
     /// [`pii_map_sample_rows_unlimited`](Self::pii_map_sample_rows_unlimited).
@@ -1108,6 +1124,10 @@ fn default_db_page_rows() -> usize {
     100_000
 }
 
+fn default_json_graph_items() -> usize {
+    50
+}
+
 fn default_folder_compare_max_files() -> usize {
     100_000
 }
@@ -1255,6 +1275,8 @@ impl Default for AppSettings {
             show_sql_auto_register_notice: true,
             sql_auto_register_open_tabs: true,
             sql_auto_register_max_rows: default_sql_auto_register_max_rows(),
+            sql_by_moment: false,
+            join_by_moment: true,
             sql_autocomplete: true,
             sql_mark_problems: true,
             sql_editor_font: SqlEditorFont::default(),
@@ -1287,6 +1309,8 @@ impl Default for AppSettings {
             retype_layout_sample_unlimited: false,
             folder_compare_max_files: default_folder_compare_max_files(),
             folder_compare_max_files_unlimited: false,
+            json_graph_items: default_json_graph_items(),
+            json_graph_items_unlimited: false,
             pii_map_sample_rows: default_pii_map_sample_rows(),
             pii_map_sample_rows_unlimited: false,
             db_page_rows: default_db_page_rows(),
@@ -1446,11 +1470,13 @@ impl AppSettings {
     }
 
     /// Push the time settings into the process-wide state `CellValue`'s
-    /// `Display` and the readers consult. Called by the GUI at start and on
+    /// `Display`, the readers, SQL and the joins consult. Called by the GUI at start and on
     /// Apply, and by the CLI and MCP server after loading settings.toml.
     pub fn apply_time_settings(&self) {
         crate::data::times::set_duration_style(self.duration_style);
         crate::data::times::set_detect_on_open(self.detect_times_on_open);
+        crate::sql::set_by_moment(self.sql_by_moment);
+        crate::data::join::set_by_moment(self.join_by_moment);
     }
 
     /// How many files a folder-union may take, with "unlimited" folded in as
@@ -1470,6 +1496,16 @@ impl AppSettings {
             usize::MAX
         } else {
             self.folder_compare_max_files.max(1)
+        }
+    }
+
+    /// Entries one box of the Graph view shows at first, with "unlimited"
+    /// folded in as `usize::MAX`.
+    pub fn json_graph_items_cap(&self) -> usize {
+        if self.json_graph_items_unlimited {
+            usize::MAX
+        } else {
+            self.json_graph_items.max(1)
         }
     }
 
@@ -1720,10 +1756,16 @@ impl AppSettings {
         let contents = toml::to_string_pretty(self).map_err(|e| {
             crate::i18n::t("errs.settings_save_failed").replace("{error}", &e.to_string())
         })?;
-        std::fs::write(&path, contents).map_err(|e| {
+        // Whole or not at all: a half-written file reads as no settings.
+        crate::formats::write_atomically(&path, |tmp| {
+            std::fs::write(tmp, "")?;
+            restrict_file_to_owner(tmp);
+            Ok(std::fs::write(tmp, contents)?)
+        })
+        .map_err(|e| {
             crate::i18n::t("gui.write_failed")
                 .replace("{path}", &path.display().to_string())
-                .replace("{error}", &e.to_string())
+                .replace("{error}", &format!("{e:#}"))
         })?;
         restrict_file_to_owner(&path);
         Ok(path)

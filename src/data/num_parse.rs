@@ -245,6 +245,23 @@ pub fn is_zero_padded(text: &str) -> bool {
     t.len() > 1 && t.starts_with('0') && t.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Whether `text` reads as a number that would lose the zero it starts with:
+/// another digit follows that zero, a sign and spaces aside (`01067`,
+/// `0171 123 456`, `-007`). `0`, `0.5` and `0,5` lose nothing. Every cast
+/// asks this; the guesses a reader makes ask the narrower
+/// [`is_zero_padded`].
+pub fn loses_leading_zero(text: &str) -> bool {
+    let t = text.trim();
+    let mut digits = t
+        .strip_prefix(['-', '+'])
+        .unwrap_or(t)
+        .chars()
+        .filter(|c| !c.is_whitespace());
+    digits.next() == Some('0')
+        && digits.next().is_some_and(|c| c.is_ascii_digit())
+        && parse_number_relaxed(t).is_some()
+}
+
 /// A column worth scanning: a text column. Typed columns (`Float64`, `Date32`,
 /// ...) are already numbers or dates and must not be touched.
 pub fn column_is_candidate(table: &DataTable, col: usize) -> bool {
@@ -290,6 +307,9 @@ pub fn apply_style(table: &mut DataTable, col: usize, style: NumberStyle) {
 /// Returns the indices that were promoted.
 pub fn promote_certain_columns(table: &mut DataTable) -> Vec<usize> {
     let mut promoted = Vec::new();
+    if crate::data::times::states_its_types(table) {
+        return promoted;
+    }
     for col in 0..table.columns.len() {
         if !column_is_candidate(table, col) {
             continue;
@@ -304,6 +324,10 @@ pub fn promote_certain_columns(table: &mut DataTable) -> Vec<usize> {
         if let NumberOutcome::Promote(style) = outcome {
             apply_style(table, col, style);
             promoted.push(col);
+            // A file written the European way is written back the same way.
+            if let Some(layout) = &mut table.source_layout {
+                layout.decimal_comma |= style == NumberStyle::European;
+            }
         }
     }
     promoted
@@ -319,6 +343,9 @@ pub type NumberPromotion = (usize, NumberStyle, Vec<Option<String>>);
 pub fn promote_columns_with_snapshot(table: &mut DataTable) -> (Vec<NumberPromotion>, Vec<usize>) {
     let mut promoted = Vec::new();
     let mut ambiguous = Vec::new();
+    if crate::data::times::states_its_types(table) {
+        return (promoted, ambiguous);
+    }
     for col in 0..table.columns.len() {
         if !column_is_candidate(table, col) {
             continue;

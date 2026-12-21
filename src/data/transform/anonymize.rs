@@ -361,9 +361,10 @@ pub fn anonymize_table(table: &DataTable, spec: &AnonSpec) -> Vec<AnonOutput> {
         let is_combined_hash =
             matches!(rule.strategy, AnonStrategy::Hash { .. }) && cols.len() >= 2;
         if is_combined_hash {
+            // Named after the columns, as Hash columns names its own: the
+            // positions (`hash_0_4`) said nothing to a reader.
             let name = rule.new_column.clone().unwrap_or_else(|| {
-                let parts: Vec<String> = cols.iter().map(|c| c.to_string()).collect();
-                format!("hash_{}", parts.join("_"))
+                crate::data::transform::hash_columns::default_name(table, &cols)
             });
             let values: Vec<CellValue> = (0..n)
                 .map(|r| {
@@ -449,6 +450,26 @@ pub struct NamedAnonRule {
     pub strategy: AnonStrategy,
 }
 
+/// The first name a combined hash was given that another column already has,
+/// or that an earlier rule chose too. A default name is numbered; a chosen one
+/// is refused on every surface, as Hash columns and Calculated column refuse
+/// it: a script asking for `person` must not quietly get `person_2`.
+pub fn taken_new_column(names: &[String], rules: &[AnonRule]) -> Option<String> {
+    let mut chosen: Vec<&str> = Vec::new();
+    for rule in rules {
+        let combined =
+            matches!(rule.strategy, AnonStrategy::Hash { .. }) && rule.columns.len() >= 2;
+        let Some(name) = rule.new_column.as_deref().filter(|_| combined) else {
+            continue;
+        };
+        if names.iter().any(|n| n == name) || chosen.contains(&name) {
+            return Some(name.to_string());
+        }
+        chosen.push(name);
+    }
+    None
+}
+
 /// Resolve `rules` by column name, anonymise, and write the result into
 /// `table`: over the source columns, or with `new_columns` beside them as
 /// `<name>_anon`. A multi-column hash always lands in a new column. Returns
@@ -475,6 +496,10 @@ pub fn anonymize_by_name(
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
+    let names: Vec<String> = table.columns.iter().map(|c| c.name.clone()).collect();
+    if let Some(name) = taken_new_column(&names, &rules) {
+        anyhow::bail!("a column named {name} already exists; pick another new_column");
+    }
     let outputs = anonymize_table(
         table,
         &AnonSpec {

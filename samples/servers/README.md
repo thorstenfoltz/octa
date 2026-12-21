@@ -44,10 +44,13 @@ all of them.
 | Cosmos DB emulator | 58081     | (none)     | any base64 key  | `octa`, container `products`         |
 | Firestore emulator | 58080     | (none)     | (none)          | project `octa-local`, `products`     |
 
-The host is `127.0.0.1` for every server, except Trino: it listens without
-TLS, so write its host as `http://127.0.0.1`. Its catalog `iceberg` is empty
-and can change rows, which `memory` cannot, so try Update matching rows there. Octa reaches a Trino host
-written without a scheme over HTTPS.
+The host is `127.0.0.1` for every server, except four that listen without
+TLS, where Octa reaches a host written without a scheme over HTTPS. Write
+Trino's and ClickHouse's host as `http://127.0.0.1`, Elasticsearch's as
+`http://127.0.0.1:59200` and OpenSearch's as `http://127.0.0.1:59201` (a
+search engine takes the port from the address, not from Port). Trino's
+catalog `iceberg` is empty and can change rows, which `memory` cannot, so try
+Update matching rows there.
 
 Cassandra gets its keyspace and table from `cqlsh` first: CQL creates a table
 only with a primary key, which Octa cannot choose.

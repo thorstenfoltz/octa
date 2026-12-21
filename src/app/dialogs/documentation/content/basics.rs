@@ -94,9 +94,15 @@ beyond that survives only where reader and writer were built as a pair:
   outputs, Markdown / source / plain text are written back line for
   line (a table of several columns saved as text becomes one row per line,
   its values separated by tabs, under a line of the column names, and saved
-  as Markdown a Markdown table), and
+  as Markdown a Markdown table, as is a one-column table from any other file,
+  so its name is kept), and
   SQLite / DuckDB / GeoPackage are edited in place so
   untouched tables, views and indexes stay as they were.
+- A CSV or TSV column holding any text, or numbers beside dates or `TRUE`,
+  is a text column, and every value in it stays as written: `TRUE`, `1.50`
+  and `1e3` stay that, so such a file opened and saved is the file you
+  started with. Numbers there sort as text and do not add up: change the
+  column's type to a number to calculate with it.
 - A date and time written with a zone (`Z`, `UTC`, `+01:00`) is stored as
   its moment in UTC when you save it to Parquet or Arrow IPC. A column
   converted from such text keeps its zone there: the file holds the right
@@ -112,6 +118,45 @@ beyond that survives only where reader and writer were built as a pair:
   past about 15 digits they round on reading; such a number Octa saves is
   written as quoted text so no digit is lost. Quote it in the file to keep it
   exact. See **Exact Numbers**.
+- YAML text that older YAML readers (YAML 1.1, such as Python's PyYAML) would
+  read as another type, such as `no`, `NO`, `12:30` or `1_000`, is written in
+  quotes, cell or column name, so it stays text there too. Date columns stay
+  unquoted, so those readers get dates. An edit in the YAML tree keeps each
+  text quoted or bare as the file had it, so Ansible's `become: yes` stays
+  bare.
+- Lists, structs and maps in Parquet, Arrow IPC, ORC and Avro show as text,
+  and a save writes them as text.
+- Binary cells stay bytes in Parquet, Arrow IPC, Avro, ORC, SQLite and
+  DuckDB. Every other format writes them as the hex the table shows
+  (`00 ff 0a`), and dBASE refuses them.
+- Dates, and dates with times, keep their type in Parquet, Arrow IPC, DuckDB,
+  Excel, ODS, Avro, ORC and Stata (to the millisecond). A Stata file's date
+  columns open as dates; weeks, months, quarters and years stay numbers. A
+  column holding a value that does not read as a date is written as text, so
+  nothing is lost. An Avro `timestamp` written by
+  another program is a moment and opens on the UTC clock.
+- Parquet, Arrow and ORC have one type per column. A value of another kind,
+  such as `n/a` in a column of numbers, would be empty in the file, so Octa
+  asks before it saves. See **Values that do not fit their column** under
+  Saving.
+- An empty cell in TOML leaves its key out of that row (TOML has no empty
+  value), so a number column with gaps reads back as numbers; a column empty
+  in every row does not come back. XML keeps the spaces at the start and end
+  of a value, not the line breaks round a value on lines of its own. A line
+  break inside a value or column name of a fixed-width file is written as a
+  space, or it would move every line after it.
+- SPSS, Stata and dBASE write a number column as text when a value in it would
+  be rounded or dropped. A text longer than a cell can hold (254 bytes in
+  dBASE, 2,045 in Stata, 32,767 in SPSS) stops the save and names the column.
+- Avro, XML, dBASE and SAS transport do not allow every column name (no
+  spaces, for one), and they, JSON, YAML, TOML and SPSS cannot hold two columns
+  of the same name. Octa does not rename a column for you: the save stops and
+  names it.
+- A notebook holds cells, so only a table with the columns `Type` and
+  `Source` can be saved as `.ipynb`.
+- A save writes the new file beside the old one and swaps them once it is
+  complete, so a save that fails leaves the old file as it was. When it cannot
+  reach a cloud object or a packed `.gz`, the tab stays unsaved.
 - Excel always writes `.xlsx` structure whatever extension it read, and
   SPSS variable / value labels are not carried into a `.sav` Octa writes.
 
@@ -131,7 +176,11 @@ beyond that survives only where reader and writer were built as a pair:
 - QlikView data (`.qvd`): dates and times open typed. A number Qlik shows
   as a different text (`007`) opens as that text.
 - R Datasets (`.rds`, `.rdata`, `.rda`)
-- HDF5 (`.h5`, `.hdf5`, `.hdf`)
+- HDF5 (`.h5`, `.hdf5`, `.hdf`): every dataset is a table named by its
+  path (`/sensors/temperature`), at any depth; several go through the table
+  picker, one opens directly. An array opens with one row per entry of its
+  first dimension, further dimensions as columns. pandas' default `to_hdf`
+  stores one frame as several datasets, which show as separate tables.
 - MATLAB (`.mat`, versions 5 and 7.3): every variable is a table in the
   table picker. A vector is one column, a matrix columns `c1`, `c2`, ...,
   a struct of equally long fields one column per field. Whole numbers open
@@ -240,20 +289,31 @@ would put a wrong answer in the file:
   rewrite the references, so it drops every formula rather than keep ones that
   now mean something else.
 
+## How the separator is found
+
+A CSV file can be separated by `,`, `;`, `|` or a tab. Octa reads the first
+lines and takes the character that splits most of them into the same number of
+parts, so a `;` export from a German or French spreadsheet opens as columns. A
+title line above the table does not count against it. A character on only a
+few lines is no separator: a one-column list where a few values hold a `|`
+stays one column. A TSV file is always split at tabs.
+
+A row with more values than the header has names loses none of them. As in
+Excel and LibreOffice, the extra values go into columns added after the
+file's own (`column_3`, `column_4`, ...), and a banner over the table says how
+many rows held more and names those columns. A separator at the end of every
+line adds no column.
+
 ## Repairing a malformed CSV / TSV
 
 Turn on **Settings > Opening files > Offer repair on malformed files** and,
-when a CSV/TSV reads but looks malformed (stray control characters, a
-delimiter that disagrees with the extension, or rows with uneven column
-counts), Octa offers to clean it up on open. A UTF-8 byte order mark at
+when a CSV/TSV reads but looks malformed (stray control characters, or a
+delimiter that disagrees with the extension), Octa offers to clean it up on
+open. Rows of uneven length are no defect, see above. A UTF-8 byte order mark at
 the start is fine and never asks for a repair, and neither is a character
 set other than UTF-8: the file is read in it either way. It lists
 what it found, shows a preview, and lets you **Repair and open**, **Open
-without repair**, or **Cancel**. When some rows have *more* fields than the
-header, a **Keep extra values (add columns)** option widens the table so the
-extra fields keep their own columns (named `column_4`, `column_5`, ...) instead
-of being dropped; short rows pad with empty cells. The file on disk is never
-changed.
+without repair**, or **Cancel**. The file on disk is never changed.
 
 ## Character sets
 
@@ -624,6 +684,8 @@ With **Settings > Opening files > Detect dates on load** on, a text
 column that holds nothing but dates becomes a date column when the file
 opens, so it sorts and filters as dates. It is **off by default**, and
 then nothing looks for dates on its own, not even **Use as header**.
+Workbooks (Excel, ODS) are left alone either way: their cells say whether
+they hold dates, and a date written as text stays text, as Excel keeps it.
 
 When it is on, the check runs in the background with the read, so the
 window keeps responding. A column is ruled out on its first thousand
@@ -675,6 +737,13 @@ A whole number written with a leading zero, such as the postcode `01067` or
 the part number `0007`, is a code, not a number: its column stays text, so
 the zeros survive a save or a conversion to Parquet or Excel. A lone `0` and
 `0.5` are still numbers.
+
+A file that states what each column holds keeps it: text in a Parquet, Arrow,
+ORC, Avro, SQLite or DuckDB file stays text, so a version `1.10` there does not
+become 1.1. So does a text cell of an Excel or ODS workbook, as Excel and
+LibreOffice keep it: a column of numbers stored as text opens as text, dates
+and times written as text too. Use **Change type** to turn such a column into
+numbers or dates.
 
 Saving an edited file is described under **Saving**.
 "#;
@@ -872,6 +941,10 @@ summaries) have no source, so **Refresh** is greyed out for them.
 
 The read runs in the background; the tab only changes once the data has
 arrived, and keeps what it had if the read fails.
+
+A cloud tab refreshed while its **Save** is still being uploaded waits for the
+upload first. If the upload fails, the tab is not refreshed and keeps your
+changes as unsaved.
 
 ## Follow a growing file
 
@@ -1288,8 +1361,10 @@ pub const SAVING: &str = r#"# Saving
   first, naming the numbers. **Load all rows** reads the whole file, then you
   save again. **Save anyway** writes only the loaded rows: over the file for
   Save, into the file you pick next for Save as. **Cancel** touches nothing.
-- For SQLite / DuckDB sources, saves are diff-based: only changed rows are
-  updated, deleted rows are DELETEd, new rows are INSERTed. Schema changes
+- For SQLite / DuckDB sources, saves are diff-based: only the cells you
+  changed are updated, deleted rows are DELETEd, new rows are INSERTed. If a
+  row you changed is no longer in the file, because another program deleted it,
+  the save stops, names the row and writes nothing. Schema changes
   (rename / add / drop column) are rejected; do those in another tool.
 - DuckDB's lists, vectors, structs and maps show as text, such as `[0.5, 1.5]`
   or `{'x': 1}`, also in SQL results. You can edit them there, and a value that
@@ -1319,7 +1394,9 @@ pub const SAVING: &str = r#"# Saving
 - **Saving an Excel sheet writes into the workbook.** Only the cells you
   changed are written, into the cells they came from, and they keep their
   style. New rows at the end go below the table and take the style of the row
-  above, new columns after the last one go beside it. A column whose type you
+  above, new columns after the last one go beside it. A renamed column of an
+  Excel table (**Insert > Table** in Excel) is renamed in the table and in
+  every formula that uses it. A column whose type you
   changed is written in its new type: text turned into numbers becomes real
   numbers Excel can sum, text turned into dates becomes real dates. The other sheets, formulas, charts, pivot tables and macros stay, and
   Excel recalculates when it opens the file. LibreOffice shows the old results
@@ -1332,7 +1409,7 @@ pub const SAVING: &str = r#"# Saving
   or columns between others, or removing columns changes the shape of the
   sheet. So does a file that cannot take single cells (a password, Strict Open
   XML, a sheet that is gone, a formula other cells share, a filled cell below
-  or beside the table). **Save as a new file** keeps the workbook, **Replace the whole
+  or beside the table, an empty or repeated column name in an Excel table). **Save as a new file** keeps the workbook, **Replace the whole
   workbook with this table** makes the table its only sheet (not for an
   `.xlsm`), **Cancel** writes nothing. Auto-save never asks: it leaves the tab
   unsaved and the status bar says why.
@@ -1340,6 +1417,26 @@ pub const SAVING: &str = r#"# Saving
   several open tabs into one workbook, one sheet each, use **File > Export
   workbook...**. An `.ods` with several sheets asks before a Save, since Octa
   writes one.
+
+**Values that do not fit their column.** You can type `n/a` into a column of
+numbers, and most formats keep it. In a Parquet, Arrow or ORC file every column
+has one type, and a value of another kind has no place there. A save to one of
+those asks first and lists each column with its type, the number of cells and
+the first value:
+
+- **Save anyway** writes the file and leaves these cells empty. Your tab still
+  shows the values. Octa remembers the answer for this tab, so the next Ctrl+S
+  asks only when the list changes.
+- **Cancel** writes nothing. To keep the values, turn the column into text with
+  **Change type** and save again.
+
+Typical cases are text in a column of numbers, dates or true/false, `2.5` in a
+column of whole numbers, and a number too large for a small type such as
+`Int8`. Save with password, Split into files, Harmonise, Batch convert and the
+SQL panel's export cannot ask and put a message above the table afterwards, a
+database export says it in its window. The command line prints a warning, the
+MCP tools answer with `cells_left_empty`. Auto-save leaves the tab unsaved until
+you have answered once.
 
 **Time zones.** A date and time column can name a time zone, such as
 `Timestamp(UTC)`. A save to a format that has no place for it asks what should
@@ -1365,6 +1462,13 @@ it leaves the tab unsaved until you have answered once. Batch convert has the
 choice in its dialog, the command line has `--time-zones lose|text|column`, and
 both name the columns that lost their zone. A large-file tab writes the offset
 behind every date and time of a CSV.
+
+A CSV keeps a value such as `2020-07-01T09:35:48+02:00` the way the file wrote
+it, so saving it as CSV or another text format changes nothing. Parquet, Arrow,
+DuckDB, Lance, Excel, ODS, Avro, ORC, SPSS and dBASE store real dates. When
+every value has the same offset, the column becomes a date and time in that time
+zone there, and Excel, ODS, Avro, ORC, SPSS and dBASE ask the question above. When the offsets differ, or some
+values have none, the column is written as text, every value as it was.
 
 **Save as: the questions.** After the file picker, Save as asks only what
 applies, all in one small window:
@@ -1443,6 +1547,9 @@ they are in, up to 50 and how many more. The lines can be selected, and
 plain letter** saves again with every answer you gave before, writing `o` for
 the o with accents, a straight quote for a curly one, `EUR` for the euro sign
 where it does not fit and `?` for anything without a plain letter.
+
+A line break inside a value or a column name would start a new line, so it is
+written as a space.
 
 **Values longer than their column.** In a fixed-width file a value longer than
 its column would push every column after it out of place, so **nothing is
@@ -1533,8 +1640,8 @@ minutes (minimum 1). Every interval, Octa writes each open tab that has unsaved
 changes and already lives as a file on disk. It is off by default. It never
 interrupts you: tabs never saved to disk, cloud tabs whose connection does not allow writes,
 and saves that would normally ask a question (a rounding format, a new `.xlsx`
-carrying formatting, a time zone the file cannot hold, or a database schema
-change) are skipped quietly. For an Excel sheet
+carrying formatting, a time zone the file cannot hold, values a Parquet, Arrow
+or ORC file would leave empty, or a database schema change) are skipped quietly. For an Excel sheet
 whose rows or columns the workbook's cells cannot take, the status bar says why. When it writes something, the status bar
 shows a brief "Auto-saved N files" note.
 "#;

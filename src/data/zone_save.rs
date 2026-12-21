@@ -4,9 +4,13 @@
 //! (`data::date_infer`). Parquet writes both; most formats have nowhere to put
 //! the zone, so writing the clock alone loses it without a word. The user
 //! picks what happens instead, each time or once in Settings.
+//!
+//! A column read from a text file can still hold the file's own text, offset
+//! and all. [`OffsetFix`] settles those first, for a format that types dates.
 
 use super::undo::UndoAction;
-use super::{CellValue, ColumnInfo, DataTable, date_infer, timestamp_timezone};
+use super::{CellValue, ColumnInfo, DataTable, date_infer, times, timestamp_timezone};
+use crate::formats::FormatReader;
 use serde::{Deserialize, Serialize};
 
 /// What happens to the zone of a date-and-time column.
@@ -81,11 +85,19 @@ impl Default for ZoneOptions {
 }
 
 /// Carry the standing answer out on `table`, a copy about to be written by
-/// something that cannot ask (a batch, the command line, an export). With no
-/// answer given the clock is written alone, as it always was. Returns the
-/// columns whose zone the file will not hold, by name, so the caller can say.
-pub fn settle(table: &mut DataTable, keeps_time_zones: bool, opts: &ZoneOptions) -> Vec<String> {
-    if keeps_time_zones {
+/// something that cannot ask (a batch, the command line, an export), in the
+/// format `writer` (`None` = as text). With no answer given the clock is
+/// written alone, as it always was. Returns the columns whose zone the file
+/// will not hold, by name, so the caller can say.
+pub fn settle(
+    table: &mut DataTable,
+    writer: Option<&dyn FormatReader>,
+    opts: &ZoneOptions,
+) -> Vec<String> {
+    if writer.is_some_and(|w| w.types_dates()) {
+        OffsetFix::of(table).apply(table);
+    }
+    if writer.is_some_and(|w| w.keeps_time_zones()) {
         return Vec::new();
     }
     let cols = zoned_columns(&table.columns);
@@ -130,9 +142,186 @@ pub fn zoned_text(cell: &CellValue, data_type: &str) -> Option<CellValue> {
     Some(CellValue::String(text))
 }
 
+/// Whether the cells of `col` can hold the text of a file with its offset: a
+/// date and time column that names no zone, read from a text format. A column
+/// a database or Parquet typed keeps its type whatever is put into one cell;
+/// the writers read that cell by its own offset.
+fn may_hold_offsets(table: &DataTable, col: usize) -> bool {
+    let data_type = &table.columns[col].data_type;
+    times::is_text_format(table)
+        && date_infer::is_datetime_type(data_type)
+        && timestamp_timezone(data_type).is_none()
+}
+
+/// The columns whose first date and time names its own zone, for a dialog
+/// that asks every frame what is at stake.
+// ponytail: one value speaks for the column, so a column whose zones differ
+// further down is listed too although it stays text.
+pub fn offset_columns(table: &DataTable) -> Vec<usize> {
+    (0..table.columns.len())
+        .filter(|&col| {
+            may_hold_offsets(table, col)
+                && (0..table.row_count())
+                    .find_map(|row| match table.get(row, col) {
+                        Some(CellValue::DateTime(s)) => Some(date_infer::zoned_moment(s).is_some()),
+                        _ => None,
+                    })
+                    .unwrap_or(false)
+        })
+        .collect()
+}
+
+/// What becomes of columns whose values carry their own offset in a file that
+/// types dates. Values that share one become clocks in it and the column names
+/// it; where they differ, or some have none, the column is text and every
+/// value stays as it was written.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OffsetFix {
+    /// Column index and the zone its values share, `None` = text.
+    cols: Vec<(usize, Option<String>)>,
+}
+
+impl OffsetFix {
+    pub fn of(table: &DataTable) -> Self {
+        let cols = (0..table.columns.len())
+            .filter(|&col| may_hold_offsets(table, col))
+            .filter_map(|col| {
+                // A column repeats a few endings, so each is read once: this
+                // runs on the window thread, and reading every value took
+                // about a second per million rows.
+                let mut endings = std::collections::HashMap::new();
+                for row in 0..table.row_count() {
+                    let (Some(CellValue::DateTime(s)) | Some(CellValue::Date(s))) =
+                        table.get(row, col)
+                    else {
+                        continue;
+                    };
+                    endings
+                        .entry(split_zone(s).1)
+                        .or_insert_with(|| date_infer::zoned_moment(s).map(|(_, zone)| zone));
+                }
+                let zones: std::collections::HashSet<_> = endings.into_values().collect();
+                if zones.iter().all(Option::is_none) {
+                    return None;
+                }
+                let one = (zones.len() == 1)
+                    .then(|| zones.into_iter().next().flatten())
+                    .flatten();
+                Some((col, one.map(date_infer::zone_name)))
+            })
+            .collect();
+        Self { cols }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cols.is_empty()
+    }
+
+    /// Give `columns` the types [`Self::apply`] leaves.
+    pub fn set_types(&self, columns: &mut [ColumnInfo]) {
+        for (col, zone) in &self.cols {
+            columns[*col].data_type = zone.as_ref().map_or_else(
+                || "Utf8".into(),
+                |z| date_infer::datetime_type(Some(z.as_str())),
+            );
+        }
+    }
+
+    /// Do it to a copy that is about to be written, or a slice of one.
+    pub fn apply(&self, table: &mut DataTable) {
+        self.set_types(&mut table.columns);
+        for (col, zone) in &self.cols {
+            for row in &mut table.rows {
+                if let Some(cell) = row.get_mut(*col)
+                    && let Some(new) = offset_cell(cell, zone.as_deref())
+                {
+                    *cell = new;
+                }
+            }
+        }
+    }
+
+    /// Do it to the tab's own table. The caller folds the undo steps.
+    fn apply_undoable(&self, table: &mut DataTable) {
+        let values = |table: &DataTable, col: usize| -> Vec<CellValue> {
+            (0..table.row_count())
+                .map(|r| table.get(r, col).cloned().unwrap_or(CellValue::Null))
+                .collect()
+        };
+        let before: Vec<_> = self
+            .cols
+            .iter()
+            .map(|(col, _)| (values(table, *col), table.columns[*col].data_type.clone()))
+            .collect();
+        self.apply(table);
+        // Pending edits from their own values, so dropping one later does not
+        // bring back an offset the column no longer has.
+        for ((_, col), cell) in &mut table.edits {
+            if let Some((_, zone)) = self.cols.iter().find(|(c, _)| c == col)
+                && let Some(new) = offset_cell(cell, zone.as_deref())
+            {
+                *cell = new;
+            }
+        }
+        for ((col_idx, _), (old_values, old_type)) in self.cols.iter().zip(before) {
+            let new_values = values(table, *col_idx);
+            table.structural_changes = true;
+            table.undo_stack.push(UndoAction::ConvertColumn {
+                col_idx: *col_idx,
+                old_type,
+                new_type: table.columns[*col_idx].data_type.clone(),
+                old_values,
+                new_values,
+            });
+            table.redo_stack.clear();
+        }
+    }
+}
+
+/// A date and time cut where its zone starts: `2020-07-01T09:35:48` and
+/// `+02:00`. The zone is empty when the text names none.
+fn split_zone(s: &str) -> (&str, &str) {
+    let s = s.trim();
+    let end = s
+        .get(11..)
+        .and_then(|t| t.find(|c: char| !(c.is_ascii_digit() || c == ':' || c == '.')))
+        .map_or(s.len(), |i| i + 11);
+    s.split_at(end)
+}
+
+/// The clock in a text that names its own zone, as a `DateTime` cell spells
+/// it. `None` for text that is written in another way, such as no seconds.
+fn clock_of(s: &str) -> Option<String> {
+    let (clock, zone) = split_zone(s);
+    let b = clock.as_bytes();
+    let usual = b.len() >= 19
+        && matches!(b[10], b'T' | b' ')
+        && [(4, b'-'), (7, b'-'), (13, b':'), (16, b':')]
+            .iter()
+            .all(|&(i, c)| b[i] == c);
+    (usual && !zone.is_empty()).then(|| format!("{} {}", &clock[..10], &clock[11..]))
+}
+
+/// `cell` as [`OffsetFix`] leaves it, `None` when it stays.
+fn offset_cell(cell: &CellValue, zone: Option<&str>) -> Option<CellValue> {
+    match (cell, zone) {
+        // Every value is in `zone`, so its clock is the text before the zone.
+        (CellValue::DateTime(s), Some(zone)) => clock_of(s)
+            .or_else(|| {
+                let (utc, _) = date_infer::zoned_moment(s)?;
+                Some(date_infer::format_moment(date_infer::clock_in(utc, zone)))
+            })
+            .map(CellValue::DateTime),
+        (CellValue::DateTime(s) | CellValue::Date(s), None) => Some(CellValue::String(s.clone())),
+        _ => None,
+    }
+}
+
 /// What one save does with the zones of `cols`, settled.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ZoneFix {
+    /// Done first, so `cols` can name a column that gets its zone here.
+    pub offsets: OffsetFix,
     /// Never [`ZoneSave::Ask`]: that is the question, not an answer.
     pub way: ZoneSave,
     /// The zoned columns, by index.
@@ -145,11 +334,17 @@ impl ZoneFix {
     /// `way` for `cols`, new columns named after theirs plus `ending`.
     pub fn new(way: ZoneSave, cols: Vec<usize>, columns: &[ColumnInfo], ending: &str) -> Self {
         let names = suggested_names(columns, &cols, ending);
-        Self { way, cols, names }
+        Self {
+            offsets: OffsetFix::default(),
+            way,
+            cols,
+            names,
+        }
     }
 
     /// Do it to a copy that is about to be written. Nothing to undo.
     pub fn apply(&self, table: &mut DataTable) {
+        self.offsets.apply(table);
         for (i, &col) in self.cols.iter().enumerate() {
             let data_type = table.columns[col].data_type.clone();
             match self.way {
@@ -186,6 +381,7 @@ impl ZoneFix {
             return;
         }
         let start = table.undo_stack.len();
+        self.offsets.apply_undoable(table);
         for (i, &col) in self.cols.iter().enumerate() {
             let old_type = table.columns[col].data_type.clone();
             let values: Vec<CellValue> = (0..table.row_count())

@@ -187,7 +187,7 @@ fn the_rows_are_kept_between_frames_until_the_tree_changes() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            render_json_tree_view(ui, tab, ThemeMode::Light);
+            render_json_tree_view(ui, tab, ThemeMode::Light, false);
         });
         out.textures_delta.clear();
     };
@@ -210,4 +210,29 @@ fn the_rows_are_kept_between_frames_until_the_tree_changes() {
     assert!(tab.json_tree_rows.is_none());
     draw(&mut tab);
     assert_eq!(tab.json_tree_rows.as_ref().map(|c| c.rows.len()), Some(4));
+}
+
+/// An edit in the YAML tree writes the file's other texts as it had them:
+/// the tree hands the text it was read from to the writer.
+#[test]
+fn a_yaml_tree_edit_keeps_the_quotes_of_the_rest() {
+    let mut tab = TabState::new(octa::data::SearchMode::Plain);
+    let text = "country: 'NO'\nbecome: yes\ncity: Berlin\n";
+    let read: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).unwrap();
+    tab.yaml_value = Some(octa::formats::yaml_reader::yaml_to_json(&read));
+    tab.raw_content = Some(text.to_string());
+    tab.json_edit_path = Some("city".to_string());
+    tab.json_edit_buffer = "Oslo".to_string();
+    TreeKind::Yaml.commit_value(&mut tab);
+    assert_eq!(
+        tab.raw_content.as_deref(),
+        Some("country: 'NO'\nbecome: yes\ncity: Oslo\n")
+    );
+    tab.tree_key_edit_path = Some("become".to_string());
+    tab.tree_key_edit_buffer = "privileged".to_string();
+    TreeKind::Yaml.commit_key(&mut tab);
+    assert_eq!(
+        tab.raw_content.as_deref(),
+        Some("country: 'NO'\nprivileged: yes\ncity: Oslo\n")
+    );
 }

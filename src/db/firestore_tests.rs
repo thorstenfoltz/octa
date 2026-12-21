@@ -71,7 +71,7 @@ fn cells_go_back_as_firestore_values() {
             &CellValue::DateTime("2024-01-02 03:04:05-05:00".into()),
             &col("Utf8")
         ),
-        json!({"timestampValue": "2024-01-02T03:04:05-05:00"})
+        json!({"timestampValue": "2024-01-02T08:04:05Z"})
     );
     assert_eq!(
         cell_value(&CellValue::Binary(vec![1, 2, 255]), &col("Binary")),

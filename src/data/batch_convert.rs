@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
+use crate::formats::emptied::{self, Emptied};
 use crate::formats::{FormatRegistry, compression, read_table_auto};
 
 /// Why an item will not be converted.
@@ -43,6 +44,8 @@ pub struct BatchItem {
     pub partial: bool,
     /// Columns whose time zone the written format does not hold.
     pub zones_lost: Vec<String>,
+    /// Values the written file is empty for, as they do not fit their column.
+    pub emptied: Vec<Emptied>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -120,6 +123,7 @@ pub fn plan_batch(
                 status,
                 partial: false,
                 zones_lost: Vec::new(),
+                emptied: Vec::new(),
             }
         })
         .collect()
@@ -144,10 +148,12 @@ pub fn run_batch(
         if item.status != BatchStatus::Pending {
             continue;
         }
+        emptied::take();
         item.status = match convert_one(&registry, &item.input, &item.output, opts, passphrase) {
             Ok(done) => {
                 item.partial = done.partial;
                 item.zones_lost = done.zones_lost;
+                item.emptied = emptied::take();
                 BatchStatus::Done { rows: done.rows }
             }
             Err(e) => BatchStatus::Failed(format!("{e:#}")),
@@ -201,10 +207,8 @@ fn convert_one(
         Some(_) => output.with_extension(""),
         None => output.to_path_buf(),
     };
-    let keeps = registry
-        .reader_for_path(&named)
-        .is_some_and(|r| r.keeps_time_zones());
-    let zones_lost = crate::data::zone_save::settle(&mut table, keeps, &opts.zones);
+    let named = registry.reader_for_path(&named);
+    let zones_lost = crate::data::zone_save::settle(&mut table, named, &opts.zones);
     match passphrase {
         Some(pass) => {
             // The entry is the output's name without `.zip`.
@@ -264,6 +268,10 @@ pub fn report_table(report: &BatchReport) -> DataTable {
             let mut notes = vec![error];
             if !i.zones_lost.is_empty() {
                 notes.push(format!("time zone not kept: {}", i.zones_lost.join(", ")));
+            }
+            if !i.emptied.is_empty() {
+                let columns: Vec<&str> = i.emptied.iter().map(|e| e.column.as_str()).collect();
+                notes.push(format!("values left empty: {}", columns.join(", ")));
             }
             notes.retain(|n| !n.is_empty());
             vec![

@@ -76,6 +76,9 @@ pub fn run(
             eprintln!("{}: {e}", item.input.display());
         }
         super::convert::say_zones_lost(&item.output, &item.zones_lost, &opts);
+        for lost in &item.emptied {
+            eprintln!("warning: {lost}");
+        }
     }
     eprintln!(
         "{} converted, {} failed, {} skipped",

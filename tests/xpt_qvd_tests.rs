@@ -35,7 +35,7 @@ fn same_as_the_csv(rel: &str) {
     assert_eq!(
         types,
         [
-            "Int64", "Utf8", "Utf8", "Float64", "Int64", "Date", "Float64", "Utf8"
+            "Int64", "Utf8", "Utf8", "Float64", "Int64", "Date32", "Float64", "Utf8"
         ],
         "{rel}"
     );

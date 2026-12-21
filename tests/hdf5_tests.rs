@@ -76,3 +76,96 @@ fn hdf5_compound_dataset_decodes_real_values() {
         }
     }
 }
+
+/// A matrix with one column, a cube, a lone number and a half float read as
+/// zeros or were refused, and a true/false inside rows read as empty.
+/// Files written by h5py 3 (`create_dataset`), one dataset each.
+#[test]
+fn every_shape_and_small_type_reads_its_values() {
+    let registry = FormatRegistry::new();
+    let read = |name: &str| {
+        let path = fixture_path(name);
+        let table = registry.reader_for_path(&path).unwrap().read_file(&path);
+        let table = table.unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        let rows: Vec<String> = table
+            .rows
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(CellValue::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect();
+        (table.columns[0].data_type.clone(), rows)
+    };
+    let expect = |name: &str, data_type: &str, rows: &[&str]| {
+        assert_eq!(
+            read(name),
+            (
+                data_type.to_string(),
+                rows.iter().map(|s| s.to_string()).collect()
+            ),
+            "{name}"
+        );
+    };
+    expect("h5_one_column.h5", "Float64", &["1.5", "2.5", "3.5"]);
+    expect(
+        "h5_cube.h5",
+        "Float64",
+        &["0.0,1.0,2.0,3.0", "4.0,5.0,6.0,7.0"],
+    );
+    expect("h5_scalar.h5", "Int64", &["5"]);
+    expect("h5_half.h5", "Float64", &["1.5", "2.5"]);
+    expect("h5_bool.h5", "Boolean", &["true", "false"]);
+    expect("h5_rows_with_bool.h5", "Int64", &["1,true", "2,false"]);
+}
+
+/// Only the root's datasets or the first group's were reachable, one per
+/// file. Every dataset is a table now, named by its path, at any depth; the
+/// file also links a group back to its parent, which must not loop. Written
+/// by h5py 3 (`uv run --with h5py --with numpy python`):
+///
+/// ```text
+/// with h5py.File(path, "w") as f:
+///     f.create_dataset("top", data=np.array([1, 2, 3], dtype="i8"))
+///     f.create_group("sensors").create_dataset(
+///         "temperature", data=np.array([[20.5, 21.0], [19.5, 22.0]]))
+///     deep = f.create_group("site").create_group("north")
+///     deep.create_dataset("readings", data=np.array(
+///         [(1, b"a"), (2, b"b")], dtype=[("id", "i4"), ("tag", "S4")]))
+///     deep["back"] = f["site"]
+///     f.create_group("empty").attrs["note"] = "nothing here"
+/// ```
+#[test]
+fn every_dataset_is_a_table_named_by_its_path() {
+    let path = fixture_path("h5_nested.h5");
+    let registry = FormatRegistry::new();
+    let reader = registry.reader_for_path(&path).unwrap();
+    let tables = reader.list_tables(&path).unwrap().expect("a listing");
+    let listed: Vec<(String, usize, Option<usize>)> = tables
+        .iter()
+        .map(|t| (t.qualified_name(), t.columns.len(), t.row_count))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            ("/top".to_string(), 1, Some(3)),
+            ("/sensors/temperature".to_string(), 2, Some(2)),
+            ("/site/north/readings".to_string(), 2, Some(2)),
+        ]
+    );
+    let readings = reader.read_table(&path, "/site/north/readings").unwrap();
+    assert_eq!(readings.columns[1].name, "tag");
+    assert_eq!(readings.rows[1][1], CellValue::String("b".into()));
+    // The listing's columns are the ones a read gives.
+    for t in &tables {
+        let read = reader.read_table(&path, &t.name).unwrap();
+        assert_eq!(read.columns, t.columns, "{}", t.name);
+        assert_eq!(Some(read.rows.len()), t.row_count, "{}", t.name);
+    }
+    // Without a name, the first one, as before.
+    assert_eq!(reader.read_file(&path).unwrap().rows.len(), 3);
+    let err = reader.read_table(&path, "/nope").unwrap_err();
+    assert!(format!("{err:#}").contains("/nope"), "{err:#}");
+}

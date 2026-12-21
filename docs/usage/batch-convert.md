@@ -88,6 +88,10 @@ It starts at your answer in Settings. While that is **Ask every time**, the run
 loses the zones and its report names the columns, `time zone not kept: pickup`.
 A target that keeps time zones, such as Parquet, greys the row out.
 
+In the same way it names the columns with
+[values that do not fit](saving.md#values-that-do-not-fit-their-column) into a
+Parquet, Arrow or ORC file, `values left empty: price`.
+
 ## How outputs are named
 
 `<out_dir>/<input file stem>.<target extension>`. So `sales.csv` becomes

@@ -326,7 +326,9 @@ impl OctaApp {
                     source_has_more,
                     load_all_why: load_all_why.as_deref(),
                     hash_on_server,
-                    jev_off: !octa::api::jev::enabled(&self.settings),
+                    jev_blocked: octa::api::jev::blocked(&self.settings),
+                    jev_own_server: octa::api::jev::destination(&self.settings)
+                        != octa::api::jev::Destination::TypeSafe,
                     selected_cell: tab.table_state.selected_cell,
                     selected_rows: &tab.table_state.selected_rows,
                     selected_cols: &tab.table_state.selected_cols,

@@ -24,10 +24,10 @@ pub fn menu_entry(ui: &mut Ui, label: &str, hint: &str, why: Option<&str>) -> bo
 /// The tooltip of a greyed control: what it does, a blank line, why it is
 /// greyed. For checkboxes, submenus and combos drawn with `add_enabled`.
 pub fn disabled_tip(hint: &str, why: &str) -> String {
-    if hint.is_empty() {
-        why.to_string()
-    } else {
-        format!("{hint}\n\n{why}")
+    match (hint.is_empty(), why.is_empty()) {
+        (true, _) => why.to_string(),
+        (_, true) => hint.to_string(),
+        _ => format!("{hint}\n\n{why}"),
     }
 }
 

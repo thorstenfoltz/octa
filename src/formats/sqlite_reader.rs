@@ -67,9 +67,10 @@ impl FormatReader for SqliteReader {
             .with_context(|| format!("opening SQLite at {}", path.display()))?;
 
         // Detect schema changes against the LIVE DB columns (not the in-memory
-        // baseline). SQLite keys diff-saves on the built-in rowid, so there is
-        // no synthetic id column to exclude.
+        // baseline). SQLite keys diff-saves on the row number it has anyway or
+        // on the primary key, so there is no synthetic id column to exclude.
         let db_cols = read_sqlite_columns(&conn, &meta.table_name)?;
+        let identity = RowIdentity::of(&conn, &meta.table_name, &db_cols)?;
         let schema_changed = db_cols.len() != table.columns.len()
             || db_cols
                 .iter()
@@ -99,9 +100,14 @@ impl FormatReader for SqliteReader {
             .collect();
         for tag in meta.original.keys() {
             if !live_tags.contains(tag) {
-                tx.execute(&format!("DELETE FROM {table_name} WHERE rowid = ?1"), [tag])?;
+                let (found, values) = identity.address(*tag, meta, 1)?;
+                tx.execute(
+                    &format!("DELETE FROM {table_name} WHERE {found}"),
+                    rusqlite::params_from_iter(values),
+                )?;
             }
         }
+        let mut next_tag = meta.original.keys().max().map_or(0, |t| t + 1);
 
         // INSERT / UPDATE per current row. `new_tags` collects the identity
         // each row has in the file once this transaction commits.
@@ -126,10 +132,13 @@ impl FormatReader for SqliteReader {
                             .collect::<Vec<_>>(),
                     );
                     tx.execute(&sql, params)?;
-                    new_tags.push(Some(tx.last_insert_rowid()));
+                    new_tags.push(Some(match identity {
+                        RowIdentity::Number { .. } => tx.last_insert_rowid(),
+                        RowIdentity::Key(_) => next_tag,
+                    }));
+                    next_tag += 1;
                 }
                 Some(tag) => {
-                    new_tags.push(Some(*tag));
                     let original = meta.original.get(tag);
                     // After a schema change the added / retyped columns must be
                     // written even for rows whose cells "match" the stale
@@ -137,22 +146,56 @@ impl FormatReader for SqliteReader {
                     let unchanged =
                         !schema_changed && original.map(|orig| orig == &row_vals).unwrap_or(false);
                     if unchanged {
+                        new_tags.push(Some(*tag));
                         continue;
                     }
-                    let assignments: Vec<String> = col_idents
+                    // Only the cells that differ are set. A cell can say less
+                    // than the file does (`9:05` is shown as `09:05:00`), and
+                    // a key SQLite gave a new row is still empty here.
+                    let changed: Vec<usize> = match original {
+                        Some(orig) if !schema_changed && orig.len() == row_vals.len() => (0
+                            ..row_vals.len())
+                            .filter(|&c| row_vals[c] != orig[c])
+                            .collect(),
+                        _ => (0..row_vals.len()).collect(),
+                    };
+                    let assignments: Vec<String> = changed
                         .iter()
                         .enumerate()
-                        .map(|(i, ident)| format!("{ident} = ?{}", i + 1))
+                        .map(|(i, &c)| format!("{} = ?{}", col_idents[c], i + 1))
                         .collect();
+                    let (found, values) = identity.address(*tag, meta, changed.len() + 1)?;
                     let sql = format!(
-                        "UPDATE {table_name} SET {} WHERE rowid = ?{}",
-                        assignments.join(", "),
-                        col_idents.len() + 1
+                        "UPDATE {table_name} SET {} WHERE {found}",
+                        assignments.join(", ")
                     );
-                    let mut params: Vec<rusqlite::types::Value> =
-                        row_vals.iter().map(cell_to_sqlite_value).collect();
-                    params.push(rusqlite::types::Value::Integer(*tag));
-                    tx.execute(&sql, rusqlite::params_from_iter(params))?;
+                    let params = changed
+                        .iter()
+                        .map(|&c| cell_to_sqlite_value(&row_vals[c]))
+                        .chain(values);
+                    let rows = tx.execute(&sql, rusqlite::params_from_iter(params))?;
+                    super::refuse_unless_one_row(rows, table.row_offset + row_idx)?;
+                    let moved = match &identity {
+                        RowIdentity::Number {
+                            name,
+                            key: Some(key),
+                        } => changed
+                            .iter()
+                            .find(|&&c| table.columns[c].name == *key)
+                            .map(|&c| {
+                                tx.query_row(
+                                    &format!(
+                                        "SELECT {name} FROM {table_name} WHERE {} = ?1",
+                                        quote_ident(key)
+                                    ),
+                                    [cell_to_sqlite_value(&row_vals[c])],
+                                    |r| r.get(0),
+                                )
+                            })
+                            .transpose()?,
+                        _ => None,
+                    };
+                    new_tags.push(Some(moved.unwrap_or(*tag)));
                 }
             }
         }
@@ -189,9 +232,15 @@ pub(crate) fn read_table_conn(conn: &Connection, table: &str) -> Result<DataTabl
         .map(|c| quote_ident(&c.name))
         .collect::<Vec<_>>()
         .join(", ");
+    let identity = RowIdentity::of(conn, table, &columns)?;
     let sql = format!(
-        "SELECT rowid, {select_cols} FROM {} ORDER BY rowid",
-        quote_ident(table)
+        "SELECT {} FROM {} ORDER BY {}",
+        match &identity {
+            RowIdentity::Number { name, .. } => format!("{name}, {select_cols}"),
+            RowIdentity::Key(_) => format!("0, {select_cols}"),
+        },
+        quote_ident(table),
+        identity.order_by()
     );
     let mut stmt = conn.prepare(&sql)?;
     let col_count = columns.len();
@@ -202,7 +251,10 @@ pub(crate) fn read_table_conn(conn: &Connection, table: &str) -> Result<DataTabl
 
     let mut q = stmt.query([])?;
     while let Some(r) = q.next()? {
-        let tag: i64 = r.get(0)?;
+        let tag: i64 = match identity {
+            RowIdentity::Number { .. } => r.get(0)?,
+            RowIdentity::Key(_) => rows.len() as i64,
+        };
         let mut row: Vec<CellValue> = Vec::with_capacity(col_count);
         for (i, col) in columns.iter().enumerate() {
             let v = sqlite_value_to_cell(r.get_ref(i + 1)?);
@@ -230,6 +282,106 @@ pub(crate) fn read_table_conn(conn: &Connection, table: &str) -> Result<DataTabl
     })
 }
 
+/// How a row of a table is found again when it is saved.
+enum RowIdentity {
+    /// By the number SQLite keeps for every row, under the `name` this table
+    /// leaves free for it. An `INTEGER` primary key IS that number, so a row
+    /// whose `key` changes has a new one.
+    Number {
+        name: &'static str,
+        key: Option<String>,
+    },
+    /// By its primary key: a `WITHOUT ROWID` table has no row number. The tags
+    /// then only count the rows.
+    Key(Vec<String>),
+}
+
+impl RowIdentity {
+    fn of(conn: &Connection, table: &str, columns: &[ColumnInfo]) -> Result<Self> {
+        let without_rowid: bool = conn
+            .query_row(
+                "SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?1",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        let mut key = primary_key(conn, table)?;
+        if without_rowid {
+            return Ok(Self::Key(key.into_iter().map(|(name, _)| name).collect()));
+        }
+        let key = match key.pop() {
+            Some((name, ty)) if key.is_empty() && ty.eq_ignore_ascii_case("INTEGER") => Some(name),
+            _ => None,
+        };
+        // A column of the same name hides the row number, and its values say
+        // nothing about which row they are in.
+        ["rowid", "_rowid_", "oid"]
+            .into_iter()
+            .find(|id| !columns.iter().any(|c| c.name.eq_ignore_ascii_case(id)))
+            .map(|name| Self::Number { name, key })
+            .ok_or_else(|| {
+                anyhow!(
+                    "Table '{table}' has columns called rowid, _rowid_ and oid, so its rows \
+                     cannot be told apart"
+                )
+            })
+    }
+
+    fn order_by(&self) -> String {
+        match self {
+            Self::Number { name, .. } => (*name).to_string(),
+            Self::Key(names) => names
+                .iter()
+                .map(|n| quote_ident(n))
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    }
+
+    /// The condition that finds the row `tag` as it was loaded, its first
+    /// parameter numbered `first`, and the parameters.
+    fn address(
+        &self,
+        tag: i64,
+        meta: &DbRowMeta,
+        first: usize,
+    ) -> Result<(String, Vec<rusqlite::types::Value>)> {
+        let names = match self {
+            Self::Number { name, .. } => {
+                return Ok((
+                    format!("{name} = ?{first}"),
+                    vec![rusqlite::types::Value::Integer(tag)],
+                ));
+            }
+            Self::Key(names) => names,
+        };
+        let mut conditions = Vec::with_capacity(names.len());
+        let mut values = Vec::with_capacity(names.len());
+        for (i, name) in names.iter().enumerate() {
+            let value = meta
+                .original_columns
+                .iter()
+                .position(|c| c == name)
+                .and_then(|c| meta.original.get(&tag)?.get(c))
+                .ok_or_else(|| anyhow!("the value of the key column '{name}' is not known"))?;
+            conditions.push(format!("{} = ?{}", quote_ident(name), first + i));
+            values.push(cell_to_sqlite_value(value));
+        }
+        Ok((conditions.join(" AND "), values))
+    }
+}
+
+/// The primary key columns of `table` with their declared types, in the order
+/// of the key.
+fn primary_key(conn: &Connection, table: &str) -> Result<Vec<(String, String)>> {
+    let mut stmt =
+        conn.prepare("SELECT name, type FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk")?;
+    let columns = stmt
+        .query_map([table], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(columns)
+}
+
 fn list_user_tables(path: &Path) -> Result<Vec<TableInfo>> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("opening SQLite at {}", path.display()))?;
@@ -241,7 +393,7 @@ fn list_user_tables(path: &Path) -> Result<Vec<TableInfo>> {
 pub(crate) fn list_user_tables_conn(conn: &Connection) -> Result<Vec<TableInfo>> {
     let mut stmt = conn.prepare(
         "SELECT name FROM sqlite_master \
-         WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+         WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name",
     )?;
     let names: Vec<String> = stmt
         .query_map([], |r| r.get::<_, String>(0))?

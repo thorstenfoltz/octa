@@ -32,6 +32,11 @@ As you edit, a live preview shows:
 - **Collisions** - a new name that clashes with an existing column or is used
   twice. Apply stays disabled until you resolve them.
 
+The same rule holds everywhere a column is renamed: a header renamed in place
+keeps its name when another column already has the new one (the status bar
+says so), and a recipe's rename step and the MCP tool `transform_columns`
+refuse such a rename and change nothing.
+
 **Load from file...** appends more lines from a text file. Applying renames every
 matched column as one step, so a single **Undo** reverts the whole batch.
 

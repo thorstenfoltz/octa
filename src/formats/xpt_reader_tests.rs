@@ -1,4 +1,5 @@
 use super::*;
+use crate::data::times::NANOS_PER_SEC;
 
 fn pad(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes.resize(bytes.len().div_ceil(RECORD) * RECORD, b' ');
@@ -157,8 +158,8 @@ fn the_first_dataset_opens_with_typed_columns() {
             ("NAME", "Utf8"),
             ("AGE", "Int64"),
             ("HEIGHT", "Float64"),
-            ("BORN", "Date"),
-            ("SEEN", "DateTime"),
+            ("BORN", "Date32"),
+            ("SEEN", "Timestamp(Microsecond, None)"),
             ("ALARM", "Time64(Microsecond)"),
             ("SHORT", "Int64"),
         ]

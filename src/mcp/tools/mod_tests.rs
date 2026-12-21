@@ -320,6 +320,20 @@ fn cell_from_json_coerces_by_type() {
     );
     // Float JSON into an int column cannot be an int -> Float.
     assert_eq!(cell_from_json(&json!(1.5), "Int64"), CellValue::Float(1.5));
+    // A text column takes the digits as they came, never `42.0`.
+    assert_eq!(
+        cell_from_json(&json!(42), "Utf8"),
+        CellValue::String("42".into())
+    );
+    assert_eq!(
+        cell_from_json(&json!(42), "Decimal128(10, 2)"),
+        CellValue::Int(42)
+    );
+    // Past i64 a float would round it.
+    assert_eq!(
+        cell_from_json(&json!(u64::MAX), "UInt64"),
+        CellValue::String(u64::MAX.to_string())
+    );
     assert_eq!(
         cell_from_json(&json!("hi"), "Utf8"),
         CellValue::String("hi".to_string())
@@ -439,4 +453,14 @@ fn time_strings_become_typed_cells() {
     .unwrap();
     assert_eq!(t.columns[0].data_type, "Duration(Microsecond)");
     assert_eq!(t.rows[0][0], CellValue::Duration(26 * h));
+}
+
+#[test]
+fn a_declared_decimal_keeps_every_digit_of_its_rows() {
+    let t = build_data_table(
+        &[("amount".into(), "Decimal128(3, 2)".into())],
+        &[vec![json!(1.5)], vec![json!(7.777)]],
+    )
+    .unwrap();
+    assert_eq!(t.columns[0].data_type, "Decimal128(4, 3)");
 }

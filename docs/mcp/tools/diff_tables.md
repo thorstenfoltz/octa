@@ -30,6 +30,11 @@ whole rows are unique to a side.
   and changed (matched keys whose non-key cells differ, with the
   differing column names).
 
+In every mode a date and time counts by its moment: `09:00:00` and
+`09:00:00.000` are the same, and so are 09:00 in Berlin and 07:00 in UTC on
+a summer day. A number counts by its value: where both sides have a number
+column, `10`, `10.0` and `10.00` are the same, as key and as value.
+
 ## Input schema
 
 | Parameter                   | Type     | Required?       | Default               | Description                                                                                                                                          |

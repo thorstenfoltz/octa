@@ -1,6 +1,7 @@
 //! Unit tests for [`merge_versions`](super). Included via `#[path]`.
 
 use super::*;
+use crate::data::value_text;
 
 fn table(headers: &[&str], rows: &[&[&str]]) -> DataTable {
     let mut t = DataTable::empty();
@@ -171,4 +172,135 @@ fn the_conflict_table_has_one_column_per_version() {
         ]
     );
     assert_eq!(rows(&t)[0], ["1", "v", "", "a", "b", "c"]);
+}
+
+/// Version 1 deleted the row, 2 and 3 edited it differently: preferring 1
+/// settles the row, and left the two edits as a conflict nobody could answer.
+#[test]
+fn a_deleted_row_needs_no_answer_about_its_cells() {
+    let base = table(&["id", "v"], &[&["1", "x"], &["2", "y"]]);
+    let gone = table(&["id", "v"], &[&["2", "y"]]);
+    let a = table(&["id", "v"], &[&["1", "a"], &["2", "y"]]);
+    let b = table(&["id", "v"], &[&["1", "b"], &["2", "y"]]);
+    let mut r = merge_versions(Some(&base), &[&gone, &a, &b], &id()).unwrap();
+    assert_eq!(r.unresolved(), 2);
+    r.prefer_all(0);
+    assert_eq!(r.unresolved(), 0);
+    assert_eq!(rows(&r.finish().unwrap()), [["2", "y"]]);
+}
+
+fn clocks(data_type: &str, rows: &[(i64, &str)]) -> DataTable {
+    let mut t = DataTable::empty();
+    t.columns = [("id", "Int64"), ("at", data_type)]
+        .map(|(name, ty)| ColumnInfo {
+            name: name.into(),
+            data_type: ty.into(),
+        })
+        .into();
+    t.rows = rows
+        .iter()
+        .map(|(id, at)| vec![CellValue::Int(*id), CellValue::DateTime((*at).into())])
+        .collect();
+    t
+}
+
+const UTC: &str = "Timestamp(Microsecond, Some(\"UTC\"))";
+const BERLIN: &str = "Timestamp(µs, \"Europe/Berlin\")";
+const PLAIN: &str = "Timestamp(Microsecond, None)";
+
+#[test]
+fn versions_in_two_zones_merge_by_the_moment() {
+    let utc = clocks(
+        UTC,
+        &[(1, "2024-07-01 07:00:00"), (2, "2024-07-01 07:00:00")],
+    );
+    let berlin = clocks(
+        BERLIN,
+        &[
+            (1, "2024-07-01 09:00:00.000"),
+            (2, "2024-07-01 10:00:00.000"),
+        ],
+    );
+    let r = merge_versions(Some(&utc), &[&utc, &berlin], &id()).unwrap();
+    assert!(r.conflicts.is_empty());
+    assert_eq!(r.status, [RowStatus::Unchanged, RowStatus::Changed]);
+    // The changed cell is written on the clock its column names.
+    assert_eq!(r.table.columns[1].data_type, UTC);
+    assert_eq!(value_text(&r.table.rows[1][1]), "2024-07-01 08:00:00");
+
+    // A spelling is no change either.
+    let plain = clocks(PLAIN, &[(1, "2024-07-01 07:00:00")]);
+    let parquet = clocks(PLAIN, &[(1, "2024-07-01 07:00:00.000")]);
+    let r = merge_versions(None, &[&plain, &parquet], &id()).unwrap();
+    assert!(r.conflicts.is_empty());
+}
+
+/// A version saved with `10.0` for `10` changed nothing, as a key or a value.
+#[test]
+fn the_same_number_written_differently_is_no_change() {
+    let numbers = |ty: &str, rows: &[(CellValue, CellValue)]| {
+        let mut t = table(&["id", "qty"], &[]);
+        for c in &mut t.columns {
+            c.data_type = ty.to_string();
+        }
+        t.rows = rows
+            .iter()
+            .map(|(a, b)| vec![a.clone(), b.clone()])
+            .collect();
+        t
+    };
+    let int = |a, b| (CellValue::Int(a), CellValue::Int(b));
+    let float = |a, b| (CellValue::Float(a), CellValue::Float(b));
+    let base = numbers("Int64", &[int(1, 10), int(2, 20)]);
+    let v1 = numbers("Float64", &[float(1.0, 10.0), float(2.0, 20.0)]);
+    let v2 = numbers("Int64", &[int(1, 11), int(2, 20)]);
+    let r = merge_versions(Some(&base), &[&v1, &v2], &id()).unwrap();
+    assert!(r.conflicts.is_empty(), "{:?}", r.conflicts);
+    assert_eq!(rows(&r.table), [["1", "11"], ["2", "20"]]);
+    // Without an original the first spelling stands.
+    let r = merge_versions(None, &[&v1, &base], &id()).unwrap();
+    assert!(r.conflicts.is_empty(), "{:?}", r.conflicts);
+    assert_eq!(rows(&r.table), [["1.0", "10.0"], ["2.0", "20.0"]]);
+}
+
+/// The original kept `amount` whole, both versions wrote 2.5: the merge took
+/// 2.5 into an `Int64` column, and a typed save left it empty.
+#[test]
+fn a_merged_column_takes_the_type_that_holds_every_version() {
+    let typed = |data_type: &str, cells: Vec<CellValue>| {
+        let mut t = DataTable::empty();
+        t.columns = vec![
+            ColumnInfo {
+                name: "id".into(),
+                data_type: "Int64".into(),
+            },
+            ColumnInfo {
+                name: "amount".into(),
+                data_type: data_type.into(),
+            },
+        ];
+        t.rows = cells
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| vec![CellValue::Int(i as i64 + 1), c])
+            .collect();
+        t
+    };
+    let original = typed("Int64", vec![CellValue::Int(1), CellValue::Int(2)]);
+    let a = typed(
+        "Decimal128(2, 1)",
+        vec![CellValue::Int(1), CellValue::Float(2.5)],
+    );
+    let b = typed(
+        "Decimal128(2, 1)",
+        vec![CellValue::Int(1), CellValue::Float(2.5)],
+    );
+    let merged = merge_versions(Some(&original), &[&a, &b], &id()).unwrap();
+    let ty = &merged.table.columns[1].data_type;
+    assert!(
+        crate::data::decimal::holds(ty, &CellValue::Float(2.5)),
+        "{ty} must hold 2.5"
+    );
+    assert_eq!(merged.table.rows[1][1], CellValue::Float(2.5));
+    assert_eq!(merged.table.columns[0].data_type, "Int64", "one type stays");
 }

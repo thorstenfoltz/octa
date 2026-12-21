@@ -14,6 +14,9 @@ impl OctaApp {
     /// otherwise every cell in the selected rows or columns; otherwise the
     /// single selected cell. Non-string cells are skipped.
     pub(crate) fn transform_selected_cells(&mut self, transform: fn(&str) -> String) {
+        if self.is_readonly() {
+            return;
+        }
         let tab = &mut self.tabs[self.active_tab];
         if tab.table.col_count() == 0 {
             return;

@@ -16,7 +16,7 @@
 //! it lands here.
 
 use crate::data::ColumnInfo;
-use crate::data::schema_export::{is_safe_ident, sanitize_ident, unknown_marker};
+use crate::data::schema_export::{is_safe_ident, is_sql_reserved, sanitize_ident, unknown_marker};
 
 pub fn export_postgres(columns: &[ColumnInfo], table_name: &str) -> String {
     build_create_table(columns, table_name, Dialect::Postgres)
@@ -153,10 +153,23 @@ impl Dialect {
     /// leading digit is wrapped in the dialect's quote characters,
     /// with the quote char itself escaped by doubling.
     fn quote_ident(self, ident: &str) -> String {
-        if is_safe_ident(ident) {
+        if !is_safe_ident(ident) {
+            return self.quote_always(ident);
+        }
+        if !is_sql_reserved(ident) {
             return ident.to_string();
         }
-        self.quote_always(ident)
+        // A reserved word is quoted as the dialect folds a bare name, so it
+        // names the column a bare word would have: Postgres `"order"`,
+        // Snowflake `"ORDER"` (a quoted lower-case name there is another,
+        // case-sensitive column). The others ignore case.
+        match self {
+            Dialect::Postgres | Dialect::Redshift => self.quote_always(&ident.to_lowercase()),
+            Dialect::Snowflake | Dialect::Oracle | Dialect::Exasol | Dialect::Hana => {
+                self.quote_always(&ident.to_uppercase())
+            }
+            _ => self.quote_always(ident),
+        }
     }
 
     /// Like [`quote_ident`](Self::quote_ident) but never emits an identifier
@@ -259,8 +272,8 @@ impl Dialect {
 
 fn build_create_table(columns: &[ColumnInfo], table_name: &str, dialect: Dialect) -> String {
     // `sanitize_ident` already coerces the table name to a valid
-    // identifier, so it is always emitted bare.
-    let table_ident = sanitize_ident(table_name);
+    // identifier; only a reserved one (`order.csv`) is quoted.
+    let table_ident = dialect.quote_ident(&sanitize_ident(table_name));
     let mut out = String::new();
     out.push_str(dialect.header_comment());
     out.push('\n');

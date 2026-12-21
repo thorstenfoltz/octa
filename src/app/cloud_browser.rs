@@ -22,6 +22,7 @@ use octa::ui::tree_filter::{self, SearchSlot, TreeSearch};
 
 use super::file_io::open_order::Open;
 use super::state::{CloudOrigin, OctaApp};
+use super::tabs::TabId;
 
 /// From a flat cloud object listing, keep only real files (not sub-prefixes)
 /// whose lowercased extension is one the reader registry supports. Returns
@@ -48,6 +49,30 @@ pub(crate) fn data_objects(
 /// (connection id, prefix) key into the listings cache. `prefix == ""` is a
 /// connection's bucket root.
 pub(crate) type ConnPrefix = (String, String);
+
+/// An upload that is running or just ended.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Upload {
+    /// Connection id and key of the object it writes.
+    pub(crate) object: ConnPrefix,
+    /// The object's address, the same through every connection that reaches it.
+    pub(crate) url: String,
+    /// Set for the save of a tab that came from this object: the tab, and
+    /// whether its text was written. `None` for a copy, which no tab depends on.
+    pub(crate) own_save: Option<(TabId, bool)>,
+    pub(crate) started: std::time::Instant,
+}
+
+/// What an upload needs to start.
+pub(crate) struct UploadJob {
+    pub(crate) upload: Upload,
+    conn: cloud::CloudConnection,
+    local_path: PathBuf,
+    /// The temp folder holding the file, removed once the upload is over.
+    keep: Option<octa::formats::encrypt::ProtectedTempDir>,
+    /// A `LongTasks` token: waiting its turn counts as running.
+    task: Arc<()>,
+}
 
 /// Map a browser node key to the connection+key to operate on.
 ///
@@ -352,6 +377,13 @@ pub(crate) struct CloudBrowserState {
     /// Folders (connection id, tree key) an upload just wrote into, re-listed
     /// on the next frame when they are open in the tree.
     pub(crate) uploaded: Arc<Mutex<Vec<ConnPrefix>>>,
+    /// Uploads running or waiting their turn. Closing their tab or Octa waits
+    /// for them (`dialogs::upload_wait`).
+    pub(crate) uploads: Vec<Upload>,
+    /// Those of `uploads` that wait for an earlier one to the same address.
+    pub(crate) upload_queue: Vec<UploadJob>,
+    /// Uploads that ended, with whether the file arrived, drained per frame.
+    pub(crate) uploads_over: Arc<Mutex<Vec<(Upload, bool)>>>,
     /// A cloned egui context, stamped on the first frame, so a worker can wake
     /// the UI. The upload worker has no context of its own (`save_tab`, three
     /// calls up, never had one to pass), and without a repaint its result sat
@@ -388,6 +420,9 @@ impl Default for CloudBrowserState {
             sign_in_status: Arc::new(Mutex::new(HashMap::new())),
             status: Arc::new(Mutex::new(None)),
             uploaded: Arc::new(Mutex::new(Vec::new())),
+            uploads: Vec::new(),
+            upload_queue: Vec::new(),
+            uploads_over: Arc::new(Mutex::new(Vec::new())),
             repaint: None,
             cli_cache: HashMap::new(),
             secret_cache: HashMap::new(),
@@ -1203,31 +1238,38 @@ impl OctaApp {
     /// Upload a cloud-opened tab's freshly-saved temp file back to its object.
     /// Caller (`save_tab`) gates on the connection's `allow_writes` and on the local
     /// save having completed.
-    pub(crate) fn upload_cloud_tab(&mut self, tab_idx: usize, local_path: std::path::PathBuf) {
+    /// `wrote_text` says the save wrote the tab's text rather than its table.
+    pub(crate) fn upload_cloud_tab(
+        &mut self,
+        tab_idx: usize,
+        local_path: std::path::PathBuf,
+        wrote_text: bool,
+    ) {
         let Some(origin) = self.tabs[tab_idx].cloud_origin.clone() else {
             return;
         };
-        self.start_cloud_upload(origin.conn_id, origin.key, local_path, None);
+        let own_save = Some((self.tabs[tab_idx].id, wrote_text));
+        self.start_cloud_upload(origin.conn_id, origin.key, local_path, None, own_save);
     }
 
     /// Upload the file at `local_path` to `key` (as the tree spells it) on
     /// connection `conn_id`, on a worker, in blocks. `keep` is a temp folder
     /// holding the file, removed once the upload is over. Reports via
     /// `status`; the folder the file lands in is re-listed if it is open.
-    /// Callers check the connection's `allow_writes`.
+    /// `own_save` is set for the save of a tab that came from this object (see
+    /// [`Self::upload_cloud_tab`]). Callers check the connection's
+    /// `allow_writes`.
     pub(crate) fn start_cloud_upload(
         &mut self,
         conn_id: String,
         key: String,
         local_path: std::path::PathBuf,
         keep: Option<octa::formats::encrypt::ProtectedTempDir>,
+        own_save: Option<(TabId, bool)>,
     ) {
         let Some(conn) = self.find_cloud_conn(&conn_id) else {
             return;
         };
-        let settings = self.settings.clone();
-        let status = self.cloud_browser.status.clone();
-        let uploaded = self.cloud_browser.uploaded.clone();
         let url = if conn.account_level {
             format!("{}://{}", conn.kind.scheme(), key)
         } else {
@@ -1237,25 +1279,66 @@ impl OctaApp {
             format!("{} {url}", octa::i18n::t("cloud.uploading")),
             std::time::Instant::now(),
         ));
-        let repaint = self.cloud_browser.repaint.clone();
+        // One at a time per address: side by side the older of two saves could
+        // arrive last, and over SFTP both write the same temporary file.
+        let busy = self.cloud_browser.uploads.iter().any(|u| u.url == url);
+        let upload = Upload {
+            object: (conn.id.clone(), key),
+            url,
+            own_save,
+            started: std::time::Instant::now(),
+        };
+        self.cloud_browser.uploads.push(upload.clone());
         let task = self
             .long_tasks
             .start(octa::i18n::t("notify.task_cloud_upload"));
+        let job = UploadJob {
+            upload,
+            conn,
+            local_path,
+            keep,
+            task,
+        };
+        if busy {
+            self.cloud_browser.upload_queue.push(job);
+        } else {
+            self.run_upload(job);
+        }
+    }
+
+    pub(crate) fn run_upload(&mut self, job: UploadJob) {
+        let UploadJob {
+            upload,
+            conn,
+            local_path,
+            keep,
+            task,
+        } = job;
+        let settings = self.settings.clone();
+        let status = self.cloud_browser.status.clone();
+        let uploaded = self.cloud_browser.uploaded.clone();
+        let uploads_over = self.cloud_browser.uploads_over.clone();
+        let repaint = self.cloud_browser.repaint.clone();
         std::thread::spawn(move || {
+            let (key, url) = (&upload.object.1, &upload.url);
             let _task = task;
             // The file is read here, block by block, not on the UI thread: a
             // saved table is exactly as big as the table.
-            let result = (|| -> anyhow::Result<u64> {
-                let (bconn, real_key) = bind_bucket(&conn, &key);
+            // A crash in there has to be reported too, or closing the tab
+            // would wait for it forever.
+            let result = octa::diagnostics::crash::caught(|| -> anyhow::Result<u64> {
+                let (bconn, real_key) = bind_bucket(&conn, key);
                 let creds = resolve_creds(&bconn, &settings);
                 let provider = cloud::build_provider(&bconn, &creds)?;
                 cloud::upload_file(provider.as_ref(), &local_path, &real_key)
-            })();
+            })
+            .unwrap_or_else(|e| Err(anyhow::Error::msg(e)));
             drop(keep);
+            let arrived = result.is_ok();
             let msg = match result {
                 Ok(_) => {
                     if let Ok(mut u) = uploaded.lock() {
-                        u.push((conn.id.clone(), parent_folder(&key)));
+                        u.push((conn.id.clone(), parent_folder(key)));
                     }
                     format!("{} {url}", octa::i18n::t("cloud.uploaded"))
                 }
@@ -1263,6 +1346,9 @@ impl OctaApp {
             };
             if let Ok(mut s) = status.lock() {
                 *s = Some(msg);
+            }
+            if let Ok(mut o) = uploads_over.lock() {
+                o.push((upload, arrived));
             }
             // Every other worker in this file wakes the UI; this one did not,
             // so its result waited for an unrelated repaint.
@@ -1280,6 +1366,15 @@ impl OctaApp {
             && let Some(msg) = s.take()
         {
             self.status_message = Some((msg, std::time::Instant::now()));
+        }
+        let uploads_over = self
+            .cloud_browser
+            .uploads_over
+            .lock()
+            .map(|mut o| std::mem::take(&mut *o))
+            .unwrap_or_default();
+        for (upload, arrived) in uploads_over {
+            self.upload_over(upload, arrived, ctx);
         }
         let uploaded = self
             .cloud_browser

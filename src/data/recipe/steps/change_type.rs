@@ -105,6 +105,13 @@ impl ChangeType {
             );
         }
         let out = apply_with_zones(table, c, target, strictness, opts);
+        if let Some((row, value)) = out.leading_zero {
+            anyhow::bail!(
+                "`{}` cannot become a number: `{value}` in row {} would lose its leading zero",
+                self.column,
+                row + 1
+            );
+        }
         if let Some(failed) = out.refused {
             anyhow::bail!("{failed} value(s) in `{}` would not convert", self.column);
         }

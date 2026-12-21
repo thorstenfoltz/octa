@@ -58,9 +58,11 @@ pub struct ToolbarCtx<'a> {
     /// A live-database tab whose analyses run on the database: Hash columns
     /// asks the database for its column, so a partial tab may have one.
     pub hash_on_server: bool,
-    /// Classify with Jev is switched off (Settings > Jev), so its menu entry
-    /// is greyed.
-    pub jev_off: bool,
+    /// What Classify with Jev still needs in Settings, so its menu entry is
+    /// greyed.
+    pub jev_blocked: Option<crate::api::jev::Missing>,
+    /// The user's own server answers Classify with Jev, not TypeSafe.
+    pub jev_own_server: bool,
     pub selected_cell: Option<(usize, usize)>,
     pub selected_rows: &'a HashSet<usize>,
     pub selected_cols: &'a HashSet<usize>,

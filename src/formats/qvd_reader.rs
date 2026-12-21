@@ -17,10 +17,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::data::times::NANOS_PER_SEC;
+use crate::data::times::TimeKind;
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
-use crate::formats::sas_reader::format_unix_secs;
+use crate::formats::sas_reader::{format_unix_secs, moment_cell};
 use crate::formats::xml_reader::{XmlElement, parse_tree};
 
 pub struct QvdReader;
@@ -101,9 +101,9 @@ enum Kind {
 impl Kind {
     fn type_name(self) -> &'static str {
         match self {
-            Kind::Date => "Date",
-            Kind::DateTime => "DateTime",
-            Kind::Time | Kind::Interval => "Duration(s)",
+            Kind::Date => crate::data::date_infer::DATE_TYPE,
+            Kind::DateTime => crate::data::date_infer::DATETIME_TYPE,
+            Kind::Time | Kind::Interval => TimeKind::Duration.data_type(false),
             Kind::Int => "Int64",
             Kind::Float => "Float64",
             Kind::Text => "Utf8",
@@ -278,12 +278,10 @@ fn cell(symbol: &Symbol, kind: Kind) -> CellValue {
             ((v.floor() - UNIX_EPOCH_SERIAL) as i64).saturating_mul(86_400),
             "%Y-%m-%d",
         )),
-        Kind::DateTime => CellValue::DateTime(format_unix_secs(
-            ((v - UNIX_EPOCH_SERIAL) * 86_400.0).round() as i64,
-            "%Y-%m-%d %H:%M:%S",
-        )),
+        // A fraction of a day, which holds a moment to the millisecond.
+        Kind::DateTime => moment_cell((v - UNIX_EPOCH_SERIAL) * 86_400.0, 1_000),
         Kind::Time | Kind::Interval => {
-            CellValue::Duration(((v * 86_400.0).round() as i64).saturating_mul(NANOS_PER_SEC))
+            CellValue::Duration(((v * 86_400_000.0).round() as i64).saturating_mul(1_000_000))
         }
         Kind::Int => CellValue::Int(v as i64),
         Kind::Float => CellValue::Float(v),

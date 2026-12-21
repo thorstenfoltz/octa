@@ -40,7 +40,9 @@ Choose a **First date** and a **Second date** column and a **Result
 unit**. The result is `second - first`, so a later second date gives a
 positive number. Units run from milliseconds up to years:
 `Milliseconds`, `Seconds`, `Minutes`, `Hours`, `Days`, `Months`,
-`Years`.
+`Years`. Two columns in two time zones are measured by the moment: 09:00 in
+Berlin to 07:30 in UTC is half an hour on a summer day. The same goes for
+**Duration between two times or dates**.
 
 #### Against today, for example an age
 

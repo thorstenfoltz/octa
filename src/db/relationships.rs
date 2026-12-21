@@ -452,7 +452,7 @@ pub fn schema_columns_sql(
                      p.type AS column_type, \
                      CASE WHEN p.\"notnull\" = 0 THEN 'YES' ELSE 'NO' END AS is_nullable \
                      FROM {q}.sqlite_master m JOIN pragma_table_info(m.name, {l}) p \
-                     WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite_%'{} \
+                     WHERE m.type IN ('table', 'view') AND m.name NOT GLOB 'sqlite_*'{} \
                      ORDER BY m.name, p.cid",
                     only("m.name"),
                     l = lit(s),
