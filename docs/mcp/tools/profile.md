@@ -1,13 +1,16 @@
 # `profile`
 
 Return **per-column statistics** for a tabular file: data type, min,
-max, approximate distinct count, mean, standard deviation, quartiles,
+max, approximate distinct count, mean, standard deviation, exact quartiles,
 row count, and null percentage. The fastest way to understand an
 unfamiliar dataset before reading rows or writing SQL.
 
 Internally the file is registered as the DuckDB table `data` and
 `SUMMARIZE data` is run. Column types are preserved on registration, so
 numeric columns get real numeric statistics rather than lexical ones.
+`SUMMARIZE` only estimates the quartiles, so `q25`, `q50` and `q75` are worked
+out from every value instead: the same figures as the
+[Summary tab](../../usage/summary.md#median-and-quartiles).
 
 ## When to use
 
@@ -52,6 +55,7 @@ numeric columns get real numeric statistics rather than lexical ones.
 
 Each object is one source column; the keys are DuckDB's `SUMMARIZE`
 output columns. Exact keys can vary slightly with DuckDB versions.
+`approx_unique` is an estimate.
 
 ## Example call
 

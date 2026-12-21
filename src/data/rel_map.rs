@@ -200,8 +200,12 @@ pub fn score_edges(tables: &[(String, DataTable)], map: &mut RelMap, sample: usi
         else {
             continue;
         };
-        let (left_set, left_seen) = column_values(left, e.left_col, sample);
-        let (right_set, right_seen) = column_values(right, e.right_col, sample);
+        let numbers = match (left.columns.get(e.left_col), right.columns.get(e.right_col)) {
+            (Some(l), Some(r)) => crate::data::all_numbers([l, r]),
+            _ => false,
+        };
+        let (left_set, left_seen) = column_values(left, e.left_col, sample, numbers);
+        let (right_set, right_seen) = column_values(right, e.right_col, sample, numbers);
         let p = score_pair(&left_set, left_seen, &right_set, right_seen);
         apply_pair(e, left_set.len(), right_set.len(), p);
     }

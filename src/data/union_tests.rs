@@ -223,3 +223,108 @@ fn exact_decimal_digits_become_numbers_in_a_float_column() {
     assert_eq!(out.columns[0].data_type, "Float64");
     assert_eq!(out.rows[1][0], CellValue::Float(1.25));
 }
+
+/// Casting text to a date, a true/false or a whole number only changed the
+/// column's name for its type, and a typed file then wrote nothing.
+#[test]
+fn a_cast_converts_the_cells_too() {
+    let text = |s: &str| CellValue::String(s.into());
+    let t = tbl(
+        &[
+            ("d", "Utf8"),
+            ("at", "Utf8"),
+            ("ok", "Utf8"),
+            ("n", "Utf8"),
+            ("x", "Utf8"),
+        ],
+        vec![
+            vec![
+                text("2024-02-29"),
+                text("2024-02-29T08:30:00"),
+                text("yes"),
+                text("9007199254740993"),
+                text("12"),
+            ],
+            vec![
+                CellValue::Null,
+                CellValue::Null,
+                text("0"),
+                text(""),
+                text("n/a"),
+            ],
+        ],
+    );
+    let mut plan = plan_union(&[&t.columns], false);
+    for (column, to) in plan
+        .columns
+        .iter_mut()
+        .zip(["Date", "DateTime", "Bool", "Int64", "Int64"])
+    {
+        column.target_type = to.into();
+    }
+    let out = union_tables(&[&t], &plan).unwrap();
+    let types: Vec<&str> = out.columns.iter().map(|c| c.data_type.as_str()).collect();
+    assert_eq!(
+        types,
+        [DATE_TYPE, DATETIME_TYPE, "Boolean", "Int64", "Utf8"]
+    );
+    assert_eq!(
+        out.rows[0][..4],
+        [
+            CellValue::Date("2024-02-29".into()),
+            CellValue::DateTime("2024-02-29 08:30:00".into()),
+            CellValue::Bool(true),
+            CellValue::Int(9_007_199_254_740_993),
+        ]
+    );
+    assert_eq!(out.rows[1][2], CellValue::Bool(false));
+    assert_eq!(out.rows[1][4], text("n/a"));
+}
+
+const UTC: &str = "Timestamp(Microsecond, Some(\"UTC\"))";
+const BERLIN: &str = "Timestamp(µs, \"Europe/Berlin\")";
+const PLAIN: &str = "Timestamp(Microsecond, None)";
+
+fn stacked(a: (&str, &str), b: (&str, &str)) -> (String, Vec<CellValue>) {
+    let one = |(ty, v): (&str, &str)| tbl(&[("at", ty)], vec![vec![CellValue::DateTime(v.into())]]);
+    let (a, b) = (one(a), one(b));
+    let plan = plan_union(&[&a.columns, &b.columns], false);
+    let out = union_tables(&[&a, &b], &plan).unwrap();
+    let cells = out.rows.iter().map(|r| r[0].clone()).collect();
+    (out.columns[0].data_type.clone(), cells)
+}
+
+/// Two zones became one text column of bare clocks, and the moments were gone.
+#[test]
+fn stacked_zones_keep_their_moments() {
+    let at = |s: &str| CellValue::DateTime(s.into());
+    let (ty, cells) = stacked(
+        (UTC, "2024-07-01 07:00:00"),
+        (BERLIN, "2024-07-01 09:00:00"),
+    );
+    assert_eq!(ty, UTC);
+    assert_eq!(
+        cells,
+        [at("2024-07-01 07:00:00"), at("2024-07-01 07:00:00")]
+    );
+
+    // One zone in two spellings, or two units, is one type.
+    let spelt = "Timestamp(Microsecond, Some(\"Europe/Berlin\"))";
+    let (ty, cells) = stacked(
+        (spelt, "2024-07-01 09:00:00"),
+        (BERLIN, "2024-07-01 10:00:00"),
+    );
+    assert_eq!(ty, spelt);
+    assert_eq!(cells[1], at("2024-07-01 10:00:00"));
+    assert_eq!(widen("Timestamp(µs)", PLAIN), PLAIN);
+    assert_eq!(widen("Timestamp(ms)", "Timestamp(ns)"), "Timestamp(ns)");
+
+    // A clock nobody placed beside a zoned one: text, and the zoned one names its zone.
+    let (ty, cells) = stacked(
+        (PLAIN, "2024-07-01 09:00:00"),
+        (BERLIN, "2024-07-01 09:00:00"),
+    );
+    assert_eq!(ty, "Utf8");
+    assert_eq!(cells[0].to_string(), "2024-07-01 09:00:00");
+    assert_eq!(cells[1].to_string(), "2024-07-01 09:00:00+02:00");
+}

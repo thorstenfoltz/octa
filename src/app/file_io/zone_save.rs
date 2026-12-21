@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use octa::data::zone_save::{ZoneFix, ZoneSave, zoned_columns};
+use octa::data::zone_save::{OffsetFix, ZoneFix, ZoneSave, zoned_columns};
 use octa::data::{ColumnInfo, DataTable, sheet_origin};
 
 use super::workbook_save::saves_into_workbook;
@@ -24,17 +24,42 @@ impl OctaApp {
             .is_some_and(|r| r.supports_write() && !r.keeps_time_zones())
     }
 
-    /// The columns whose time zone a save of tab `tab_idx` to `path` loses.
-    fn zones_at_stake(&self, tab_idx: usize, path: &Path, mode: SaveMode) -> Vec<usize> {
+    /// Whether what is written to `path` types dates, so an offset in a cell's
+    /// text has to be settled first.
+    pub(crate) fn types_dates(&self, path: &Path) -> bool {
+        self.registry
+            .reader_for_path(path)
+            .is_some_and(|r| r.supports_write() && r.types_dates())
+    }
+
+    /// What a save of tab `tab_idx` to `path` does with offsets in the text of
+    /// its cells, the columns it then writes, and which of those lose a zone.
+    fn zones_at_stake(
+        &self,
+        tab_idx: usize,
+        path: &Path,
+        mode: SaveMode,
+    ) -> (OffsetFix, Vec<ColumnInfo>, Vec<usize>) {
         let tab = &self.tabs[tab_idx];
-        if tab.saves_text() || !self.loses_zones(path) {
-            return Vec::new();
+        let mut offsets = OffsetFix::default();
+        let mut columns = tab.table.columns.clone();
+        if tab.saves_text() {
+            return (offsets, columns, Vec::new());
         }
         // Into its own workbook an untouched column stays as the sheet has it.
         if mode == SaveMode::Rebase && saves_into_workbook(tab, path) {
-            return sheet_origin::zones_to_settle(&tab.table);
+            return (offsets, columns, sheet_origin::zones_to_settle(&tab.table));
         }
-        zoned_columns(&tab.table.columns)
+        if self.types_dates(path) {
+            offsets = OffsetFix::of(&tab.table);
+            offsets.set_types(&mut columns);
+        }
+        let cols = if self.loses_zones(path) {
+            zoned_columns(&columns)
+        } else {
+            Vec::new()
+        };
+        (offsets, columns, cols)
     }
 
     /// The standing answer for `cols`; `None` while it is to ask.
@@ -46,9 +71,14 @@ impl OctaApp {
 
     /// What the user said before about this tab and file, else what Settings
     /// says; `None` when the save has to ask.
-    fn zone_fix(&self, tab_idx: usize, path: &Path, cols: &[usize]) -> Option<ZoneFix> {
+    fn zone_fix(
+        &self,
+        tab_idx: usize,
+        path: &Path,
+        cols: &[usize],
+        columns: &[ColumnInfo],
+    ) -> Option<ZoneFix> {
         let tab = &self.tabs[tab_idx];
-        let columns = &tab.table.columns;
         if let Some(answer) = tab.zone_answer.as_ref().filter(|a| a.path == path) {
             if answer.fix.cols == cols {
                 return Some(answer.fix.clone());
@@ -64,8 +94,8 @@ impl OctaApp {
     /// Whether a save in place would stop for the question, which auto-save
     /// must never do.
     pub(crate) fn save_would_ask_about_zones(&self, tab_idx: usize, path: &Path) -> bool {
-        let cols = self.zones_at_stake(tab_idx, path, SaveMode::Rebase);
-        !cols.is_empty() && self.zone_fix(tab_idx, path, &cols).is_none()
+        let (_, columns, cols) = self.zones_at_stake(tab_idx, path, SaveMode::Rebase);
+        !cols.is_empty() && self.zone_fix(tab_idx, path, &cols, &columns).is_none()
     }
 
     /// Settle the time zones of a save before it writes. `Ok` holds what the
@@ -77,15 +107,21 @@ impl OctaApp {
         path: &Path,
         mode: SaveMode,
     ) -> Result<Option<ZoneFix>, Asked> {
-        let cols = self.zones_at_stake(tab_idx, path, mode);
-        if cols.is_empty() {
+        let (offsets, columns, cols) = self.zones_at_stake(tab_idx, path, mode);
+        if cols.is_empty() && offsets.is_empty() {
             return Ok(None);
         }
-        let Some(fix) = self.zone_fix(tab_idx, path, &cols) else {
+        let fix = if cols.is_empty() {
+            Some(ZoneFix::new(ZoneSave::Lose, cols, &columns, ""))
+        } else {
+            self.zone_fix(tab_idx, path, &cols, &columns)
+        };
+        let Some(fix) = fix else {
             let tab = self.tabs[tab_idx].id;
             self.ask_about_zones(ZoneSaveOf::Tab { tab, mode }, path.to_path_buf());
             return Err(Asked);
         };
+        let fix = ZoneFix { offsets, ..fix };
         if mode != SaveMode::Rebase || fix.way == ZoneSave::Text {
             return Ok(Some(fix));
         }
@@ -116,10 +152,8 @@ impl OctaApp {
                 let Some(idx) = self.tabs.iter().position(|t| t.id == *tab) else {
                     return;
                 };
-                (
-                    self.tabs[idx].table.columns.clone(),
-                    self.zones_at_stake(idx, &path, *mode),
-                )
+                let (_, columns, cols) = self.zones_at_stake(idx, &path, *mode);
+                (columns, cols)
             }
             ZoneSaveOf::SqlResult(t) => (t.columns.clone(), zoned_columns(&t.columns)),
         };
@@ -150,6 +184,7 @@ impl OctaApp {
             self.settings.save();
         }
         let fix = ZoneFix {
+            offsets: OffsetFix::default(),
             way,
             cols: prompt.cols,
             names: prompt.names.iter().map(|n| n.trim().to_string()).collect(),
@@ -162,17 +197,11 @@ impl OctaApp {
                     self.forget_upload(&path);
                     return;
                 };
-                let tab = &mut self.tabs[idx];
-                let own = tab.table.source_path.as_deref().map(Path::new) == Some(&path);
-                tab.zone_answer = Some(ZoneAnswer {
+                self.tabs[idx].zone_answer = Some(ZoneAnswer {
                     path: path.clone(),
                     fix,
                 });
-                if own && mode == SaveMode::Rebase {
-                    self.save_own_file(idx, &path);
-                } else {
-                    self.do_save_tab(idx, path, mode);
-                }
+                self.go_on_saving(idx, path, mode);
             }
             ZoneSaveOf::SqlResult(table) => self.write_sql_result(path, *table, Some(fix)),
         }

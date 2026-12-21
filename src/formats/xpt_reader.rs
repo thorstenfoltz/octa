@@ -19,9 +19,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::data::times::NANOS_PER_SEC;
+use crate::data::times::TimeKind;
 use crate::data::{CellValue, ColumnInfo, DataTable};
-use crate::formats::sas_reader::{format_unix_secs, narrow_time_columns};
+use crate::formats::sas_reader::{format_unix_secs, moment_cell, narrow_time_columns};
 use crate::formats::{FormatReader, TableInfo};
 
 pub struct XptReader;
@@ -288,9 +288,9 @@ fn table(bytes: &[u8], m: &Member, path: &Path) -> DataTable {
             name: v.name.clone(),
             data_type: match v.kind {
                 Kind::Text => "Utf8",
-                Kind::Date => "Date",
-                Kind::DateTime => "DateTime",
-                Kind::Time => "Duration(s)",
+                Kind::Date => crate::data::date_infer::DATE_TYPE,
+                Kind::DateTime => crate::data::date_infer::DATETIME_TYPE,
+                Kind::Time => TimeKind::Duration.data_type(false),
                 Kind::Number => {
                     // SAS has one number type.
                     if crate::data::whole_numbers(&mut rows, col) {
@@ -326,11 +326,8 @@ fn cell(raw: &[u8], kind: Kind) -> CellValue {
             ((v.floor() - SAS_EPOCH_DAYS) as i64).saturating_mul(86_400),
             "%Y-%m-%d",
         )),
-        Kind::DateTime => CellValue::DateTime(format_unix_secs(
-            (v - SAS_EPOCH_DAYS * 86_400.0).round() as i64,
-            "%Y-%m-%d %H:%M:%S",
-        )),
-        Kind::Time => CellValue::Duration((v.round() as i64).saturating_mul(NANOS_PER_SEC)),
+        Kind::DateTime => moment_cell(v - SAS_EPOCH_DAYS * 86_400.0, 1_000_000),
+        Kind::Time => CellValue::Duration(((v * 1e6).round() as i64).saturating_mul(1_000)),
         Kind::Number | Kind::Text => CellValue::Float(v),
     }
 }

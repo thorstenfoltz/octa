@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::decimal::{Exact, Sum};
+use super::decimal::{Exact, Sum, break_tie};
 use super::{CellValue, DataTable, cmp_cell_values};
 
 #[derive(
@@ -367,7 +367,10 @@ impl<'a> Sorter<'a> {
             _ => {}
         }
         let o = match &self.nums {
-            Some(n) => n[a].partial_cmp(&n[b]).unwrap_or(Ordering::Equal),
+            Some(n) => n[a]
+                .partial_cmp(&n[b])
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| break_tie(cell(self.t, a, self.col), cell(self.t, b, self.col))),
             None => cmp_cell_values(cell(self.t, a, self.col), cell(self.t, b, self.col)),
         };
         if desc { o.reverse() } else { o }

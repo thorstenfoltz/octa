@@ -17,6 +17,9 @@ grading free-text feedback from poor to excellent.
     switch it on**, and you should send personal or confidential data only if
     you are allowed to. Nothing else in Octa uses this service.
 
+    To keep the data in your own hands, let
+    [a server of your own](#your-own-server) answer instead.
+
 ![The Classify with Jev dialog: Load from file and Save to file at the top, the columns to send ticked, the answer kind set to One of my categories, a question, the new column name, three categories with descriptions, the line saying how many values a run sends, and the Send and classify button.](../assets/screenshots/classify-with-jev-dialog.png){ .screenshot-placeholder }
 
 ## Switching it on
@@ -31,11 +34,50 @@ grading free-text feedback from poor to excellent.
 
 Until the switch is on, the menu entry is greyed and says why.
 
-| Setting                | Default      | Notes                                                                |
-|------------------------|--------------|----------------------------------------------------------------------|
-| **Allow sending data** | off          | The switch. TOML: `enabled` under `[jev]`.                           |
-| **Model**              | `jev-latest` | The model that answers. `jev-latest` follows the newest one.         |
-| **Parallel requests**  | 4            | Requests sent at once, 1 to 256. Lower it when you hit a rate limit. |
+| Setting                | Default      | Notes                                                                                     |
+|------------------------|--------------|-------------------------------------------------------------------------------------------|
+| **Own server**         | empty        | The address of [a server of your own](#your-own-server). Empty means TypeSafe AI answers. |
+| **Allow sending data** | off          | The switch, for TypeSafe AI only. TOML: `enabled` under `[jev]`.                          |
+| **Model**              | `jev-latest` | The model that answers. `jev-latest` follows the newest one.                              |
+| **Parallel requests**  | 4            | Requests sent at once, 1 to 256. Lower it when you hit a rate limit.                      |
+
+## Your own server
+
+Open models exist that answer the same kind of question, among them
+[**Kev**](https://github.com/jaredpalmer/kev),
+**Laya** and **Von**. You run such a model yourself, on this computer or on
+another one, and Octa asks it instead of TypeSafe AI. Octa does not download,
+start or stop the model. How to run it is described by the people who publish
+it.
+
+1. Start the server and note its address, for example `http://localhost:8000`.
+2. Open **Settings > Classify with Jev** and type the address into **Own
+   server (Kev, Laya, Von)**. The line below it changes and says where your
+   cells go from now on.
+3. Click **Refresh** beside **Model**. It asks the server for its models and
+   fills in the name when there is only one. Choose from the list when there are
+   several, or type the name when the server does not list any.
+4. If the server asks for a key, enter it as **API key**. Most servers on your
+   own computer ask for none, so leave it empty.
+
+Worth knowing:
+
+- **Typing the address is your consent for that server.** The switch above is
+  about TypeSafe AI alone and is greyed meanwhile. Take the address out and
+  everything is as you left it, so an unticked switch stays unticked.
+- **The two keys never mix.** Your TypeSafe key is never sent to your own
+  server, and the other way round. Each has its own place in the system
+  keyring.
+- **A wrong address stops the run.** Nothing falls back to TypeSafe AI.
+- **A server on this computer is asked directly**, even when your computer is
+  set up to use a proxy.
+- Octa waits up to five minutes for an answer, since a model on a small machine
+  takes its time. Set **Parallel requests** to 1 if the server answers one
+  request after another anyway.
+- An address that starts with `http://` is not encrypted. That does not matter
+  on this computer, but on a network you share, prefer `https://`.
+- How good the answers are depends on the model and the language of your text.
+  Try a few rows before you trust a whole table.
 
 ## Running it
 
@@ -58,12 +100,13 @@ Until the switch is on, the menu entry is greyed and says why.
 
 ### In Settings > Classify with Jev
 
-| Field                                 | What belongs in it                                                                                                                | Example                              |
-|---------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------|--------------------------------------|
-| **Allow sending data to TypeSafe AI** | A tick, once you have read the warning and may send this data. Everything below stays greyed without it.                          | ticked                               |
-| **API key**                           | The key from your TypeSafe account, pasted whole, then **Save key**. **Clear key** deletes the stored one.                        | *(your key)*                         |
-| **Model**                             | The name of the model that answers. Leave `jev-latest` unless you need a fixed one. **Refresh** lists the names your key may use. | `jev-latest`                         |
-| **Parallel requests**                 | A whole number from 1 to 256: how many requests a run sends at once.                                                              | `4`, or `64` for thousands of values |
+| Field                                 | What belongs in it                                                                                                                      | Example                              |
+|---------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------|
+| **Own server (Kev, Laya, Von)**       | Only for [a server of your own](#your-own-server): its address, starting with `http://` or `https://`. Left empty, TypeSafe AI answers. | `http://localhost:8000`              |
+| **Allow sending data to TypeSafe AI** | A tick, once you have read the warning and may send this data. Everything below stays greyed without it.                                | ticked                               |
+| **API key**                           | The key from your TypeSafe account, pasted whole, then **Save key**. **Clear key** deletes the stored one.                              | *(your key)*                         |
+| **Model**                             | The name of the model that answers. Leave `jev-latest` unless you need a fixed one. **Refresh** lists the names your key may use.       | `jev-latest`                         |
+| **Parallel requests**                 | A whole number from 1 to 256: how many requests a run sends at once.                                                                    | `4`, or `64` for thousands of values |
 
 ### In the dialog
 
@@ -160,7 +203,9 @@ cannot change what it answers. The **Report** button at the bottom of the
 dialog, or **Help -> Report AI content...**, opens a window with a
 **Report to TypeSafe AI** button for a wrong or inappropriate label, and a
 second button for problems in Octa itself. See
-[Reporting AI content](chatbot.md#reporting-ai-content).
+[Reporting AI content](chatbot.md#reporting-ai-content). With a server of your
+own the label comes from that server's model, so the window names its publisher
+as the place to turn to instead of TypeSafe AI.
 
 ## Without the window
 
@@ -174,6 +219,18 @@ enabled = true
 
 or set `OCTA_JEV_ENABLED=1`, and give the key as `TYPESAFE_API_KEY`.
 `OCTA_JEV_MODEL` overrides the model for one run.
+
+A server of your own needs no switch, only its address and the model's name:
+
+```toml
+[jev]
+server = "http://localhost:8000"
+server_model = "kev"
+```
+
+or set `OCTA_JEV_SERVER` and `OCTA_JEV_MODEL`, and `OCTA_JEV_SERVER_KEY` if the
+server asks for a key. There is no flag and no tool parameter for the address,
+so an AI agent cannot choose where your data goes.
 
 ## See also
 

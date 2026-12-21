@@ -171,3 +171,120 @@ fn a_timestamp_type_is_shown_with_its_zone_only() {
         "TIMESTAMP WITH TIME ZONE"
     );
 }
+
+/// A text with a leading zero is a code: as a number it would lose the zero.
+#[test]
+fn a_leading_zero_is_no_number_to_cast_to() {
+    for ty in ["Int64", "Float64"] {
+        for code in ["01067", "0171 123 456", "-007"] {
+            let v = CellValue::String(code.into());
+            assert!(!can_convert_value(&v, ty), "{code} to {ty}");
+        }
+        assert!(can_convert_value(&CellValue::String("0".into()), ty));
+    }
+    let half = CellValue::String("0,5".into());
+    assert_eq!(convert_value(&half, "Float64"), CellValue::Float(0.5));
+}
+
+/// Follow file and Fill series cast without asking first. A text that does
+/// not read keeps its text; it became 0, `false` or an unreadable date.
+#[test]
+fn a_text_that_does_not_convert_is_never_replaced_by_a_made_up_value() {
+    for ty in [
+        "Int64",
+        "Float64",
+        "Boolean",
+        "Date32",
+        "Time64(Microsecond)",
+    ] {
+        for text in ["n/a", "01067"] {
+            let v = CellValue::String(text.into());
+            assert_eq!(convert_value(&v, ty), v, "{text} to {ty}");
+        }
+    }
+}
+
+/// An id of 16 digits and more went through a float and came back as its
+/// neighbour.
+#[test]
+fn a_long_whole_number_converts_digit_for_digit() {
+    for s in ["9007199254740993", "-9223372036854775808"] {
+        let v = CellValue::String(s.into());
+        assert!(can_convert_value(&v, "Int64"));
+        assert_eq!(convert_value(&v, "Int64").to_string(), s);
+    }
+    let grouped = CellValue::String("9.007.199.254.740.993".into());
+    assert!(!can_convert_value(&grouped, "Int64"));
+    assert_eq!(convert_value(&grouped, "Int64"), grouped);
+}
+
+/// Nothing converted to a decimal, so harmonise refused `7` in a price column.
+#[test]
+fn a_number_converts_to_the_decimal_that_holds_it() {
+    let text = |s: &str| CellValue::String(s.into());
+    let fits = |cell: &CellValue| can_convert_value(cell, "Decimal128(4, 2)");
+    for cell in [
+        CellValue::Int(7),
+        CellValue::Float(12.5),
+        text("12.50"),
+        text(""),
+        CellValue::Null,
+    ] {
+        assert!(fits(&cell), "{cell:?}");
+    }
+    for cell in [
+        CellValue::Int(100),
+        CellValue::Float(1.125),
+        text("n/a"),
+        text("007"),
+        CellValue::Bool(true),
+    ] {
+        assert!(!fits(&cell), "{cell:?}");
+    }
+    assert!(can_convert_value(
+        &CellValue::Float(0.25),
+        "Decimal128(2, 2)"
+    ));
+    assert_eq!(
+        convert_value(&text("12.50"), "Decimal128(4, 2)"),
+        CellValue::Float(12.5)
+    );
+}
+
+/// Two values that name their offset sort by the moment: the second 02:30 of
+/// an autumn night is the later one, though `+01:00` reads before `+02:00`.
+#[test]
+fn values_naming_their_offset_sort_by_the_moment() {
+    use std::cmp::Ordering;
+    let cell = |s: &str| CellValue::DateTime(s.into());
+    let first = cell("2024-10-27 02:30:00+02:00");
+    let second = cell("2024-10-27 02:30:00+01:00");
+    assert_eq!(cmp_cell_values(&first, &second), Ordering::Less);
+    assert_eq!(
+        cmp_cell_values(&second, &cell("2024-10-27 02:45:00+02:00"),),
+        Ordering::Greater
+    );
+    // A clock without one still sorts as written.
+    assert_eq!(
+        cmp_cell_values(&second, &cell("2024-10-27 03:00:00")),
+        Ordering::Less
+    );
+}
+
+/// A float32 reads as the number written into it, and a save narrows it back
+/// to the same bits. Checked over a stride of every bit pattern, since a value
+/// whose shortest text rounds to a neighbour would come back as another f32.
+#[test]
+fn a_float32_is_its_shortest_number_and_narrows_back_to_itself() {
+    assert_eq!(f32_number(0.1), 0.1);
+    assert_eq!(f32_number(-3.4028235e38), -3.4028235e38);
+    assert_eq!(f32_number(f32::INFINITY), f64::INFINITY);
+    assert!(f32_number(f32::NAN).is_nan());
+    for bits in (0..=u32::MAX).step_by(4099) {
+        let f = f32::from_bits(bits);
+        if f.is_nan() {
+            continue;
+        }
+        assert_eq!((f32_number(f) as f32).to_bits(), bits, "{f:e}");
+    }
+}

@@ -103,15 +103,45 @@ pub fn collect_schemas(
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     walk(dir, recursive, 0, registry, &mut out, &mut skipped);
-    (out, skipped)
+    settle_decimal_widths(&mut out);
+    (out.into_iter().map(|(file, _)| file).collect(), skipped)
 }
 
+/// A text file states no decimal width: Octa reads one off the values, so `2.50` gives
+/// `Decimal128(3, 2)` and `12.50` in the next file `Decimal128(4, 2)`, and that is no
+/// difference. Such a column gets the widest decimal its name has in the folder; a typed
+/// file (Parquet, a database) says what it holds and keeps it.
+fn settle_decimal_widths(files: &mut [(FileSchema, bool)]) {
+    use crate::data::decimal::decimal_parts;
+    use std::collections::HashMap;
+    let mut widest: HashMap<String, String> = HashMap::new();
+    for column in files.iter().flat_map(|((_, columns), _)| columns) {
+        if decimal_parts(&column.data_type).is_some() {
+            widest
+                .entry(column.name.to_lowercase())
+                .and_modify(|t| *t = crate::data::union::widen(t, &column.data_type))
+                .or_insert_with(|| column.data_type.clone());
+        }
+    }
+    for ((_, columns), _) in files.iter_mut().filter(|(_, is_text)| *is_text) {
+        for column in columns {
+            if let Some(wide) = widest.get(&column.name.to_lowercase())
+                && decimal_parts(&column.data_type).is_some()
+                && decimal_parts(wide).is_some()
+            {
+                column.data_type = wide.clone();
+            }
+        }
+    }
+}
+
+/// Every file's schema, and whether the file is text ([`settle_decimal_widths`]).
 fn walk(
     dir: &Path,
     recursive: bool,
     depth: usize,
     registry: &FormatRegistry,
-    out: &mut Vec<FileSchema>,
+    out: &mut Vec<(FileSchema, bool)>,
     skipped: &mut Vec<SkippedFile>,
 ) {
     let Ok(entries) = crate::ui::directory_tree::read_sorted_dir(dir) else {
@@ -141,7 +171,10 @@ fn walk(
         };
         match registry.reader_for_path(&path) {
             Some(reader) => match reader.read_schema(&path) {
-                Ok(columns) => out.push((label, columns)),
+                Ok(columns) => out.push((
+                    (label, columns),
+                    crate::data::times::is_text_format_name(reader.name()),
+                )),
                 Err(e) => skipped.push((label, format!("{e:#}"))),
             },
             None => skipped.push((label, "no reader for this extension".to_string())),

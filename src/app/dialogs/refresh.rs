@@ -9,6 +9,7 @@
 use eframe::egui;
 use egui::RichText;
 
+use super::super::refresh::RefreshAs;
 use super::super::state::OctaApp;
 use octa::ui::settings::{
     DialogSize, RefreshBehaviour, center_on_first_show, dialog_header, remember_dialog_rect,
@@ -126,11 +127,11 @@ pub(crate) fn render_refresh_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             };
             app.settings.save();
         }
-        let had_edits = app.tabs.get(pending.tab).is_some_and(|t| t.is_modified());
-        app.refresh_tab(pending.tab, in_place, ctx);
-        // The user was told the edits go, and chose to refresh anyway.
-        if had_edits && let Some(t) = app.reload_target.as_mut() {
-            t.discard_edits = true;
-        }
+        let how = RefreshAs {
+            in_place,
+            // The user was told the edits go, and chose to refresh anyway.
+            discard_edits: app.tabs.get(pending.tab).is_some_and(|t| t.is_modified()),
+        };
+        app.refresh_tab_as(pending.tab, how, ctx);
     }
 }

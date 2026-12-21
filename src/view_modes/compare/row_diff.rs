@@ -8,7 +8,7 @@
 //!   multiple physical rows (duplicates within one file collapse to the same
 //!   hash); all of them are listed so the user spots the cardinality.
 //!
-//! Cross-format works because hashing sees only `CellValue::to_string`
+//! Cross-format works because hashing sees only `octa::data::compare_text`
 //! output - a CSV row and a Parquet row with the same logical content
 //! produce identical digests.
 
@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use eframe::egui;
 use egui::{RichText, ScrollArea};
 
+use octa::data::date_infer::on_one_clock;
 use octa::data::{CellValue, DataTable};
 
 use super::hash::{hash_row, short_hex};
@@ -108,8 +109,23 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode) {
 
     // Build hash -> row-index buckets per side. Storing indices (not just
     // counts) lets the result panes show the underlying row content.
-    let left_hashes = collect_hash_rows(left, &tab.compare_columns_left);
-    let right_hashes = collect_hash_rows(right, &tab.compare_columns_right);
+    // The columns are hashed in this order, so this is also how they pair up.
+    let hashed = |table: &DataTable, picked: &[usize]| match picked {
+        [] => (0..table.col_count()).collect(),
+        picked => picked.to_vec(),
+    };
+    let (pairs, numbers): (Vec<_>, Vec<bool>) = hashed(left, &tab.compare_columns_left)
+        .into_iter()
+        .zip(hashed(right, &tab.compare_columns_right))
+        .map(|(l, r)| {
+            let sides = left.columns.get(l).zip(right.columns.get(r));
+            let numbers = sides.is_some_and(|(l, r)| octa::data::all_numbers([l, r]));
+            (vec![(0, l), (1, r)], numbers)
+        })
+        .unzip();
+    let on_one = on_one_clock(&[left, right], &pairs);
+    let left_hashes = collect_hash_rows(&on_one[0], &tab.compare_columns_left, &numbers);
+    let right_hashes = collect_hash_rows(&on_one[1], &tab.compare_columns_right, &numbers);
 
     let mut left_only: Vec<(&[u8; 32], &Vec<usize>)> = Vec::new();
     let mut right_only: Vec<(&[u8; 32], &Vec<usize>)> = Vec::new();
@@ -221,10 +237,14 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode) {
 
 /// One hash -> all row indices that produced it. Duplicates in one file
 /// collapse to the same hash and accumulate into the same Vec.
-fn collect_hash_rows(table: &DataTable, cols: &[usize]) -> HashMap<[u8; 32], Vec<usize>> {
+fn collect_hash_rows(
+    table: &DataTable,
+    cols: &[usize],
+    numbers: &[bool],
+) -> HashMap<[u8; 32], Vec<usize>> {
     let mut out: HashMap<[u8; 32], Vec<usize>> = HashMap::with_capacity(table.row_count());
     for row_idx in 0..table.row_count() {
-        let h = hash_row(table, row_idx, cols);
+        let h = hash_row(table, row_idx, cols, numbers);
         out.entry(h).or_default().push(row_idx);
     }
     out
@@ -307,7 +327,7 @@ fn draw_single_side_bucket(
         .id_salt(format!("bucket_single_{title}_{}", short_hex(digest)))
         .default_open(false)
         .show(ui, |ui| {
-            draw_rows_inline(ui, table, &display_cols, rows, colors);
+            draw_rows_inline(ui, title, table, &display_cols, rows, colors);
         });
         shown += 1;
         if shown >= BUCKET_DISPLAY_CAP {
@@ -382,7 +402,7 @@ fn draw_shared_bucket(
                             .color(colors.text_muted)
                             .size(11.0),
                     );
-                    draw_rows_inline(ui, left, &left_display_cols, lrows, colors);
+                    draw_rows_inline(ui, "left", left, &left_display_cols, lrows, colors);
                 });
                 ui.add_space(16.0);
                 ui.vertical(|ui| {
@@ -391,7 +411,7 @@ fn draw_shared_bucket(
                             .color(colors.text_muted)
                             .size(11.0),
                     );
-                    draw_rows_inline(ui, right, &right_display_cols, rrows, colors);
+                    draw_rows_inline(ui, "right", right, &right_display_cols, rrows, colors);
                 });
             });
         });
@@ -430,6 +450,7 @@ fn effective_columns(table: &DataTable, picked: &[usize]) -> Vec<usize> {
 /// sees actual cell values, not just hex digests.
 fn draw_rows_inline(
     ui: &mut egui::Ui,
+    side: &str,
     table: &DataTable,
     cols: &[usize],
     rows: &[usize],
@@ -437,7 +458,7 @@ fn draw_rows_inline(
 ) {
     let mono = egui::FontId::new(12.0, egui::FontFamily::Monospace);
     egui::Grid::new(format!(
-        "compare_rows_inline_{}_{}",
+        "compare_rows_inline_{side}_{}_{}",
         rows.first().copied().unwrap_or(usize::MAX),
         rows.len(),
     ))

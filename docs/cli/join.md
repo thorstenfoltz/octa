@@ -15,6 +15,10 @@ The positional `FILE` plus every `--join-file` value form the input list
 The key columns need not have the same type in every file. Numbers match by
 value (`1` and `1.0`), dates by date, and a number against text is compared as
 text, so `1` matches `"1"` and text that is no number simply finds no partner.
+Dates and times in two time zones match by the moment, and the key column of
+the result is in UTC. With `join_by_moment = false` in `settings.toml` they
+match by the clock shown, and the key column names no time zone, see
+[Two time zones](../usage/join-tables.md#two-time-zones).
 
 The key columns appear once. Any other column name several files carry
 appears once per file, numbered after the first (`city`, `city_2`).

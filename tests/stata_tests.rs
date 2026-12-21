@@ -264,3 +264,28 @@ fn stata_writer_applies_pending_edits_before_writing() {
     let read = reader.read_file(&path).unwrap();
     assert!(matches!(read.get(0, 1), Some(CellValue::String(s)) if s == "Alicia"));
 }
+
+/// Stata stores a date as days (`%td`) and a date and time as milliseconds
+/// (`%tc`) since 1960, and says which in the column's display format. Both
+/// opened as bare numbers (`23435.0`) until 2026-12-19. The fixture is written
+/// by pyreadstat, so this is how Stata's own files read; the values are the
+/// ones pyreadstat reads back from it.
+#[test]
+fn stata_dates_read_as_dates() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stata_dates.dta");
+    let table = FormatRegistry::new()
+        .reader_for_path(&path)
+        .unwrap()
+        .read_file(&path)
+        .unwrap();
+    let types: Vec<&str> = table.columns.iter().map(|c| c.data_type.as_str()).collect();
+    assert_eq!(types, ["Date32", "Timestamp(Millisecond, None)", "Float64"]);
+    let text = |r: usize, c: usize| table.rows[r][c].to_string();
+    assert_eq!(text(0, 0), "2024-02-29");
+    assert_eq!(text(1, 0), "1960-01-01");
+    assert_eq!(text(0, 1), "2024-02-29 13:45:07.250");
+    assert_eq!(text(1, 1), "1959-12-31 23:59:59");
+    assert_eq!(table.rows[2][0], CellValue::Null);
+    assert_eq!(table.rows[2][1], CellValue::Null);
+}

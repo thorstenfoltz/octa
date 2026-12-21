@@ -33,6 +33,7 @@ impl OctaApp {
     /// least one file was written.
     fn run_auto_save_pass(&mut self) {
         let mut saved = 0usize;
+        let mut failed = None;
         for idx in 0..self.tabs.len() {
             if !self.tab_is_auto_saveable(idx) {
                 continue;
@@ -45,9 +46,18 @@ impl OctaApp {
             self.saving_automatically = true;
             self.save_tab(idx);
             self.saving_automatically = false;
-            saved += 1;
+            let tab = &self.tabs[idx];
+            if tab.saving.is_some() || !(tab.is_modified() || tab.raw_content_modified) {
+                saved += 1;
+            } else {
+                failed = self.status_message.take();
+            }
         }
-        if saved > 0 {
+        // A save that did not work says why, whatever else was saved: counting
+        // it as done hid a full disk until the next manual save.
+        if failed.is_some() {
+            self.status_message = failed;
+        } else if saved > 0 {
             self.status_message = Some((
                 octa::i18n::t("auto_save.done").replace("{n}", &saved.to_string()),
                 std::time::Instant::now(),
@@ -119,6 +129,12 @@ impl OctaApp {
         // A time zone the file cannot hold would raise its question.
         if let Some(path) = tab.table.source_path.as_ref()
             && self.save_would_ask_about_zones(idx, std::path::Path::new(path))
+        {
+            return false;
+        }
+        // So would a value the file would leave empty.
+        if let Some(path) = tab.table.source_path.as_ref()
+            && self.save_would_ask_about_emptied(idx, std::path::Path::new(path))
         {
             return false;
         }

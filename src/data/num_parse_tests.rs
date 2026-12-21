@@ -201,3 +201,35 @@ fn zero_padded_means_whole_digits_led_by_a_zero() {
         assert!(!is_zero_padded(other), "{other}");
     }
 }
+
+/// What a cast must refuse, against what it may read: only a zero with more
+/// digits after it gets lost.
+#[test]
+fn a_number_would_lose_the_zero_in_front() {
+    for code in [
+        "01067",
+        "00",
+        " 007 ",
+        "-007",
+        "+049",
+        "0171 123 456",
+        "0 171",
+        "00,50",
+        "01.5",
+    ] {
+        assert!(loses_leading_zero(code), "{code}");
+    }
+    for other in [
+        "0",
+        "-0",
+        "0.5",
+        "0,5",
+        "10115",
+        "1 000",
+        "",
+        "01 Main Street",
+        "01.02.2024",
+    ] {
+        assert!(!loses_leading_zero(other), "{other}");
+    }
+}

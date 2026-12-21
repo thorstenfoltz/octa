@@ -37,6 +37,15 @@ impl OctaApp {
             && !buf.is_empty()
         {
             let tab = &mut self.tabs[self.active_tab];
+            // A CSV row further down may hold more fields than the first part
+            // did: columns are added for it, and a banner showing the count
+            // (or none yet) says so.
+            let said = octa::formats::csv_reader::longer_rows_note(&tab.table);
+            let widened =
+                octa::formats::csv_reader::widen_for_longer_rows(&mut tab.table, &mut buf);
+            if widened || (said.is_some() && tab.parse_error_banner == said) {
+                tab.parse_error_banner = octa::formats::csv_reader::longer_rows_note(&tab.table);
+            }
             cast_chunk(
                 &mut buf,
                 &mut tab.table.columns,
@@ -95,15 +104,16 @@ impl OctaApp {
             // Evict front rows if we have too many in memory.
             // Not while Load whole table runs: dropping the start of the table
             // while its end arrives would defeat the point of asking for all of it.
+            // Nor from a table with unsaved changes: they would go with the rows.
             let evict_count = rows_to_evict(
                 self.tabs[self.active_tab].table.rows.len(),
                 octa::formats::initial_load_rows(),
             );
-            if evict_count > 0 && !self.tabs[self.active_tab].loading_all {
-                self.tabs[self.active_tab]
-                    .table
-                    .evict_front_rows(evict_count);
-                self.tabs[self.active_tab].filter_dirty = true;
+            let tab = &mut self.tabs[self.active_tab];
+            if evict_count > 0 && !tab.loading_all && !tab.table.is_modified() {
+                tab.table.evict_front_rows(evict_count);
+                tab.recipe_after_history_cleared();
+                tab.filter_dirty = true;
             }
         }
         if loading_done {

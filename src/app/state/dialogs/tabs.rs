@@ -221,6 +221,7 @@ pub(crate) fn view_is_text_or_tree(vm: ViewMode) -> bool {
             | ViewMode::Markdown
             | ViewMode::JsonTree
             | ViewMode::YamlTree
+            | ViewMode::Graph
     )
 }
 

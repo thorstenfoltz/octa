@@ -233,6 +233,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "settings/dialog/db_section.rs",
+        "crate::db::tls::guards_secret_over_http(self.db_form_engine)",
+        "fields of another type stay hidden (user's choice, spec section 8)",
+    ),
+    (
+        "settings/dialog/db_section.rs",
         "self.db_form_engine == DbEngine::MongoDb",
         "fields of another type stay hidden (user's choice, spec section 8)",
     ),

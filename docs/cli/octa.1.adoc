@@ -56,26 +56,26 @@ that belong to it alone. Options several actions share (*-f*, *--rows*,
 
 === Look at a file
 
-*--schema* _FILE_::
+*--schema* _FILE_ [*--table* _NAME_]::
   Print the column schema of _FILE_ as a two-column table (column
   name, data type). For streaming formats (Parquet, CSV, TSV) the reader
   loads the initial-row batch (*2,000,000 rows* by default) and projects
   the schema from that.
 
-*--head* _FILE_ [*-n* _N_] [*--sort-by* _COLS_ [*--sort-desc* _COLS_] [*--natural*]]::
+*--head* _FILE_ [*--table* _NAME_] [*-n* _N_] [*--sort-by* _COLS_ [*--sort-desc* _COLS_] [*--natural*]]::
   Print the first _N_ rows of _FILE_ to standard output. _N_ defaults
   to 20 and is set with *-n* / *--lines*. For streaming formats the
   reader stops at the initial-load cap and _N_ is a slice off that, so
   this is fast on large files. With *--sort-by* the rows are sorted
   before the first _N_ are taken.
 
-*--tail* _FILE_ [*-n* _N_]::
+*--tail* _FILE_ [*--table* _NAME_] [*-n* _N_]::
   Print the last _N_ rows of _FILE_. _N_ defaults to 20 and is set with
   *-n* / *--lines*. Streaming formats load with the standard row cap, so
   the tail reflects the end of the loaded window; raise *--rows* to tail
   the true end of a very large file.
 
-*--sample* _FILE_ [*-n* _N_] [*--seed* _N_]::
+*--sample* _FILE_ [*--table* _NAME_] [*-n* _N_] [*--seed* _N_]::
   Print a random _N_-row sample of _FILE_ (without replacement,
   original row order preserved). _N_ defaults to 20 (*-n* / *--lines*).
   The sample is reproducible for a given *--seed* (default *0*).
@@ -776,7 +776,9 @@ min = 0
   The input file is never modified. This sends the cells of the chosen
   columns to TypeSafe AI, whose servers are in the United States only, so
   it is refused until switched on: in Settings, with *enabled = true* under
-  *[jev]* in *settings.toml*, or with *OCTA_JEV_ENABLED=1*. With
+  *[jev]* in *settings.toml*, or with *OCTA_JEV_ENABLED=1*. With the
+  address of your own server in Settings or *OCTA_JEV_SERVER* they go
+  there instead. With
   *--classify-category* the answer is one of the categories, with
   *--classify-levels* a grade on that scale, with neither yes or no. Each
   distinct combination of values is sent once.
@@ -1109,7 +1111,8 @@ min = 0
     attachment every inner table is queryable as *alias.schema.tbl*
     (DuckDB) or *alias.tbl* (SQLite, through DuckDB's sqlite add-on,
     downloaded on first use; without it every table is loaded as
-    *alias__table*).
+    *alias__table*, and one that cannot be read is named in a
+    *warning:* line with the reason).
 
   *--sql-write-to* _PATH_;;
     Persist the SELECT result to _PATH_ instead of printing it. The
@@ -1401,7 +1404,10 @@ the ambient chain.
   (the database the user was created in, default admin). BigQuery also
   takes billing_project (the project queries run in and are billed to;
   default the database project, which a public dataset such as
-  bigquery-public-data cannot be). A spec value
+  bigquery-public-data cannot be). Elasticsearch, OpenSearch and
+  ClickHouse also take password_over_http (true to send the password or API key over a
+  plain http:// address to another computer, on a network you trust;
+  refused otherwise). A spec value
   cannot hold a comma, so host names one server; list several in the
   Settings dialog.
   File database (*kind=duckdb|sqlite*): file (the path, which must
@@ -1591,8 +1597,12 @@ row groups fall back to a DuckDB-backed reader automatically.
   the default.
 
 *--table* _NAME_::
-  For *--describe*, *--validate-schema*, *--unique-columns*: the
-  table to read from _FILE_ when the source is multi-table.
+  For *--schema*, *--head*, *--tail*, *--sample*, *--describe*,
+  *--validate-schema*, *--unique-columns*, *--report*,
+  *--check-references* and *--compare-distributions*: the table to read
+  from _FILE_ when it holds several (SQLite, DuckDB, Excel, HDF5 and
+  others). Without it the first table is read. Any other action refuses
+  it.
 
 *--table-a* _NAME_, *--table-b* _NAME_::
   For *--compare-schemas*, *--compare-distributions* and
@@ -2150,6 +2160,12 @@ not restricted: reading from `localhost:8000` is a normal thing to ask for.
   allows sending data to TypeSafe AI without the Settings switch,
   *OCTA_JEV_MODEL* names the model for one run, and *TYPESAFE_API_KEY* is
   the key, taking precedence over the one saved in Settings.
+
+*OCTA_JEV_SERVER*, *OCTA_JEV_SERVER_KEY*::
+  The address of a server of your own (Kev, Laya, Von) that answers
+  *--classify* and *classify_rows* instead of TypeSafe AI, for example
+  *http://localhost:8000*, and its key if it asks for one. Both take
+  precedence over Settings. *OCTA_JEV_MODEL* names its model.
 
 *OCTA_NO_KEYRING*::
   Set to 1 to skip the OS keyring entirely, so secrets are read from and

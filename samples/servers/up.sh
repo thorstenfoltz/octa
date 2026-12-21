@@ -49,7 +49,7 @@ setting() {
     mysql) echo "kind=mysql,host=127.0.0.1,port=53306,database=octa,user=root|octa_test_pw|octa.products|replace" ;;
     mariadb) echo "kind=mysql,host=127.0.0.1,port=53307,database=octa,user=root|octa_test_pw|octa.products|replace" ;;
     mssql) echo "kind=mssql,host=127.0.0.1,port=51433,database=master,user=sa|Octa_test_pw1|dbo.products|replace" ;;
-    clickhouse) echo "kind=clickhouse,host=127.0.0.1,port=58123,database=default,user=octa|octa_test_pw|default.products|replace" ;;
+    clickhouse) echo "kind=clickhouse,host=http://127.0.0.1,port=58123,database=default,user=octa|octa_test_pw|default.products|replace" ;;
     trino) echo "kind=trino,host=http://127.0.0.1,port=58088,database=memory,user=octa||default.products|replace" ;;
     # Both ignore the password (insecure mode, trust sign-in), but Octa
     # needs one stored for a password sign-in.
@@ -57,8 +57,8 @@ setting() {
     yugabytedb) echo "kind=yugabytedb,host=127.0.0.1,port=55433,database=yugabyte,user=yugabyte|any|public.products|replace" ;;
     mongodb) echo "kind=mongodb,host=127.0.0.1,port=57017,user=octa|octa_test_pw|octa.products|replace" ;;
     cassandra) echo "kind=cassandra,host=127.0.0.1,port=59042,database=octa||octa.products|append" ;;
-    elasticsearch) echo "kind=elasticsearch,host=127.0.0.1,port=59200||main.products|replace" ;;
-    opensearch) echo "kind=opensearch,host=127.0.0.1,port=59201||main.products|replace" ;;
+    elasticsearch) echo "kind=elasticsearch,host=http://127.0.0.1:59200,port=59200||main.products|replace" ;;
+    opensearch) echo "kind=opensearch,host=http://127.0.0.1:59201,port=59201||main.products|replace" ;;
     dynamodb) echo "kind=dynamodb,host=127.0.0.1,port=58000||main.products|replace" ;;
     # The emulator takes any account key; this is base64 for octa_test_key.
     cosmosdb) echo "kind=cosmosdb,host=127.0.0.1,port=58081,database=octa|b2N0YV90ZXN0X2tleQ==|octa.products|replace" ;;

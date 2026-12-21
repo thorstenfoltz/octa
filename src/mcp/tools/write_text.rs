@@ -60,7 +60,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     if ctx.backup_before_modify && !dest.is_cloud() && dest.path().exists() {
         octa::formats::backup_existing_file(dest.path())?;
     }
-    std::fs::write(dest.path(), &p.content)
+    octa::formats::write_atomically(dest.path(), |tmp| Ok(std::fs::write(tmp, &p.content)?))
         .map_err(|e| anyhow::anyhow!("failed to write {}: {e:#}", dest.path().display()))?;
     let bytes_written = p.content.len();
     let target = dest.finish()?;

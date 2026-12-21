@@ -48,23 +48,47 @@ pub struct ClickHouseConnector {
     read_only: std::cell::Cell<bool>,
 }
 
+/// Where requests go. A bare host is HTTPS on every port, since every request
+/// carries the password; through a jump host it stays plain HTTP unless on
+/// 443 or 8443, as SSH already encrypts the way (over HTTPS the certificate is
+/// then checked against the tunnel's end, which is documented). A host
+/// written with its scheme keeps it, and Port is added when it names none.
+fn address(conn: &DbConnection) -> String {
+    let host = conn.host.trim().trim_end_matches('/');
+    let typed = [("https", "https://"), ("http", "http://")]
+        .into_iter()
+        .find_map(|(scheme, prefix)| host.strip_prefix(prefix).map(|rest| (scheme, rest)));
+    match typed {
+        Some((scheme, rest)) if !conn.is_tunnelled() => {
+            let authority = rest.split('/').next().unwrap_or(rest);
+            let has_port = authority
+                .rsplit_once(':')
+                .is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+            if has_port {
+                format!("{scheme}://{authority}/")
+            } else {
+                format!("{scheme}://{authority}:{}/", conn.port)
+            }
+        }
+        _ => {
+            let scheme = match typed {
+                Some((scheme, _)) => scheme,
+                None if conn.is_tunnelled() && !matches!(conn.port, 443 | 8443) => "http",
+                None => "https",
+            };
+            let (dial_host, dial_port) = conn.dial_target();
+            format!("{scheme}://{dial_host}:{dial_port}/")
+        }
+    }
+}
+
 impl ClickHouseConnector {
-    /// Build the HTTP client. `stored` is the keyring secret (password); the
-    /// URL scheme is HTTPS on the TLS ports (443 / 8443), HTTP otherwise.
+    /// Build the HTTP client. `stored` is the keyring secret (password).
     pub fn connect(conn: &DbConnection, stored: Option<&str>) -> Result<Self> {
         let key = super::auth::resolve_password(conn, stored).unwrap_or_default();
-        // ponytail: scheme picked from the port; add an explicit TLS toggle to
-        // the connection if a non-standard secure port shows up.
-        let scheme = if matches!(conn.port, 443 | 8443) {
-            "https"
-        } else {
-            "http"
-        };
-        // Behind a jump host this is the loopback forward. Over plain HTTP
-        // that is all there is to it; over HTTPS the certificate is then
-        // checked against the tunnel endpoint, which is documented.
-        let (dial_host, dial_port) = conn.dial_target();
-        let base_url = format!("{scheme}://{dial_host}:{dial_port}/");
+        let base_url = address(conn);
+        let secret = (!key.is_empty()).then_some("the password");
+        super::rest::refuse_secret_over_http(conn, &base_url, secret)?;
         Ok(Self {
             agent: ureq::Agent::config_builder()
                 .http_status_as_error(false)
@@ -122,7 +146,11 @@ impl ClickHouseConnector {
             &self.database,
             sql,
         )
-        .with_context(|| format!("posting to ClickHouse '{}'", self.conn_label));
+        .with_context(|| format!("posting to ClickHouse '{}'", self.conn_label))
+        .map_err(|e| {
+            let plain = self.base_url.replacen("https://", "http://", 1);
+            super::rest::plain_http_hint(e, plain.trim_end_matches('/'))
+        });
         self.in_flight.clear();
         result
     }
@@ -168,12 +196,7 @@ fn post_statement(
 /// connection, which is all `KILL QUERY` needs; no new dependency for a
 /// value nothing else ever reads.
 fn new_query_id() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("octa-{nanos:x}")
+    format!("octa-{:x}", crate::platform::unique_nanos())
 }
 
 /// `KILL QUERY` for one query id. The id is ours (a generated timestamp)

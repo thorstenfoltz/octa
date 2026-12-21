@@ -12,8 +12,13 @@ use octa::data::DataTable;
 use super::OutputFormat;
 use super::output::write_table;
 
-pub fn run(path: PathBuf, n: usize, format: OutputFormat) -> anyhow::Result<()> {
-    let mut table = super::read_table(&path)?;
+pub fn run(
+    path: PathBuf,
+    table_name: Option<String>,
+    n: usize,
+    format: OutputFormat,
+) -> anyhow::Result<()> {
+    let mut table = super::read_one(&path, table_name.as_deref())?;
     keep_last(&mut table, n);
     write_table(&table, format)?;
     Ok(())

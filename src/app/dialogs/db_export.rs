@@ -15,7 +15,9 @@ use eframe::egui;
 use egui::RichText;
 
 use octa::db::export::{ExportFormat, ExportRequest, TableOutcome};
+use octa::formats::emptied::Emptied;
 use octa::i18n::t;
+use octa::ui::message::{BANNER_LIST_MAX, elide_list};
 use octa::ui::settings::{
     DialogSize, dialog_header, draw_result_message, remember_dialog_rect, size_dialog_window,
 };
@@ -26,7 +28,7 @@ use super::super::state::OctaApp;
 
 /// Where the worker is: table index, table count, table name, rows so far.
 type ProgressSlot = Arc<Mutex<Option<(usize, usize, String, usize)>>>;
-type ResultSlot = Arc<Mutex<Option<Result<Vec<TableOutcome>, String>>>>;
+type ResultSlot = Arc<Mutex<Option<Result<(Vec<TableOutcome>, Vec<Emptied>), String>>>>;
 
 struct ExportJob {
     /// How many tables were asked for, for the summary.
@@ -153,6 +155,7 @@ impl OctaApp {
                         &cancel,
                     )
                 })
+                .map(|outcomes| (outcomes, octa::formats::emptied::take()))
                 .map_err(|e| format!("{e:#}"));
             if let Ok(mut g) = result.lock() {
                 *g = Some(outcome);
@@ -244,11 +247,19 @@ pub(crate) fn render_db_export_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     {
         let requested = job.requested;
         st.summary = Some(match res {
-            Ok(outcomes) => summarise(
-                &outcomes,
-                requested,
-                st.dir.as_deref().unwrap_or(std::path::Path::new("")),
-            ),
+            Ok((outcomes, lost)) => {
+                let dir = st.dir.as_deref().unwrap_or(std::path::Path::new(""));
+                let (ok, msg, mut lines) = summarise(&outcomes, requested, dir);
+                if !lost.is_empty() {
+                    let columns: Vec<String> = lost
+                        .iter()
+                        .map(|l| format!("{} ({})", l.column, l.file))
+                        .collect();
+                    let columns = elide_list(&columns, BANNER_LIST_MAX);
+                    lines.push(t("emptied.banner").replace("{columns}", &columns));
+                }
+                (ok, msg, lines)
+            }
             Err(e) => (false, e, Vec::new()),
         });
         st.job = None;

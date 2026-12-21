@@ -59,8 +59,8 @@ pub struct Params {
     #[serde(default)]
     pub unlimited: bool,
 
-    /// Character set for a CSV, TSV, text or fixed-width output: utf-8
-    /// (default), utf-8-bom, utf-16le, utf-16be, windows-1252,
+    /// Character set for a CSV, TSV, text or fixed-width output: utf-8 (default,
+    /// while `append` keeps the file's own), utf-8-bom, utf-16le, utf-16be, windows-1252,
     /// iso-8859-15, windows-1250, windows-1251, windows-1253, windows-1254,
     /// windows-1257, shift_jis, gb18030, big5, euc-kr, or any WHATWG label. Refused for
     /// any other output.
@@ -208,6 +208,7 @@ To add rows, read the object first, then write the combined table."
                     .collect();
                 existing.rows.push(cells);
             }
+            existing.widen_decimal_columns();
             existing
         }
         other => anyhow::bail!(
@@ -218,21 +219,25 @@ To add rows, read the object first, then write the combined table."
     if ctx.backup_before_modify && !dest.is_cloud() && path.exists() {
         octa::formats::backup_existing_file(path)?;
     }
-    out_reader.write_file_schema_aware(
-        path,
-        &table,
-        ctx.allow_schema_changes,
-        &super::text_write_options(
-            p.encoding.as_deref(),
-            p.replace_unstorable,
-            octa::formats::fwf_writer::FwfOptions::from_flags(
-                p.fwf_widths.as_deref(),
-                p.fwf_header.unwrap_or(true),
-                p.fwf_gap.unwrap_or(true),
-                p.fwf_cut,
-            ),
+    let mut opts = super::text_write_options(
+        p.encoding.as_deref(),
+        p.replace_unstorable,
+        octa::formats::fwf_writer::FwfOptions::from_flags(
+            p.fwf_widths.as_deref(),
+            p.fwf_header.unwrap_or(true),
+            p.fwf_gap.unwrap_or(true),
+            p.fwf_cut,
         ),
-    )?;
+    );
+    // Appended rows are written the way the file's own are.
+    let own = octa::formats::write_options::WriteOptions::over_source(&table, path).csv;
+    opts.csv.delimiter = own.delimiter;
+    opts.csv.decimal_comma = own.decimal_comma;
+    if p.encoding.is_none() {
+        opts.csv.encoding = own.encoding;
+        opts.csv.bom = own.bom;
+    }
+    out_reader.write_file_schema_aware(path, &table, ctx.allow_schema_changes, &opts)?;
     let row_count = table.row_count();
     let col_count = table.col_count();
     let target = dest.finish()?;

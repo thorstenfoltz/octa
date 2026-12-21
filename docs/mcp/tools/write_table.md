@@ -48,7 +48,8 @@ an output that is not CSV, TSV, text or fixed width. A row holding a character
 the set cannot store fails the call before the file is touched, listing
 those characters with their row and column; `replace_unstorable: true`
 writes the closest plain letter instead. An `append` re-reads the existing
-file and writes it back whole, so pass the file's own character set.
+file and writes it back whole, with its own separator, decimal mark and
+character set. Pass `encoding` only to change the character set.
 
 A `.fwf` or `.prn` path is written as fixed-width text, laid out by
 `fwf_widths`, `fwf_header`, `fwf_gap` and `fwf_cut` exactly as in

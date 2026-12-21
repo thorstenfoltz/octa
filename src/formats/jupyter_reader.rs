@@ -294,13 +294,36 @@ fn fresh_cell(cell_type: &str, source: &str) -> Value {
     Value::Object(cell_obj)
 }
 
-/// Read the `cell_type` (col 1) and `source` (col 2) for one table row.
-fn row_type_and_source(table: &DataTable, row: usize) -> (String, String) {
-    let cell_type = match table.get(row, 1) {
+/// Where the table holds the two columns a notebook is written from. Any other
+/// table is refused: its values have no place in a notebook, and were dropped
+/// without a word.
+fn cell_columns(table: &DataTable) -> Result<(usize, usize)> {
+    let find = |name: &str| {
+        table
+            .columns
+            .iter()
+            .position(|c| c.name == name)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "a notebook holds cells, not a table: it is written from the columns Type \
+                     and Source, and this table has no column '{name}'"
+                )
+            })
+    };
+    Ok((find("Type")?, find("Source")?))
+}
+
+/// Read the `cell_type` and `source` for one table row.
+fn row_type_and_source(
+    table: &DataTable,
+    row: usize,
+    (type_col, source_col): (usize, usize),
+) -> (String, String) {
+    let cell_type = match table.get(row, type_col) {
         Some(CellValue::String(s)) => s.clone(),
         _ => "code".to_string(),
     };
-    let source = match table.get(row, 2) {
+    let source = match table.get(row, source_col) {
         Some(CellValue::String(s)) => s.clone(),
         Some(v) => v.to_string(),
         None => String::new(),
@@ -319,6 +342,7 @@ fn row_type_and_source(table: &DataTable, row: usize) -> (String, String) {
 /// changed but not re-run. Tables not backed by a notebook (built from
 /// scratch, parse-in-new-tab) fall through to a from-scratch emit.
 fn write_notebook(path: &Path, table: &DataTable, template: Option<&str>) -> Result<()> {
+    let cols = cell_columns(table)?;
     let original = template
         .map(str::to_owned)
         .or_else(|| {
@@ -330,19 +354,18 @@ fn write_notebook(path: &Path, table: &DataTable, template: Option<&str>) -> Res
         .filter(|v| v.get("cells").map(Value::is_array).unwrap_or(false));
 
     let notebook = match original {
-        Some(orig) => merge_into_original(orig, table),
-        None => fresh_notebook(table),
+        Some(orig) => merge_into_original(orig, table, cols),
+        None => fresh_notebook(table, cols),
     };
 
     let content = serde_json::to_string_pretty(&notebook)?;
-    std::fs::write(path, content)?;
-    Ok(())
+    crate::formats::write_atomically(path, |tmp| Ok(std::fs::write(tmp, content)?))
 }
 
 /// Overwrite each original cell's source/type from the table, preserving
 /// everything else; append fresh cells for extra rows and truncate to the
 /// table's row count for deletions.
-fn merge_into_original(mut notebook: Value, table: &DataTable) -> Value {
+fn merge_into_original(mut notebook: Value, table: &DataTable, cols: (usize, usize)) -> Value {
     let cells = notebook
         .get("cells")
         .and_then(Value::as_array)
@@ -351,7 +374,7 @@ fn merge_into_original(mut notebook: Value, table: &DataTable) -> Value {
     let mut out_cells: Vec<Value> = Vec::with_capacity(table.row_count());
 
     for row in 0..table.row_count() {
-        let (cell_type, source) = row_type_and_source(table, row);
+        let (cell_type, source) = row_type_and_source(table, row, cols);
         match cells.get(row) {
             Some(Value::Object(orig)) => {
                 let mut cell = orig.clone();
@@ -382,10 +405,10 @@ fn merge_into_original(mut notebook: Value, table: &DataTable) -> Value {
 }
 
 /// Emit a complete notebook from scratch (no original to preserve).
-fn fresh_notebook(table: &DataTable) -> Value {
+fn fresh_notebook(table: &DataTable, cols: (usize, usize)) -> Value {
     let cells: Vec<Value> = (0..table.row_count())
         .map(|row| {
-            let (cell_type, source) = row_type_and_source(table, row);
+            let (cell_type, source) = row_type_and_source(table, row, cols);
             fresh_cell(&cell_type, &source)
         })
         .collect();

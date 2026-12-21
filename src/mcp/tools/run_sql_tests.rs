@@ -575,3 +575,54 @@ fn an_agents_sql_runs_without_the_stored_duckdb_secrets() {
         );
     }
 }
+
+/// A CSV holding `Name` and `name` could not be queried at all. The answer
+/// now names the column SQL renamed, so the agent can use it.
+#[test]
+fn the_answer_names_a_column_sql_renamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("people.csv");
+    std::fs::write(&path, "id,Name,name\n1,Ann,ann\n").unwrap();
+    let ctx = ToolContext::for_mcp(Some(1000), 65536, false, false, vec![], false, 0);
+    let out = run(&ctx, &params(&path, "SELECT name_2 FROM data")).unwrap();
+    assert_eq!(
+        out["renamed_columns"],
+        serde_json::json!([{"table": "data", "column": "name", "sql_name": "name_2"}])
+    );
+    let plain = run(&ctx, &params(&csv_in(dir.path(), "plain.csv"), "SELECT 1")).unwrap();
+    assert!(plain.get("renamed_columns").is_none());
+}
+
+/// Tables of an attached SQLite file that could not be copied go beside the
+/// answer, and into the error, where a query on one ends with only "does not
+/// exist" from DuckDB.
+#[test]
+fn tables_an_attach_left_out_are_named_beside_the_answer_and_in_the_error() {
+    let shop = || octa::sql::Attachment {
+        alias: "shop".into(),
+        path: "shop.sqlite".into(),
+        kind: AttachKind::Sqlite,
+        native: false,
+        left_out: vec![("ghost".into(), "no such module: nosuchmodule".into())],
+    };
+    let answer = with_tables_left_out(Ok(json!({"rows": []})), vec![shop()]).unwrap();
+    assert_eq!(
+        answer["tables_left_out"],
+        json!([{"attachment": "shop", "table": "ghost", "reason": "no such module: nosuchmodule"}])
+    );
+    let err = with_tables_left_out(
+        Err(anyhow::anyhow!(
+            "Table with name shop__ghost does not exist"
+        )),
+        vec![shop()],
+    )
+    .unwrap_err();
+    let text = format!("{err:#}");
+    assert!(
+        text.contains("table 'ghost' of 'shop' was left out"),
+        "{text}"
+    );
+    assert!(text.contains("does not exist"), "{text}");
+    let plain = with_tables_left_out(Ok(json!({"rows": []})), vec![]).unwrap();
+    assert!(plain.get("tables_left_out").is_none());
+}

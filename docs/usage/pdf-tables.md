@@ -60,8 +60,8 @@ once its models are downloaded (Octa asks the first time).
 ## Command line and MCP
 
 Every command that reads a file reads PDFs too, and reads the first
-table. `--describe`, `--validate-schema` and `--unique-columns` take
-`--table` to read another by its name:
+table. `--head`, `--schema`, `--describe` and the other commands that
+look at one file take `--table` to read another by its name:
 
 ```bash
 octa --convert invoice.pdf invoice.csv

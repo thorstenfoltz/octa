@@ -138,3 +138,63 @@ fn series_for_reads_dates_as_day_numbers() {
     let jan = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
     assert_eq!(s.points[0], [(jan - epoch).num_days() as f64, 1.0]);
 }
+
+/// The last 8 dates of a series every `step` months, and the 4 after them.
+fn dates_after(first: &str, step: u32) -> Vec<String> {
+    let epoch = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+    let first: chrono::NaiveDate = first.parse().unwrap();
+    let pts: Vec<[f64; 2]> = (0..8)
+        .map(|i| {
+            let d = first + chrono::Months::new(i * step);
+            [(d - epoch).num_days() as f64, f64::from(i)]
+        })
+        .collect();
+    let f = forecast(&pts, XAxisKind::Date, 4, None).unwrap();
+    f.points
+        .iter()
+        .map(|p| (epoch + chrono::Duration::days(p.x as i64)).to_string())
+        .collect()
+}
+
+#[test]
+fn months_ahead_keep_the_day_of_the_series() {
+    // Month ends stay month ends, past a short month too.
+    assert_eq!(
+        dates_after("2023-05-31", 1),
+        ["2024-01-31", "2024-02-29", "2024-03-31", "2024-04-30"]
+    );
+    // The last point is February's, the series stands on the 30th.
+    assert_eq!(
+        dates_after("2023-07-30", 1),
+        ["2024-03-30", "2024-04-30", "2024-05-30", "2024-06-30"]
+    );
+    assert_eq!(
+        dates_after("2023-01-01", 1),
+        ["2023-09-01", "2023-10-01", "2023-11-01", "2023-12-01"]
+    );
+    assert_eq!(
+        dates_after("2022-03-31", 3),
+        ["2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31"]
+    );
+}
+
+#[test]
+fn months_ahead_keep_the_time_of_day() {
+    let at = |m: u32, d: u32| {
+        chrono::NaiveDate::from_ymd_opt(2024, m, d)
+            .unwrap()
+            .and_hms_opt(18, 30, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp() as f64
+    };
+    let pts = [
+        [at(3, 31), 1.0],
+        [at(4, 30), 2.0],
+        [at(5, 31), 3.0],
+        [at(6, 30), 4.0],
+    ];
+    let f = forecast(&pts, XAxisKind::DateTime, 2, None).unwrap();
+    assert_eq!(f.points[0].x, at(7, 31));
+    assert_eq!(f.points[1].x, at(8, 31));
+}

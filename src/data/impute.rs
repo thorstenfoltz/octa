@@ -1,5 +1,6 @@
+use crate::data::decimal::{Exact, Sum, break_tie, number_cell, widen_type};
 use crate::data::transform::fill::{fill_down, fill_up};
-use crate::data::{CellValue, DataTable};
+use crate::data::{CellValue, DataTable, column_type_from_cells, is_numeric_data_type};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImputeStrategy {
@@ -30,6 +31,48 @@ fn numeric(v: &CellValue) -> Option<f64> {
     n.is_finite().then_some(n)
 }
 
+/// A number cell's exact value, its text read trimmed as [`numeric`] reads it.
+fn exact(v: &CellValue) -> Option<Exact> {
+    match v {
+        CellValue::String(s) => Exact::parse(s.trim()),
+        other => Exact::of_cell(other),
+    }
+}
+
+fn is_whole_type(data_type: &str) -> bool {
+    data_type.starts_with("Int") || data_type.starts_with("UInt")
+}
+
+/// Fill `col` in place, each filled cell an undoable edit, and widen a number column
+/// whose type has no place for the fill: the mean of 1 and 2 is 1.5, which a save as
+/// `Int64` would leave out. Every surface fills through this.
+pub fn fill_column(
+    table: &mut DataTable,
+    col: usize,
+    strategy: &ImputeStrategy,
+) -> anyhow::Result<()> {
+    let values = impute_column(table, col, strategy)?;
+    let mut data_type = table.columns[col].data_type.clone();
+    if !is_whole_type(&data_type) {
+        widen_type(&mut data_type, &values);
+    } else if values
+        .iter()
+        .any(|v| numeric(v).is_some_and(|n| n.fract() != 0.0))
+    {
+        // Text someone filled in (`unknown`) leaves the type alone: the save names it.
+        data_type = Some(column_type_from_cells(&values))
+            .filter(|t| is_numeric_data_type(t))
+            .unwrap_or(data_type);
+    }
+    for (row, value) in values.into_iter().enumerate() {
+        if table.get(row, col) != Some(&value) {
+            table.set(row, col, value);
+        }
+    }
+    table.convert_column(col, &data_type);
+    Ok(())
+}
+
 /// Return `col`'s values with missing cells (null / empty string) filled per strategy.
 pub fn impute_column(
     table: &DataTable,
@@ -47,46 +90,88 @@ pub fn impute_column(
     }
     let fill: CellValue = match strategy {
         ImputeStrategy::Mean | ImputeStrategy::Median => {
-            let nums: Vec<f64> = cur
+            let mut nums: Vec<(f64, &CellValue)> = cur
                 .iter()
                 .filter(|v| !is_missing(Some(v)))
-                .filter_map(numeric)
+                .filter_map(|v| Some((numeric(v)?, v)))
                 .collect();
             if nums.is_empty() {
                 anyhow::bail!("no numeric values to compute {:?}", strategy);
             }
-            let value = if matches!(strategy, ImputeStrategy::Mean) {
-                nums.iter().sum::<f64>() / nums.len() as f64
-            } else {
-                let mut s = nums.clone();
-                s.sort_by(|a, b| a.total_cmp(b));
-                let m = s.len() / 2;
-                if s.len() % 2 == 1 {
-                    s[m]
-                } else {
-                    (s[m - 1] + s[m]) / 2.0
+            let whole = is_whole_type(&table.columns[col].data_type);
+            // Worked out on the digits, as a sum is: the mean of 10.10, 0.20, 5
+            // and 7.5 is 5.7, where floats made it 5.699999999999999 and a
+            // decimal column widened to hold all fifteen places.
+            let number = |exact: Option<Exact>, value: f64| match exact.map(Exact::to_cell) {
+                Some(CellValue::Int(n)) if !whole => {
+                    number_cell(&n.to_string()).unwrap_or(CellValue::Int(n))
                 }
+                Some(cell) => cell,
+                // Past 2^53 a float no longer says which whole number it was.
+                None if whole && value.fract() == 0.0 && value.abs() < 9e15 => {
+                    CellValue::Int(value as i64)
+                }
+                None => CellValue::Float(value),
             };
-            CellValue::Float(value)
+            if matches!(strategy, ImputeStrategy::Mean) {
+                let mut sum = Sum::default();
+                for (n, v) in &nums {
+                    sum.add(exact(v), *n);
+                }
+                number(
+                    sum.exact().and_then(|e| e.div_count(nums.len())),
+                    sum.mean(),
+                )
+            } else {
+                nums.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| break_tie(a.1, b.1)));
+                let m = nums.len() / 2;
+                match (nums[m - usize::from(nums.len().is_multiple_of(2))], nums[m]) {
+                    ((_, low), (_, high)) if low == high => high.clone(),
+                    ((_, CellValue::Int(low)), (_, CellValue::Int(high)))
+                        if low.wrapping_add(*high) % 2 == 0 =>
+                    {
+                        CellValue::Int(low.midpoint(*high))
+                    }
+                    ((low, a), (high, b)) => number(
+                        exact(a)
+                            .zip(exact(b))
+                            .and_then(|(a, b)| a.checked_add(b)?.div_count(2)),
+                        (low + high) / 2.0,
+                    ),
+                }
+            }
         }
         ImputeStrategy::Mode => {
+            use std::cmp::Reverse;
             use std::collections::HashMap;
-            let mut counts: HashMap<String, (usize, CellValue)> = HashMap::new();
-            for v in cur.iter().filter(|v| !is_missing(Some(v))) {
-                let e = counts.entry(v.to_string()).or_insert((0, v.clone()));
-                e.0 += 1;
+            // How often each value stands, and the row it stands in first: of two
+            // equally common values the earlier one wins, the same on every run.
+            let mut counts: HashMap<String, (usize, Reverse<usize>)> = HashMap::new();
+            for (row, v) in cur.iter().enumerate().filter(|(_, v)| !is_missing(Some(v))) {
+                let seen = counts.entry(v.to_string()).or_insert((0, Reverse(row)));
+                seen.0 += 1;
             }
-            counts
+            let (_, Reverse(first)) = counts
                 .into_values()
-                .max_by_key(|(c, _)| *c)
-                .map(|(_, v)| v)
-                .ok_or_else(|| anyhow::anyhow!("no values to compute mode"))?
+                .max()
+                .ok_or_else(|| anyhow::anyhow!("no values to compute mode"))?;
+            cur[first].clone()
         }
         // A time column reads the value as its own type, as a number column
         // reads a number.
         ImputeStrategy::Constant(s) => {
-            match crate::data::times::typed_cell(&table.columns[col].data_type, s) {
+            let data_type = table.columns[col].data_type.as_str();
+            match crate::data::times::typed_cell(data_type, s) {
                 Some(cell) => cell,
+                // A text column takes the text as typed, as pandas' fillna and
+                // a spreadsheet do: `7` in a column of names is the text 7.
+                None if matches!(data_type, "Utf8" | "LargeUtf8" | "Utf8View") => {
+                    CellValue::String(s.clone())
+                }
+                // `00000` is a code, never the number 0.
+                None if crate::data::num_parse::loses_leading_zero(s) => {
+                    CellValue::String(s.clone())
+                }
                 None => match s.parse::<i64>() {
                     Ok(i) => CellValue::Int(i),
                     Err(_) => match s.parse::<f64>() {

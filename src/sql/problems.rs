@@ -50,16 +50,8 @@ impl Finder {
             None | Some(DbEngine::DuckDb) => Finder::DuckDb,
             Some(DbEngine::MongoDb) => Finder::MongoShell,
             Some(e) => Finder::Simple {
-                // Engines whose strings take `\'` for a quote. Anywhere else
-                // `'C:\'` is a whole string and must stay one.
-                backslash_escapes: matches!(
-                    e,
-                    DbEngine::MySql
-                        | DbEngine::Databricks
-                        | DbEngine::BigQuery
-                        | DbEngine::Snowflake
-                        | DbEngine::ClickHouse
-                ),
+                backslash_escapes: super::format::FormatDialect::for_target(Some(e))
+                    .backslash_escapes(),
             },
         }
     }

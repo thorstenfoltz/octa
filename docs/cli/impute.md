@@ -16,13 +16,14 @@ several columns in one run. The data file is the positional argument.
 |---------------|----------------------------------------------------|
 | `mean`        | Column average (numeric columns only).             |
 | `median`      | Middle value (numeric columns only).               |
-| `mode`        | Most common value.                                 |
+| `mode`        | Most common value, on a tie the first one.         |
 | `ffill`       | Forward fill: nearest non-empty value from above.  |
 | `bfill`       | Backward fill: nearest non-empty value from below. |
 | `const:VALUE` | A fixed value, e.g. `const:0` or `const:unknown`.  |
 
 Only empty/null cells are changed. A strategy that doesn't fit the column
-(e.g. `mean` on text) is an error.
+(e.g. `mean` on text) is an error. A whole-number column filled with a
+value that has decimals becomes a decimal column.
 
 ## Examples
 

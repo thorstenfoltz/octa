@@ -109,6 +109,7 @@ impl SqlWorkspace {
         closed.context("closing the scratch database")?;
 
         let mut writer = SqlWorkspace::new()?;
+        writer.set_by_moment(self.by_moment)?;
         writer
             .conn
             .execute(
@@ -385,6 +386,9 @@ fn arrow_to_sqlite_type(arrow_ty: &str) -> &'static str {
     match arrow_ty {
         "Int64" | "Int32" | "Int16" | "Int8" | "Boolean" => "INTEGER",
         "Float64" | "Float32" => "REAL",
+        // No affinity: a decimal's cells go in as they are, numbers as numbers and
+        // digits a float would round as text, which `NUMERIC` would turn into one.
+        t if crate::data::decimal::decimal_parts(t).is_some() || t == "UInt64" => "",
         "Binary" | "LargeBinary" => "BLOB",
         _ => "TEXT",
     }

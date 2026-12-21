@@ -1,4 +1,5 @@
 use super::*;
+use crate::formats::parquet_reader::ParquetReader;
 
 const UTC: &str = r#"Timestamp(Microsecond, Some("UTC"))"#;
 const PLAIN: &str = "Timestamp(Microsecond, None)";
@@ -202,18 +203,18 @@ fn settle_does_what_settings_says_and_names_what_is_lost() {
     };
     for save in [ZoneSave::Ask, ZoneSave::Lose] {
         let mut t = trips();
-        assert_eq!(settle(&mut t, false, &opts(save)), ["pickup"]);
+        assert_eq!(settle(&mut t, None, &opts(save)), ["pickup"]);
         assert_eq!(t.columns, trips().columns, "{save:?}");
     }
     let mut t = trips();
-    assert!(settle(&mut t, false, &opts(ZoneSave::Text)).is_empty());
+    assert!(settle(&mut t, None, &opts(ZoneSave::Text)).is_empty());
     assert_eq!(t.rows[0][0], text("2020-07-01 07:35:48 UTC"));
     let mut t = trips();
-    assert!(settle(&mut t, false, &opts(ZoneSave::Column)).is_empty());
+    assert!(settle(&mut t, None, &opts(ZoneSave::Column)).is_empty());
     assert_eq!(t.columns[2].name, "pickup_tz");
     // A format that keeps zones is left alone, whatever Settings says.
     let mut t = trips();
-    assert!(settle(&mut t, true, &opts(ZoneSave::Text)).is_empty());
+    assert!(settle(&mut t, Some(&ParquetReader), &opts(ZoneSave::Text)).is_empty());
     assert_eq!(t.columns, trips().columns);
 }
 
@@ -221,4 +222,105 @@ fn settle_does_what_settings_says_and_names_what_is_lost() {
 fn the_words_of_the_command_line_are_read_in_any_case() {
     assert_eq!(ZoneSave::parse(" Text "), Some(ZoneSave::Text));
     assert_eq!(ZoneSave::parse("ask"), None, "nobody is asked there");
+}
+
+/// A column as the CSV reader leaves it: the text of the file, typed a date
+/// and time without a zone.
+fn read_from_csv(values: &[&str]) -> DataTable {
+    DataTable {
+        columns: vec![col("at", PLAIN)],
+        rows: values
+            .iter()
+            .map(|v| {
+                vec![if v.is_empty() {
+                    CellValue::Null
+                } else {
+                    clock(v)
+                }]
+            })
+            .collect(),
+        format_name: Some("CSV".into()),
+        ..DataTable::empty()
+    }
+}
+
+fn settled(mut t: DataTable) -> (String, Vec<CellValue>) {
+    OffsetFix::of(&t).apply(&mut t);
+    let cells = t.rows.into_iter().map(|mut r| r.remove(0)).collect();
+    (t.columns.remove(0).data_type, cells)
+}
+
+#[test]
+fn one_shared_offset_becomes_the_zone_of_the_column() {
+    let (data_type, cells) = settled(read_from_csv(&[
+        "2020-07-01T09:35:48+02:00",
+        "",
+        "2020-07-01 10:00:00.5+0200",
+    ]));
+    assert_eq!(data_type, r#"Timestamp(Microsecond, Some("+02:00"))"#);
+    assert_eq!(
+        cells,
+        [
+            clock("2020-07-01 09:35:48"),
+            CellValue::Null,
+            clock("2020-07-01 10:00:00.5")
+        ]
+    );
+    // Other spellings of one zone are one zone, seconds or not.
+    let (data_type, cells) = settled(read_from_csv(&[
+        "2020-07-01T07:35:48.000Z",
+        "2020-07-01 07:35:48 UTC",
+        "2020-07-01T07:35+00:00",
+    ]));
+    assert_eq!(data_type, UTC);
+    assert_eq!(
+        cells,
+        [
+            clock("2020-07-01 07:35:48.000"),
+            clock("2020-07-01 07:35:48"),
+            clock("2020-07-01 07:35:00")
+        ]
+    );
+}
+
+#[test]
+fn offsets_that_differ_leave_the_text_as_it_was() {
+    for values in [
+        ["2020-07-01T09:35:48+02:00", "2020-12-01T09:35:48+01:00"],
+        ["2020-07-01T09:35:48+02:00", "2020-07-01T09:35:48"],
+    ] {
+        let (data_type, cells) = settled(read_from_csv(&values));
+        assert_eq!(data_type, "Utf8");
+        assert_eq!(cells, values.map(text));
+    }
+}
+
+/// No offset, or a column something other than a text file typed: one value
+/// typed into a database column must not turn the column into text.
+#[test]
+fn columns_without_offsets_or_typed_by_a_database_are_left_alone() {
+    assert!(OffsetFix::of(&read_from_csv(&["2020-07-01T09:35:48", ""])).is_empty());
+    assert!(OffsetFix::of(&trips()).is_empty());
+    let mut t = read_from_csv(&["2020-07-01 09:35:48", "2020-07-01T09:35:48+02:00"]);
+    t.format_name = Some("DuckDB".into());
+    assert!(OffsetFix::of(&t).is_empty());
+    assert!(offset_columns(&t).is_empty());
+}
+
+/// The edit on screen counts, not the value under it, and undo brings both
+/// back.
+#[test]
+fn a_pending_edit_is_settled_with_the_column() {
+    let mut t = read_from_csv(&["2020-07-01T09:35:48+02:00", "2020-07-01T09:35:48"]);
+    t.set(1, 0, clock("2020-07-01T10:00:00+02:00"));
+    assert_eq!(offset_columns(&t), [0]);
+    let mut fix = ZoneFix::new(ZoneSave::Lose, Vec::new(), &t.columns, "");
+    fix.offsets = OffsetFix::of(&t);
+    fix.apply_undoable(&mut t);
+    assert_eq!(timestamp_timezone(&t.columns[0].data_type), Some("+02:00"));
+    assert_eq!(t.get(1, 0), Some(&clock("2020-07-01 10:00:00")));
+    t.undo();
+    assert_eq!(t.columns[0].data_type, PLAIN);
+    assert_eq!(t.get(0, 0), Some(&clock("2020-07-01T09:35:48+02:00")));
+    assert_eq!(t.get(1, 0), Some(&clock("2020-07-01T10:00:00+02:00")));
 }

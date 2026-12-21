@@ -130,3 +130,45 @@ fn a_time_column_with_an_empty_row_reads_back_as_time() {
         ]
     );
 }
+
+/// TOML has no empty value: an empty cell leaves its key out, so a number
+/// column with a gap reads back as numbers, not text, and in its place.
+#[test]
+fn an_empty_cell_leaves_its_key_out_and_keeps_the_column_in_place() {
+    use octa::data::{ColumnInfo, DataTable};
+    let col = |name: &str, ty: &str| ColumnInfo {
+        name: name.into(),
+        data_type: ty.into(),
+    };
+    let t = DataTable {
+        columns: vec![
+            col("name", "Utf8"),
+            col("amount", "Int64"),
+            col("city", "Utf8"),
+        ],
+        rows: vec![
+            vec![
+                CellValue::String("Ann".into()),
+                CellValue::Null,
+                CellValue::String("Bonn".into()),
+            ],
+            vec![
+                CellValue::String("Bob".into()),
+                CellValue::Int(2),
+                CellValue::Null,
+            ],
+        ],
+        ..DataTable::empty()
+    };
+    let out = tempfile::NamedTempFile::with_suffix(".toml").unwrap();
+    TomlReader.write_file(out.path(), &t).unwrap();
+    let text = std::fs::read_to_string(out.path()).unwrap();
+    assert!(!text.contains("\"\""), "{text}");
+    let back = TomlReader.read_file(out.path()).unwrap();
+    let names: Vec<&str> = back.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["name", "amount", "city"], "{text}");
+    assert_eq!(back.columns[1].data_type, "Int64");
+    assert_eq!(back.get(0, 1), Some(&CellValue::Null));
+    assert_eq!(back.get(1, 1), Some(&CellValue::Int(2)));
+    assert_eq!(back.get(1, 2), Some(&CellValue::Null));
+}

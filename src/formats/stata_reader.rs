@@ -35,8 +35,12 @@ impl FormatReader for StataReader {
         true
     }
 
+    fn types_dates(&self) -> bool {
+        true
+    }
+
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
-        write_stata(path, table)
+        crate::formats::write_atomically(path, |tmp| write_stata(tmp, table))
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
@@ -47,13 +51,20 @@ impl FormatReader for StataReader {
         let mut characteristic_reader = schema_reader.read_schema()?;
         characteristic_reader.skip_to_end()?;
 
-        let columns: Vec<ColumnInfo> = characteristic_reader
-            .schema()
-            .variables()
+        let variables = characteristic_reader.schema().variables();
+        let times: Vec<Option<Clock>> = variables.iter().map(|v| Clock::of(v.format())).collect();
+        let columns: Vec<ColumnInfo> = variables
             .iter()
-            .map(|v| ColumnInfo {
+            .zip(&times)
+            .map(|(v, time)| ColumnInfo {
                 name: v.name().to_string(),
-                data_type: variable_type_string(v.variable_type()).to_string(),
+                data_type: match time {
+                    Some(Clock::Days) => crate::data::date_infer::DATE_TYPE,
+                    // `%tc` counts milliseconds, so the type says so.
+                    Some(Clock::Millis) => "Timestamp(Millisecond, None)",
+                    None => variable_type_string(v.variable_type()),
+                }
+                .to_string(),
             })
             .collect();
 
@@ -90,8 +101,12 @@ impl FormatReader for StataReader {
             .into_iter()
             .map(|row| {
                 row.into_iter()
-                    .map(|cell| match cell {
-                        Pending::Resolved(v) => v,
+                    .zip(&times)
+                    .map(|(cell, time)| match cell {
+                        Pending::Resolved(v) => match time {
+                            Some(clock) => clock.cell(&v),
+                            None => v,
+                        },
                         Pending::LongRef(key) => match long_strings.get(&key) {
                             Some(ls) => match ls.data_str(encoding) {
                                 Some(s) => CellValue::String(s.into_owned()),
@@ -125,37 +140,48 @@ fn variable_type_string(t: VariableType) -> &'static str {
     }
 }
 
-/// Map an octa column data_type string to the Stata `VariableType` we
-/// will write. For string-shaped columns (`Utf8`, `Date`, `DateTime`,
-/// or any unknown type) the width is the maximum byte length found in
-/// the column, clamped into `1..=2045` (the maximum FixedString width
-/// the dta crate accepts; LongString would push us into v117+ strL
-/// territory and is not currently supported here).
-fn variable_type_for_column(table: &DataTable, col_idx: usize, data_type: &str) -> VariableType {
-    match data_type {
-        "Boolean" | "Int8" => VariableType::Byte,
-        "Int16" => VariableType::Int,
-        "Int32" => VariableType::Long,
-        // Stata `Long` is i32; keep i64 columns intact by widening to Double.
-        "Int64" => VariableType::Double,
-        "Float32" => VariableType::Float,
-        "Float64" => VariableType::Double,
-        _ => {
-            let mut max_len = 0usize;
-            for r in 0..table.row_count() {
-                let s = match table.get(r, col_idx) {
-                    Some(CellValue::Null) | None => continue,
-                    Some(CellValue::Binary(b)) => b.len(),
-                    Some(other) => other.to_string().len(),
-                };
-                if s > max_len {
-                    max_len = s;
-                }
-            }
-            let width = max_len.clamp(1, 2045) as u16;
-            VariableType::FixedString(width)
-        }
+/// The widest fixed text of a `.dta`. Longer text (strL) is not written.
+const TEXT_WIDTH: usize = 2045;
+
+/// The Stata type of a column: the smallest its Octa type names that holds
+/// every value. Stata keeps the top of each whole number range for its missing
+/// values, and a value up there would read back as empty. A column with a value
+/// no number type holds is text as wide as its longest value.
+fn variable_type_for_column(table: &DataTable, col: usize) -> Result<VariableType> {
+    let ColumnInfo { name, data_type } = &table.columns[col];
+    let cells = || (0..table.row_count()).filter_map(|r| table.get(r, col));
+    if (data_type == "Boolean" || crate::data::is_numeric_data_type(data_type))
+        && super::fits_floats(table, col)
+    {
+        let whole = cells().all(|c| !matches!(c, CellValue::Float(_)));
+        let within = |min: i64, max: i64| {
+            whole && cells().all(|c| !matches!(c, CellValue::Int(i) if *i < min || *i > max))
+        };
+        let least = match data_type.as_str() {
+            "Boolean" | "Int8" => 0,
+            "Int16" | "UInt8" => 1,
+            "Int32" | "UInt16" => 2,
+            _ => 3,
+        };
+        return Ok(match least {
+            0 if within(-127, 100) => VariableType::Byte,
+            0..=1 if within(-32_767, 32_740) => VariableType::Int,
+            0..=2 if within(-2_147_483_647, 2_147_483_620) => VariableType::Long,
+            _ if matches!(data_type.as_str(), "Float16" | "Float32") => VariableType::Float,
+            _ => VariableType::Double,
+        });
     }
+    let width = cells()
+        .map(|c| cell_to_stata_string(c).len())
+        .max()
+        .unwrap_or(0);
+    if width > TEXT_WIDTH {
+        anyhow::bail!(
+            "a Stata file holds at most {TEXT_WIDTH} bytes of text in a cell, column '{name}' \
+             has one of {width}"
+        );
+    }
+    Ok(VariableType::FixedString(width.max(1) as u16))
 }
 
 fn default_format_for(vt: VariableType) -> String {
@@ -180,7 +206,8 @@ fn cell_to_stata_string(cell: &CellValue) -> String {
         | CellValue::Date(s)
         | CellValue::DateTime(s)
         | CellValue::Nested(s) => s.clone(),
-        CellValue::Binary(b) => String::from_utf8_lossy(b).into_owned(),
+        // Bytes are no text: a lossy decode garbled them and a NUL ended the
+        // value. The hex the table shows keeps them, as CSV does.
         other => other.to_string(),
     }
 }
@@ -240,17 +267,36 @@ fn write_stata(path: &Path, table: &DataTable) -> Result<()> {
     let mut working = table.clone();
     working.apply_edits();
 
-    // Resolve types up front so the row loop is just allocation + writes.
-    let var_types: Vec<VariableType> = working
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(i, c)| variable_type_for_column(&working, i, &c.data_type))
+    // Dates become the numbers Stata counts them in, under its date formats.
+    let times: Vec<Option<Clock>> = (0..working.col_count())
+        .map(|c| Clock::to_store(&working, c))
         .collect();
+    for (c, time) in times.iter().enumerate() {
+        let Some(clock) = time else { continue };
+        for row in &mut working.rows {
+            if let Some(cell) = row.get_mut(c) {
+                *cell = clock.number(cell);
+            }
+        }
+        working.columns[c].data_type = clock.number_type().to_string();
+    }
+
+    // Resolve types up front so the row loop is just allocation + writes.
+    let var_types: Vec<VariableType> = (0..working.col_count())
+        .map(|c| variable_type_for_column(&working, c))
+        .collect::<Result<_>>()?;
 
     let mut schema_builder = Schema::builder();
-    for (col, vt) in working.columns.iter().zip(var_types.iter().copied()) {
-        let fmt = default_format_for(vt);
+    for ((col, vt), time) in working
+        .columns
+        .iter()
+        .zip(var_types.iter().copied())
+        .zip(&times)
+    {
+        let fmt = time.map_or_else(
+            || default_format_for(vt),
+            |clock| clock.format().to_string(),
+        );
         schema_builder = schema_builder.add_variable(Variable::builder(vt, &col.name).format(fmt));
     }
     let schema = schema_builder
@@ -305,6 +351,94 @@ fn write_stata(path: &Path, table: &DataTable) -> Result<()> {
     Ok(())
 }
 
+/// How Stata counts a date (`%td`, days) or a date and time (`%tc`,
+/// milliseconds), both from 1960-01-01. `%tC` counts leap seconds too, read
+/// here as `%tc` (at most 27 seconds off).
+/// ponytail: weeks, months, quarters, half years and years (`%tw`..`%ty`)
+/// stay numbers, as pyreadstat leaves them.
+#[derive(Clone, Copy)]
+enum Clock {
+    Days,
+    Millis,
+}
+
+/// 1960-01-01, where Stata starts counting.
+const STATA_EPOCH: chrono::NaiveDate = chrono::NaiveDate::from_ymd_opt(1960, 1, 1).unwrap();
+
+impl Clock {
+    /// The count a display format names (`%td`, `%tdDD/NN/CCYY`, the old
+    /// `%d`; `%tc`, `%tC`).
+    fn of(format: &str) -> Option<Clock> {
+        let f = format.trim_start_matches('%').trim_start_matches('-');
+        if f.starts_with("td") || f.starts_with('d') {
+            Some(Clock::Days)
+        } else if f.starts_with("tc") || f.starts_with("tC") {
+            Some(Clock::Millis)
+        } else {
+            None
+        }
+    }
+
+    /// How column `col` is stored, `None` for anything that is not dates.
+    fn to_store(table: &DataTable, col: usize) -> Option<Clock> {
+        use crate::data::date_infer::StoredDate;
+        Some(match crate::data::date_infer::stored_date(table, col)? {
+            StoredDate::Date => Clock::Days,
+            StoredDate::DateTime { .. } => Clock::Millis,
+        })
+    }
+
+    fn format(self) -> &'static str {
+        match self {
+            Clock::Days => "%td",
+            Clock::Millis => "%tc",
+        }
+    }
+
+    fn number_type(self) -> &'static str {
+        match self {
+            Clock::Days => "Int32",
+            Clock::Millis => "Float64",
+        }
+    }
+
+    /// The date a stored count stands for; anything else stays as read.
+    fn cell(self, value: &CellValue) -> CellValue {
+        let count = match value {
+            CellValue::Int(n) => *n as f64,
+            CellValue::Float(f) => *f,
+            other => return other.clone(),
+        };
+        let midnight = STATA_EPOCH.and_time(chrono::NaiveTime::MIN);
+        match self {
+            Clock::Days => STATA_EPOCH
+                .checked_add_signed(chrono::Duration::days(count as i64))
+                .map_or_else(
+                    || value.clone(),
+                    |d| CellValue::Date(d.format("%Y-%m-%d").to_string()),
+                ),
+            Clock::Millis => {
+                let unix =
+                    (midnight - chrono::DateTime::UNIX_EPOCH.naive_utc()).num_milliseconds() as f64;
+                super::sas_reader::moment_cell((count + unix) / 1000.0, 1000)
+            }
+        }
+    }
+
+    /// The count a date cell is stored as.
+    fn number(self, cell: &CellValue) -> CellValue {
+        use crate::data::date_infer::cell_clock;
+        let midnight = STATA_EPOCH.and_time(chrono::NaiveTime::MIN);
+        match (self, cell_clock(cell)) {
+            (Clock::Days, Some(at)) => CellValue::Int((at.date() - STATA_EPOCH).num_days()),
+            (Clock::Millis, Some(at)) => {
+                CellValue::Float((at - midnight).num_milliseconds() as f64)
+            }
+            _ => CellValue::Null,
+        }
+    }
+}
+
 fn dta_value_to_cell(value: &DtaValue<'_>) -> CellValue {
     match value {
         DtaValue::Byte(v) => v
@@ -321,7 +455,7 @@ fn dta_value_to_cell(value: &DtaValue<'_>) -> CellValue {
             .unwrap_or(CellValue::Null),
         DtaValue::Float(v) => v
             .present()
-            .map(|n| CellValue::Float(f64::from(n)))
+            .map(|n| CellValue::Float(crate::data::f32_number(n)))
             .unwrap_or(CellValue::Null),
         DtaValue::Double(v) => v.present().map(CellValue::Float).unwrap_or(CellValue::Null),
         DtaValue::String(s) => CellValue::String(s.as_ref().to_string()),

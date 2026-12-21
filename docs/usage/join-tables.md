@@ -17,6 +17,8 @@ The columns do **not** need the same name, and their **types do not need to
 match** - Octa converts both sides to a common type before comparing (numbers
 when both are numeric, otherwise text). So you can join a numeric `id`
 against a text `ref`, or keep rows where one table's date is `>=` another's.
+Dates and times in two time zones match by the moment, see
+[Two time zones](#two-time-zones).
 Add several conditions to require all of them (an AND join).
 
 Then pick the join type (hover a type in the list for what it keeps):
@@ -58,6 +60,19 @@ more than one, the dialog says so instead of guessing.
 
 `samples/features/trades.csv` and `quotes.csv` in the repository are
 built for trying it.
+
+## Two time zones
+
+On a summer day 09:00 in Berlin and 07:00 in UTC are the same moment, so the
+two match, and the key columns of the result are in UTC.
+
+To match the clocks you see in the tables instead, switch off **Settings > SQL
+> Time zones > Joins compare dates by the moment**. Then 09:00 matches only
+09:00, whatever zones the columns are in, and each column keeps its own time
+zone. The setting holds for this dialog, the [join diagnostics](join-diagnostics.md),
+`octa --join` and the MCP tools `join_tables` and `diagnose_join`. A `JOIN`
+written in SQL has [its own setting](sql.md#two-time-zones-in-one-query), which
+works the other way round by default.
 
 ## Command line and MCP
 

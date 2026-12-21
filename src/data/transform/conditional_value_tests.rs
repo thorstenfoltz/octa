@@ -145,3 +145,19 @@ fn rules_without_a_column_are_skipped() {
             .all(|c| *c == CellValue::String("fallback".into()))
     );
 }
+
+/// An output typed with a leading zero is a code and keeps it.
+#[test]
+fn an_output_with_a_leading_zero_stays_text() {
+    let spec = CaseSpec {
+        rules: vec![rule(
+            vec![CaseCond::on(1, CondOp::Eq, &["west"])],
+            true,
+            "007",
+        )],
+        else_output: "0".into(),
+    };
+    let col = build_case_column(&table(), &spec);
+    assert_eq!(col[0], CellValue::String("007".into()));
+    assert_eq!(col[1], CellValue::Int(0));
+}

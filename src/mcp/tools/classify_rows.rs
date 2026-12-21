@@ -4,7 +4,8 @@
 //! GUI dialog and `octa --classify`.
 //!
 //! The chosen cells leave the machine, so the tool refuses until the user has
-//! switched the feature on; a model calling it cannot do that for them.
+//! switched the feature on or set their own server. A model calling it can do
+//! neither for them, and no parameter says where the cells go.
 
 use std::path::PathBuf;
 
@@ -21,9 +22,10 @@ use crate::mcp::OctaMcpServer;
 
 use super::{ToolContext, read_with_registry};
 
-pub const DESCRIPTION: &str = "Label every row with TypeSafe AI's Jev decision model and write \
-the result. SENDS the cells of `columns` to TypeSafe AI (servers in the United States); it is \
-refused until the user has switched Classify with Jev on and set a key, which only they can do. \
+pub const DESCRIPTION: &str = "Label every row with a decision model (TypeSafe AI's Jev) and \
+write the result. SENDS the cells of `columns` to TypeSafe AI (servers in the United States), or \
+to the user's own server if they have set one; `server` in the answer says which. It is refused \
+until the user has allowed it in Settings, which only they can do. \
 `mode`: `categories` (the answer is one of `categories`, 2 to 255, each a name and an optional \
 description of what belongs there), `yes_no` (true or false), `scale` (a grade on `levels`, 2 to \
 10, lowest first, answered as a number). `instructions` is the question in plain \
@@ -98,6 +100,8 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     out.insert("rows_written".to_string(), Value::from(table.row_count()));
     out.insert("new_column".to_string(), Value::String(name));
     out.insert("output".to_string(), Value::String(target));
+    let server = config.service().to_string();
+    out.insert("server".to_string(), Value::String(server));
     out.insert("model".to_string(), Value::String(config.model));
     out.insert("values_sent".to_string(), Value::from(report.sent));
     out.insert("failed".to_string(), Value::from(report.failed));

@@ -872,9 +872,18 @@ fn apply_time_calc_column(app: &mut OctaApp) {
     // Read once, so a run over midnight gives every row the same day, and
     // before the insert, which shifts a source column at or right of it.
     let today = data::time_calc::today_cell();
+    // Two columns in two zones are measured by the moment, not by their clocks.
+    let pair = matches!(
+        op,
+        TimeCalcOp::Difference { .. } | TimeCalcOp::DurationBetween { .. }
+    )
+    .then(|| vec![(0, state.col_a), (0, state.col_b)])
+    .filter(|_| !state.a_today && !state.b_today);
+    let on_one = data::date_infer::on_one_clock(&[&tab.table], pair.as_slice());
     let rows: Vec<_> = (0..row_count)
-        .map(|row| inputs(&tab.table, &state, row, &today))
+        .map(|row| inputs(&on_one[0], &state, row, &today))
         .collect();
+    drop(on_one);
 
     tab.table.insert_column(
         idx,

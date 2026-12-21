@@ -15,7 +15,7 @@ use octa::data::CellValue;
 
 use crate::mcp::OctaMcpServer;
 
-use super::{ToolContext, cell_from_json, columns_json, read_with_registry};
+use super::{ToolContext, columns_json, read_with_registry};
 
 pub const DESCRIPTION: &str = "Rename, cast, or drop columns of a tabular file and write the \
 result back (the column-level edit `edit_table` does not do). `rename` is a list of \
@@ -24,14 +24,16 @@ Boolean/Date32/Time64(Microsecond)/Duration(Microsecond), or the words time/dura
 names. Operations apply in order: drop, then rename, then cast. Writes to `output_path` (default: \
 overwrite `path`); the output format follows its extension. Database files (SQLite/DuckDB/\
 GeoPackage) are not valid sources or targets. A cast to Date32 or a Timestamp reads the text the \
-way Change type does: one layout per column, values that do not read keep their text (written \
-empty in typed formats such as Parquet) and zones counted per column; \
+way Change type does: one layout per column and zones counted per column; \
 the result is `Date32` or a microsecond `Timestamp` whatever unit or zone the requested type \
 names: zone-less when no value has a zone, the zone every value shares (cells keep their clock, \
 e.g. `Timestamp(Microsecond, Some(\"+02:00\"))`), or UTC when they differ. `zoneless_as` (Timestamp casts) and `keep_zone` settle a column that mixes zones, \
 `zones` keys its counts by zone, `no zone` for values without one, and `date_casts` in the \
 answer reports each such cast with the column's `zone`. A Timestamp cast of a column with zoned and zone-less values \
-needs `zoneless_as` (`text`, `utc` or a zone name), or it is refused and nothing is written.";
+needs `zoneless_as` (`text`, `utc` or a zone name), or it is refused and nothing is written. \
+A cast where any value does not convert is refused and nothing is written: the error names the \
+column, how many values and the first of them (a typed file such as Parquet would write them \
+empty). Only `zoneless_as: text` keeps values as text on purpose.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RenameSpec {
@@ -89,47 +91,33 @@ pub struct Params {
     pub keep_zone: bool,
 }
 
-/// Convert one cell to a target Arrow type, reusing `cell_from_json`'s typing
-/// rules. Numeric targets parse string cells; unparseable values stay as text.
+/// One cell in a target Arrow type, by the rules Change type has. A value that
+/// does not convert keeps its text.
 fn cast_cell(cell: &CellValue, target: &str) -> CellValue {
     if matches!(cell, CellValue::Null) {
         return CellValue::Null;
     }
+    let text = cell.to_string();
     // A time type reads the cell's text in any spelling Octa knows.
     if let Some(kind) = octa::data::times::TimeKind::of_type(target) {
-        let text = cell.to_string();
         return octa::data::times::text_to_cell(kind, &text).unwrap_or(CellValue::String(text));
     }
-    let json = match cell {
-        CellValue::Bool(b) => Value::Bool(*b),
-        CellValue::Int(i) => Value::from(*i),
-        CellValue::Float(f) => Value::from(*f),
-        CellValue::Binary(_) => Value::String(cell.to_string()),
-        other => {
-            let s = other.to_string();
-            let trimmed = s.trim();
-            if target.starts_with("Int") || target.starts_with("UInt") {
-                trimmed
-                    .parse::<i64>()
-                    .map(Value::from)
-                    .unwrap_or(Value::String(s))
-            } else if target.starts_with("Float") || target.contains("Double") {
-                trimmed
-                    .parse::<f64>()
-                    .map(Value::from)
-                    .unwrap_or(Value::String(s))
-            } else if target == "Boolean" {
-                match trimmed.to_ascii_lowercase().as_str() {
-                    "true" | "1" => Value::Bool(true),
-                    "false" | "0" => Value::Bool(false),
-                    _ => Value::String(s),
-                }
-            } else {
-                Value::String(s)
-            }
-        }
+    if target.ends_with("Utf8") {
+        return CellValue::String(text);
+    }
+    // Every width of a number is one kind of cell.
+    let kind = if target.starts_with("Int") || target.starts_with("UInt") {
+        "Int64"
+    } else if target.starts_with("Float") {
+        "Float64"
+    } else {
+        target
     };
-    cell_from_json(&json, target)
+    if octa::data::can_convert_value(cell, kind) {
+        octa::data::convert_value(cell, kind)
+    } else {
+        CellValue::String(text)
+    }
 }
 
 pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
@@ -176,6 +164,13 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
             .ok_or_else(|| anyhow::anyhow!("rename: no such column `{}`", r.from))?;
         table.columns[idx].name = r.to.clone();
     }
+    let names: Vec<String> = table.columns.iter().map(|c| c.name.clone()).collect();
+    let targets: Vec<&str> = p.rename.iter().map(|r| r.to.as_str()).collect();
+    if let Some(name) = octa::data::rename_map::repeated_target(&names, &targets) {
+        anyhow::bail!(
+            "rename: another column is already named `{name}`; a file cannot hold two columns of one name. Nothing was written"
+        );
+    }
 
     let zones = octa::data::retype::ZoneOptions {
         zoneless: match &p.zoneless_as {
@@ -220,6 +215,30 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
                     mix.summary("no zone")
                 );
             }
+            // A value that does not read would keep its text, which a typed
+            // file writes empty, so the cast is refused (user, 2026-12-20).
+            // Zone-less values kept as text by `zoneless_as: text` were asked for.
+            let preview = octa::data::retype::preview_with_zones(&table, idx, tt, zones);
+            let on_purpose = if preview.zones.zoned() > 0
+                && zones.zoneless == octa::data::retype::ZonelessAs::Text
+            {
+                preview.zones.none
+            } else {
+                0
+            };
+            let unreadable = preview.failed.saturating_sub(on_purpose);
+            if unreadable > 0 {
+                let first = match preview.failures.first() {
+                    Some((row, value)) if on_purpose == 0 => {
+                        format!(", the first is `{value}` in row {}", row + 1)
+                    }
+                    _ => String::new(),
+                };
+                anyhow::bail!(
+                    "cast: `{}` cannot become {target}: {unreadable} value(s) do not read as one{first}. Nothing was written",
+                    c.column
+                );
+            }
             let done = octa::data::retype::apply_with_zones(
                 &mut table,
                 idx,
@@ -255,9 +274,48 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
             date_casts.push(Value::Object(report));
             continue;
         }
-        for row in &mut table.rows {
-            if idx < row.len() {
-                row[idx] = cast_cell(&row[idx], &target);
+        let number = ["Int", "UInt", "Float", "Double", "Decimal"]
+            .iter()
+            .any(|n| target.starts_with(n));
+        if number && let Some((row, value)) = octa::data::retype::leading_zero(&table, idx) {
+            anyhow::bail!(
+                "cast: `{}` cannot become a number: `{value}` in row {} would lose its leading zero. Nothing was written",
+                c.column,
+                row + 1
+            );
+        }
+        // A value that does not convert would keep its text, which a typed
+        // file writes empty, so the cast is refused (user, 2026-12-20).
+        let to_text = target.ends_with("Utf8");
+        let mut failed = 0usize;
+        let mut first: Option<(usize, String)> = None;
+        let cast: Vec<CellValue> = table
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(row, cells)| {
+                let cell = cells.get(idx).unwrap_or(&CellValue::Null);
+                let out = cast_cell(cell, &target);
+                if !to_text
+                    && matches!(out, CellValue::String(_))
+                    && !cell.to_string().trim().is_empty()
+                {
+                    failed += 1;
+                    first.get_or_insert_with(|| (row, cell.to_string()));
+                }
+                out
+            })
+            .collect();
+        if let Some((row, value)) = first {
+            anyhow::bail!(
+                "cast: `{}` cannot become {target}: {failed} value(s) do not convert, the first is `{value}` in row {}. Nothing was written",
+                c.column,
+                row + 1
+            );
+        }
+        for (cells, value) in table.rows.iter_mut().zip(cast) {
+            if idx < cells.len() {
+                cells[idx] = value;
             }
         }
         table.columns[idx].data_type = target;
@@ -291,3 +349,7 @@ pub async fn handle(server: &OctaMcpServer, p: Params) -> Result<CallToolResult,
         payload.to_string(),
     )]))
 }
+
+#[cfg(test)]
+#[path = "transform_columns_tests.rs"]
+mod tests;

@@ -99,69 +99,65 @@ fn collect_paths_mixed_nesting() {
     assert_eq!(paths.len(), 5);
 }
 
-// --- set_json_value_at_path ---
+// --- navigate_mut ---
 
 #[test]
 fn set_value_simple_key() {
     let mut v = json!({"a": 1});
-    set_json_value_at_path(&mut v, "a", json!(42)).unwrap();
+    *navigate_mut(&mut v, "a").unwrap() = json!(42);
     assert_eq!(v["a"], json!(42));
 }
 
 #[test]
 fn set_value_nested_dot_path() {
     let mut v = json!({"a": {"b": {"c": 1}}});
-    set_json_value_at_path(&mut v, "a.b.c", json!("hello")).unwrap();
+    *navigate_mut(&mut v, "a.b.c").unwrap() = json!("hello");
     assert_eq!(v["a"]["b"]["c"], json!("hello"));
 }
 
 #[test]
 fn set_value_array_index() {
     let mut v = json!({"items": [10, 20, 30]});
-    set_json_value_at_path(&mut v, "items[1]", json!(99)).unwrap();
+    *navigate_mut(&mut v, "items[1]").unwrap() = json!(99);
     assert_eq!(v["items"][1], json!(99));
 }
 
 #[test]
 fn set_value_mixed_path() {
     let mut v = json!({"data": [{"name": "Alice"}, {"name": "Bob"}]});
-    set_json_value_at_path(&mut v, "data[1].name", json!("Charlie")).unwrap();
+    *navigate_mut(&mut v, "data[1].name").unwrap() = json!("Charlie");
     assert_eq!(v["data"][1]["name"], json!("Charlie"));
 }
 
 #[test]
 fn set_value_root_replace() {
     let mut v = json!(42);
-    set_json_value_at_path(&mut v, "", json!("replaced")).unwrap();
+    *navigate_mut(&mut v, "").unwrap() = json!("replaced");
     assert_eq!(v, json!("replaced"));
 }
 
 #[test]
 fn set_value_invalid_key() {
     let mut v = json!({"a": 1});
-    let result = set_json_value_at_path(&mut v, "nonexistent.deep", json!(1));
-    assert!(result.is_err());
+    assert!(navigate_mut(&mut v, "nonexistent.deep").is_err());
 }
 
 #[test]
 fn set_value_array_out_of_bounds() {
     let mut v = json!({"arr": [1, 2]});
-    let result = set_json_value_at_path(&mut v, "arr[5]", json!(99));
-    assert!(result.is_err());
+    assert!(navigate_mut(&mut v, "arr[5]").is_err());
 }
 
 #[test]
 fn set_value_type_mismatch_not_object() {
     let mut v = json!({"a": 42});
-    let result = set_json_value_at_path(&mut v, "a.b", json!(1));
-    assert!(result.is_err());
+    assert!(navigate_mut(&mut v, "a.b").is_err());
 }
 
 #[test]
 fn set_value_type_mismatch_not_array() {
     let mut v = json!({"a": "text"});
-    let result = set_json_value_at_path(&mut v, "a[0]", json!(1));
-    assert!(result.is_err());
+    assert!(navigate_mut(&mut v, "a[0]").is_err());
 }
 
 // --- max_json_depth ---
@@ -198,6 +194,37 @@ fn max_depth_mixed() {
 fn max_depth_empty_containers() {
     assert_eq!(max_json_depth(&json!({})), 0);
     assert_eq!(max_json_depth(&json!([])), 0);
+}
+
+// --- edited_leaf ---
+
+/// A postcode typed over a postcode: the leading zero and the type both stay.
+#[test]
+fn a_text_stays_a_text_whatever_is_typed() {
+    for typed in ["01235", "1235", "true", "null", " 5 ", ""] {
+        assert_eq!(edited_leaf(&json!("01234"), typed), json!(typed));
+    }
+}
+
+#[test]
+fn any_other_value_takes_the_type_of_what_is_typed() {
+    for old in [json!(1), json!(true), json!(null), json!("")] {
+        assert_eq!(edited_leaf(&old, "42"), json!(42), "{old}");
+        assert_eq!(edited_leaf(&old, "false"), json!(false), "{old}");
+        assert_eq!(edited_leaf(&old, "abc"), json!("abc"), "{old}");
+        // A new key starts empty, and JSON has no number with a leading zero.
+        assert_eq!(edited_leaf(&old, "01234"), json!("01234"), "{old}");
+        assert_eq!(edited_leaf(&old, "-007"), json!("-007"), "{old}");
+        assert_eq!(edited_leaf(&old, "0.5"), json!(0.5), "{old}");
+        assert_eq!(edited_leaf(&old, "0"), json!(0), "{old}");
+    }
+}
+
+/// Kept as a marked text inside Octa, but a number in the file.
+#[test]
+fn a_number_too_long_for_a_float_is_still_a_number() {
+    let long = octa::formats::json_reader::mark_long_number("123456789012345678901234567890");
+    assert_eq!(edited_leaf(&long.expect("too long"), "5"), json!(5));
 }
 
 // --- parse_json_edit ---

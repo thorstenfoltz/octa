@@ -52,7 +52,7 @@ analytics (stays available under `--mcp-read-only`).
 - **Keys are compared as trimmed text**, the same as
   [`suggest_join_keys`](suggest_join_keys.md) and the relationship map. That is
   what makes `1` match `1` when one side came from a CSV and the other from a
-  database.
+  database. When both columns hold numbers, `10` and `10.0` are the same key.
 
 ## See also
 

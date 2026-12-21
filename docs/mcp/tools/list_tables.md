@@ -1,7 +1,7 @@
 # `list_tables`
 
 List the tables inside a multi-table container (SQLite, DuckDB,
-GeoPackage, Microsoft Access, an Excel workbook, a MATLAB file, or a SAS transport file with several datasets). Returns each table's name, column schema, and (when
+GeoPackage, Microsoft Access, an Excel workbook, a MATLAB file, an HDF5 file, or a SAS transport file with several datasets). Returns each table's name, column schema, and (when
 known) row count.
 
 ## When to use
@@ -121,8 +121,9 @@ passing a `table` argument.
 | GeoPackage (`.gpkg`)                      | Spatial + non-spatial tables (geometry blobs surface as Binary)                                         |
 | Excel (`.xlsx`, `.xlsm`, `.xls`, `.xlsb`) | Every sheet, each followed by the tables found on it (`Report, table 1`, ...) when it holds two or more |
 
-The other multi-table formats (Access, MATLAB, SAS transport, NumPy
-`.npz`, PDF, HTML, mail files) list theirs the same way. Single-table
+The other multi-table formats (Access, MATLAB, HDF5, SAS transport, NumPy
+`.npz`, PDF, HTML, mail files) list theirs the same way. An HDF5 file lists
+every dataset at any depth, named by its path (`/sensors/temperature`). Single-table
 formats (Parquet, CSV, ...) return an empty list.
 
 ## See also

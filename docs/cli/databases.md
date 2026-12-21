@@ -196,7 +196,9 @@ and both call the same renderer, so a script reviewed here and a write-back
 applied there cannot drift apart.
 
 Numbers are compared as numbers, so a file's `120.50` and a `numeric(12,2)`
-column's `120.50` do not produce a phantom UPDATE. Columns present only in the
+column's `120.50` do not produce a phantom UPDATE, and neither do true and the
+1 SQLite keeps for it. Text is compared letter by letter, so `0007` and `7` are
+a change. An empty text and no value count as the same. Columns present only in the
 file are reported and skipped; this never emits `ALTER TABLE`.
 
 ## Query timeout

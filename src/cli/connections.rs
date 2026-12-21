@@ -181,6 +181,7 @@ const DB_KEYS: &[&str] = &[
     "srv",
     "authsource",
     "billing_project",
+    "password_over_http",
 ];
 
 /// Turn the value of `--secret-env`'s variable into a [`CloudSecret`].
@@ -512,7 +513,8 @@ fn add_db(
             .with_context(|| format!("`port={p}` is not a port number"))?,
         None => engine.default_port(),
     };
-    let tls = db_tls(engine, spec)?;
+    let mut tls = db_tls(engine, spec)?;
+    tls.password_over_http = password_over_http_key(engine, spec)?;
     let (srv, auth_database) = mongo_keys(engine, spec)?;
     let billing_project = bigquery_keys(engine, spec)?;
     let existing = existing_by_name(&settings.db_connections, name, "database connection")?;
@@ -625,6 +627,7 @@ fn db_tls(engine: DbEngine, spec: &BTreeMap<String, String>) -> Result<DbTls> {
         mode,
         ca_file: opt(spec, "sslrootcert"),
         connect_via,
+        password_over_http: false,
     })
 }
 
@@ -638,6 +641,19 @@ fn spec_auth(engine: DbEngine) -> DbAuth {
     } else {
         DbAuth::Password
     }
+}
+
+/// `password_over_http=` (send the password or API key over plain http:// to
+/// another computer). Elasticsearch, OpenSearch and ClickHouse only, refused
+/// elsewhere.
+fn password_over_http_key(engine: DbEngine, spec: &BTreeMap<String, String>) -> Result<bool> {
+    if !tls::guards_secret_over_http(engine) && spec.contains_key("password_over_http") {
+        bail!(
+            "password_over_http only applies to elasticsearch, opensearch and clickhouse \
+             connections"
+        );
+    }
+    flag(spec, "password_over_http", false)
 }
 
 /// `billing_project=` (the project BigQuery runs query jobs in). BigQuery only,

@@ -26,6 +26,38 @@ impl TabState {
         shows_text(self.view_mode, self.compare_mode)
     }
 
+    /// Untie a database tab from its server, for a save that moves it onto a
+    /// file; `None` for any other tab.
+    pub(crate) fn take_server_link(&mut self) -> Option<crate::app::state::ServerLink> {
+        let origin = self.db_origin.take()?;
+        Some((origin, self.table.db_meta.take()))
+    }
+
+    /// Undo [`Self::take_server_link`]: the file was not written.
+    pub(crate) fn put_server_link(&mut self, link: Option<crate::app::state::ServerLink>) {
+        if let Some((origin, meta)) = link {
+            self.db_origin = Some(origin);
+            self.table.db_meta = meta;
+        }
+    }
+
+    /// A save reached only a temporary copy (a decompressed, decrypted or
+    /// downloaded file), which goes with the tab. Mark the tab unsaved, so
+    /// closing it or Octa asks first and the next Save tries again, the same
+    /// way: text stays text, and a table is not re-parsed from it.
+    pub(crate) fn keep_unsaved(&mut self, wrote_text: bool) {
+        if wrote_text {
+            self.raw_content_modified = true;
+        } else {
+            // ponytail: `structural_changes` is the only "unsaved" flag a
+            // table has, and it also makes `DataTable::formula` withhold
+            // formulas, so the retried save of such an xlsx writes values.
+            // Fix: a separate write-back-pending flag on the tab, counted in
+            // `is_modified`.
+            self.table.structural_changes = true;
+        }
+    }
+
     /// Does a save write the raw text rather than the table? The text holds
     /// edits and is either the side on screen or the side the table was read
     /// from. Otherwise the table is the newer side, and it already carries
@@ -51,8 +83,11 @@ impl TabState {
             (true, false) => self.table_from_text(registry),
             _ => Ok(()),
         };
-        if result.is_ok() && matches!(now.0, ViewMode::JsonTree | ViewMode::YamlTree) {
+        if result.is_ok() && shows_tree(now.0) {
             result = self.tree_from_text();
+        }
+        if result.is_ok() && now.0 == ViewMode::Graph {
+            self.enter_graph();
         }
         match result {
             Ok(()) => self.synced_view = now,
@@ -124,7 +159,7 @@ impl TabState {
     /// After the text changed under the view on screen (Find & Replace), bring
     /// a JSON / YAML tree up to date. Every other view reads the text directly.
     pub(crate) fn refresh_tree_from_text(&mut self) -> Result<(), String> {
-        if matches!(self.view_mode, ViewMode::JsonTree | ViewMode::YamlTree) {
+        if shows_tree(self.view_mode) {
             self.tree_from_text()
         } else {
             Ok(())
@@ -139,7 +174,11 @@ impl TabState {
         let Some(text) = self.raw_content.as_deref() else {
             return Ok(());
         };
-        let yaml = self.view_mode == ViewMode::YamlTree;
+        // The graph shows whichever of the two the file has.
+        let yaml = match self.view_mode {
+            ViewMode::Graph => self.json_value.is_none(),
+            mode => mode == ViewMode::YamlTree,
+        };
         let parsed = if yaml {
             serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
                 .map(|v| octa::formats::yaml_reader::yaml_to_json(&v))
@@ -165,12 +204,31 @@ impl TabState {
         }
         let depth = octa::data::json_util::max_json_depth(&value);
         *slot = Some(value);
-        self.json_tree_rows = None;
+        self.tree_changed();
         self.json_nested_docs.clear();
         self.json_file_max_depth = depth;
         self.json_expand_depth = depth;
         self.json_expand_depth_str = depth.to_string();
         Ok(())
+    }
+
+    /// The document, or what is open in it, changed: the rows of the tree and
+    /// the boxes of the graph no longer fit it.
+    pub(crate) fn tree_changed(&mut self) {
+        self.json_tree_rows = None;
+        self.json_graph.built = None;
+    }
+
+    /// The graph shows what is open in the tree. One box alone is no graph,
+    /// so a document nobody has opened anything in yet starts with the root
+    /// and everything it holds.
+    fn enter_graph(&mut self) {
+        self.tree_changed();
+        if self.json_tree_expanded.iter().all(String::is_empty)
+            && let Some(doc) = self.json_value.as_ref().or(self.yaml_value.as_ref())
+        {
+            self.json_tree_expanded = octa::data::json_util::collect_json_paths(doc, Some(1));
+        }
     }
 
     /// A notebook as this tab holds it, for its cells to be written back
@@ -198,7 +256,7 @@ impl TabState {
         if zones.save == ZoneSave::Ask {
             zones.save = ZoneSave::Text;
         }
-        zone_save::settle(&mut table, false, &zones);
+        zone_save::settle(&mut table, None, &zones);
         let dir = tempfile::tempdir()?;
         let path = dir.path().join(self.scratch_name());
         // Same choice of writer as `do_save_tab_inner`, by the file's
@@ -303,11 +361,18 @@ impl TabState {
     }
 }
 
-fn shows_text(mode: ViewMode, compare: CompareMode) -> bool {
+/// Does the view read the parsed JSON / YAML document?
+fn shows_tree(mode: ViewMode) -> bool {
     matches!(
         mode,
-        ViewMode::Raw | ViewMode::Markdown | ViewMode::JsonTree | ViewMode::YamlTree
-    ) || (mode == ViewMode::Compare && compare == CompareMode::TextDiff)
+        ViewMode::JsonTree | ViewMode::YamlTree | ViewMode::Graph
+    )
+}
+
+fn shows_text(mode: ViewMode, compare: CompareMode) -> bool {
+    matches!(mode, ViewMode::Raw | ViewMode::Markdown)
+        || shows_tree(mode)
+        || (mode == ViewMode::Compare && compare == CompareMode::TextDiff)
 }
 
 fn text_hash(text: &str) -> u64 {

@@ -62,3 +62,89 @@ fn time_types_read_typed() {
         CellValue::Time(52_200_123_456_000)
     );
 }
+
+fn ch(host: &str, port: u16) -> DbConnection {
+    DbConnection {
+        engine: crate::db::DbEngine::ClickHouse,
+        host: host.into(),
+        port,
+        username: "octa".into(),
+        ..DbConnection::file("t".into(), "ch", crate::db::DbEngine::DuckDb, "", false)
+    }
+}
+
+/// A bare host was plain HTTP on every port but 443 and 8443, so the password
+/// on 8123 crossed the network readable, and a typed `http://` was not
+/// understood at all (`https://http://..`). A typed address keeps its port,
+/// else takes Port; a jump host keeps plain HTTP inside the tunnel.
+#[test]
+fn a_bare_host_is_https_and_a_typed_address_is_kept() {
+    assert_eq!(
+        address(&ch("ch.example.com", 8123)),
+        "https://ch.example.com:8123/"
+    );
+    assert_eq!(
+        address(&ch("http://10.0.0.5", 8123)),
+        "http://10.0.0.5:8123/"
+    );
+    assert_eq!(
+        address(&ch("http://10.0.0.5:9000/", 8123)),
+        "http://10.0.0.5:9000/"
+    );
+    assert_eq!(address(&ch("https://[::1]", 8443)), "https://[::1]:8443/");
+    let mut tunnelled = ch("ch.internal", 8123);
+    tunnelled.tunnel_port = Some(40123);
+    assert_eq!(address(&tunnelled), "http://127.0.0.1:40123/");
+    tunnelled.port = 8443;
+    assert_eq!(address(&tunnelled), "https://127.0.0.1:40123/");
+}
+
+/// The password goes in every request's header, so plain HTTP to another
+/// computer is refused before anything is sent, unless the connection trusts
+/// the network. This computer, a tunnel's end and an empty password are fine.
+#[test]
+fn a_password_never_crosses_plain_http_to_another_computer_unasked() {
+    let refused = |conn: &DbConnection, pw: &str| {
+        ClickHouseConnector::connect(conn, Some(pw))
+            .err()
+            .map(|e| format!("{e:#}"))
+    };
+    let far = ch("http://10.0.0.5", 8123);
+    let err = refused(&far, "pw").expect("a password over plain HTTP is refused");
+    assert!(err.starts_with("Octa did not send this to 'ch'"), "{err}");
+    assert!(err.contains("https://"), "{err}");
+    assert_eq!(refused(&far, ""), None);
+    assert_eq!(refused(&ch("http://localhost", 8123), "pw"), None);
+    let mut tunnelled = ch("ch.internal", 8123);
+    tunnelled.tunnel_port = Some(40123);
+    assert_eq!(refused(&tunnelled, "pw"), None);
+    let mut trusted = far;
+    trusted.tls.password_over_http = true;
+    assert_eq!(refused(&trusted, "pw"), None);
+}
+
+/// A bare host on a server without TLS failed with rustls' "corrupt message
+/// of type InvalidContentType".
+#[test]
+fn a_bare_host_on_a_plain_http_server_says_to_write_http() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+            // Read on until Octa hangs up. Closing with the rest of its TLS
+            // greeting unread resets the connection, and Windows then drops
+            // this answer before Octa has read it (os error 10054).
+            while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
+        }
+    });
+    let mut c = ClickHouseConnector::connect(&ch("127.0.0.1", port), None).unwrap();
+    let err = c.query("SELECT 1").unwrap_err();
+    assert!(
+        format!("{err:#}").contains(&format!("http://127.0.0.1:{port}")),
+        "{err:#}"
+    );
+}

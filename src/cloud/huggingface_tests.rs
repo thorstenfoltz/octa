@@ -164,3 +164,20 @@ fn every_write_is_refused_in_words() {
     }
     assert!(!CloudKind::HuggingFace.writable());
 }
+
+/// Both came from a listing, which the server writes: a name that climbs out of
+/// the dataset, and a next page on another host that got the token too.
+#[test]
+fn a_listing_cannot_send_the_token_elsewhere() {
+    let p = provider("http://127.0.0.1:9", "o/n", Some("hf_secret"));
+    for key in ["x/../../../../other/n/resolve/main/a.csv", "./a.csv"] {
+        let e = format!("{:#}", p.get(key).unwrap_err());
+        assert!(e.contains("cannot be named"), "{key}: {e}");
+    }
+    let (other, other_seen) = serve(vec![ok(b"[]", "")]);
+    let link = format!("Link: <{other}/next>; rel=\"next\"\r\n");
+    let (base, _seen) = serve(vec![ok(b"[]", &link)]);
+    provider(&base, "o/n", Some("hf_secret")).list("").unwrap();
+    let head = &other_seen.join().unwrap()[0];
+    assert!(!head.contains("hf_secret"), "{head}");
+}

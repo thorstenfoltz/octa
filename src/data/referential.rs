@@ -17,7 +17,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::data::{CellValue, ColumnInfo, DataTable};
+use crate::data::date_infer::on_one_clock;
+use crate::data::{CellValue, ColumnInfo, DataTable, all_numbers, compare_text};
 
 /// How many distinct offending values to list. The count of orphan rows stays
 /// exact; only the list is capped, because a column with 50,000 bad values is
@@ -70,25 +71,33 @@ impl Report {
     }
 }
 
-/// Check `child.ccol` against `parent.pcol`.
+/// Check `child.ccol` against `parent.pcol`. Dates and times in two zones are matched
+/// by the moment; an orphan is listed as the child shows it.
 pub fn check(parent: &DataTable, pcol: usize, child: &DataTable, ccol: usize) -> Report {
+    let on_one = on_one_clock(&[parent, child], &[vec![(0, pcol), (1, ccol)]]);
+    let numbers = match (parent.columns.get(pcol), child.columns.get(ccol)) {
+        (Some(p), Some(c)) => all_numbers([p, c]),
+        _ => false,
+    };
     let parent_keys: HashSet<String> = (0..parent.row_count())
-        .filter_map(|r| key(parent.get(r, pcol)))
+        .filter_map(|r| key(on_one[0].get(r, pcol), numbers))
         .collect();
 
-    let mut counts: HashMap<String, usize> = HashMap::new();
+    // Per orphaned key: the child's own text for it, and how many rows hold it.
+    let mut counts: HashMap<String, (String, usize)> = HashMap::new();
     let mut report = Report {
         parent_values: parent_keys.len(),
         ..Default::default()
     };
     for r in 0..child.row_count() {
-        match key(child.get(r, ccol)) {
+        match key(on_one[1].get(r, ccol), numbers) {
             None => report.null_keys += 1,
             Some(k) => {
                 report.checked_rows += 1;
                 if !parent_keys.contains(&k) {
                     report.orphan_rows += 1;
-                    *counts.entry(k).or_insert(0) += 1;
+                    let shown = || child.get(r, ccol).map_or(String::new(), |v| v.to_string());
+                    counts.entry(k).or_insert_with(|| (shown(), 0)).1 += 1;
                 }
             }
         }
@@ -96,8 +105,11 @@ pub fn check(parent: &DataTable, pcol: usize, child: &DataTable, ccol: usize) ->
 
     report.orphan_values = counts.len();
     let mut orphans: Vec<Orphan> = counts
-        .into_iter()
-        .map(|(value, rows)| Orphan { value, rows })
+        .into_values()
+        .map(|(value, rows)| Orphan {
+            value: value.trim().to_string(),
+            rows,
+        })
         .collect();
     // Most rows first; ties by value so the output does not reshuffle between
     // runs (a HashMap's order is not stable).
@@ -107,12 +119,13 @@ pub fn check(parent: &DataTable, pcol: usize, child: &DataTable, ccol: usize) ->
     report
 }
 
-/// A cell as a comparable key, or `None` when there is no key at all.
-fn key(cell: Option<&CellValue>) -> Option<String> {
+/// A cell as a comparable key, or `None` when there is no key at all. With
+/// `numbers` (both columns hold numbers) `10` and `10.0` are one key.
+fn key(cell: Option<&CellValue>, numbers: bool) -> Option<String> {
     match cell {
         None | Some(CellValue::Null) => None,
         Some(v) => {
-            let s = v.to_string();
+            let s = compare_text(v, numbers);
             let t = s.trim();
             (!t.is_empty()).then(|| t.to_string())
         }

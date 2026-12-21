@@ -7,14 +7,15 @@ files, except Octa understands the binary formats too. Default
 ## Synopsis
 
 ```bash
-octa --tail FILE [-n N] [-f tsv|json|csv] [--rows N|all]
+octa --tail FILE [--table NAME] [-n N] [-f tsv|json|csv] [--rows N|all]
 ```
 
-| Flag                | Default | Meaning                                                         |
-|---------------------|---------|-----------------------------------------------------------------|
-| `-n N`, `--lines N` | `20`    | Number of trailing rows to print. Must be ≥ 0.                  |
-| `-f`, `--format`    | `tsv`   | Output format (see [CLI overview](index.md#output-formatting)). |
-| `--rows N\|all`     | all     | Limit the read to N rows (see Performance).                     |
+| Flag                | Default | Meaning                                                                 |
+|---------------------|---------|-------------------------------------------------------------------------|
+| `-n N`, `--lines N` | `20`    | Number of trailing rows to print. Must be ≥ 0.                          |
+| `--table NAME`      | first   | Which table of a file that holds several (SQLite, DuckDB, Excel, HDF5). |
+| `-f`, `--format`    | `tsv`   | Output format (see [CLI overview](index.md#output-formatting)).         |
+| `--rows N\|all`     | all     | Limit the read to N rows (see Performance).                             |
 
 ## Examples
 
@@ -54,8 +55,8 @@ is loaded into memory and the last N rows are sliced off.
 ## Notes
 
 - `-n 0` prints just the header row.
-- For multi-table sources (SQLite, DuckDB), Octa loads the first
-  table.
+- For multi-table sources (SQLite, DuckDB, Excel, HDF5), Octa loads
+  the first table unless `--table NAME` names another.
 - Like `--head`, TAB and newline characters in cells are replaced with
   spaces in TSV output; use `-f csv` or `-f json` for lossless output.
 

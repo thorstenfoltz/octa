@@ -133,8 +133,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         );
     }
     let zones = super::zone_options(p.time_zones.as_deref())?;
-    let zones_lost =
-        octa::data::zone_save::settle(&mut table, out_reader.keeps_time_zones(), &zones);
+    let zones_lost = octa::data::zone_save::settle(&mut table, Some(out_reader), &zones);
     if ctx.backup_before_modify && !dest.is_cloud() && output.exists() {
         octa::formats::backup_existing_file(output)?;
     }

@@ -28,9 +28,9 @@ impl FormatReader for TomlReader {
         // a local time elsewhere in the file would count too; that is rare.
         let mut local = std::collections::HashSet::new();
         collect_local_times(&value, &mut local);
-        // The writer turns a null cell into "" (TOML has no null), so an empty
-        // string counts as a gap, like Null. At least one real local time is
-        // still required, so a column of only gaps stays text.
+        // An empty cell has no key (older Octa wrote ""), so an empty string
+        // counts as a gap, like Null. At least one real local time is still
+        // required, so a column of only gaps stays text.
         for col in 0..table.columns.len() {
             let mut has_time = false;
             let all_local = table
@@ -59,6 +59,7 @@ impl FormatReader for TomlReader {
     }
 
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
+        crate::formats::refuse_repeated_names(&table.columns, "a TOML")?;
         let json = crate::formats::json_reader::table_to_json_array(table);
         let mut toml_value = json_to_toml(&json);
         // Time columns go out as TOML local times, not strings.
@@ -84,11 +85,13 @@ impl FormatReader for TomlReader {
         let mut doc = toml::map::Map::new();
         doc.insert("rows".to_string(), toml_value);
         let content = toml::to_string_pretty(&toml::Value::Table(doc))?;
-        std::fs::write(path, content)?;
-        Ok(())
+        crate::formats::write_atomically(path, |tmp| Ok(std::fs::write(tmp, content)?))
     }
 }
 
+/// TOML has no empty value: a null member of a table leaves its key out (a
+/// number column with a gap still reads back as numbers), a null in an array
+/// is `""`, since leaving it out would move the values after it.
 pub fn json_to_toml(value: &serde_json::Value) -> toml::Value {
     match value {
         serde_json::Value::Null => toml::Value::String(String::new()),
@@ -107,6 +110,7 @@ pub fn json_to_toml(value: &serde_json::Value) -> toml::Value {
         serde_json::Value::Object(map) => {
             let table: toml::map::Map<String, toml::Value> = map
                 .iter()
+                .filter(|(_, v)| !v.is_null())
                 .map(|(k, v)| (k.clone(), json_to_toml(v)))
                 .collect();
             toml::Value::Table(table)

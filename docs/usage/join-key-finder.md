@@ -272,4 +272,7 @@ available under `--mcp-read-only`.
   question.
 - Values are compared as trimmed text, so `1` matches `1` across a
   numeric and a text column. That is usually what you want when the two
-  sides came from different systems.
+  sides came from different systems. Between two number columns a number
+  counts by its value, so `10` and `10.0` match: pandas writes an id
+  column with a gap as decimals. On a database tab the server does the
+  counting and compares the text it gives.

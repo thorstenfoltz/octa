@@ -266,10 +266,7 @@ impl LibraryCache {
             })
             .take(80)
             .collect();
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+        let nanos = crate::platform::unique_nanos();
         Ok(dir.join(format!("octa-{slug}-{}-{nanos}.{ext}", std::process::id())))
     }
 

@@ -155,6 +155,11 @@ pub struct SqlWorkspace {
     /// The UTF-8 copies streamed views read, by view name, for files in
     /// another character set (see [`Self::add_view_from_scan`]).
     scan_copies: BTreeMap<String, tempfile::TempPath>,
+    /// Whether zoned columns enter as moments, see [`Self::set_by_moment`].
+    by_moment: bool,
+    /// Per registered table, the columns SQL knows by another name, see
+    /// [`Self::renamed_columns`].
+    renamed: BTreeMap<String, Vec<(String, String)>>,
 }
 
 impl SqlWorkspace {
@@ -189,7 +194,35 @@ impl SqlWorkspace {
             libraries: BTreeMap::new(),
             pushed: Vec::new(),
             scan_copies: BTreeMap::new(),
+            by_moment: false,
+            renamed: BTreeMap::new(),
         })
+    }
+
+    /// Compare dates and times by the moment, whatever zone each column is
+    /// in, instead of by the clocks shown: from now on a column that names a
+    /// zone is registered as a TIMESTAMPTZ, and both connections work and
+    /// answer in UTC, where a file DuckDB reads itself joins in. Only for SQL
+    /// somebody wrote (it follows [`crate::sql::by_moment`]): Octa's own
+    /// queries move their columns to one clock themselves. Returns whether
+    /// anything changed, and then the tables registered before are to be
+    /// registered again.
+    pub fn set_by_moment(&mut self, on: bool) -> Result<bool> {
+        if self.by_moment == on {
+            return Ok(false);
+        }
+        let zone = if on {
+            "SET TimeZone = 'UTC'"
+        } else {
+            "RESET TimeZone"
+        };
+        self.conn.execute_batch(zone)?;
+        self.runner
+            .lock()
+            .map_err(|_| anyhow!("the SQL worker stopped"))?
+            .execute_batch(zone)?;
+        self.by_moment = on;
+        Ok(true)
     }
 
     /// Whether DuckDB would accept `query` over tables shaped like these,
@@ -219,7 +252,7 @@ impl SqlWorkspace {
                 ))?;
             }
             if !data.is_empty() && !tables.iter().any(|(name, _)| name == "data") {
-                create_table_for(&ws.conn, "data", data)?;
+                create_table_for(&ws.conn, "data", data, crate::sql::by_moment())?;
             }
             ws.conn
                 .execute_batch("SET enable_external_access = false")?;
@@ -278,7 +311,7 @@ impl SqlWorkspace {
     pub fn set_active_table_summing(&mut self, table: &DataTable) -> Result<()> {
         self.drop_relation("data")?;
         let columns = crate::data::decimal::summing_columns(table);
-        super::engine::register_table_as(&self.conn, "data", table, &columns)?;
+        super::engine::register_table_as(&self.conn, "data", table, &columns, self.by_moment)?;
         self.tables.insert(
             "data".to_string(),
             RegisteredTable {
@@ -404,7 +437,30 @@ impl SqlWorkspace {
         self.add_table(sql_name, &table, origin)
     }
 
+    /// The columns of the registered tables that SQL knows by another name,
+    /// as (table, own name, name in SQL): a later column whose name differs
+    /// from an earlier one's only in capitals, see
+    /// [`crate::sql::sql_column_names`].
+    pub fn renamed_columns(&self) -> Vec<(String, String, String)> {
+        self.renamed
+            .iter()
+            .flat_map(|(table, cols)| {
+                cols.iter()
+                    .map(|(own, sql)| (table.clone(), own.clone(), sql.clone()))
+            })
+            .collect()
+    }
+
+    /// [`Self::renamed_columns`] as English sentences, for the CLI.
+    pub fn renamed_notes(&self) -> Vec<String> {
+        self.renamed_columns()
+            .into_iter()
+            .map(|(table, column, sql)| super::engine::renamed_note(&table, &column, &sql, true))
+            .collect()
+    }
+
     pub fn remove_table(&mut self, sql_name: &str) -> Result<()> {
+        self.renamed.remove(sql_name);
         if self.tables.remove(sql_name).is_none() {
             bail!("no table named '{sql_name}' in workspace");
         }
@@ -794,7 +850,13 @@ impl SqlWorkspace {
     ) -> Result<()> {
         // DROP first so re-registering `data` after an edit doesn't error.
         self.drop_relation(sql_name)?;
-        register_table_into(&self.conn, sql_name, table)?;
+        register_table_into(&self.conn, sql_name, table, self.by_moment)?;
+        let renamed = super::engine::renamed_columns(&table.columns);
+        if renamed.is_empty() {
+            self.renamed.remove(sql_name);
+        } else {
+            self.renamed.insert(sql_name.to_string(), renamed);
+        }
         self.tables.insert(
             sql_name.to_string(),
             RegisteredTable {

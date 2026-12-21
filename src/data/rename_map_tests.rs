@@ -103,3 +103,23 @@ fn dedupe_result_has_no_duplicates_left() {
     let folded: std::collections::HashSet<String> = out.iter().map(|s| s.to_lowercase()).collect();
     assert_eq!(folded.len(), out.len(), "{out:?}");
 }
+
+#[test]
+fn a_target_another_column_already_carries_is_found() {
+    let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        repeated_target(&names(&["id", "status", "status"]), &["status"]),
+        Some("status")
+    );
+    assert_eq!(
+        repeated_target(&names(&["id", "status", "amount"]), &["status"]),
+        None
+    );
+    // A name repeated before any rename is not one a rename made.
+    assert_eq!(repeated_target(&names(&["a", "a", "b"]), &["b"]), None);
+    // Names differing only in case are two names, as the rename dialog has it.
+    assert_eq!(
+        repeated_target(&names(&["Status", "status"]), &["status"]),
+        None
+    );
+}

@@ -548,7 +548,7 @@ mod v5 {
             MI_UINT32 | MI_UTF32 => each!(u32, |v| CellValue::Int(v as i64)),
             MI_INT64 => each!(i64, CellValue::Int),
             MI_UINT64 => each!(u64, u64_cell),
-            MI_SINGLE => each!(f32, |v| float_cell(v as f64)),
+            MI_SINGLE => each!(f32, |v| float_cell(crate::data::f32_number(v))),
             MI_DOUBLE => each!(f64, float_cell),
             other => bail!("a number element of unknown type {other}"),
         })
@@ -857,7 +857,9 @@ mod v73 {
             };
         }
         Ok(match ds.dtype() {
-            Datatype::FloatingPoint { size: 4, .. } => read!(f32, |v: f32| float_cell(v as f64)),
+            Datatype::FloatingPoint { size: 4, .. } => {
+                read!(f32, |v: f32| float_cell(crate::data::f32_number(v)))
+            }
             Datatype::FloatingPoint { .. } => read!(f64, float_cell),
             Datatype::FixedPoint { size, signed, .. } => match (size, signed) {
                 (1, true) => read!(i8, |v: i8| CellValue::Int(v as i64)),

@@ -21,6 +21,10 @@ impl FormatReader for ArrowIpcReader {
         true
     }
 
+    fn emptied(&self, table: &DataTable) -> Vec<crate::formats::emptied::Emptied> {
+        super::parquet_reader::emptied_cells(table)
+    }
+
     fn supports_write(&self) -> bool {
         true
     }
@@ -57,25 +61,23 @@ impl FormatReader for ArrowIpcReader {
             .collect();
         super::parquet_reader::refuse_unwritable_decimals(table, &types)?;
 
-        let file = File::create(path)?;
-        let mut writer = FileWriter::try_new(file, &schema)?;
-
         let num_rows = table.row_count();
         let mut arrays: Vec<Arc<dyn arrow::array::Array>> = Vec::with_capacity(table.col_count());
 
         for col_idx in 0..table.col_count() {
             let arrow_type =
                 super::parquet_reader::data_type_from_string(&table.columns[col_idx].data_type);
-            let array =
-                super::parquet_reader::build_arrow_array(&arrow_type, table, col_idx, num_rows);
+            let array = super::parquet_reader::build_noted(&arrow_type, table, col_idx, num_rows);
             arrays.push(array);
         }
 
-        let batch = arrow::record_batch::RecordBatch::try_new(schema, arrays)?;
-        writer.write(&batch)?;
-        writer.finish()?;
-
-        Ok(())
+        let batch = arrow::record_batch::RecordBatch::try_new(schema.clone(), arrays)?;
+        super::write_atomically(path, |tmp| {
+            let mut writer = FileWriter::try_new(File::create(tmp)?, &schema)?;
+            writer.write(&batch)?;
+            writer.finish()?;
+            Ok(())
+        })
     }
 }
 

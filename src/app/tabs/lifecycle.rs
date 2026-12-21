@@ -5,6 +5,8 @@ use eframe::egui;
 use crate::app::state::{OctaApp, TabState};
 
 impl OctaApp {
+    /// Close tab `idx`, or have it close once its running upload has arrived
+    /// (`dialogs::upload_wait`).
     pub(crate) fn close_tab(&mut self, idx: usize) {
         // Pinned tabs refuse to close. The user has to unpin them from the
         // tab right-click context menu first; the status bar tells them.
@@ -13,6 +15,15 @@ impl OctaApp {
                 Some((octa::i18n::t("msg.tab_pinned"), std::time::Instant::now()));
             return;
         }
+        if self.tab_uploading(idx) {
+            self.tabs[idx].close_after_upload = true;
+            return;
+        }
+        self.remove_tab(idx);
+    }
+
+    /// [`Self::close_tab`] without its checks.
+    pub(crate) fn remove_tab(&mut self, idx: usize) {
         // Take a snapshot before removal so Ctrl+Shift+T can restore it.
         // Skip wholly empty tabs (no source path, no raw content, no
         // columns) - those would just be re-created empty.
@@ -120,9 +131,11 @@ impl OctaApp {
     }
 
     /// A tab of a quit was dealt with: show the next modified one with the
-    /// prompt, or close Octa when none is left. Does nothing once the quit was
-    /// cancelled, so a save landing afterwards cannot finish it.
+    /// prompt, or close Octa when none is left and no upload is running. Does
+    /// nothing once the quit was cancelled, so a save landing afterwards
+    /// cannot finish it.
     pub(crate) fn next_exit_tab(&mut self, ctx: &egui::Context) {
+        self.exit_after_uploads = false;
         let Some(queue) = self.exit_queue.as_mut() else {
             return;
         };
@@ -135,18 +148,32 @@ impl OctaApp {
                 return;
             }
         }
+        // Closing would cut them short. `upload_over` comes back here.
+        self.exit_after_uploads = !self.cloud_browser.uploads.is_empty();
+        if !self.exit_after_uploads {
+            self.finish_exit(ctx);
+        }
+    }
+
+    pub(crate) fn finish_exit(&mut self, ctx: &egui::Context) {
         self.exit_queue = None;
+        self.exit_after_uploads = false;
         self.confirmed_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    /// The unsaved-changes prompt was dismissed: nothing closes, and whatever
-    /// was going to close after it, a tab group or Octa, stays open too.
+    /// The unsaved-changes prompt or the wait for an upload was dismissed:
+    /// nothing closes, and whatever was going to close after it, a tab group
+    /// or Octa, stays open too.
     pub(crate) fn dismiss_close_prompt(&mut self) {
         self.show_close_confirm = false;
         self.pending_close_tab = None;
         self.close_queue.clear();
         self.exit_queue = None;
+        self.exit_after_uploads = false;
+        for tab in &mut self.tabs {
+            tab.close_after_upload = false;
+        }
     }
 
     /// Toggle the pinned state for the tab at `idx`. Pinning a file-backed

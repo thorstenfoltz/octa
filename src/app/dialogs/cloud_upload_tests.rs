@@ -267,3 +267,26 @@ fn without_a_connection_the_dialog_points_at_settings() {
     assert!(painted_at(&shapes, &t("upload.no_conns")).is_some());
     assert!(painted_at(&shapes, &t("dialog.versions_open_settings")).is_some());
 }
+
+/// The edits are only in the downloaded copy, which goes with the tab, so a
+/// refused upload leaves the tab unsaved.
+#[test]
+fn a_save_that_does_not_reach_the_cloud_is_still_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("t.csv");
+    std::fs::write(&local, "id\n1\n2\n").unwrap();
+    let conn = sftp("127.0.0.1", 1, "u", None);
+    let id = conn.id.clone();
+    let mut app = app_with(conn, "pw");
+    app.tabs[0].table.source_path = Some(local.to_string_lossy().into_owned());
+    app.tabs[0].cloud_origin = Some(crate::app::state::CloudOrigin {
+        conn_id: id,
+        key: "out/t.csv".into(),
+    });
+    app.tabs[0].table.set(0, 0, CellValue::Int(9));
+    app.save_tab(0);
+    let msg = upload_status(&app, 20);
+    assert!(msg.starts_with(&t("cloud.upload_failed")), "{msg}");
+    app.drain_cloud_pending_open(&egui::Context::default());
+    assert!(app.tabs[0].is_modified());
+}

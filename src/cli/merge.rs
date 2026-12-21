@@ -17,6 +17,7 @@ use std::process::ExitCode;
 use octa::data::DataTable;
 use octa::data::merge_versions::{conflict_table, merge_versions};
 use octa::formats::FormatRegistry;
+use octa::formats::write_options::WriteOptions;
 
 use super::OutputFormat;
 use super::output::write_table;
@@ -71,7 +72,12 @@ pub fn run(args: Args, format: OutputFormat) -> anyhow::Result<ExitCode> {
     let merged = result.finish()?;
     match &args.out {
         Some(out) => {
-            write_to(out, &merged, ext.as_deref())?;
+            // Over one of the versions (git's `%A`) it stays written as it was.
+            let opts = versions
+                .iter()
+                .find(|t| t.was_read_from(out))
+                .map_or_else(WriteOptions::default, |t| WriteOptions::over_source(t, out));
+            write_to(out, &merged, ext.as_deref(), &opts)?;
             eprintln!(
                 "merged {} rows x {} columns into {}",
                 merged.row_count(),
@@ -119,11 +125,16 @@ fn read_as(path: &Path, ext: Option<&str>) -> anyhow::Result<DataTable> {
     }
 }
 
-fn write_to(path: &Path, table: &DataTable, ext: Option<&str>) -> anyhow::Result<()> {
+fn write_to(
+    path: &Path,
+    table: &DataTable,
+    ext: Option<&str>,
+    opts: &WriteOptions,
+) -> anyhow::Result<()> {
     let registry = FormatRegistry::new();
     let writer = reader(&registry, path, ext)?;
     if !writer.supports_write() {
         anyhow::bail!("format {} does not support writing", writer.name());
     }
-    writer.write_file(path, table)
+    writer.write_file_with_options(path, table, opts)
 }

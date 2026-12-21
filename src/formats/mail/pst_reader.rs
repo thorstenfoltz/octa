@@ -97,7 +97,7 @@ fn value(v: &PropertyValue, code_page: Option<i64>) -> Option<Value> {
         PropertyValue::Integer16(i) => Value::Int(i64::from(*i)),
         PropertyValue::Integer32(i) => Value::Int(i64::from(*i)),
         PropertyValue::Integer64(i) => Value::Int(*i),
-        PropertyValue::Floating32(f) => Value::Float(f64::from(*f)),
+        PropertyValue::Floating32(f) => Value::Float(crate::data::f32_number(*f)),
         PropertyValue::Floating64(f) => Value::Float(*f),
         PropertyValue::Boolean(b) => Value::Bool(*b),
         PropertyValue::Time(t) => Value::Time(mapi::filetime(u64::try_from(*t).ok()?)?),

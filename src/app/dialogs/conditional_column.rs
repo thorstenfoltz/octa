@@ -707,7 +707,13 @@ fn apply_conditional_column(
     // A chosen type goes through Change type, so values that do not fit keep
     // their text as problem cells (F10) and the status line says how many.
     if let Some(target) = st.output_type {
-        app.run_retype(&[idx], target);
+        let left = app.run_retype(&[idx], target);
+        if !left.is_empty() {
+            let columns = &app.tabs[active].table.columns;
+            let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+            let why = super::retype_column::left_alone_message(&names, &left);
+            app.status_message = Some((why, std::time::Instant::now()));
+        }
     }
     Ok(())
 }

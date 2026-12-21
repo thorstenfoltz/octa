@@ -51,7 +51,7 @@ fn same_as_the_csv(rel: &str) {
             "Utf8",
             "Decimal128(19, 4)",
             "Boolean",
-            "Date",
+            "Date32",
             "Float64",
             "Utf8"
         ],
@@ -70,7 +70,10 @@ fn same_as_the_csv(rel: &str) {
 
     // A column with a time of day stays a date and time.
     let categories = reader.read_table(&path, "categories").unwrap();
-    assert_eq!(categories.columns[1].data_type, "DateTime", "{rel}");
+    assert_eq!(
+        categories.columns[1].data_type, "Timestamp(Microsecond, None)",
+        "{rel}"
+    );
     let cells: Vec<String> = categories
         .rows
         .iter()

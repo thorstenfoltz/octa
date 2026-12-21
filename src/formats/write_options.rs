@@ -215,6 +215,28 @@ pub struct WriteOptions {
     pub fwf: crate::formats::fwf_writer::FwfOptions,
 }
 
+impl WriteOptions {
+    /// How to write `table` to `target`: over the text file it was read from
+    /// with that file's own separator, decimal mark, byte order mark and
+    /// character set, anywhere else with the defaults. The app's own saves
+    /// decide through `TabState::delimited_options`.
+    pub fn over_source(table: &crate::data::DataTable, target: &std::path::Path) -> Self {
+        let mut opts = Self::default();
+        if !table.was_read_from(target) {
+            return opts;
+        }
+        if let Some(layout) = table.source_layout {
+            opts.csv.delimiter = layout.delimiter;
+            opts.csv.decimal_comma = layout.decimal_comma;
+            opts.csv.bom = layout.bom;
+        }
+        if let Some(charset) = table.source_charset {
+            opts.csv.encoding = charset.to_string();
+        }
+        opts
+    }
+}
+
 /// Codec names accepted by the CLI and offered in the GUI, in menu order.
 pub const PARQUET_CODECS: &[&str] = &["uncompressed", "snappy", "zstd", "gzip", "lz4"];
 

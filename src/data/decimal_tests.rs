@@ -402,3 +402,147 @@ fn raw_values_round_trip_through_a_scale() {
     assert_eq!(v.raw_scaled(6), Some(51_433_300));
     assert_eq!(ex("1.5").raw_scaled(0), None);
 }
+
+#[test]
+fn a_value_with_more_places_widens_the_column_to_keep_them() {
+    let wider = |ty: &str, cell: CellValue| wider_to_hold(ty, &cell);
+    // The cases a save used to round: 2.5 to 3, 7.777 to 7.78.
+    assert_eq!(
+        wider("Decimal128(2, 0)", CellValue::Float(2.5)).as_deref(),
+        Some("Decimal128(3, 1)")
+    );
+    assert_eq!(
+        wider("Decimal128(3, 2)", CellValue::Float(7.777)).as_deref(),
+        Some("Decimal128(4, 3)")
+    );
+    // More whole digits, and digits only text can carry.
+    assert_eq!(
+        wider("Decimal128(3, 2)", CellValue::Float(12.5)).as_deref(),
+        Some("Decimal128(4, 2)")
+    );
+    assert_eq!(
+        wider(
+            "Decimal128(3, 2)",
+            CellValue::String("12345678901234567890.123".into())
+        )
+        .as_deref(),
+        Some("Decimal128(23, 3)")
+    );
+    // A value the column holds, trailing zeros or not, changes nothing.
+    assert_eq!(wider("Decimal128(3, 2)", CellValue::Float(1.5)), None);
+    assert_eq!(
+        wider("Decimal128(2, 0)", CellValue::String("2.00".into())),
+        None
+    );
+    assert_eq!(wider("Decimal128(2, 2)", CellValue::Float(0.5)), None);
+    // Nothing to keep, or no decimal column.
+    assert_eq!(wider("Decimal128(3, 2)", CellValue::Null), None);
+    assert_eq!(
+        wider("Decimal128(3, 2)", CellValue::String("n/a".into())),
+        None
+    );
+    assert_eq!(wider("Float64", CellValue::Float(2.5)), None);
+    assert_eq!(wider("Int64", CellValue::Float(2.5)), None);
+    // Past 38 digits the type stays, and the save refuses in words.
+    assert_eq!(
+        wider(
+            "Decimal128(38, 2)",
+            CellValue::String(format!("{}.5", "9".repeat(37)))
+        ),
+        None
+    );
+}
+
+#[test]
+fn float_noise_rounds_away_and_typed_digits_never_count_as_noise() {
+    let noise = 0.1 + 0.2;
+    assert_eq!(noise.to_string(), "0.30000000000000004");
+    assert_eq!(
+        wider_to_hold("Decimal128(3, 2)", &CellValue::Float(noise)),
+        None
+    );
+    // Sixteen significant digits a person typed are kept.
+    assert_eq!(
+        wider_to_hold("Decimal128(3, 2)", &CellValue::Float(1.0000000000001)).as_deref(),
+        Some("Decimal128(14, 13)")
+    );
+    // Text is what was typed, digit for digit.
+    assert_eq!(
+        wider_to_hold(
+            "Decimal128(3, 2)",
+            &CellValue::String("0.30000000000000004".into())
+        )
+        .as_deref(),
+        Some("Decimal128(18, 17)")
+    );
+}
+
+#[test]
+fn an_edit_widens_its_column_and_one_undo_takes_both_back() {
+    let mut table = DataTable {
+        columns: vec![ColumnInfo {
+            name: "amount".into(),
+            data_type: "Decimal128(2, 0)".into(),
+        }],
+        rows: vec![vec![CellValue::Int(2)], vec![CellValue::Int(10)]],
+        ..DataTable::empty()
+    };
+    table.set(0, 0, CellValue::Float(2.5));
+    assert_eq!(table.columns[0].data_type, "Decimal128(3, 1)");
+    table.set(1, 0, CellValue::Int(11));
+    assert_eq!(table.columns[0].data_type, "Decimal128(3, 1)", "11 fits");
+
+    table.undo();
+    table.undo();
+    assert_eq!(table.columns[0].data_type, "Decimal128(2, 0)");
+    assert_eq!(table.get(0, 0), Some(&CellValue::Int(2)));
+    table.redo();
+    assert_eq!(table.columns[0].data_type, "Decimal128(3, 1)");
+    assert_eq!(table.get(0, 0), Some(&CellValue::Float(2.5)));
+}
+
+#[test]
+fn a_database_table_keeps_its_servers_type() {
+    let mut table = DataTable {
+        columns: vec![ColumnInfo {
+            name: "amount".into(),
+            data_type: "Decimal128(3, 2)".into(),
+        }],
+        rows: vec![vec![CellValue::Float(1.5)]],
+        db_meta: Some(crate::data::DbRowMeta {
+            table_name: "t".into(),
+            schema: None,
+            row_tags: vec![Some(0)],
+            original: Default::default(),
+            original_columns: vec!["amount".into()],
+        }),
+        ..DataTable::empty()
+    };
+    table.set(0, 0, CellValue::Float(7.777));
+    assert_eq!(table.columns[0].data_type, "Decimal128(3, 2)");
+}
+
+#[test]
+fn rows_put_in_directly_widen_their_columns_too() {
+    let mut table = DataTable {
+        columns: vec![
+            ColumnInfo {
+                name: "amount".into(),
+                data_type: "Decimal128(3, 2)".into(),
+            },
+            ColumnInfo {
+                name: "note".into(),
+                data_type: "Utf8".into(),
+            },
+        ],
+        rows: vec![
+            vec![CellValue::Float(1.5), CellValue::String("7.777".into())],
+            vec![CellValue::Float(7.777), CellValue::Null],
+            vec![CellValue::Float(12.5), CellValue::Null],
+        ],
+        ..DataTable::empty()
+    };
+    table.widen_decimal_columns();
+    assert_eq!(table.columns[0].data_type, "Decimal128(5, 3)");
+    assert_eq!(table.columns[1].data_type, "Utf8");
+}

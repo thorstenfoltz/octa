@@ -650,6 +650,30 @@ impl Cli {
                 self.shapes.is_some(),
                 "--shapes-exact works with --shapes",
             ),
+            (
+                self.table.is_some(),
+                self.schema.is_some()
+                    || self.head.is_some()
+                    || self.tail.is_some()
+                    || self.sample.is_some()
+                    || self.describe.is_some()
+                    || self.validate_schema.is_some()
+                    || self.unique_columns.is_some()
+                    || self.report.is_some()
+                    || self.check_references.is_some()
+                    || self.compare_distributions.is_some(),
+                "--table works with --schema, --head, --tail, --sample, --describe, \
+                 --validate-schema, --unique-columns, --report, --check-references and \
+                 --compare-distributions",
+            ),
+            (
+                self.table_a.is_some() || self.table_b.is_some(),
+                !self.compare_schemas.is_empty()
+                    || self.check_references.is_some()
+                    || self.compare_distributions.is_some(),
+                "--table-a and --table-b work with --compare-schemas, --check-references and \
+                 --compare-distributions",
+            ),
         ]
         .into_iter()
         .find(|(given, owner, _)| *given && !*owner)
@@ -708,11 +732,15 @@ impl Cli {
             );
         }
         if let Some(p) = &self.schema {
-            return Ok(Some(Action::Schema(p.clone())));
+            return Ok(Some(Action::Schema {
+                path: p.clone(),
+                table: self.table.clone(),
+            }));
         }
         if let Some(p) = &self.head {
             return Ok(Some(Action::Head {
                 path: p.clone(),
+                table: self.table.clone(),
                 n: self.lines,
                 sort: self.sort_args(),
             }));
@@ -720,12 +748,14 @@ impl Cli {
         if let Some(p) = &self.tail {
             return Ok(Some(Action::Tail {
                 path: p.clone(),
+                table: self.table.clone(),
                 n: self.lines,
             }));
         }
         if let Some(p) = &self.sample {
             return Ok(Some(Action::Sample {
                 path: p.clone(),
+                table: self.table.clone(),
                 n: self.lines,
                 seed: self.seed,
             }));

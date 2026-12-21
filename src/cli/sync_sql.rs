@@ -75,14 +75,7 @@ pub fn run(path: PathBuf, db: String, table_spec: String, on: String) -> Result<
 
     print!(
         "{}",
-        render_plan_sql(
-            conn.engine,
-            &schema,
-            &table,
-            &file_table.columns,
-            &keys,
-            &plan,
-        )
+        render_plan_sql(conn.engine, &schema, &table, &synced.columns, &keys, &plan,)
     );
     eprintln!(
         "{} delete(s), {} update(s), {} insert(s)",

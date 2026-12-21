@@ -342,3 +342,32 @@ fn the_raw_text_names_a_time_zone_the_file_cannot_hold() {
         assert_eq!(raw.contains("UTC"), zone_shown, "{save:?}: {raw}");
     }
 }
+
+#[test]
+fn the_graph_follows_the_table_and_the_text_for_json_and_yaml() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tab = tab_of(&dir, "a.json", r#"[{"a": 1}]"#, ViewMode::Table);
+    assert!(tab.available_view_modes().contains(&ViewMode::Graph));
+    tab.table.set(0, 0, CellValue::Int(7));
+    switch(&mut tab, ViewMode::Graph);
+    assert_eq!(tab.view_mode, ViewMode::Graph);
+    assert_eq!(tab.json_value, Some(serde_json::json!([{"a": 7}])));
+
+    // Find & Replace changes the text under the graph.
+    edit_text(&mut tab, r#"[{"a": 8}]"#);
+    tab.refresh_tree_from_text().unwrap();
+    assert_eq!(tab.json_value, Some(serde_json::json!([{"a": 8}])));
+
+    let mut tab = tab_of(&dir, "a.yaml", "a: 1\n", ViewMode::Raw);
+    tab.json_value = None;
+    tab.yaml_value = Some(serde_json::json!({"a": 1}));
+    assert!(tab.available_view_modes().contains(&ViewMode::Graph));
+    edit_text(&mut tab, "a: 2\nb:\n  c: 3\n");
+    switch(&mut tab, ViewMode::Graph);
+    let want = serde_json::json!({"a": 2, "b": {"c": 3}});
+    assert_eq!(tab.yaml_value, Some(want));
+    assert_eq!(tab.json_value, None, "still a YAML file");
+
+    let tab = tab_of(&dir, "a.csv", "a,b\n1,2\n", ViewMode::Table);
+    assert!(!tab.available_view_modes().contains(&ViewMode::Graph));
+}

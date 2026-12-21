@@ -26,17 +26,31 @@ fn check(back: &octa::data::DataTable) {
     );
 }
 
+/// What a CSV of these values reads as: date and time cells holding the text
+/// of the file, under a type that names no zone.
+fn read_csv(dir: &std::path::Path, values: &[&str]) -> octa::data::DataTable {
+    let csv = dir.join("t.csv");
+    std::fs::write(&csv, format!("t\n{}\n", values.join("\n"))).unwrap();
+    let table = CsvReader.read_file(&csv).unwrap();
+    assert_eq!(table.columns[0].data_type, "Timestamp(Microsecond, None)");
+    for (r, v) in values.iter().enumerate() {
+        assert_eq!(table.get(r, 0), Some(&CellValue::DateTime((*v).into())));
+    }
+    table
+}
+
 #[test]
 fn iso_t_fraction_and_offset_text_converts_filled() {
     let dir = tempfile::tempdir().unwrap();
-    let csv = dir.path().join("t.csv");
-    std::fs::write(
-        &csv,
-        "t\n2024-01-15T10:00:00\n2024-01-15T10:00:00.5\n2024-01-15 10:00:00+01:00\n2024-01-15T10:00:00Z\n",
-    )
-    .unwrap();
-    let table = CsvReader.read_file(&csv).unwrap();
-    assert!(matches!(table.get(2, 0), Some(CellValue::DateTime(_))));
+    let table = read_csv(
+        dir.path(),
+        &[
+            "2024-01-15T10:00:00",
+            "2024-01-15T10:00:00.5",
+            "2024-01-15 10:00:00+01:00",
+            "2024-01-15T10:00:00Z",
+        ],
+    );
 
     let pq = dir.path().join("t.parquet");
     ParquetReader.write_file(&pq, &table).unwrap();
@@ -45,6 +59,59 @@ fn iso_t_fraction_and_offset_text_converts_filled() {
     let ipc = dir.path().join("t.arrow");
     ArrowIpcReader.write_file(&ipc, &table).unwrap();
     check(&ArrowIpcReader.read_file(&ipc).unwrap());
+}
+
+/// A writer handed such cells as they are (a merge, a split, a recipe) keeps
+/// every value: Excel has no zone, so an offset goes out as its text, the two
+/// formats with a date-and-time field get the moment. Excel lost the seconds,
+/// dBASE wrote 1970 and SPSS nothing at all.
+#[test]
+fn a_value_with_an_offset_is_never_written_as_something_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = read_csv(
+        dir.path(),
+        &[
+            "2020-07-01T09:35:48+02:00",
+            "2020-07-01 02:35:48-05:00",
+            "2020-07-01T07:35:48Z",
+            "2020-07-01T07:35:48",
+        ],
+    );
+    let registry = octa::formats::FormatRegistry::new();
+    let written = |name: &str, file: &str| -> Vec<String> {
+        let path = dir.path().join(file);
+        let format = registry.reader_by_name(name).unwrap();
+        format.write_file(&path, &table).unwrap();
+        let back = format.read_file(&path).unwrap();
+        (0..back.row_count())
+            .map(|r| back.get(r, 0).unwrap().to_string().replace(".000000", ""))
+            .collect()
+    };
+    let moment = "2020-07-01 07:35:48";
+    assert_eq!(
+        written("Excel", "t.xlsx"),
+        [
+            "2020-07-01T09:35:48+02:00",
+            "2020-07-01 02:35:48-05:00",
+            moment,
+            moment
+        ]
+    );
+    assert_eq!(written("DBF", "t.dbf"), [moment; 4]);
+    assert_eq!(written("SPSS", "t.sav"), [moment; 4]);
+}
+
+/// dBASE holds whole seconds. A value with a fraction loses the fraction, not
+/// the date: it came out as 1970.
+#[test]
+fn a_fraction_of_a_second_costs_dbase_the_fraction_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = read_csv(dir.path(), &["2020-07-01 07:35:48.250"]);
+    let path = dir.path().join("t.dbf");
+    let dbf = octa::formats::dbf_reader::DbfReader;
+    dbf.write_file(&path, &table).unwrap();
+    let back = dbf.read_file(&path).unwrap();
+    assert_eq!(back.get(0, 0).unwrap().to_string(), "2020-07-01 07:35:48");
 }
 
 /// The instant Parquet stores for row `row` of column 0, and the zone its

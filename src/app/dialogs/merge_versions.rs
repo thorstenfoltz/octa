@@ -273,6 +273,13 @@ impl OctaApp {
                     .map(|r| r.name().to_string());
                 new_tab.table.source_path = Some(g.working.to_string_lossy().to_string());
                 new_tab.table.structural_changes = true;
+                // The working file holds conflict markers, so how it is
+                // written comes from our version.
+                if let Some(layout) = new_tab.table.source_layout {
+                    new_tab.csv_delimiter = layout.delimiter;
+                    new_tab.csv_decimal_comma = layout.decimal_comma;
+                    new_tab.csv_bom = layout.bom;
+                }
                 new_tab.parse_error_banner = Some(t("mergev.git_saved_note"));
             }
             None => {
@@ -800,3 +807,7 @@ pub(crate) fn render_merge_versions_dialog(app: &mut OctaApp, ctx: &egui::Contex
         app.merge_versions_dialog = Some(st);
     }
 }
+
+#[cfg(test)]
+#[path = "merge_versions_tests.rs"]
+mod tests;

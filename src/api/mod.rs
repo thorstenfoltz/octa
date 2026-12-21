@@ -212,13 +212,7 @@ impl ApiConnection {
     /// A fresh id. Frozen for the connection's life, because it names the
     /// keyring entry that holds its secret.
     pub fn fresh_id() -> String {
-        format!(
-            "api-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        )
+        format!("api-{}", crate::platform::unique_nanos())
     }
 
     /// Full URL for `path`, or the connection's own path when `None`.

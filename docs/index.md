@@ -56,7 +56,7 @@ MCP tool.
     ---
 
     Sort, filter, search, mark and bookmark rows, or switch to a raw text,
-    JSON tree, map, timeline or record view.
+    JSON tree, JSON graph, map, timeline or record view.
 
     [:octicons-arrow-right-24: View and find](guide/view/index.md)
 

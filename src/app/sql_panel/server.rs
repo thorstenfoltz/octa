@@ -34,8 +34,10 @@ impl OctaApp {
             return;
         };
         match page {
-            Ok(page) => {
+            Ok(mut page) => {
                 if let Some(result) = pane.result.as_mut() {
+                    // The zone SQL answers in can have changed in Settings.
+                    octa::data::date_infer::take_types(&mut page, &result.columns);
                     result.rows.extend(page.rows);
                 }
             }

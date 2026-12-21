@@ -86,7 +86,8 @@ Else     "low"
 - If no rule matches, the **Else** value is used.
 - **Column type** sets the new column's type. On *Automatic*, outputs that
   look like numbers become numeric cells (so the new column can be summed or
-  sorted as numbers) and everything else is text. Pick Text, Whole number,
+  sorted as numbers) and everything else is text. An output with a leading
+  zero, such as `007`, stays text and keeps the zero. Pick Text, Whole number,
   Decimal number, Boolean, Date or Date and time to choose it yourself; this
   works exactly like [Change column type](change-column-type.md), so values
   that do not fit keep their text and are flagged for <kbd>F10</kbd>.

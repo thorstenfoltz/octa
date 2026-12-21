@@ -215,8 +215,10 @@ impl Spool {
 /// and times as ISO 8601 text (JSON has none), bytes as base64.
 pub(crate) fn cell_json(c: &CellValue, column: &ColumnInfo) -> Value {
     use base64::Engine as _;
-    // A zoned column's cells are clocks in its zone, a date here is UTC.
-    let utc = crate::data::date_infer::utc_cell(c, &column.data_type);
+    // A zoned column's cells are clocks in its zone, a date here is UTC. Text
+    // that names its own zone says as much in a document, and stays.
+    let utc = crate::data::timestamp_timezone(&column.data_type)
+        .and_then(|_| crate::data::date_infer::utc_cell(c, &column.data_type));
     let c = utc.as_ref().unwrap_or(c);
     match c {
         CellValue::Null => Value::Null,

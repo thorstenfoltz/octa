@@ -135,7 +135,7 @@ fn dbf_writes_a_date_column_whatever_the_type_name_is_spelled() {
 
         let back = reader.read_file(&path).unwrap();
         assert_eq!(
-            back.columns[1].data_type, "Date",
+            back.columns[1].data_type, "Date32",
             "'{spelling}' must land in a real DBF date field"
         );
         assert_eq!(
@@ -250,4 +250,55 @@ fn a_cpg_sidecar_names_the_character_set() {
         read_names(&legacy_dbf(0x00, utf8), Some("UTF-8")),
         ["Grüße"]
     );
+}
+
+/// A dBASE `F` field is a number written as text, like `N`. The `dbase` crate
+/// parses `F` into an f32, so `1234567.891` opened as 1234567.875 and
+/// `12345.67890123456` as 12345.6787109375 until 2026-12-20; dbfread, pyshp
+/// and GDAL read a double. A deleted record between them is still skipped.
+#[test]
+fn a_float_field_keeps_the_digits_written_in_it() {
+    let fields: [(&[u8], u8); 2] = [(b"FVAL", b'F'), (b"NVAL", b'N')];
+    let values = ["12345.67890123456", "1234567.891", "-98765.4321", "0.1"];
+    let mut out = vec![0x03, 126, 12, 6];
+    out.extend((values.len() as u32 + 1).to_le_bytes());
+    out.extend((32u16 + 32 * 2 + 1).to_le_bytes());
+    out.extend((1u16 + 19 * 2).to_le_bytes());
+    out.extend([0u8; 20]);
+    for (name, kind) in fields {
+        let mut field = name.to_vec();
+        field.resize(11, 0);
+        field.push(kind);
+        field.extend([0u8; 4]);
+        field.extend([19, 11]);
+        field.extend([0u8; 14]);
+        out.extend(field);
+    }
+    out.push(0x0D);
+    let record = |flag: u8, v: &str| {
+        let mut rec = vec![flag];
+        rec.extend(format!("{v:>19}{v:>19}").into_bytes());
+        rec
+    };
+    out.extend(record(b' ', values[0]));
+    out.extend(record(b'*', "999"));
+    for v in &values[1..] {
+        out.extend(record(b' ', v));
+    }
+    out.push(0x1A);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("floats.dbf");
+    std::fs::write(&path, out).unwrap();
+    let table = FormatRegistry::new()
+        .reader_by_name("DBF")
+        .unwrap()
+        .read_file(&path)
+        .unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!(table.row_count(), values.len());
+    for (r, v) in values.iter().enumerate() {
+        let want = CellValue::Float(v.parse().unwrap());
+        assert_eq!(table.get(r, 0), Some(&want), "F row {r}");
+        assert_eq!(table.get(r, 1), Some(&want), "N row {r}");
+    }
 }

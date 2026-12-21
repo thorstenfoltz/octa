@@ -55,6 +55,38 @@ fn dates_are_promoted_only_when_switched_on_and_after_the_trim() {
     assert_eq!(passes.dates.reformatted.len(), 1);
 }
 
+/// A Parquet file or a database says which columns are dates, and a text column
+/// of SQLite turned into one could not be saved any more.
+#[test]
+fn a_file_that_states_its_types_keeps_them() {
+    use super::{PassSwitches, run_load_passes};
+    let on = PassSwitches {
+        trim: true,
+        clean_headers: false,
+        dates: true,
+    };
+    // A spreadsheet's text cell is text too, as Excel and LibreOffice keep it.
+    for (format, cells) in ["SQLite", "Excel", "ODS"].into_iter().flat_map(|f| {
+        [
+            (f, ["2024-04-15", "2025-12-01"]),
+            (f, ["1.10", "1.234,50"]),
+            (f, ["12:30", "08:15"]),
+        ]
+    }) {
+        let mut t = dated(&cells);
+        t.format_name = Some(format.into());
+        let passes = run_load_passes(&mut t, on);
+        assert_eq!(t.columns[0].data_type, "Utf8");
+        assert_eq!(t.rows[0][0].to_string(), cells[0]);
+        assert!(
+            passes.dates.promoted.is_empty() && passes.numbers.is_empty(),
+            "{format}"
+        );
+        assert!(passes.time_casts.is_empty(), "{format}");
+        assert!(passes.number_questions.is_empty());
+    }
+}
+
 /// Clock times are typed before dates and numbers, and remembered for rows
 /// streamed in later.
 #[test]

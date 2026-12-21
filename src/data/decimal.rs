@@ -406,6 +406,68 @@ impl Exact {
     }
 }
 
+/// Whether a column of `data_type` (`Decimal128(p, s)`) holds the number in `cell` with
+/// every digit it has. `false` for a cell that is no number, and for any other type.
+pub fn holds(data_type: &str, cell: &CellValue) -> bool {
+    let (Some((precision, scale)), Some(number)) = (decimal_parts(data_type), Exact::of_cell(cell))
+    else {
+        return false;
+    };
+    let number = number.trimmed();
+    u32::try_from(scale)
+        .ok()
+        .and_then(|scale| scale.checked_sub(number.scale))
+        .and_then(|zeros| 10u128.checked_pow(zeros))
+        .and_then(|up| number.raw.unsigned_abs().checked_mul(up))
+        .is_some_and(|digits| digits < 10u128.pow(u32::from(precision)))
+}
+
+/// The type a `Decimal128(p, s)` column needs once `cell` is put in it, so every
+/// digit of it is kept: 2.5 in a `Decimal128(2, 0)` column makes it
+/// `Decimal128(3, 1)`, where a save rounded it to 3. `None` when the column
+/// already holds it, is no decimal column, the cell is no number, or more than
+/// 38 digits would be needed (a save then refuses it in words). A float that
+/// misses the column's places only in its last bits (0.1 + 0.2 =
+/// 0.30000000000000004 in a two-place column) is float noise: it is left to
+/// round away, as before.
+pub fn wider_to_hold(data_type: &str, cell: &CellValue) -> Option<String> {
+    // Asked for every cell edit, so other columns leave before any allocation.
+    let decimal = data_type
+        .get(..11)
+        .is_some_and(|start| start.eq_ignore_ascii_case("decimal128("));
+    if !decimal || holds(data_type, cell) || float_noise(data_type, cell) {
+        return None;
+    }
+    let mut wider = data_type.to_string();
+    widen_type(&mut wider, std::iter::once(cell));
+    (wider != data_type && holds(&wider, cell)).then_some(wider)
+}
+
+/// Whether `cell` is a float within a few units of its last bit of a number
+/// the column holds: what float arithmetic leaves, never digits someone typed
+/// (fifteen digits or fewer cannot come that close without being equal).
+fn float_noise(data_type: &str, cell: &CellValue) -> bool {
+    let (CellValue::Float(x), Some((_, scale))) = (cell, decimal_parts(data_type)) else {
+        return false;
+    };
+    let places = usize::try_from(scale).unwrap_or(0);
+    let Ok(rounded) = format!("{x:.places$}").parse::<f64>() else {
+        return false;
+    };
+    (x - rounded).abs() <= 4.0 * f64::EPSILON * x.abs().max(rounded.abs())
+        && holds(data_type, &CellValue::Float(rounded))
+}
+
+/// Which of two numbers is larger when their floats come out equal: two 19-digit ids
+/// that differ only past the digits a float holds.
+pub fn break_tie(a: &CellValue, b: &CellValue) -> Ordering {
+    match (a, b) {
+        (CellValue::Int(a), CellValue::Int(b)) => a.cmp(b),
+        (CellValue::Float(_), CellValue::Float(_)) => Ordering::Equal,
+        _ => cmp_decimal(a, b).unwrap_or(Ordering::Equal),
+    }
+}
+
 /// A number written as text, kept exact: a `Float` when the float is the same
 /// number (`1.50` is 1.5), the text itself when it would not be (past about 15
 /// digits). `None` for anything that is no plain decimal number, an exponent

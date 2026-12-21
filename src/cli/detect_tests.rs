@@ -407,3 +407,28 @@ fn the_place_switches_alone_are_refused() {
         assert!(cli.detect_action().is_err(), "{args:?} was accepted");
     }
 }
+
+/// `--table` was read by six actions and dropped by every other without a
+/// word, `--head` included. The four that show a file read it now and the
+/// rest refuse it; `--table-a` / `--table-b` are refused outside their three.
+#[test]
+fn table_names_one_table_for_the_actions_that_take_it_and_is_refused_elsewhere() {
+    for flag in ["--schema", "--head", "--tail", "--sample"] {
+        let table = match detect(&[flag, "f.h5", "--table", "/a/b"]) {
+            Ok(Some(
+                Action::Schema { table, .. }
+                | Action::Head { table, .. }
+                | Action::Tail { table, .. }
+                | Action::Sample { table, .. },
+            )) => table,
+            other => panic!("{flag}: {other:?}"),
+        };
+        assert_eq!(table.as_deref(), Some("/a/b"), "{flag}");
+    }
+    assert!(detect(&["--describe", "a.db", "--table", "t"]).is_ok());
+    assert!(detect(&["--compare-schemas", "a.db", "b.db", "--table-a", "t"]).is_ok());
+    let err = detect(&["--convert", "a.db", "b.csv", "--table", "t"]).unwrap_err();
+    assert!(err.starts_with("--table works with"), "{err}");
+    assert!(detect(&["--head", "f.h5", "--table-a", "t"]).is_err());
+    assert!(detect(&["--dedupe", "f.csv", "--table-b", "t"]).is_err());
+}

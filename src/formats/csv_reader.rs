@@ -98,10 +98,13 @@ pub fn detect_delimiter(path: &Path) -> Option<u8> {
 /// records **before** it may hold fewer, which is what a title block above
 /// the real header looks like (`Report generated 03.10.2026`). At least two
 /// records must hold `C` (a lone title line with a comma is not a table),
-/// unless the text is a single line. Among the candidates that pass, the
-/// one whose run starts earliest wins: the header is the first structured
-/// record, while decimal commas only start in the data below it. Then the
-/// larger `C`, then the order `,;|\t`.
+/// unless the text is a single line, and more than half of the records from
+/// the first one on: a one-column list where two values hold `a|b` has no
+/// separator (Python's `csv.Sniffer` refuses it too). Among the candidates
+/// that pass, the one whose run starts earliest wins: the header is the
+/// first structured record, while decimal commas only start in the data
+/// below it. Then the one more records agree on (a `;` file whose header
+/// names `x,y`), then the larger `C`, then the order `,;|\t`.
 ///
 /// Records are parsed, so a quoted cell holding line breaks (and the
 /// delimiter) stays one record. When no candidate passes that way, the
@@ -156,8 +159,8 @@ fn line_counts(content: &str, delim: u8) -> Vec<usize> {
 
 /// The rule of [`detect_delimiter_in`] over counts per record or per line.
 fn pick_delimiter(multiple_lines: bool, counts_for: impl Fn(u8) -> Vec<usize>) -> Option<u8> {
-    // (first record of the run, count per record, delimiter)
-    let mut best: Option<(usize, usize, u8)> = None;
+    // (first record of the run, records agreeing, count per record, delimiter)
+    let mut best: Option<(usize, usize, usize, u8)> = None;
     for &delim in b",;|\t" {
         let counts = counts_for(delim);
         let Some(c) = most_common_nonzero(&counts) else {
@@ -169,18 +172,19 @@ fn pick_delimiter(multiple_lines: bool, counts_for: impl Fn(u8) -> Vec<usize>) -
         let consistent = counts[..start].iter().all(|&n| n < c)
             && counts[start..].iter().all(|&n| n == c || n == 0);
         let agreeing = counts.iter().filter(|&&n| n == c).count();
-        if !consistent || (agreeing < 2 && multiple_lines) {
+        let most = agreeing * 2 > counts.len() - start;
+        if !consistent || !most || (agreeing < 2 && multiple_lines) {
             continue;
         }
         let better = match best {
             None => true,
-            Some((s, bc, _)) => start < s || (start == s && c > bc),
+            Some((s, ba, bc, _)) => start < s || (start == s && (agreeing, c) > (ba, bc)),
         };
         if better {
-            best = Some((start, c, delim));
+            best = Some((start, agreeing, c, delim));
         }
     }
-    best.map(|(_, _, d)| d)
+    best.map(|(_, _, _, d)| d)
 }
 
 /// The most frequent non-zero value in `counts`; a tie goes to the larger.
@@ -201,12 +205,6 @@ fn most_common_nonzero(counts: &[usize]) -> Option<usize> {
 /// and false keeps its text untouched. Needed because the number pass after
 /// every read skips whole numbers, trusting the reader to have typed them.
 pub(crate) fn type_text_columns(table: &mut DataTable) {
-    let kind = |v: &CellValue| match v {
-        CellValue::Null => 0,
-        CellValue::Date(_) | CellValue::DateTime(_) => 2,
-        CellValue::Bool(_) => 3,
-        _ => 1,
-    };
     'columns: for c in 0..table.columns.len() {
         if table.columns[c].data_type != "Utf8" {
             continue;
@@ -238,6 +236,82 @@ pub(crate) fn type_text_columns(table: &mut DataTable) {
         }
         table.columns[c].data_type = data_type;
     }
+}
+
+/// Which of numbers (text with them), dates and true or false a cell is, 0
+/// for an empty one.
+fn kind(v: &CellValue) -> u8 {
+    match v {
+        CellValue::Null => 0,
+        CellValue::Date(_) | CellValue::DateTime(_) => 2,
+        CellValue::Bool(_) => 3,
+        _ => 1,
+    }
+}
+
+/// Whether a column holds two of numbers, dates and true or false, which no
+/// one type holds: `column_type_from_cells` alone calls such a column after
+/// one of them (dates and numbers `Date32`, true and 1 `Int64`).
+fn kinds_mix<'a>(cells: impl IntoIterator<Item = &'a CellValue>) -> bool {
+    let mut seen = 0;
+    for k in cells.into_iter().map(kind).filter(|&k| k != 0) {
+        if seen == 0 {
+            seen = k;
+        } else if seen != k {
+            return true;
+        }
+    }
+    false
+}
+
+/// Puts back the fields of `columns` as the file spells them, for columns
+/// that turned out text: `TRUE`, `1.50` and `1e3` stay that, as pandas and
+/// DuckDB keep them, rather than `true`, `1.5` and `1000.0`, so a CSV opened
+/// and saved keeps its values. A date holds its text already; a number or
+/// true/false is read again from the file by `open`, in the same order.
+fn keep_as_written<R: std::io::Read>(
+    open: impl Fn() -> csv::Result<csv::Reader<R>>,
+    rows: &mut [Vec<CellValue>],
+    columns: &[usize],
+) -> Result<()> {
+    let mut read_again = false;
+    for row in rows.iter_mut() {
+        for &c in columns {
+            match row.get_mut(c) {
+                Some(cell @ (CellValue::Date(_) | CellValue::DateTime(_))) => {
+                    if let CellValue::Date(s) | CellValue::DateTime(s) = cell {
+                        let text = std::mem::take(s);
+                        *cell = CellValue::String(text);
+                    }
+                }
+                Some(CellValue::Bool(_) | CellValue::Int(_) | CellValue::Float(_)) => {
+                    read_again = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !read_again {
+        return Ok(());
+    }
+    // ponytail: a second parse of the rows read, paid only by a file with such
+    // a column; keep each field's text during the first read if it ever shows.
+    let mut rdr = open()?;
+    let mut record = csv::StringRecord::new();
+    for row in rows.iter_mut() {
+        if !rdr.read_record(&mut record)? {
+            break;
+        }
+        for &c in columns {
+            if let Some(cell @ (CellValue::Bool(_) | CellValue::Int(_) | CellValue::Float(_))) =
+                row.get_mut(c)
+                && let Some(text) = record.get(c)
+            {
+                *cell = CellValue::String(text.to_string());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn infer_cell_value(s: &str) -> CellValue {
@@ -303,10 +377,6 @@ pub struct ReadOptions {
     /// Strip a leading UTF-8 BOM and stray control characters (everything
     /// except tab / CR / LF) before parsing.
     pub strip_bom_controls: bool,
-    /// Keep every field of ragged rows instead of dropping extras. When set,
-    /// the table is widened to the longest record and overflow columns get
-    /// synthetic names, so no value is lost; short rows pad with Null.
-    pub preserve_ragged: bool,
 }
 
 /// A diagnosis of why a delimited file looks malformed, plus the
@@ -320,12 +390,30 @@ pub struct RepairPlan {
 }
 
 fn read_delimited(path: &Path, delimiter: u8, format_name: &str) -> Result<DataTable> {
-    let rdr = csv::ReaderBuilder::new()
-        .delimiter(delimiter)
-        .has_headers(true)
-        .flexible(true)
-        .from_path(path)?;
-    build_table_from_reader(rdr, path, format_name, false, super::initial_load_rows())
+    let open = || {
+        csv::ReaderBuilder::new()
+            .delimiter(delimiter)
+            .has_headers(true)
+            .flexible(true)
+            .from_path(path)
+    };
+    build_table_from_reader(
+        open,
+        path,
+        format_name,
+        delimiter,
+        super::initial_load_rows(),
+    )
+}
+
+/// Whether the file starts with the UTF-8 byte order mark.
+pub fn starts_with_bom(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 3];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && head == *b"\xEF\xBB\xBF"
 }
 
 /// Read a CSV or TSV in whatever character set it is in, or in `forced`.
@@ -382,6 +470,9 @@ pub fn read_delimited_auto(
     let mut table = read_delimited(&copy, delim, format_name)?;
     table.source_path = Some(path.to_string_lossy().to_string());
     table.source_charset = Some(enc.name());
+    if let Some(layout) = &mut table.source_layout {
+        layout.bom = starts_with_bom(path);
+    }
     Ok(table)
 }
 
@@ -443,16 +534,18 @@ pub fn read_delimited_opts(
         content = strip_bom_and_controls(&content);
     }
     let delimiter = opts.delimiter.unwrap_or(default_delimiter);
-    let rdr = csv::ReaderBuilder::new()
-        .delimiter(delimiter)
-        .has_headers(true)
-        .flexible(true)
-        .from_reader(content.as_bytes());
+    let open = || {
+        Ok(csv::ReaderBuilder::new()
+            .delimiter(delimiter)
+            .has_headers(true)
+            .flexible(true)
+            .from_reader(content.as_bytes()))
+    };
     let mut table = build_table_from_reader(
-        rdr,
+        open,
         path,
         format_name,
-        opts.preserve_ragged,
+        delimiter,
         super::initial_load_rows(),
     )?;
     // Any answer is a copy, damaged UTF-8 included, as `read_delimited_auto`.
@@ -475,14 +568,66 @@ fn body_width(header: usize, record_lens: &[usize]) -> usize {
     }
 }
 
+/// A record's cells, every field kept: past the file's `fields` up to the
+/// last one holding a value, so a trailing separator adds nothing.
 fn record_to_row(
     record: &csv::StringRecord,
-    width: usize,
+    fields: usize,
     notes: &mut NumberNotes,
 ) -> Vec<CellValue> {
-    (0..width)
+    let mut row: Vec<CellValue> = (0..fields.max(record.len()))
         .map(|i| field_cell(record.get(i), i, notes))
-        .collect()
+        .collect();
+    while row.len() > fields && row.last() == Some(&CellValue::Null) {
+        row.pop();
+    }
+    row
+}
+
+/// The banner for a table whose rows held more fields than its header names,
+/// `None` otherwise. Excel and LibreOffice put such values in columns of their
+/// own, so does Octa (2026-12-19; until then they were dropped without a word).
+pub fn longer_rows_note(table: &DataTable) -> Option<String> {
+    let layout = table.source_layout.filter(|l| l.longer_rows > 0)?;
+    let added: Vec<&str> = table
+        .columns
+        .get(layout.fields..)?
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    Some(
+        crate::i18n::t("csvread.longer_rows")
+            .replace("{rows}", &layout.longer_rows.to_string())
+            .replace("{columns}", &added.join(", ")),
+    )
+}
+
+/// Rows a background chunk read after the first part: one longer than the
+/// table gets columns added for it, as the first read does, and is counted in
+/// the layout. Every row is made as wide as the table. Returns whether
+/// columns were added.
+pub fn widen_for_longer_rows(table: &mut DataTable, rows: &mut [Vec<CellValue>]) -> bool {
+    let Some(layout) = &mut table.source_layout else {
+        return false;
+    };
+    let fields = layout.fields;
+    layout.longer_rows += rows.iter().filter(|r| r.len() > fields).count();
+    let cols = table.columns.len();
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0).max(cols);
+    for c in cols..width {
+        let data_type = crate::data::column_type_from_cells(rows.iter().filter_map(|r| r.get(c)));
+        let name = overflow_column_name(&table.columns, c);
+        table.columns.push(ColumnInfo { name, data_type });
+    }
+    if width > cols {
+        for row in &mut table.rows {
+            row.resize(width, CellValue::Null);
+        }
+    }
+    for row in rows {
+        row.resize(width, CellValue::Null);
+    }
+    width > cols
 }
 
 /// What the text of each column's numbers said that their cells cannot: an
@@ -534,74 +679,58 @@ fn field_cell(field: Option<&str>, col: usize, notes: &mut NumberNotes) -> CellV
 /// ([`read_delimited`]) and repair ([`read_delimited_opts`]) paths so the
 /// header / row / type-refinement logic lives in one place.
 fn build_table_from_reader<R: std::io::Read>(
-    mut rdr: csv::Reader<R>,
+    open: impl Fn() -> csv::Result<csv::Reader<R>>,
     path: &Path,
     format_name: &str,
-    preserve_ragged: bool,
+    delimiter: u8,
     max_rows: usize,
 ) -> Result<DataTable> {
+    let mut rdr = open()?;
     let headers: Vec<String> = rdr.headers()?.iter().map(|h| h.to_string()).collect();
     let header_count = headers.len();
 
     let mut rows: Vec<Vec<CellValue>> = Vec::new();
     let mut notes = NumberNotes::default();
     let mut truncated = false;
-    // Column count: normally the header width. When preserving ragged rows we
-    // first learn the widest record so overflow fields keep their own columns
-    // instead of being dropped. Only the repair path sets `preserve_ragged`,
-    // so the common streaming path keeps its row-by-row, lower-memory shape.
-    let col_count = if preserve_ragged {
-        let mut records: Vec<csv::StringRecord> = Vec::new();
-        for result in rdr.records() {
-            if records.len() >= max_rows {
-                truncated = true;
-                break;
-            }
-            records.push(result?);
+    // Peek at the first records: a title line above the real header makes
+    // the header narrower than the data, and sizing rows to it would cut
+    // every later field off.
+    let mut records = rdr.records();
+    let mut head: Vec<csv::StringRecord> = Vec::new();
+    for result in records.by_ref().take(BODY_SAMPLE) {
+        head.push(result?);
+    }
+    let lens: Vec<usize> = head.iter().map(|r| r.len()).collect();
+    let fields = body_width(header_count, &lens);
+    // A row with more fields keeps them in columns added after the file's
+    // own, as Excel and LibreOffice keep them.
+    let mut col_count = fields;
+    let mut longer_rows = 0;
+    let mut take = |record: &csv::StringRecord, rows: &mut Vec<Vec<CellValue>>| {
+        let row = record_to_row(record, fields, &mut notes);
+        longer_rows += usize::from(row.len() > fields);
+        col_count = col_count.max(row.len());
+        rows.push(row);
+    };
+    for record in &head {
+        if rows.len() >= max_rows {
+            truncated = true;
+            break;
         }
-        let col_count = records
-            .iter()
-            .map(|r| r.len())
-            .max()
-            .unwrap_or(header_count)
-            .max(header_count);
-        for record in &records {
-            let mut row: Vec<CellValue> = (0..col_count)
-                .map(|i| field_cell(record.get(i), i, &mut notes))
-                .collect();
-            row.resize(col_count, CellValue::Null);
-            rows.push(row);
-        }
-        col_count
-    } else {
-        // Peek at the first records: a title line above the real header
-        // makes the header narrower than the data, and sizing rows to it
-        // would cut every later field off.
-        let mut records = rdr.records();
-        let mut head: Vec<csv::StringRecord> = Vec::new();
-        for result in records.by_ref().take(BODY_SAMPLE) {
-            head.push(result?);
-        }
-        let lens: Vec<usize> = head.iter().map(|r| r.len()).collect();
-        let width = body_width(header_count, &lens);
-        for record in &head {
+        take(record, &mut rows);
+    }
+    if !truncated {
+        for result in records {
             if rows.len() >= max_rows {
                 truncated = true;
                 break;
             }
-            rows.push(record_to_row(record, width, &mut notes));
+            take(&result?, &mut rows);
         }
-        if !truncated {
-            for result in records {
-                if rows.len() >= max_rows {
-                    truncated = true;
-                    break;
-                }
-                rows.push(record_to_row(&result?, width, &mut notes));
-            }
-        }
-        width
-    };
+    }
+    for row in &mut rows {
+        row.resize(col_count, CellValue::Null);
+    }
 
     // Build columns, adding synthetic names for any overflow beyond the header.
     let mut columns: Vec<ColumnInfo> = headers
@@ -640,14 +769,25 @@ fn build_table_from_reader<R: std::io::Read>(
 
     // Refine column types based on actual data
     let mut refined_columns = columns;
+    let mut as_written = Vec::new();
     for (col_idx, col) in refined_columns.iter_mut().enumerate() {
-        col.data_type = notes.settle(
-            col_idx,
-            crate::data::column_type_from_cells(rows.iter().filter_map(|r| r.get(col_idx))),
-        );
+        let cells = || rows.iter().filter_map(|r| r.get(col_idx));
+        col.data_type = notes.settle(col_idx, crate::data::column_type_from_cells(cells()));
+        if col.data_type == "Utf8" || kinds_mix(cells()) {
+            col.data_type = "Utf8".to_string();
+            as_written.push(col_idx);
+        }
     }
+    keep_as_written(open, &mut rows, &as_written)?;
 
     Ok(DataTable {
+        source_layout: Some(crate::data::TextLayout {
+            delimiter,
+            decimal_comma: false,
+            bom: starts_with_bom(path),
+            fields: fields.min(refined_columns.len()),
+            longer_rows,
+        }),
         columns: refined_columns,
         rows,
         source_path: Some(path.to_string_lossy().to_string()),
@@ -713,28 +853,8 @@ pub fn analyze_delimited(path: &Path, default_delimiter: u8) -> Option<RepairPla
         options.delimiter = Some(detected);
     }
 
-    // Ragged rows: record field counts disagree with the header under the
-    // chosen delimiter.
-    let delim = options.delimiter.unwrap_or(default_delimiter);
-    let mut rdr = csv::ReaderBuilder::new()
-        .delimiter(delim)
-        .has_headers(true)
-        .flexible(true)
-        .from_reader(text.as_bytes());
-    let header_len = rdr.headers().map(|h| h.len()).unwrap_or(0);
-    if header_len > 0 {
-        let ragged = rdr
-            .records()
-            .take(200)
-            .filter_map(|r| r.ok())
-            .any(|r| r.len() != header_len);
-        if ragged {
-            issues.push("Rows have inconsistent column counts".to_string());
-            // Repair by widening the table so extra fields keep their own
-            // columns rather than being silently dropped.
-            options.preserve_ragged = true;
-        }
-    }
+    // Rows of other lengths are no defect: every read keeps a longer row's
+    // extra values in added columns and pads a short one.
 
     if issues.is_empty() {
         None
@@ -784,6 +904,9 @@ pub struct ChunkSpec {
     pub num_cols: usize,
     /// The file's character set (`DataTable.source_charset`), `None` = UTF-8.
     pub charset: Option<&'static str>,
+    /// One per column, true where the table's column is text: its fields are
+    /// kept as written, as the first read keeps them. Shorter = typed.
+    pub as_written: Vec<bool>,
 }
 
 /// Where a background chunk load reports to. Always created and moved
@@ -824,6 +947,7 @@ pub fn load_csv_rows_chunk(
         max_rows,
         num_cols,
         charset,
+        as_written,
     } = spec;
     let ChunkSink {
         buffer,
@@ -878,15 +1002,19 @@ pub fn load_csv_rows_chunk(
     // The limit is checked before reading, so the position after the loop is
     // the start of the first record this chunk did not take.
     while loaded < max_rows && rdr.read_record(&mut record)? {
-        let mut row: Vec<CellValue> = (0..num_cols)
-            .map(|i| {
-                record
-                    .get(i)
-                    .map(infer_cell_value)
-                    .unwrap_or(CellValue::Null)
+        // Longer than the table: the drain adds columns for it
+        // (`widen_for_longer_rows`).
+        let mut row: Vec<CellValue> = (0..num_cols.max(record.len()))
+            .map(|i| match record.get(i) {
+                Some(text) if !text.is_empty() && as_written.get(i) == Some(&true) => {
+                    CellValue::String(text.to_string())
+                }
+                field => field.map(infer_cell_value).unwrap_or(CellValue::Null),
             })
             .collect();
-        row.resize(num_cols, CellValue::Null);
+        while row.len() > num_cols && row.last() == Some(&CellValue::Null) {
+            row.pop();
+        }
         batch_buf.push(row);
         loaded += 1;
 

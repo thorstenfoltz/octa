@@ -487,6 +487,7 @@ impl OctaApp {
         tab.csv_save_choice = csv;
         // A new Save As asks about time zones again.
         tab.zone_answer = None;
+        tab.emptied_ok.clear();
         // Writing the whole table over the tab's own file is a Save, whatever
         // the open question said: a copy would leave the tab believing it
         // still differs from its file.
@@ -583,12 +584,17 @@ impl OctaApp {
     // ponytail: upload fires on the direct Save path. A deferred prompt skips
     // it; re-Save after confirming pushes to the cloud. Hook the writer's
     // success points only if a real cloud DB / rounding case turns up.
-    pub(super) fn maybe_upload_cloud(&mut self, tab_idx: usize, path: &std::path::Path) {
+    pub(super) fn maybe_upload_cloud(
+        &mut self,
+        tab_idx: usize,
+        path: &std::path::Path,
+        wrote_text: bool,
+    ) {
         if self.tabs[tab_idx].cloud_origin.is_some()
             && self.cloud_tab_writable(tab_idx)
             && !self.tabs[tab_idx].is_modified()
         {
-            self.upload_cloud_tab(tab_idx, path.to_path_buf());
+            self.upload_cloud_tab(tab_idx, path.to_path_buf(), wrote_text);
         }
     }
 
@@ -670,8 +676,11 @@ impl OctaApp {
         }
         match self.registry.reader_for_path(&path) {
             Some(reader) if reader.supports_write() => {
+                octa::formats::emptied::take();
                 match reader.write_file_with_options(&path, &result, &self.settings.write_options) {
                     Ok(()) => {
+                        let tab = self.tabs[self.active_tab].id;
+                        self.warn_emptied(tab, &octa::formats::emptied::take());
                         self.say_success(
                             octa::i18n::t("msg.exported_to")
                                 .replace("{path}", &path.display().to_string()),
@@ -802,13 +811,14 @@ impl OctaApp {
     /// Write the whole tab to `path`, its own file, then upload a cloud tab's.
     pub(super) fn save_own_file(&mut self, tab_idx: usize, path: &std::path::Path) {
         let busy = self.tabs[tab_idx].saving.is_some();
+        let text = self.tabs[tab_idx].saves_text();
         self.do_save_tab(tab_idx, path.to_path_buf(), SaveMode::Rebase);
         match self.tabs[tab_idx].saving.as_mut() {
             // Written in the background: upload once it lands.
             Some(job) if !busy => job.upload = true,
             // Refused: another save of this tab is still writing.
             Some(_) => {}
-            None => self.maybe_upload_cloud(tab_idx, path),
+            None => self.maybe_upload_cloud(tab_idx, path, text),
         }
     }
 
@@ -883,6 +893,11 @@ impl OctaApp {
         }
         if self.tabs[tab_idx].large.is_some() {
             self.start_large_export(tab_idx, path, mode);
+            return;
+        }
+        // Values the format would leave empty. Asked before the time zones are
+        // settled, which can change the tab.
+        if self.ask_about_emptied(tab_idx, &path, mode) {
             return;
         }
         // A time zone the format cannot hold: asked about, or settled the way
@@ -982,7 +997,7 @@ impl OctaApp {
                 self.tabs[tab_idx].assistant_modified = false;
             }
             let tab = &mut self.tabs[tab_idx];
-            match std::fs::write(&path, bytes) {
+            match octa::formats::write_atomically(&path, |tmp| Ok(std::fs::write(tmp, bytes)?)) {
                 Ok(()) if mode == SaveMode::Rebase => {
                     tab.table.source_path = Some(path.to_string_lossy().to_string());
                     // The table catches up with the text it was saved from.
@@ -1014,7 +1029,7 @@ impl OctaApp {
                 Err(e) => {
                     self.forget_upload(&path);
                     self.status_message = Some((
-                        octa::i18n::t("msg.save_failed").replace("{error}", &e.to_string()),
+                        octa::i18n::t("msg.save_failed").replace("{error}", &format!("{e:#}")),
                         std::time::Instant::now(),
                     ));
                 }
@@ -1078,10 +1093,10 @@ impl OctaApp {
         // to diff-save against the brand-new file, and detach the tab from the
         // server. A copy writes a clone (db_meta already dropped by
         // clone_with_rows) and keeps the tab live.
-        if mode == SaveMode::Rebase && tab.db_origin.is_some() {
-            tab.db_origin = None;
-            tab.table.db_meta = None;
-        }
+        // Put back when the write fails.
+        let server = (mode == SaveMode::Rebase)
+            .then(|| tab.take_server_link())
+            .flatten();
         let written_rows = snapshot_rows.as_ref().map_or(0, Vec::len);
 
         // A `.csv` or `.tsv` target is written here rather than by the
@@ -1101,6 +1116,7 @@ impl OctaApp {
         });
 
         let Some(reader) = self.registry.reader_for_path(&path) else {
+            self.tabs[tab_idx].put_server_link(server);
             self.status_message = Some((
                 octa::i18n::t("msg.no_writer").replace(
                     "{file}",
@@ -1114,6 +1130,7 @@ impl OctaApp {
             return;
         };
         if !reader.supports_write() {
+            self.tabs[tab_idx].put_server_link(server);
             self.status_message = Some((
                 octa::i18n::t("msg.write_unsupported").replace("{format}", reader.name()),
                 std::time::Instant::now(),
@@ -1298,12 +1315,14 @@ impl OctaApp {
                 slice_rows,
             );
             job.assistant_backup = assistant_backup;
+            job.server = server;
             tab.saving = Some(job);
             return;
         }
 
         for step in &before {
             if let Err(msg) = step.run() {
+                self.tabs[tab_idx].put_server_link(server);
                 self.status_message = Some((msg, std::time::Instant::now()));
                 return;
             }
@@ -1374,6 +1393,7 @@ impl OctaApp {
                 // Nothing reached the disk, so the tab must stay
                 // unsaved: otherwise the dirty marker clears, closing
                 // it asks nothing and the edits are lost.
+                self.tabs[tab_idx].put_server_link(server);
                 if let Some(edits) = pending_edits {
                     self.tabs[tab_idx].table.edits = edits;
                 }
@@ -1585,22 +1605,7 @@ impl OctaApp {
                 tab.protected_origin = None;
                 tab.custom_tab_label = None;
             } else if let Some(Err(e)) = back {
-                // The edits now live only in the plain copy, which goes with
-                // the tab. Keep the tab unsaved, so closing it or Octa asks
-                // first and the next Save tries the zip again, the same way:
-                // text stays text, and a table is not re-parsed from it.
-                let tab = &mut self.tabs[tab_idx];
-                if wrote_text {
-                    tab.raw_content_modified = true;
-                } else {
-                    // ponytail: `structural_changes` is the only "unsaved"
-                    // flag a table has, and it also makes
-                    // `DataTable::formula` withhold formulas, so the retried
-                    // save of a protected xlsx writes values. Fix: a separate
-                    // write-back-pending flag on the tab, counted in
-                    // `is_modified`.
-                    tab.table.structural_changes = true;
-                }
+                self.tabs[tab_idx].keep_unsaved(wrote_text);
                 self.status_message = Some((
                     octa::i18n::t("passphrase.save_back_failed")
                         .replace("{zip}", &origin.zip.display().to_string())
@@ -1623,6 +1628,7 @@ impl OctaApp {
                     .replace("{error}", &e.to_string()),
                 std::time::Instant::now(),
             ));
+            self.tabs[tab_idx].keep_unsaved(wrote_text);
         }
     }
 }

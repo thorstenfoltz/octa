@@ -167,7 +167,7 @@ fn spss_writer_round_trips_basic_types() {
     assert_eq!(read.columns[1].data_type, "Utf8");
     assert_eq!(read.columns[2].data_type, "Float64");
     assert_eq!(read.columns[3].data_type, "Float64");
-    assert_eq!(read.columns[4].data_type, "Date");
+    assert_eq!(read.columns[4].data_type, "Date32");
 
     // Row 0
     assert!(matches!(

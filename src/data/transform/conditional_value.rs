@@ -188,10 +188,14 @@ pub fn infer_case_column_type(cells: &[CellValue]) -> String {
 
 /// Turn a user-typed output literal into the tightest [`CellValue`]: empty ->
 /// `Null`, integer -> `Int`, decimal -> `Float`, otherwise the verbatim text.
+/// A leading zero (`007`) makes it a code, kept as typed.
 fn literal_to_cell(s: &str) -> CellValue {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return CellValue::Null;
+    }
+    if crate::data::num_parse::loses_leading_zero(trimmed) {
+        return CellValue::String(s.to_string());
     }
     if let Ok(i) = trimmed.parse::<i64>() {
         return CellValue::Int(i);

@@ -25,8 +25,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::data::date_infer::{
-    DateLayout, DateTimeLayout, Reading, ZoneMix, clock_in, datetime_type, format_moment, utc_of,
-    zone_mix, zone_name,
+    DateLayout, DateTimeLayout, Reading, ZoneMix, clock_text_in, datetime_type, format_moment,
+    utc_of, zone_mix, zone_name,
 };
 use crate::data::{CellValue, DataTable, UndoAction, can_convert_value, convert_value};
 
@@ -217,6 +217,10 @@ impl TargetType {
         }
     }
 
+    fn is_number(self) -> bool {
+        matches!(self, TargetType::Integer | TargetType::Float)
+    }
+
     /// Whether a column typed `data_type` already is this target. A date
     /// and time is one with or without a zone.
     pub fn is_type_of(self, data_type: &str) -> bool {
@@ -255,6 +259,9 @@ pub struct RetypePreview {
     /// Up to [`FAILURE_SAMPLE`] of those failures, in row order, as
     /// `(row index, the value as shown)`.
     pub failures: Vec<(usize, String)>,
+    /// For a number: the first value that would lose a leading zero, as
+    /// `(row index, text)`. Such a column is never converted.
+    pub leading_zero: Option<(usize, String)>,
     /// The zones of a date-and-time column, over every value. Empty for
     /// other targets.
     pub zones: ZoneMix,
@@ -273,6 +280,9 @@ pub struct RetypeOutcome {
     /// Set under [`Strictness::Strict`] when the conversion was refused:
     /// how many values would not have converted. The column is untouched.
     pub refused: Option<usize>,
+    /// Set when the column was left untouched because a value would have
+    /// lost a leading zero, as [`RetypePreview::leading_zero`] names it.
+    pub leading_zero: Option<(usize, String)>,
     /// The column's zones, as the preview counts them.
     pub zones: ZoneMix,
     /// The zone the column's type names, as the preview gives it.
@@ -411,9 +421,9 @@ fn plan(table: &DataTable, col: usize, target: TargetType, opts: ZoneOptions) ->
 /// without a zone follows the options only when others in its column have
 /// one; in a column without zones it is read as written, as always. A moment
 /// with a zone is given as the clock in the column's zone.
-fn read_moment(reading: Reading, plan: &Plan) -> Option<chrono::NaiveDateTime> {
+fn read_moment(reading: Reading, plan: &Plan) -> Option<String> {
     if reading.zone.is_none() && plan.zones.zoned() == 0 {
-        return Some(reading.moment);
+        return Some(format_moment(reading.moment));
     }
     let utc = match (reading.zone, plan.existing.as_deref(), plan.opts.zoneless) {
         (Some(_), _, _) | (None, None, ZonelessAs::Utc) => reading.moment,
@@ -428,7 +438,11 @@ fn read_moment(reading: Reading, plan: &Plan) -> Option<chrono::NaiveDateTime> {
             }
         }
     };
-    Some(plan.zone.as_deref().map_or(utc, |z| clock_in(utc, z)))
+    Some(
+        plan.zone
+            .as_deref()
+            .map_or_else(|| format_moment(utc), |z| clock_text_in(utc, z)),
+    )
 }
 
 /// What one cell becomes. The single place the decision is made, so a
@@ -463,7 +477,7 @@ fn classify(value: &CellValue, target: TargetType, plan: &Plan) -> Outcome {
                 .read(s)
                 .and_then(|reading| read_moment(reading, plan))
                 .map_or(Outcome::Failed, |m| {
-                    Outcome::Converted(CellValue::DateTime(format_moment(m)))
+                    Outcome::Converted(CellValue::DateTime(m))
                 }),
             // A date target with no usable layout: nothing in the column
             // parsed, so every value keeps its text.
@@ -486,6 +500,19 @@ fn direct(value: &CellValue, target: TargetType) -> Outcome {
     }
 }
 
+/// The first value of `col` that would lose a leading zero as a number, as
+/// `(row index, text)`: `01067` is a postcode, not 1067. That is an error
+/// (user, 2026-12-17), and the whole column stays text: half a postcode
+/// column as numbers helps nobody.
+pub fn leading_zero(table: &DataTable, col: usize) -> Option<(usize, String)> {
+    (0..table.row_count()).find_map(|row| match table.get(row, col) {
+        Some(CellValue::String(s)) if crate::data::num_parse::loses_leading_zero(s) => {
+            Some((row, s.clone()))
+        }
+        _ => None,
+    })
+}
+
 /// Count what `target` would do to `col`, changing nothing.
 pub fn preview_retype(table: &DataTable, col: usize, target: TargetType) -> RetypePreview {
     preview_with_zones(table, col, target, ZoneOptions::default())
@@ -504,6 +531,10 @@ pub fn preview_with_zones(
     let plan = plan(table, col, target, opts);
     let mut preview = RetypePreview {
         total: table.row_count(),
+        leading_zero: target
+            .is_number()
+            .then(|| leading_zero(table, col))
+            .flatten(),
         ..Default::default()
     };
     for row in 0..table.row_count() {
@@ -548,6 +579,9 @@ pub fn zoneless_unanswered(table: &DataTable, col: usize, keep_zone: bool) -> Op
 /// snapshot, which is what lets a half-converted column undo cleanly. A
 /// conversion that changes nothing pushes no entry at all.
 ///
+/// A value that would lose a leading zero as a number leaves the column
+/// untouched whatever the strictness, see [`leading_zero`].
+///
 /// Under [`Strictness::Strict`] a column with even one unconvertible value
 /// is left completely untouched and comes back with `refused` set, so the
 /// caller can say why nothing happened. Checking first and converting
@@ -573,6 +607,12 @@ pub fn apply_with_zones(
     let mut outcome = RetypeOutcome::default();
     if col >= table.columns.len() {
         return outcome;
+    }
+    if target.is_number() {
+        outcome.leading_zero = leading_zero(table, col);
+        if outcome.leading_zero.is_some() {
+            return outcome;
+        }
     }
     if strictness == Strictness::Strict {
         let preview = preview_with_zones(table, col, target, opts);

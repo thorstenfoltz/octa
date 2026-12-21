@@ -47,7 +47,9 @@ however many there are.
   foreign key means "no parent", not "a parent that vanished". Those rows are
   counted and reported separately, and they do not fail the gate.
 - **Keys are compared as trimmed text.** That is what makes `1` match `1` when
-  one side came from a CSV and the other from a database.
+  one side came from a CSV and the other from a database. When both columns
+  hold numbers, `10` and `10.0` are the same key. Dates and times in two time
+  zones are compared by the moment.
 
 ## Exit codes
 

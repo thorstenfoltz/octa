@@ -4,7 +4,8 @@
 //!
 //! Classify with Jev presents model output too (its labels), so the dialog
 //! carries a second outward route, to TypeSafe AI, and the Classify dialog
-//! has its own Report button that opens it.
+//! has its own Report button that opens it. With an own server set nothing goes
+//! to TypeSafe, so the dialog says whose model it is instead.
 //!
 //! Octa neither hosts nor trains a model - the user brings an API key or runs
 //! Ollama locally - so a complaint about what the model *wrote* can only be
@@ -15,6 +16,7 @@
 use eframe::egui;
 use egui::RichText;
 
+use octa::api::jev;
 use octa::auth::oauth_browser::open_url_in_browser;
 use octa::i18n::t;
 
@@ -137,14 +139,21 @@ pub(crate) fn render_ai_report_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             // --- Classify with Jev: its labels are model output as well. ---
             // Always shown, whether or not Jev is switched on: a Store
             // reviewer looks for the route without a key to run it with.
-            ui.label(t("ai_report.jev_body"));
-            ui.add_space(6.0);
-            if ui
-                .button(format!("{} TypeSafe AI", t("ai_report.report_to")))
-                .on_hover_text(octa::api::jev::REPORT_URL)
-                .clicked()
-            {
-                open_url_in_browser(octa::api::jev::REPORT_URL);
+            match jev::destination(&app.settings) {
+                jev::Destination::TypeSafe => {
+                    ui.label(t("ai_report.jev_body"));
+                    ui.add_space(6.0);
+                    if ui
+                        .button(format!("{} TypeSafe AI", t("ai_report.report_to")))
+                        .on_hover_text(jev::REPORT_URL)
+                        .clicked()
+                    {
+                        open_url_in_browser(jev::REPORT_URL);
+                    }
+                }
+                _ => {
+                    ui.label(t("ai_report.jev_own_body"));
+                }
             }
 
             ui.add_space(10.0);

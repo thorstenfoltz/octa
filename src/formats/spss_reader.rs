@@ -8,8 +8,7 @@ use std::sync::Arc;
 // version under an alias to coexist with the project's main arrow v54.
 use arrow57::array::{
     Array, ArrayRef, BinaryViewArray, BooleanArray, Date32Array, DurationMicrosecondArray,
-    Float64Array, Int8Array, Int16Array, Int32Array, Int64Array, RecordBatch, StringArray,
-    StringViewArray, TimestampMicrosecondArray,
+    Float64Array, Int64Array, RecordBatch, StringArray, StringViewArray, TimestampMicrosecondArray,
 };
 use arrow57::datatypes::{
     DataType as Arrow57DataType, Field as Arrow57Field, Schema as Arrow57Schema,
@@ -28,6 +27,10 @@ impl FormatReader for SpssReader {
     }
 
     fn supports_write(&self) -> bool {
+        true
+    }
+
+    fn types_dates(&self) -> bool {
         true
     }
 
@@ -96,27 +99,39 @@ fn narrow_clock_columns(table: &mut DataTable, is_clock: impl Fn(&str) -> bool) 
     }
 }
 
-/// Map an octa column data_type string to the arrow57 `DataType` we
-/// expose to `ambers`. Unknown / non-mappable types fall through to
-/// `Utf8` so we always write something parseable.
-fn arrow57_type_for_column(data_type: &str) -> Arrow57DataType {
-    match data_type {
-        "Boolean" => Arrow57DataType::Boolean,
-        "Int8" => Arrow57DataType::Int8,
-        "Int16" => Arrow57DataType::Int16,
-        "Int32" => Arrow57DataType::Int32,
-        "Int64" => Arrow57DataType::Int64,
-        // SPSS only stores numerics as Float64 internally; collapsing
-        // Float32 here keeps the writer simple and matches what
-        // `SpssMetadata::from_arrow_schema` expects.
-        "Float32" | "Float64" => Arrow57DataType::Float64,
-        "Date" | "Date32" => Arrow57DataType::Date32,
-        // SPSS has no zones: a zoned column's cells are the clock in its
-        // zone, written as they show.
-        t if t == "DateTime" || crate::data::date_infer::is_datetime_type(t) => {
-            Arrow57DataType::Timestamp(Arrow57TimeUnit::Microsecond, None)
+/// The arrow57 type a column is handed to `ambers` as. A type SPSS has no
+/// place for, and a column with a value its type does not hold, is text, so
+/// nothing is dropped.
+fn arrow57_type_for_column(table: &DataTable, col: usize) -> Arrow57DataType {
+    use crate::data::date_infer::StoredDate;
+    let data_type = table.columns[col].data_type.as_str();
+    // SPSS has no zones: a zoned column's cells are the clock in its zone,
+    // written as they show.
+    match crate::data::date_infer::stored_date(table, col) {
+        Some(StoredDate::Date) => return Arrow57DataType::Date32,
+        Some(StoredDate::DateTime { .. }) => {
+            return Arrow57DataType::Timestamp(Arrow57TimeUnit::Microsecond, None);
         }
-        _ => Arrow57DataType::Utf8,
+        None => {}
+    }
+    let number = crate::data::is_numeric_data_type(data_type);
+    if !(number || data_type == "Boolean") || !crate::formats::fits_floats(table, col) {
+        return Arrow57DataType::Utf8;
+    }
+    // SPSS stores every number as a double; the type only says how it shows.
+    let every = |is: fn(&CellValue) -> bool| {
+        (0..table.row_count()).all(|r| {
+            table
+                .get(r, col)
+                .is_none_or(|c| is(c) || *c == CellValue::Null)
+        })
+    };
+    if !number && every(|c| matches!(c, CellValue::Bool(_))) {
+        Arrow57DataType::Boolean
+    } else if data_type.contains("Int") && every(|c| matches!(c, CellValue::Int(_))) {
+        Arrow57DataType::Int64
+    } else {
+        Arrow57DataType::Float64
     }
 }
 
@@ -152,13 +167,9 @@ fn date_string_to_days(s: &str) -> Option<i32> {
 /// Convert a `CellValue::DateTime` string to microseconds since the
 /// Unix epoch. Accepts the same formats the read path produces.
 fn datetime_string_to_micros(s: &str) -> Option<i64> {
-    let dt = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.6f")
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f"))
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S"))
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f"))
-        .or_else(|_| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S"))
-        .ok()?;
-    Some(dt.and_utc().timestamp_micros())
+    // A value with its own offset is its moment in UTC, as in Parquet.
+    let reading = crate::data::date_infer::read_iso(s)?;
+    Some(reading.moment.and_utc().timestamp_micros())
 }
 
 fn build_array(table: &DataTable, col_idx: usize, dt: &Arrow57DataType) -> ArrayRef {
@@ -175,24 +186,6 @@ fn build_array(table: &DataTable, col_idx: usize, dt: &Arrow57DataType) -> Array
                 })
                 .collect();
             Arc::new(BooleanArray::from(v)) as ArrayRef
-        }
-        Arrow57DataType::Int8 => {
-            let v: Vec<Option<i8>> = (0..n)
-                .map(|r| cell_as_i64(&cell(r)).and_then(|i| i8::try_from(i).ok()))
-                .collect();
-            Arc::new(Int8Array::from(v)) as ArrayRef
-        }
-        Arrow57DataType::Int16 => {
-            let v: Vec<Option<i16>> = (0..n)
-                .map(|r| cell_as_i64(&cell(r)).and_then(|i| i16::try_from(i).ok()))
-                .collect();
-            Arc::new(Int16Array::from(v)) as ArrayRef
-        }
-        Arrow57DataType::Int32 => {
-            let v: Vec<Option<i32>> = (0..n)
-                .map(|r| cell_as_i64(&cell(r)).and_then(|i| i32::try_from(i).ok()))
-                .collect();
-            Arc::new(Int32Array::from(v)) as ArrayRef
         }
         Arrow57DataType::Int64 => {
             let v: Vec<Option<i64>> = (0..n).map(|r| cell_as_i64(&cell(r))).collect();
@@ -237,14 +230,19 @@ fn build_array(table: &DataTable, col_idx: usize, dt: &Arrow57DataType) -> Array
     }
 }
 
+/// The widest text SPSS knows.
+const SPSS_TEXT_WIDTH: usize = 32_767;
+
 fn write_sav(path: &Path, table: &DataTable) -> Result<()> {
+    crate::formats::refuse_repeated_names(&table.columns, "an SPSS")?;
     let mut working = table.clone();
     working.apply_edits();
 
     let fields: Vec<Arrow57Field> = working
         .columns
         .iter()
-        .map(|c| Arrow57Field::new(c.name.clone(), arrow57_type_for_column(&c.data_type), true))
+        .enumerate()
+        .map(|(i, c)| Arrow57Field::new(c.name.clone(), arrow57_type_for_column(&working, i), true))
         .collect();
     let schema = Arc::new(Arrow57Schema::new(fields));
 
@@ -257,7 +255,33 @@ fn write_sav(path: &Path, table: &DataTable) -> Result<()> {
 
     let batch = RecordBatch::try_new(schema.clone(), arrays)
         .with_context(|| "building SPSS RecordBatch")?;
-    let metadata = ambers::metadata::SpssMetadata::from_arrow_schema(schema.as_ref());
+    let mut metadata = ambers::metadata::SpssMetadata::from_arrow_schema(schema.as_ref());
+    // The crate gives every text column 255 bytes and cuts what is longer.
+    for (i, field) in schema.fields().iter().enumerate() {
+        if field.data_type() != &Arrow57DataType::Utf8 {
+            continue;
+        }
+        let longest = (0..working.row_count())
+            .filter_map(|r| working.get(r, i))
+            .map(|c| c.to_string().len())
+            .max()
+            .unwrap_or(0);
+        let name = field.name();
+        if longest > SPSS_TEXT_WIDTH {
+            anyhow::bail!(
+                "an SPSS file holds at most {SPSS_TEXT_WIDTH} bytes of text in a cell, column \
+                 '{name}' has one of {longest}"
+            );
+        }
+        if longest > 255 {
+            metadata
+                .variable_formats
+                .insert(name.clone(), format!("A{longest}"));
+            metadata
+                .variable_storage_widths
+                .insert(name.clone(), longest);
+        }
+    }
 
     let compression = match path
         .extension()
@@ -271,9 +295,11 @@ fn write_sav(path: &Path, table: &DataTable) -> Result<()> {
         _ => ambers::Compression::Bytecode,
     };
 
-    ambers::write_sav(path, &batch, &metadata, compression, None)
-        .with_context(|| format!("writing SPSS file {}", path.display()))?;
-    Ok(())
+    crate::formats::write_atomically(path, |tmp| {
+        ambers::write_sav(tmp, &batch, &metadata, compression, None)
+            .with_context(|| format!("writing SPSS file {}", path.display()))?;
+        Ok(())
+    })
 }
 
 fn arrow57_type_string(dt: &Arrow57DataType) -> &'static str {
@@ -286,8 +312,8 @@ fn arrow57_type_string(dt: &Arrow57DataType) -> &'static str {
         Arrow57DataType::Float32 => "Float32",
         Arrow57DataType::Float64 => "Float64",
         Arrow57DataType::Utf8 | Arrow57DataType::Utf8View | Arrow57DataType::LargeUtf8 => "Utf8",
-        Arrow57DataType::Date32 | Arrow57DataType::Date64 => "Date",
-        Arrow57DataType::Timestamp(_, _) => "DateTime",
+        Arrow57DataType::Date32 | Arrow57DataType::Date64 => crate::data::date_infer::DATE_TYPE,
+        Arrow57DataType::Timestamp(_, _) => crate::data::date_infer::DATETIME_TYPE,
         Arrow57DataType::Duration(Arrow57TimeUnit::Microsecond) => "Duration(µs)",
         _ => "Utf8",
     }

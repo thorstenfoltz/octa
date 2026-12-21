@@ -67,6 +67,7 @@ pub(crate) fn describe_refusal(r: &Refusal) -> String {
         Refusal::NoSheet(s) => t("wbsave.no_sheet").replace("{sheet}", s),
         Refusal::SharedFormula(c) => t("wbsave.shared_formula").replace("{cell}", c),
         Refusal::Occupied(c) => t("wbsave.occupied").replace("{cell}", c),
+        Refusal::TableName(c) => t("wbsave.table_name").replace("{cell}", c),
     }
 }
 

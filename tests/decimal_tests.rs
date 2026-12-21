@@ -407,3 +407,61 @@ fn a_folder_of_parts_keeps_its_decimals_too() {
     assert_eq!(table.columns[0].data_type, "Decimal128(38, 2)");
     assert_eq!(cell(&table, 0, "big"), BIG);
 }
+
+/// An ORC decimal reads like a Parquet one: a number column, the sign kept.
+/// The ORC reader built `int.frac` itself until 2026-12-20, so -0.01 opened as
+/// 0.01 (the whole part of anything between -1 and 0 is 0, which has no sign)
+/// and the column was text. The fixture is written by pyarrow, since orc-rust
+/// writes no decimals; the values are the ones pyarrow reads back from it.
+#[test]
+fn orc_decimals_keep_their_sign_and_are_numbers() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/orc_decimals.orc");
+    let table = read(&path);
+    let types: Vec<&str> = table.columns.iter().map(|c| c.data_type.as_str()).collect();
+    assert_eq!(types, ["Decimal128(22, 2)", "Decimal128(20, 0)"]);
+    let amounts: Vec<String> = (0..5).map(|r| cell(&table, r, "amount")).collect();
+    assert_eq!(
+        amounts,
+        ["-0.01", "-0.5", "-12.34", "12345678901234567890.12", ""]
+    );
+    let whole: Vec<String> = (0..4).map(|r| cell(&table, r, "whole")).collect();
+    assert_eq!(whole, ["-5", "700", "0", "11111111111111111111"]);
+    assert!(is_numeric_data_type(&table.columns[0].data_type));
+}
+
+/// A value with more places than its column used to be rounded into it on
+/// saving, with a success message: 2.5 became 3, 7.777 became 7.78.
+#[test]
+fn an_edit_with_more_places_is_saved_with_every_digit() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("amounts.csv");
+    std::fs::write(&csv, "id,amount\n1,2.0\n2,-9.0\n3,\n4,10.0\n").unwrap();
+    let mut table = read(&csv);
+    let amount = col(&table, "amount");
+    assert_eq!(table.columns[amount].data_type, "Decimal128(2, 0)");
+
+    table.set(0, amount, CellValue::Float(2.5));
+    table.apply_edits();
+    let out = dir.path().join("amounts.parquet");
+    ParquetReader.write_file(&out, &table).unwrap();
+    let p = out.display();
+    assert_eq!(
+        duck_says(&format!("SELECT amount::VARCHAR FROM '{p}' WHERE id = 1")),
+        "2.5"
+    );
+
+    // And again in the file's own type, now DECIMAL(3,1).
+    let mut again = read(&out);
+    assert_eq!(again.columns[amount].data_type, "Decimal128(3, 1)");
+    again.set(3, amount, CellValue::Float(7.777));
+    again.apply_edits();
+    ParquetReader.write_file(&out, &again).unwrap();
+    assert_eq!(
+        duck_says(&format!("SELECT amount::VARCHAR FROM '{p}' WHERE id = 4")),
+        "7.777"
+    );
+    assert_eq!(
+        duck_says(&format!("SELECT typeof(amount) FROM '{p}' LIMIT 1")),
+        "DECIMAL(5,3)"
+    );
+}

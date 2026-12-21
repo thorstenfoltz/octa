@@ -26,6 +26,10 @@ impl Rename {
                 .ok_or_else(|| anyhow::anyhow!("column `{}` not found", p.from))?;
             sim[i] = p.to.clone();
         }
+        let targets: Vec<&str> = self.renames.iter().map(|p| p.to.as_str()).collect();
+        if let Some(name) = crate::data::rename_map::repeated_target(&sim, &targets) {
+            anyhow::bail!("another column is already named `{name}`");
+        }
         for p in &self.renames {
             let i = table.column_index(&p.from)?;
             table.rename_column(i, p.to.clone());

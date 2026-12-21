@@ -31,7 +31,7 @@ MCP server, so AI agents like Claude can use it too.
 - **[Open](https://thorstenfoltz.github.io/octa/guide/open/)** files bigger
   than memory, password-protected files and archives, with tabs, tiling and a
   folder sidebar, plus [views](https://thorstenfoltz.github.io/octa/guide/view/)
-  for raw text, JSON trees, maps and timelines.
+  for raw text, JSON trees and graphs, maps and timelines.
 - **[Connect](https://thorstenfoltz.github.io/octa/guide/connect/)** to S3,
   Azure, GCS, SFTP, WebDAV, Hugging Face, twenty-two database engines and REST
   APIs.

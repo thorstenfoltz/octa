@@ -55,7 +55,7 @@ Connections live under **Settings > Databases**. Each one stores:
   see [DuckDB and SQLite files](#duckdb-and-sqlite-files).
 - **Host / Port / Database / Username** - the port pre-fills the
   engine's default (5432 PostgreSQL, 3306 MySQL, 1433 SQL Server, 1521
-  Oracle, 5439 Redshift, 26257 CockroachDB, 5433 YugabyteDB, 8123
+  Oracle, 5439 Redshift, 26257 CockroachDB, 5433 YugabyteDB, 8443
   ClickHouse, 8563 Exasol, 8443 Trino, 27017 MongoDB, 9042 Cassandra, 443
   for Athena / Snowflake / Databricks / BigQuery / SAP HANA Cloud). For
   MongoDB and Cassandra the **Host** may list several servers, separated
@@ -700,10 +700,28 @@ all work as they do on PostgreSQL. Its Cassandra-compatible side (YCQL, port
 |----------------|--------------------------|
 | Engine         | ClickHouse               |
 | Host           | `clickhouse.example.com` |
-| Port           | `8123` (HTTP interface)  |
+| Port           | `8443` (HTTPS interface) |
 | Database       | `metrics`                |
 | Username       | `default`                |
 | Authentication | Password                 |
+
+**The address.** Octa talks to ClickHouse's HTTP interface. A bare host name
+is reached over HTTPS, on any port, since every request carries the
+password. A server without TLS (port `8123`, a local one in Docker, say)
+needs `http://` in front of the host (`http://clickhouse.example.com`); Port
+is added unless the address names its own. If you write a bare host for
+such a server, the error says what to write instead. Through a
+[jump host](#reaching-a-database-through-a-jump-host) write the bare host:
+inside the SSH tunnel it stays plain HTTP, which SSH already encrypts, unless
+Port is 443 or 8443.
+
+**No password over plain HTTP.** As for
+[Elasticsearch and OpenSearch](#elasticsearch-and-opensearch): Octa refuses
+to send the password over an `http://` address to another computer and says
+to use `https://`. A server on this computer and one reached through a jump
+host are fine, and so is a user without a password. For a network you
+trust, tick **Send the password over plain HTTP** in the connection; from the
+command line that is `password_over_http=true`.
 
 ### Exasol
 
@@ -1117,11 +1135,24 @@ written. Cassandra has no read-only session either: a connection without
 | Authentication | Password; also API key (Elasticsearch) or AWS IAM (OpenSearch) |
 
 **The address.** Octa talks to the server's REST interface. A bare host name
-speaks HTTPS on ports 443 and 9243 and plain HTTP on any other port. For TLS
-on another port, type the whole address in Host
-(`https://search.example.com:9200`): it is used as it is, and Port and the
-[jump host](#reaching-a-database-through-a-jump-host) are then not used. The
-server's certificate must be one your system trusts.
+is reached over HTTPS, on any port, since every request carries the password.
+A server without TLS (a local one in Docker, say) needs the whole address
+with `http://` in Host, port included (`http://localhost:9200`): a typed
+address is used as it is, and Port and the
+[jump host](#reaching-a-database-through-a-jump-host) are then not used. If
+you write a bare host for such a server, the error says what to write
+instead. Through a jump host a bare host stays plain HTTP inside the SSH
+tunnel, which already encrypts the way. The server's certificate must be one
+your system trusts.
+
+**No password over plain HTTP.** Over an `http://` address anyone on the way
+could read the password or API key, so Octa refuses to send one there ("Octa
+did not send this to ...") and says to use `https://` instead. A server on
+this computer (`localhost`, `127.0.0.1`) and one reached through a jump host
+are fine. For a network you trust, tick **Send the password over plain HTTP**
+in the connection; from the command line that is `password_over_http=true`.
+A server without security, signed in with an empty username, sends nothing
+secret and is never refused.
 
 **Signing in.** With **Password**, Octa signs in with the username and
 password (basic authentication); leave the username empty for a server

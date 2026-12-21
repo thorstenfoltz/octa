@@ -2,9 +2,9 @@
 //!
 //! The user picks a column and a strategy (Mean / Median / Mode / Constant /
 //! Forward fill / Backward fill). Applying calls the pure engine function
-//! [`octa::data::impute::impute_column`], then writes the returned values back
-//! into the column via [`DataTable::set`], which pushes individual cell-edit
-//! entries onto the undo stack; those are coalesced into one
+//! [`octa::data::impute::fill_column`], which fills the column through undoable
+//! edits (and a type change when the column has no place for the fill); those are
+//! coalesced into one
 //! [`octa::data::UndoAction::Batch`] so a single Ctrl+Z reverts every
 //! replaced cell.
 //!
@@ -14,7 +14,7 @@
 use eframe::egui;
 use egui::RichText;
 
-use octa::data::impute::{ImputeStrategy, impute_column};
+use octa::data::impute::{ImputeStrategy, fill_column};
 use octa::ui::settings::{DialogSize, dialog_header, remember_dialog_rect, size_dialog_window};
 
 use crate::app::state::{ImputeState, OctaApp};
@@ -207,17 +207,11 @@ fn apply_impute(app: &mut OctaApp, st: &ImputeState) -> Result<(), String> {
     app.tabs[active].table.apply_edits();
 
     let strategy = strategy_from_state(st);
-    let values =
-        impute_column(&app.tabs[active].table, col, &strategy).map_err(|e| format!("{e:#}"))?;
 
-    // Record the start of the undo stack so we can coalesce all `set` calls
-    // into one batch action, giving a single Ctrl+Z to undo all fills.
+    // Record the start of the undo stack so we can coalesce all the fills
+    // into one batch action, giving a single Ctrl+Z to undo them.
     let undo_start = app.tabs[active].table.undo_stack.len();
-
-    let tbl = &mut app.tabs[active].table;
-    for (r, v) in values.into_iter().enumerate() {
-        tbl.set(r, col, v);
-    }
+    fill_column(&mut app.tabs[active].table, col, &strategy).map_err(|e| format!("{e:#}"))?;
 
     // Coalesce individual cell-edit undo entries into one Batch so Ctrl+Z
     // reverts the whole fill in one step (mirrors how transform.rs handles

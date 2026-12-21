@@ -151,3 +151,24 @@ fn a_legacy_charset_csv_is_followed_in_its_charset() {
         octa::data::CellValue::String("M\u{fc}ller".into())
     );
 }
+
+/// A followed file's new line is cast to the tab's column types. What does
+/// not read as one keeps its text: "n/a" in a number column arrived as 0.
+#[test]
+fn a_followed_line_never_brings_a_made_up_number() {
+    use octa::data::{CellValue, ColumnInfo, DataTable};
+    let table = |ty: &str| DataTable {
+        columns: vec![ColumnInfo {
+            name: "amount".into(),
+            data_type: ty.into(),
+        }],
+        ..DataTable::empty()
+    };
+    let mut new = table("Utf8");
+    let text = |v: &str| vec![CellValue::String(v.into())];
+    new.rows = vec![text("12"), text("n/a"), text("007")];
+    assert_eq!(
+        rows_for(&table("Int64"), &new).unwrap(),
+        vec![vec![CellValue::Int(12)], text("n/a"), text("007")]
+    );
+}

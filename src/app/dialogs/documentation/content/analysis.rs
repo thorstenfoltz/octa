@@ -277,10 +277,13 @@ statistic means in your chosen language. The available statistics are:
 - **min** / **max** - smallest and largest value.
 - **sum** - total of the numeric values.
 - **mean** / **median** / **std_dev** - average, middle value, and
-  standard deviation (numeric columns).
+  standard deviation.
 - **range** - largest minus smallest value; **iqr** - the interquartile
   range (q75 minus q25).
-- **q25** / **q75** - lower and upper quartiles (numeric columns).
+- **q25** / **q75** - lower and upper quartiles. Median and quartiles are
+  exact: a quartile between two values is the point between them, as in
+  Excel's `QUARTILE.INC` and pandas. A date gives the day the quartile falls
+  on.
 - **mode** / **mode_count** - the most frequent value and how often it
   occurs.
 - **not_null** / **null_count** / **null_percent** - counts of present
@@ -315,7 +318,8 @@ you don't care about and the Summary tab drops those columns; column_name
 and type are always present. The core figures come from a single DuckDB
 `SUMMARIZE` pass, plus derived null counts, an exact distinct-value
 count, and (only when those statistics are switched on) one extra pass
-for sum and text lengths and one per column for the mode.
+for sum and text lengths and one per column for the mode and for the median
+and quartiles.
 
 ## Number formatting
 
@@ -507,7 +511,10 @@ it in the report afterwards.
 - A column missing from a file is **added, filled with nulls**.
 - A column not in the target is **dropped**, and named in the plan and the
   report.
-- A column whose type differs is **cast**.
+- A column whose type differs is **cast**. A date and time given another time
+  zone keeps its moment: 09:00 in Berlin is written as 07:00 UTC in summer.
+  Whole numbers fit a decimal column, and in a text file such as CSV a decimal
+  longer than the target's is kept in full.
 - Columns are reordered to the target order.
 
 The target is the shape most files in the folder already have, since that
@@ -594,6 +601,10 @@ variant holding that variant's type for that column, or blank where the
 variant has no such column. Rows that need attention sort to the top:
 `type varies` (every variant has it, with differing types), `missing in N`
 (N variants lack it entirely), then `consistent`.
+
+Decimals in text files such as CSV are no drift when only their length differs:
+a file with `2.50` and one with `12.50` agree, since a CSV states no length.
+Parquet and other typed files are held to the length they state.
 
 A file that cannot be read does not stop the scan: it is counted in the status
 line as skipped, and the rest are still compared.
@@ -747,6 +758,15 @@ rows from any version are kept.
 ticks the most likely one; tick another and the merge is redone at once. With
 none ticked, rows are matched by position.
 
+**Time zones.** When the versions hold a date and time in different zones, that
+column is compared by the moment and the merged column is in UTC.
+
+**Numbers.** A column that holds numbers in every version is compared by value:
+a version saved with `10.0` where another has `10` changed nothing. A column
+the versions type differently gets the type that holds them all, as Union
+tables does: whole numbers in the original and `2.5` in a version make a
+decimal column, so a save keeps the 2.5.
+
 **Settling conflicts.** Each conflict lists its **Choices**, every distinct
 value with the numbers of the versions that hold it, like `9.99 [1, 3]`.
 Click one. **Take all from** settles every conflict with one version's
@@ -758,8 +778,9 @@ clear them first if you save to xlsx and do not want them.
 **Git merge conflicts.** When the active tab's file is in a git merge conflict,
 the three versions are filled in from git, the first marked as original. The
 result tab then points at the conflicted file, without colours, so **Save**
-writes the resolution in place; run `git add` afterwards. Octa can also be
-git's merge driver; the mkdocs page has the two lines of setup.
+writes the resolution in place; run `git add` afterwards. A CSV keeps the
+separator, decimal mark and character set it has on your branch. Octa can also
+be git's merge driver; the mkdocs page has the two lines of setup.
 
 **Elsewhere.** `octa --merge A B C --merge-original O --merge-key id` merges
 on the command line and exits 1 while a conflict is open. The `merge_tables`
@@ -942,8 +963,8 @@ one gets ` (2)`.
 ## Command line and MCP
 
 Every command that reads a file reads Word and Writer files too, and reads the
-first table. `--describe`, `--validate-schema` and `--unique-columns` take
-`--table` to read another by its name. The MCP tool `list_tables` lists them,
+first table. `--head`, `--schema`, `--describe` and the other commands that
+look at one file take `--table` to read another by its name. The MCP tool `list_tables` lists them,
 and `read_table` with `table` reads one.
 
 See also **Tables from PDFs**, and HTML pages, where every table opens the
@@ -1172,7 +1193,8 @@ and leaves the joining to you, since the tables are not open.
 evidence rather than proof. Measure on the database counts every row
 instead, so a line with no orphans there holds for every row today. Single
 columns only. Values are compared as trimmed
-text. A folder scan reads at most 30 files and a database scan at most 30
+text, except between two number columns, where 1 and 1.0 are one number (a
+database scan compares the server's text). A folder scan reads at most 30 files and a database scan at most 30
 tables, and both say when they stopped. A declared key whose other end is not
 drawn is counted and reported rather than drawn into nowhere.
 
@@ -1344,7 +1366,9 @@ join implementation.
 
 Ceilings: sampled, so a high overlap is evidence rather than proof;
 single columns only, no composite keys; values compare as trimmed text,
-so a numeric and a text column holding the same ids still pair up.
+so a numeric and a text column holding the same ids still pair up. Between two
+number columns 10 and 10.0 are the same value (on a database tab the server
+compares its own text).
 
 Over MCP the same ranking is `suggest_join_keys`.
 "#;
@@ -1400,7 +1424,9 @@ Pivot spreads one column's distinct values into new columns. Pick:
   this empty to let DuckDB use every remaining column.
 
 Example: spread `month`, aggregate `sum` of `sales`, group by `region`
-turns a long sales log into a region-by-month grid of totals.
+turns a long sales log into a region-by-month grid of totals. The rows come
+out sorted by the group-by columns, so the same pivot gives the same order
+every time.
 
 ## Unpivot (wide to long)
 
@@ -1609,6 +1635,11 @@ Identifier safety:
   (SQL, TypeScript) or sanitised + aliased (Pydantic Field(...,
   alias=...), Rust #[serde(rename = "...")]) so the model still
   round-trips JSON / CSV with the original key.
+- A reserved word such as order, group or user is quoted in the SQL
+  targets. A Python or Rust keyword, or a name Pydantic's BaseModel
+  uses (json, schema, copy), gets a _ after it (from_, type_, json_),
+  a Pydantic field starting with _ gets field in front (field_id), and
+  names that would come out the same are numbered (a_b, a_b_2).
 
 The active row filter does *not* affect schema export -- only the
 column list does.
@@ -1914,7 +1945,9 @@ distinct values; the counts stay exact however many there are.
   that is how a CSV writes an absent value.
 - **Keys are compared as trimmed text**, the same convention the relationship
   map and the join key finder use. That is what makes 1 match 1 when one side
-  came from a CSV and the other from a database.
+  came from a CSV and the other from a database. When both columns hold
+  numbers, 10 and 10.0 are the same key. Dates and times in two time zones are
+  compared by the moment.
 
 On the command line the same check is `--check-references`, where it exits 1
 when orphans exist so it can gate a build.
@@ -1932,7 +1965,14 @@ Tick the tabs to combine. Octa builds a **reconciliation plan**: the
 result has the union of all their columns. For each merged column you can
 keep or drop it and choose its target type. Columns that appear in only
 some tables are filled with empty cells for the rest. Mixed numeric types
-widen to a common number type; otherwise the column falls back to text.
+widen to a common number type; otherwise the column falls back to text. A
+chosen type converts the values too; when one does not read as that type, the
+column stays text and every value is kept as it was.
+
+Dates and times in two time zones are moved to UTC, and the column's type
+says so. When one table names a zone and another does not, nobody knows which
+zone the second one means, so the column becomes text and the zoned values
+keep their zone (`2024-07-01 09:00:00+02:00`).
 
 By default column names must match exactly, because to some downstream tools
 a renamed-only-in-case column really is a different column. Tick **Ignore
@@ -2051,6 +2091,13 @@ match** - Octa converts both sides to a common type before comparing
 `id` against a text `ref`, or match rows where one table's date is `>=`
 another's. Add several conditions to require all of them (an AND join).
 
+Dates and times in two time zones match by the moment: on a summer day 09:00 in
+Berlin finds 07:00 in UTC, and the key columns of the result are in UTC. To
+match the clocks you see in the tables instead, switch off **Settings > SQL >
+Time zones > Joins compare dates by the moment**. Then 09:00 matches only
+09:00. The setting also holds for the join diagnostics, `octa --join` and the
+MCP join tools.
+
 Then pick the join type (hover a type in the list for what it keeps):
 
 - **Inner** - keep only rows that match.
@@ -2130,6 +2177,9 @@ a file cannot hold** decides for the whole run: lose it, keep the column as
 text with the zone, or put the zone in a column of its own. While Settings says
 **Ask every time**, the run loses the zones and the report names the columns.
 
+It also names the columns with values a Parquet, Arrow or ORC file has no place
+for, such as text in a column of numbers. Those cells are empty in the file.
+
 ## Naming
 
 Outputs are `<folder>/<input name>.<new extension>`, so `sales.csv`
@@ -2175,7 +2225,8 @@ Pick one of eleven operations; the fields below change to match. The last
 four work with the Time and Duration types (see **Times and Durations**).
 
 - **Difference between two dates**: the gap between two date columns, as
-  a number in the unit you choose. Both date lists start with **Today**:
+  a number in the unit you choose. Two columns in two time zones are
+  measured by the moment, here and in Duration between. Both date lists start with **Today**:
   date of birth as the first date, **Today** as the second and `Years` as
   the unit gives an age. Working days and Duration between offer **Today**
   too. The result is fixed when the column is added and does not move on
@@ -2249,7 +2300,7 @@ one extra pass over the file.
 A column stays a floating-point number when a value is written with an
 exponent (`1.5e3`), is `NaN` or `inf`, or the column needs more than 38
 digits. When such a value would lose digits as a float, the column stays text
-instead, so nothing is lost. Typed files (Parquet, Arrow, SQLite, DuckDB) keep
+instead, so nothing is lost. Typed files (Parquet, Arrow, ORC, SQLite, DuckDB) keep
 the type they declare. A decimal column in them reads like any number: `1.50`
 is 1.5, and `700` in a decimal without a fraction is the whole number 700.
 Excel stores every number the same way, so an Excel column whose numbers are
@@ -2259,8 +2310,8 @@ floating-point numbers.
 Zeros at the end of a fraction are not kept: `1.50` is the number 1.5 and
 shows as `1.5`, as in most tools. The value is what counts, so in a number
 column `1`, `1.0` and `1.00` are the same number to sorting, sums, **Find
-duplicates**, **Drop duplicates** and **Unique columns**. In a text column they
-are different text.
+duplicates**, **Drop duplicates**, **Unique columns**, **Compare** and **Merge
+versions**. In a text column they are different text.
 
 ## Databases
 
@@ -2282,7 +2333,9 @@ queries included.
 
 A floating-point column, such as a Parquet `DOUBLE` or an Excel column, is
 added by the digits it shows in all of these too, so 0.1, 0.2 and 0.3 sum to
-0.6.
+0.6. A single-precision column (`FLOAT`, `REAL`, a Parquet or NumPy float32)
+shows the number that was written into it, 0.1 and not 0.10000000149011612, as
+DuckDB and pandas show it, and a save writes the same value back.
 
 Two limits. A query you write yourself on a floating-point column uses
 DuckDB's float arithmetic: write `sum(CAST(price AS DECIMAL(18, 2)))` for an
@@ -2293,8 +2346,10 @@ than failing.
 
 An average is a division, and 1 / 3 has no end.
 
-- The status bar's average and a chart's Average divide the exact sum and
-  keep 12 digits after the values' own.
+- The status bar's average, a chart's Average and **Fill missing values**
+  (Mean) divide the exact sum and keep 12 digits after the values' own.
+  Fill missing values' Median of an even count is the exact middle of the
+  two middle values: the median of 0.1 and 0.2 is 0.15.
 - The average in **Summary**, **Pivot** (Avg) and **Time series** (Mean)
   comes from DuckDB's `avg`: a floating-point number, exact to about 15
   significant digits. The average of 0.1, 0.2 and 0.4 is
@@ -2339,6 +2394,13 @@ SQLite connection runs nothing on the database, so its tab adds like a file.
 Converting a CSV file to Parquet used to store such columns as `DOUBLE`; it
 now stores `DECIMAL`.
 
+A value with more digits than its decimal column has room for widens the
+column, so a save keeps every digit: 2.5 in a column of whole numbers makes it
+`DECIMAL(3,1)`, 7.777 in a `DECIMAL(3,2)` column makes it `DECIMAL(4,3)`. One
+Ctrl+Z takes back the value and the wider column together. A float leftover
+such as 0.30000000000000004 (what 0.1 + 0.2 gives) still rounds to the
+column's places.
+
 ## Known limits
 
 YAML and TOML numbers are floating point by those formats' own rules (TOML's
@@ -2348,9 +2410,9 @@ number with more digits than a float holds is written as quoted text, so no
 digit is lost but it is text in the file. To keep such a number exact, quote
 it in the file (`amount: "12345678901234567890.12"`).
 
-A value typed into
-a Parquet or Arrow decimal column with more digits after the point than the
-column allows rounds to its scale when saved, as databases do.
+A value typed into a decimal column of a database table with more digits
+after the point than the column allows is rounded by the database, as for any
+program. A file's column widens instead (see Saving).
 "#;
 
 pub const TIMES_AND_DURATIONS: &str = r#"# Times and Durations

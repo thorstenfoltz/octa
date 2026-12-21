@@ -374,3 +374,101 @@ fn a_retyped_workbook_column_stays_retyped_after_reopening() {
         assert!(!app.tabs[0].table.is_modified(), "{way:?}");
     }
 }
+
+const OFFSETS: &str = "same,mixed\n\
+    2020-07-01T09:35:48+02:00,2020-07-01T09:35:48+02:00\n\
+    2020-07-02T10:00:00+02:00,2020-07-01T02:35:48-05:00\n";
+
+/// Tab 0 on a CSV whose times carry their offsets, opened as the app opens it.
+fn app_on_offsets(dir: &tempfile::TempDir) -> (OctaApp, PathBuf) {
+    let path = file(dir, "offsets.csv");
+    std::fs::write(&path, OFFSETS).unwrap();
+    let mut app = app_at(&path);
+    app.tabs[0].table = octa::formats::csv_reader::CsvReader
+        .read_file(&path)
+        .unwrap();
+    (app, path)
+}
+
+/// The file's own text is what a CSV holds of a zone, so saving it back asks
+/// nothing and changes nothing.
+#[test]
+fn a_csv_with_offsets_saves_back_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, path) = app_on_offsets(&dir);
+    app.tabs[0].table.set(
+        1,
+        0,
+        CellValue::DateTime("2020-07-03T10:00:00+02:00".into()),
+    );
+    assert!(app.tab_is_auto_saveable(0));
+    app.save_tab(0);
+    land(&mut app);
+    assert!(app.pending_zone_save.is_none());
+    assert_eq!(text(&path), OFFSETS.replace("07-02", "07-03"));
+}
+
+/// Saved as Parquet the tab stands for the new file: one zone is the column's
+/// zone, two keep the column text, and one Ctrl+Z takes it back.
+#[test]
+fn offsets_saved_as_parquet_become_the_zone_of_the_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = app_on_offsets(&dir);
+    let path = file(&dir, "o.parquet");
+    app.do_save_tab(0, path.clone(), SaveMode::Rebase);
+    land(&mut app);
+    assert!(app.pending_zone_save.is_none());
+    let back = octa::formats::parquet_reader::ParquetReader
+        .read_file(&path)
+        .unwrap();
+    assert_eq!(
+        octa::data::timestamp_timezone(&back.columns[0].data_type),
+        Some("+02:00")
+    );
+    let mixed = CellValue::String("2020-07-01T02:35:48-05:00".into());
+    assert_eq!(back.get(1, 1), Some(&mixed));
+
+    let table = &mut app.tabs[0].table;
+    let clock = |s: &str| Some(CellValue::DateTime(s.into()));
+    assert_eq!(table.get(0, 0).cloned(), clock("2020-07-01 09:35:48"));
+    assert_eq!(table.get(1, 1), Some(&mixed));
+    assert_eq!(table.columns[1].data_type, "Utf8");
+    table.undo();
+    assert_eq!(table.get(0, 0).cloned(), clock("2020-07-01T09:35:48+02:00"));
+    assert_eq!(table.get(1, 1).cloned(), clock("2020-07-01T02:35:48-05:00"));
+}
+
+/// Excel has no zone, so the column with one is asked about; a copy leaves
+/// the tab with the text of its file.
+#[test]
+fn offsets_saved_as_a_workbook_are_asked_about() {
+    use octa::formats::excel_reader::ExcelReader;
+
+    let dir = tempfile::tempdir().unwrap();
+    for (way, first) in [
+        (
+            ZoneSave::Lose,
+            CellValue::DateTime("2020-07-01 09:35:48".into()),
+        ),
+        (
+            ZoneSave::Text,
+            CellValue::String("2020-07-01 09:35:48+02:00".into()),
+        ),
+    ] {
+        let (mut app, _) = app_on_offsets(&dir);
+        let path = file(&dir, &format!("{way:?}.xlsx"));
+        app.finish_save_as(0, path.clone(), false, false, None);
+        assert_eq!(app.pending_zone_save.as_ref().expect("asks").cols, [0]);
+        answer(&mut app, way);
+        let back = ExcelReader.read_file(&path).unwrap();
+        assert_eq!(back.get(0, 0), Some(&first), "{way:?}");
+        assert_eq!(
+            back.get(1, 1),
+            Some(&CellValue::String("2020-07-01T02:35:48-05:00".into()))
+        );
+        assert_eq!(
+            app.tabs[0].table.get(0, 0),
+            Some(&CellValue::DateTime("2020-07-01T09:35:48+02:00".into()))
+        );
+    }
+}

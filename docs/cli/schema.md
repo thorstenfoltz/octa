@@ -6,13 +6,14 @@ nothing else.
 ## Synopsis
 
 ```bash
-octa --schema FILE [-f tsv|json|csv]
+octa --schema FILE [--table NAME] [-f tsv|json|csv]
 ```
 
-| Flag             | Required | Default      | Meaning                                                        |
-|------------------|----------|--------------|----------------------------------------------------------------|
-| `--schema FILE`  | yes      | (no default) | Path to the file to inspect.                                   |
-| `-f`, `--format` | no       | `tsv`        | Output format. See [CLI overview](index.md#output-formatting). |
+| Flag             | Required | Default      | Meaning                                                                 |
+|------------------|----------|--------------|-------------------------------------------------------------------------|
+| `--schema FILE`  | yes      | (no default) | Path to the file to inspect.                                            |
+| `--table NAME`   | no       | first table  | Which table of a file that holds several (SQLite, DuckDB, Excel, HDF5). |
+| `-f`, `--format` | no       | `tsv`        | Output format. See [CLI overview](index.md#output-formatting).          |
 
 ## What it prints
 
@@ -77,11 +78,11 @@ order_id,Int64
 
 ## Notes
 
-- **Multi-table sources** (SQLite, DuckDB, GeoPackage with more
-  than one table) currently print the **first** table's schema.
-  Cross-table schema listing isn't exposed via the CLI yet; the
-  MCP server's [`list_tables`](../mcp/tools/list_tables.md) tool
-  covers that case.
+- **Multi-table sources** (SQLite, DuckDB, GeoPackage, Excel, HDF5
+  with more than one table) print the **first** table's schema, or
+  the one `--table NAME` names. The MCP server's
+  [`list_tables`](../mcp/tools/list_tables.md) tool lists every
+  table with its columns.
 - **Streaming formats** (Parquet, CSV, TSV) load the standard
   initial-row batch (2 Million rows by default, override with
   `--rows N|all`) and then project the schema out, so the cost is

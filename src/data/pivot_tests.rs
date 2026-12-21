@@ -11,14 +11,14 @@ fn pivot_with_group() {
     );
     assert_eq!(
         sql,
-        r#"PIVOT data ON "month" USING sum("revenue") GROUP BY "region", "team""#
+        r#"PIVOT data ON "month" USING sum("revenue") GROUP BY "region", "team" ORDER BY ALL"#
     );
 }
 
 #[test]
 fn pivot_no_group() {
     let sql = pivot_sql("m", PivotAgg::Count, "v", &[], &[]);
-    assert_eq!(sql, r#"PIVOT data ON "m" USING count("v")"#);
+    assert_eq!(sql, r#"PIVOT data ON "m" USING count("v") ORDER BY ALL"#);
 }
 
 #[test]
@@ -94,4 +94,38 @@ fn a_duration_column_sums_to_a_duration() {
         &[PivotAgg::Count, PivotAgg::Min, PivotAgg::Max]
     );
     assert_eq!(PivotAgg::for_type("Duration(µs)"), PivotAgg::ALL);
+}
+
+#[test]
+fn pivot_rows_come_back_sorted_every_time() {
+    use crate::data::{CellValue, ColumnInfo, DataTable};
+    let text = |s: &str| CellValue::String(s.into());
+    let names = ["region", "month", "amount"];
+    let t = DataTable {
+        columns: names
+            .iter()
+            .map(|n| ColumnInfo {
+                name: (*n).into(),
+                data_type: if *n == "amount" { "Int64" } else { "Utf8" }.into(),
+            })
+            .collect(),
+        rows: ["west", "north", "south", "east", "north", "west", "centre"]
+            .iter()
+            .zip(["jan", "feb", "jan", "feb", "jan", "jan", "feb"])
+            .map(|(r, m)| vec![text(r), text(m), CellValue::Int(1)])
+            .collect(),
+        ..DataTable::empty()
+    };
+    let regions = |group: &[String]| {
+        let sql = pivot_sql("month", PivotAgg::Sum, "amount", group, &t.columns);
+        let out = crate::sql::run_query(&t, &sql).unwrap().table;
+        (0..out.rows.len())
+            .map(|r| out.get(r, 0).unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let sorted = ["centre", "east", "north", "south", "west"];
+    for _ in 0..5 {
+        assert_eq!(regions(&[]), sorted, "rows grouped by DuckDB's guess");
+        assert_eq!(regions(&["region".into()]), sorted, "rows grouped as asked");
+    }
 }

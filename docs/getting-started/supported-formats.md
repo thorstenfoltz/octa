@@ -124,7 +124,18 @@ as a matching pair. Where they were, it is deliberate and documented:
   are written back line for line, so editing prose or code in Octa is
   lossless. A table of several columns saved as text is written one row
   per line, its values separated by tabs, under a line of the column
-  names; saved as Markdown it becomes a Markdown table.
+  names; saved as Markdown it becomes a Markdown table. So does a table of
+  one column from any other file, so its name is kept: only a Markdown or
+  text document's own lines are written back as bare lines.
+- **CSV and TSV** keep a text column as the file wrote it. A column holding
+  any text, or numbers beside dates or `TRUE`, is a text column, and every
+  value in it stays as written: `TRUE`, `1.50` and `1e3` stay that, as
+  pandas and DuckDB read them, so such a file opened and saved is the file
+  you started with. In such a column numbers sort as text and do not add
+  up: change its type to a number to calculate with it.
+- **Parquet, Arrow and ORC** have one type per column. A value of another kind,
+  such as `n/a` in a column of numbers, would be empty in the file, so
+  [Octa asks before it saves](../usage/saving.md#values-that-do-not-fit-their-column).
 - **SQLite, DuckDB and GeoPackage** are edited in place with a diff, so
   everything you did not touch (other tables, indexes, views) stays as it
   was.
@@ -147,12 +158,48 @@ Where they were not, the loss is structural rather than a defect:
   such a number Octa saves is written as quoted text so no digit is lost.
   Quote it in the file to keep it exact. See
   [Exact numbers](../usage/exact-numbers.md#known-limits).
+- **YAML text that older readers would retype** is written in quotes.
+  Octa writes YAML 1.2, where `no`, `NO`, `12:30` and `1_000` are text, but
+  YAML 1.1 readers such as Python's PyYAML read them as false, false, 750
+  and 1000 (Norway's country code turned into false). Such a text, cell or
+  column name, is quoted, as PyYAML itself writes it. Date columns stay
+  unquoted, so those readers get dates. An edit in the
+  [YAML tree](../usage/view-modes/json-and-yaml-tree.md#editing-in-place)
+  keeps each text quoted or bare as the file had it, so Ansible's
+  `become: yes` stays bare.
 - **Excel** always writes `.xlsx` structure, whatever the extension you
   read (see the footnote above).
 - **Times and durations** keep their type where the format has one
   (Parquet, Arrow, DuckDB, Excel, ODS, Avro and TOML clock times) and are
   written as their shown text elsewhere. See
   [Times and durations](../usage/times-and-durations.md#saving).
+- **Lists, structs and maps** in Parquet, Arrow IPC, ORC and Avro show as
+  text, and a save writes them as text.
+- **Binary cells** stay bytes in Parquet, Arrow IPC, Avro, ORC, SQLite and
+  DuckDB. Every other format writes them as the hex the table shows
+  (`00 ff 0a`), and dBASE refuses them.
+- **Dates, and dates with times**, keep their type in Parquet, Arrow IPC,
+  DuckDB, Excel, ODS, Avro, ORC and Stata (Avro as `date` and `local-timestamp`,
+  ORC as `DATE` and `TIMESTAMP`, Stata as `%td` days and `%tc` milliseconds,
+  so a time keeps its milliseconds and no finer). A Stata file's own `%td` and
+  `%tc` columns open as dates; weeks, months, quarters and years (`%tw` to
+  `%ty`) stay numbers. A column holding a value that does not read
+  as a date (text a change of type left behind) is written as text, so
+  nothing is lost. An Avro `timestamp` written by another program is a moment
+  and opens on the UTC clock.
+- **An empty cell in TOML** leaves its key out of that row, since TOML has no
+  empty value, so a number column with gaps reads back as numbers. A column
+  that is empty in every row has nothing to write and does not come back.
+- **XML** keeps the spaces at the start and end of a value. The indentation
+  between elements is not a value, and neither are the line breaks round a
+  value that stands on lines of its own.
+- **Column names** that Avro, XML, dBASE or SAS transport cannot hold stop the
+  save and are named, and so do two columns of the same name in most formats
+  that are no grid (JSON, YAML, TOML, XML, Avro, SPSS, dBASE). See
+  [Column names a format refuses](../usage/saving.md#column-names-a-format-refuses).
+- **A line break in a fixed-width file** would start a new line and move
+  every line after it, so a line break inside a value or a column name is
+  written as a space.
 - **SPSS** variable and value labels are read past, not carried: a `.sav`
   written by Octa has the data and the column names, not the study
   metadata the original carried.
@@ -276,7 +323,19 @@ empty, like missing values in every other column type.
 
 Octa uses a pure-Rust HDF5 parser (no system libhdf5 dependency).
 Compound datasets (the layout pandas/PyTables write for DataFrames)
-are decoded field-by-field.
+are decoded field-by-field. An array opens with one row per entry of its first
+dimension, all further dimensions side by side as columns, and a single number
+as one row. True/false values written by h5py open as true/false.
+
+Every dataset is a table, however deep it sits in groups, named by its path
+(`/sensors/temperature`). A file with one dataset opens it directly; with
+several, the table picker lists them all (tick the ones to open). From the
+command line, `--table /sensors/temperature` picks one where an action takes
+`--table`, and without it the first dataset that reads is used; the MCP
+tools `list_tables` and `read_table` (`table`) reach them the same way. A
+dataset of a type Octa cannot read is still listed, and opening it says why.
+pandas' default `to_hdf` (the fixed format) stores one frame as several
+datasets (`axis0`, `block0_values` and so on), which show as separate tables.
 
 !!! warning "HDF5 1.10+ vs older files"
 
@@ -440,6 +499,10 @@ Postgres side: schema qualifiers (`public.orders` becomes `orders`),
 `timestamp with time zone`, the `\restrict` line newer `pg_dump` versions
 start with, and **`COPY ... FROM stdin` blocks**, which are how a default
 `pg_dump` writes its rows.
+
+Pictures, hashes and other bytes arrive as bytes: MySQL's `_binary '...'` and
+the `0x...` of `--hex-blob`, and Postgres' `bytea`. A MySQL `BIT` column is a
+number.
 
 **A statement that will not replay is skipped, not fatal.** Every dump is full
 of statements no other engine can run (`SET`, `LOCK TABLES`,
@@ -746,7 +809,16 @@ the Anglo-American default in three ways, all handled without a setting:
 
 - **Semicolon separators.** The delimiter is detected from the first
   lines of the file (`,`, `;`, `|` and tab are all recognised), so a
-  `;`-separated export opens correctly.
+  `;`-separated export opens correctly. A character counts as the
+  separator only when it splits most of those lines into the same number
+  of parts, so a one-column list where a few values hold a `|` stays one
+  column, and a `;` file whose header names `x,y` stays a `;` file.
+- **Rows with more values than the header.** As in Excel and LibreOffice,
+  nothing is dropped: the extra values go into columns added after the
+  file's own (`column_3`, `column_4`, ...), and a banner over the table says
+  how many rows held more and names the added columns. The command line
+  prints the same as a `note:`, and the MCP tools return it as `layout_note`.
+  A separator at the end of every line adds no column.
 - **European numbers.** `1.234,56` and `3,14` are read as numbers rather
   than text, decided per column. Undecidable columns such as a whole
   column of `1,234` raise a small dialog instead of being guessed at.
@@ -794,13 +866,9 @@ You choose:
 - **Open without repair** loads the file as-is.
 - **Cancel** backs out.
 
-When **ragged rows** are detected (some rows have more fields than the
-header), the prompt also offers **Keep extra values (add columns)**. With
-it ticked, repair **widens** the table so every extra field keeps its own
-column (the overflow columns are named `column_4`, `column_5`, ...) instead
-of being dropped. Rows that are too short are padded with empty cells. This
-is on by default for ragged files, because dropping data is rarely the fix
-you want; untick it to fall back to trimming each row to the header width.
+Rows of uneven length are no reason for a repair: every read keeps a longer
+row's extra values in added columns and pads a shorter row with empty cells
+(see **Rows with more values than the header** above).
 
 The repair only changes what Octa loads into memory, **your file on
 disk is never modified**. It applies to CSV/TSV only. See

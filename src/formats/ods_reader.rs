@@ -69,7 +69,7 @@ impl FormatReader for OdsReader {
                     Data::Int(i) => CellValue::Int(*i),
                     Data::Bool(b) => CellValue::Bool(*b),
                     Data::DateTime(dt) => CellValue::DateTime(format!("{}", dt)),
-                    Data::DateTimeIso(s) => CellValue::DateTime(s.clone()),
+                    Data::DateTimeIso(s) => iso_cell(s),
                     Data::DurationIso(s) => crate::data::times::parse_duration(s)
                         .map_or_else(|| CellValue::String(s.clone()), CellValue::Duration),
                     // The text the spreadsheet shows (`#DIV/0!`), as calamine
@@ -87,6 +87,7 @@ impl FormatReader for OdsReader {
             let mut has_float = false;
             let mut has_bool = false;
             let mut has_datetime = false;
+            let mut has_date = false;
             let mut has_string = false;
 
             for row in &rows {
@@ -95,15 +96,27 @@ impl FormatReader for OdsReader {
                     Some(CellValue::Float(_)) => has_float = true,
                     Some(CellValue::Bool(_)) => has_bool = true,
                     Some(CellValue::DateTime(_)) => has_datetime = true,
+                    Some(CellValue::Date(_)) => has_date = true,
                     Some(CellValue::String(_)) => has_string = true,
                     _ => {}
                 }
             }
 
             col.data_type = if has_string {
+                crate::data::whole_cells(&mut rows, col_idx);
                 "Utf8".to_string()
             } else if has_datetime {
-                "Timestamp(Microsecond, None)".to_string()
+                // A day beside dates with times is that day at midnight.
+                for row in &mut rows {
+                    if let Some(cell @ CellValue::Date(_)) = row.get_mut(col_idx)
+                        && let Some(clock) = crate::data::date_infer::cell_clock(cell)
+                    {
+                        *cell = CellValue::DateTime(crate::data::date_infer::format_moment(clock));
+                    }
+                }
+                crate::data::date_infer::DATETIME_TYPE.to_string()
+            } else if has_date {
+                crate::data::date_infer::DATE_TYPE.to_string()
             } else if has_float && !crate::data::whole_numbers(&mut rows, col_idx) {
                 "Float64".to_string()
             } else if has_float || has_int {
@@ -153,30 +166,38 @@ impl FormatReader for OdsReader {
         true
     }
 
-    fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
-        let file = File::create(path)
-            .with_context(|| format!("Failed to create ODS file: {}", path.display()))?;
-        let mut zip = ZipWriter::new(file);
-
-        // Per OpenDocument 1.2 §17.4, `mimetype` must be the first entry,
-        // stored uncompressed with no extra fields. Office readers (LibreOffice,
-        // Excel) rely on this signature to identify the file type without
-        // unpacking the whole archive.
-        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
-        zip.start_file("mimetype", stored)?;
-        zip.write_all(b"application/vnd.oasis.opendocument.spreadsheet")?;
-
-        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-
-        zip.start_file("META-INF/manifest.xml", deflated)?;
-        zip.write_all(MANIFEST_XML.as_bytes())?;
-
-        zip.start_file("content.xml", deflated)?;
-        write_content_xml(&mut zip, table)?;
-
-        zip.finish()?;
-        Ok(())
+    fn types_dates(&self) -> bool {
+        true
     }
+
+    fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
+        crate::formats::write_atomically(path, |tmp| write_ods(tmp, table))
+    }
+}
+
+fn write_ods(path: &Path, table: &DataTable) -> Result<()> {
+    let file = File::create(path)
+        .with_context(|| format!("Failed to create ODS file: {}", path.display()))?;
+    let mut zip = ZipWriter::new(file);
+
+    // Per OpenDocument 1.2 §17.4, `mimetype` must be the first entry,
+    // stored uncompressed with no extra fields. Office readers (LibreOffice,
+    // Excel) rely on this signature to identify the file type without
+    // unpacking the whole archive.
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    zip.start_file("mimetype", stored)?;
+    zip.write_all(b"application/vnd.oasis.opendocument.spreadsheet")?;
+
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    zip.start_file("META-INF/manifest.xml", deflated)?;
+    zip.write_all(MANIFEST_XML.as_bytes())?;
+
+    zip.start_file("content.xml", deflated)?;
+    write_content_xml(&mut zip, table)?;
+
+    zip.finish()?;
+    Ok(())
 }
 
 const MANIFEST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -209,12 +230,21 @@ fn write_content_xml<W: Write>(out: &mut W, table: &DataTable) -> Result<()> {
 
     // Data rows.
     let col_count = table.col_count();
+    let dates: Vec<bool> = (0..col_count)
+        .map(|c| crate::data::date_infer::stored_date(table, c).is_some())
+        .collect();
     for row_idx in 0..table.row_count() {
         out.write_all(b"<table:table-row>")?;
-        for col_idx in 0..col_count {
+        for (col_idx, &is_date) in dates.iter().enumerate() {
             match table.get(row_idx, col_idx) {
                 Some(CellValue::Null) | None => out.write_all(b"<table:table-cell/>")?,
-                Some(CellValue::Int(i)) => write_float_cell(out, *i as f64, &i.to_string())?,
+                Some(CellValue::Int(i)) if crate::data::float_holds(*i) => {
+                    write_float_cell(out, *i as f64, &i.to_string())?
+                }
+                // OpenDocument has no number for these two, as Excel has none.
+                Some(CellValue::Float(f)) if !f.is_finite() => {
+                    write_string_cell(out, &f.to_string())?
+                }
                 Some(CellValue::Float(f)) => write_float_cell(out, *f, &f.to_string())?,
                 Some(CellValue::Bool(b)) => write_bool_cell(out, *b)?,
                 Some(cell @ (CellValue::Time(ns) | CellValue::Duration(ns))) => write!(
@@ -226,6 +256,7 @@ fn write_content_xml<W: Write>(out: &mut W, table: &DataTable) -> Result<()> {
                     ),
                     escape_xml_text(&cell.to_string()),
                 )?,
+                Some(cell) if is_date => write_date_cell(out, cell)?,
                 Some(other) => write_string_cell(out, &other.to_string())?,
             }
         }
@@ -248,6 +279,38 @@ fn write_string_cell<W: Write>(out: &mut W, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// A date or a date and time as the spreadsheet's own date value. A column
+/// writes these only when `stored_date` found every cell readable.
+fn write_date_cell<W: Write>(out: &mut W, cell: &CellValue) -> Result<()> {
+    use crate::data::date_infer::{cell_clock, cell_days};
+    let value = match cell {
+        CellValue::Date(_) if cell_days(cell).is_some() => cell.to_string().trim().to_string(),
+        _ => match cell_clock(cell) {
+            Some(clock) => clock.format("%Y-%m-%dT%H:%M:%S%.f").to_string(),
+            None => return write_string_cell(out, &cell.to_string()),
+        },
+    };
+    write!(
+        out,
+        "<table:table-cell office:value-type=\"date\" office:date-value=\"{}\"><text:p>{}</text:p></table:table-cell>",
+        value,
+        escape_xml_text(&cell.to_string())
+    )?;
+    Ok(())
+}
+
+/// An ODS date value: a day alone is a date, anything else a date and time
+/// on the clock Octa shows (`2024-01-01 12:34:56`, not the file's `T`).
+fn iso_cell(s: &str) -> CellValue {
+    if chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").is_ok() {
+        return CellValue::Date(s.trim().to_string());
+    }
+    crate::data::date_infer::read_iso(s).map_or_else(
+        || CellValue::String(s.to_string()),
+        |r| CellValue::DateTime(crate::data::date_infer::format_moment(r.moment)),
+    )
+}
+
 fn write_float_cell<W: Write>(out: &mut W, value: f64, display: &str) -> Result<()> {
     // `office:value` is locale-independent (always `.` decimal separator); the
     // <text:p> child is what apps show when they don't re-format the cell.
@@ -261,22 +324,18 @@ fn write_float_cell<W: Write>(out: &mut W, value: f64, display: &str) -> Result<
     Ok(())
 }
 
+/// The shown text is `TRUE` / `FALSE`, as LibreOffice writes it: pandas reads
+/// a boolean cell by that text, so a lower-case `true` came back false.
 fn write_bool_cell<W: Write>(out: &mut W, value: bool) -> Result<()> {
+    let shown = if value { "TRUE" } else { "FALSE" };
     write!(
         out,
-        "<table:table-cell office:value-type=\"boolean\" office:boolean-value=\"{}\"><text:p>{}</text:p></table:table-cell>",
-        value, value
+        "<table:table-cell office:value-type=\"boolean\" office:boolean-value=\"{value}\"><text:p>{shown}</text:p></table:table-cell>",
     )?;
     Ok(())
 }
 
 fn format_f64_for_attr(value: f64) -> String {
-    if !value.is_finite() {
-        // ODS spec has no NaN/Inf encoding for numeric cells; emit 0 so the
-        // file stays valid. Callers can avoid this by stringifying NaN before
-        // reaching the writer.
-        return "0".to_string();
-    }
     if value.fract() == 0.0 && value.abs() < 1e16 {
         format!("{}", value as i64)
     } else {

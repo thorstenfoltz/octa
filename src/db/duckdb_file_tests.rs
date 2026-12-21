@@ -404,3 +404,35 @@ fn an_agents_connection_leaves_the_stored_secrets_out() {
     let mut own = crate::db::connect(&conn, None, None).unwrap();
     assert_eq!(setting(&mut own), "true");
 }
+
+/// A CSV's times with their offsets in the cells, saved to a database: the
+/// moment is stored, in UTC. `+02:00` and `-05:00` came out alike before.
+#[test]
+fn a_time_with_an_offset_is_stored_as_its_moment() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = connector(&sample_file(dir.path()), true);
+    let dt = |s: &str| vec![CellValue::DateTime(s.into())];
+    let data = DataTable {
+        columns: vec![ColumnInfo {
+            name: "ts".into(),
+            data_type: "Timestamp(Microsecond, None)".into(),
+        }],
+        rows: vec![
+            dt("2020-07-01T09:35:48+02:00"),
+            dt("2020-07-01 02:35:48-05:00"),
+            dt("2020-07-01T07:35:48Z"),
+            dt("2020-07-01 07:35:48"),
+        ],
+        ..DataTable::empty()
+    };
+    c.write_table(None, "main", "times", crate::db::DbWriteMode::Create, &data)
+        .unwrap();
+    let back = c.query("SELECT ts FROM main.times").unwrap();
+    for r in 0..4 {
+        assert_eq!(
+            back.get(r, 0).unwrap().to_string(),
+            "2020-07-01 07:35:48",
+            "row {r}"
+        );
+    }
+}

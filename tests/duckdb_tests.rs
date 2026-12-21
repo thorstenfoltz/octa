@@ -576,3 +576,73 @@ fn reading_a_missing_file_creates_nothing() {
     assert!(reader.read_table(&path, "t").is_err());
     assert!(!path.exists(), "a read created {}", path.display());
 }
+
+#[test]
+fn a_column_called_rowid_is_not_taken_for_the_rows_identity() {
+    let dir = TempDir::new().unwrap();
+    let path = fresh_db_path(&dir, "rowid.duckdb");
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE t (rowid INTEGER, name TEXT);
+             INSERT INTO t VALUES (1, 'a'), (1, 'b'), (NULL, 'c');",
+        )
+        .unwrap();
+    let mut t = DuckDbReader.read_table(&path, "t").unwrap();
+    assert_eq!(t.row_count(), 3);
+    t.set(0, 1, CellValue::String("changed".into()));
+    t.apply_edits();
+    DuckDbReader.write_file(&path, &t).unwrap();
+    assert_eq!(
+        text_rows(&path, "SELECT name FROM t ORDER BY 1"),
+        [["b"], ["c"], ["changed"]]
+    );
+}
+
+#[test]
+fn a_row_that_is_gone_from_the_file_stops_the_save() {
+    let dir = TempDir::new().unwrap();
+    let path = fresh_db_path(&dir, "gone.duckdb");
+    seed_users_db(&path);
+    let mut t = DuckDbReader.read_table(&path, "users").unwrap();
+    t.set(0, 1, CellValue::String("First".into()));
+    t.apply_edits();
+    DuckDbReader.write_file(&path, &t).unwrap();
+
+    let mut t = DuckDbReader.read_table(&path, "users").unwrap();
+    let name = t.get(1, 1).unwrap().to_string();
+    Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM users WHERE name = ?", [&name])
+        .unwrap();
+    t.set(1, 1, CellValue::String("Robert".into()));
+    t.apply_edits();
+    let err = DuckDbReader.write_file(&path, &t).unwrap_err();
+    assert!(format!("{err:#}").contains("row 2"), "{err:#}");
+}
+
+/// A `TIMESTAMP_NS` was read as microseconds, so a Parquet copy of the table
+/// lost the last three digits, and a nanosecond column went into a new DuckDB
+/// file without them.
+#[test]
+fn nanoseconds_go_into_a_duckdb_file_and_out_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.duckdb");
+    let conn = duckdb::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE t (seen TIMESTAMP_NS); INSERT INTO t VALUES ('2024-07-01 09:00:00.123456789')",
+    )
+    .unwrap();
+    drop(conn);
+    let t = DuckDbReader.read_table(&path, "t").unwrap();
+    assert!(octa::data::counts_nanoseconds(&t.columns[0].data_type));
+    let copy = dir.path().join("copy.parquet");
+    let parquet = octa::formats::FormatRegistry::new();
+    parquet
+        .reader_for_path(&copy)
+        .unwrap()
+        .write_file(&copy, &t)
+        .unwrap();
+    let back = octa::formats::read_table_auto(&copy, None, u64::MAX).unwrap();
+    assert_eq!(back.rows[0][0].to_string(), "2024-07-01 09:00:00.123456789");
+}

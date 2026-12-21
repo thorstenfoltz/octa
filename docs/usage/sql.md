@@ -178,7 +178,9 @@ GROUP BY
 
 With part of the editor marked, only that part is formatted; otherwise
 the whole editor is. Comments are kept, and only whitespace, keyword case
-and comma placement change, so the query means the same afterwards.
+and comma placement change, so the query means the same afterwards. Strings
+and numbers stay as typed, and so does a column called `status`, `type` or
+`month`, which some servers also use as a keyword.
 When **Run on** points at a SQL Server connection, `[bracketed names]`
 are kept whole.
 
@@ -192,7 +194,9 @@ and stay on its keyword's line (`GROUP BY c.name`), how long a bracket
 may be and stay on one line (`coalesce(a, 0)`), how many blank lines
 separate two statements, and whether the text ends with a semicolon.
 **Whole query on one line** only tidies spacing and keyword case and
-breaks nothing, for pasting into a log or a program. **Format SQL** can also be put on a key under
+breaks nothing, for pasting into a log or a program. A `-- note` becomes
+`/* note */` there, because on one line it would swallow the rest of the
+query. **Format SQL** can also be put on a key under
 [**Settings -> Shortcuts**](../reference/shortcuts.md).
 
 ### Autocomplete
@@ -538,6 +542,61 @@ limit is configurable under
 [**Settings → SQL → Default row limit**](../reference/settings.md#sql)).
 This is only a hint; your editor field is actually empty, so type to
 replace.
+
+### Two columns with one name
+
+SQL does not tell capitals A to Z apart in a column name, so a table holding
+`Name` and `name`, or `v` twice, cannot keep both names. The later column gets
+the next free number: `name_2`, then `name_3`, skipping any name the table
+already has. The status line says so when the table is copied into SQL,
+`octa --sql` prints a `note:` line, and [`run_sql`](../mcp/tools/run_sql.md)
+lists them as `renamed_columns`. After an `INSERT`, `UPDATE` or `DELETE` the
+tab keeps its own names. A tab in large-file mode and `--stream` are read by
+DuckDB itself, which numbers from `_1` (`name_1`) and does not say so.
+
+### Dates with an offset
+
+A CSV keeps a value such as `2020-07-01T09:35:48+02:00` as the file wrote it.
+In SQL such a value is its moment, on the UTC clock (on the column's own clock
+when the column names a time zone): `09:35+02:00` is `07:35` and `09:35-05:00`
+is `14:35`, so the two sort and compare seven hours apart. A value without an
+offset stays the clock it shows.
+
+### Two time zones in one query
+
+SQL reads a column with a time zone as the clock you see in the table, so it
+compares clocks, not moments. On a summer day `2024-07-01 07:00` in a UTC
+column and `2024-07-01 09:00` in a Berlin column are the same moment, but in
+SQL they are different, and two rows that both say `09:00` are equal.
+
+To compare by the moment instead, switch on **Settings > SQL > Time zones >
+SQL compares dates by the moment**. Then:
+
+- The two rows above are equal in every comparison, sort and SQL `JOIN`.
+- Every column with a time zone reads in UTC, in the query and in the result.
+  `WHERE pickup >= '2024-07-01 07:00'` means 07:00 UTC.
+- A column without a time zone counts as UTC when it meets one that has one.
+- After an `INSERT`, `UPDATE` or `DELETE` the table shows its own time zone
+  again, with the same moments.
+
+While the setting is off, the two times of the
+[hour that happens twice](change-column-type.md#time-zones) in autumn are
+one clock in SQL, and an `INSERT`, `UPDATE` or `DELETE` brings both back as
+the first of them. Switch the setting on before changing a table that holds
+that hour.
+
+The setting also holds for [`octa --sql`](../cli/sql.md) and the MCP tool
+[`run_sql`](../mcp/tools/run_sql.md).
+
+Files that DuckDB reads by itself always compare by the moment: a tab in
+large-file mode, `--stream`, an attached DuckDB file, a
+[library](libraries.md) of Parquet files. While the setting is off, such a
+column reads on the clock of this computer, so a query that puts it beside a
+loaded table is right only if both are in the same zone. Switch the setting on
+for such a query.
+
+**Data > Join tables...** has a setting of its own, see
+[Two time zones](join-tables.md#two-time-zones).
 
 ### Queries from DuckDB 1.x
 

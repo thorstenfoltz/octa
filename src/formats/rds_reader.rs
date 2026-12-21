@@ -238,10 +238,13 @@ fn decode_with_attributes(
     let class = read_class(attributes);
 
     if class.iter().any(|c| c == "Date") {
-        return Ok(("Date", date_cells(object)));
+        return Ok((crate::data::date_infer::DATE_TYPE, date_cells(object)));
     }
     if class.iter().any(|c| c == "POSIXct") {
-        return Ok(("DateTime", posixct_cells(object)));
+        return Ok((
+            crate::data::date_infer::DATETIME_TYPE,
+            posixct_cells(object),
+        ));
     }
 
     // Unrecognized class - fall through to the underlying type.
@@ -293,12 +296,7 @@ fn posixct_cells(object: &RObject) -> Vec<CellValue> {
             if s.is_nan() {
                 return CellValue::Null;
             }
-            // floor, not trunc: -1.5 is 1.5 s before the epoch, i.e. second -2.
-            let whole = s.floor() as i64;
-            let nanos = ((s - s.floor()) * 1_000_000_000.0) as u32;
-            DateTime::from_timestamp(whole, nanos)
-                .map(|dt| CellValue::DateTime(dt.format("%Y-%m-%d %H:%M:%S").to_string()))
-                .unwrap_or(CellValue::Null)
+            crate::formats::sas_reader::moment_cell(*s, 1_000_000)
         })
         .collect()
 }

@@ -213,3 +213,19 @@ fn a_row_without_a_date_is_left_out() {
     t.rows[10][0] = CellValue::Null;
     assert!(detect_outliers(&t, &[1], neighbours(DEFAULT_WINDOW, false), 3.0).is_empty());
 }
+
+/// The limits are drawn from the quartiles Summary and the box plot show. The
+/// nearest value stood in for them, and 10 went unnoticed here.
+#[test]
+fn the_limits_come_from_the_quartiles_summary_shows() {
+    let mut t = DataTable::empty();
+    t.columns = vec![ColumnInfo {
+        name: "v".into(),
+        data_type: "Int64".into(),
+    }];
+    let values = [1, 2, 3, 4, 5, 10];
+    t.rows = values.map(|v| vec![CellValue::Int(v)]).to_vec();
+    // Quartiles 2.25 and 4.75, so the limits are -1.5 and 8.5.
+    let flagged = detect_outliers(&t, &[0], OutlierMethod::Iqr, 1.5);
+    assert_eq!(flagged, HashSet::from([(5, 0)]));
+}

@@ -44,7 +44,8 @@ not the whole file, and the dialog says so.
 ## Values that will not convert
 
 They keep their original text. They are never blanked, and their
-presence never causes the conversion to be refused.
+presence never causes the conversion to be refused, with one exception:
+a number never drops [a leading zero](#leading-zeros).
 
 This matters more than it sounds. Octa stores a type per column and a
 value per cell, so a column declared as a whole number can still hold
@@ -55,6 +56,23 @@ Keeping it is the only answer that loses nothing.
 Every such cell is flagged as a problem cell, so <kbd>F10</kbd> and
 <kbd>Shift</kbd>+<kbd>F10</kbd> step through them exactly as they step
 through validation failures and detected outliers.
+
+## Leading zeros
+
+A postcode such as `01067`, a phone number such as `0171 123 456` or a part
+number such as `0007` is a code. A number has no place for the zero in
+front, so turning `01067` into 1067 would change the value without a word.
+
+When a column holds such a value, changing it to **Whole number** or
+**Decimal number** is an error, and the column stays text. The dialog opens
+with the message in red, naming the first value and its row: *"Column zip
+cannot become a number, 01067 in row 2 would lose its leading zero"*. The
+other ticked columns still convert. `0`, `0.5` and `0,5` lose nothing and
+convert as usual.
+
+If the zeros only pad the numbers to one width (`000123`) and you do want
+them gone, say so in the [SQL panel](sql.md), where a cast drops them:
+`SELECT CAST(amount AS BIGINT) AS amount FROM data`.
 
 ## The types
 
@@ -126,6 +144,15 @@ one of them [asks what should happen to it](saving.md#time-zones): lose it,
 keep the column as text with the zone, or put the zone in a column of its own.
 Save to database stores the right moment, in UTC, on every database
 and in DuckDB and SQLite files.
+
+**The hour that happens twice.** When the clocks go back in autumn, a column
+in a zone with summer time, such as `Europe/Berlin`, shows the same hour twice.
+Those cells keep their offset, `2024-10-27 02:30:00+02:00` and then
+`2024-10-27 02:30:00+01:00`, so each is saved as its own moment and they sort
+in the order they happened. pandas, DuckDB and Postgres show the offset beside
+every such time; Octa shows it only where the time alone could mean two
+moments. A time typed into that hour without an offset is read as the first
+of the two, as Python and JavaScript read it.
 
 When a column mixes zones, or has values with a zone and values without,
 the dialog says so under the column, with the count per zone ("Mixes
@@ -242,4 +269,7 @@ menu entry and the Convert button explain why when you hover them.
 
 The same job without the GUI:
 
-- MCP: [`transform_columns`](../mcp/tools/transform_columns.md)
+- MCP: [`transform_columns`](../mcp/tools/transform_columns.md). It works
+  like **strict**: with nobody to look at the values that would keep their
+  text, a cast where any value does not convert is refused and nothing is
+  written.

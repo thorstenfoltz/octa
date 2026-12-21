@@ -128,6 +128,7 @@ impl TabState {
                     col,
                     old_value,
                     new_value,
+                    ..
                 } => Some((*row, *col, old_value.clone(), new_value.clone())),
                 _ => None,
             })

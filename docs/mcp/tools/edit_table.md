@@ -2,7 +2,8 @@
 
 Edit an existing tabular file in place: add computed columns, set individual
 cells, insert rows, delete rows, and drop columns, then save back through the
-file's native writer.
+file's native writer. With `output_path` the result goes to another file and
+the source stays as it was.
 
 ## When to use
 
@@ -36,6 +37,7 @@ columns use [`transform_columns`](transform_columns.md).
 | `delete_rows` | array  | no        | `[]`         | 0-based row indices to delete                                                  |
 | `add_column`  | array  | no        | `[]`         | Columns to append: `{ "name": string, "expression": string }`                  |
 | `drop_column` | array  | no        | `[]`         | Columns to remove, each a 0-based index or a column name                       |
+| `output_path` | string | no        | `path`       | Write the result here instead, leaving `path` untouched                        |
 | `unlimited`   | bool   | no        | `false`      | Load the whole file before editing (and rewrite it in full for non-DB formats) |
 
 - `set[].col` is either a 0-based column **index** or a column **name**.
@@ -50,6 +52,12 @@ columns use [`transform_columns`](transform_columns.md).
   It sees only that table, as `data`: on any server it cannot read or write
   another file, so use [`run_sql`](run_sql.md) to bring in a second one.
 
+- `output_path` takes any writable file format, chosen by its extension, or a
+  cloud URL. A database file is not a valid target there: to edit one, leave
+  `output_path` out. Writing elsewhere is no column change to the source, so
+  **Refuse column changes in database files** does not stop a column dropped
+  from a database table on its way into a CSV.
+
 - `drop_column[]` entries are column indices or names. Columns are dropped
   **last** (see the order below), so every other op still refers to the
   file's original columns. You cannot drop every column.
@@ -58,6 +66,11 @@ Operations are applied in a fixed order regardless of how you list them:
 columns are added first, then rows are inserted, then cells are set, then
 rows are deleted (highest index first, so lower indices stay valid), then
 columns are dropped (highest index first).
+
+A CSV or TSV is written back the way it was: same separator, same decimal
+mark, same character set, with or without a byte order mark. A new value its
+character set cannot store fails the call and leaves the file as it was. Write
+the file as UTF-8 first (see [`convert`](convert.md)), then edit that one.
 
 ## Response shape
 
@@ -71,6 +84,8 @@ columns are dropped (highest index first).
   "path": "<path>"
 }
 ```
+
+`path` is the file written: the source, or `output_path` when given.
 
 ## Example calls
 

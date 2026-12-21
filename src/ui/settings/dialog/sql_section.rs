@@ -18,7 +18,7 @@ where o.placed >= '2026-01-01' and c.id in (select id from vip) group by c.name;
 impl SettingsDialog {
     pub(super) fn sql_section_body(&mut self, ui: &mut egui::Ui) {
         // Grouped by what a setting affects. Closed here, unlike the other
-        // sections' groups: SQL has six, and the point of grouping them was
+        // sections' groups: SQL has eight, and the point of grouping them was
         // to stop showing all of them at once.
         Self::sub_section_open(
             ui,
@@ -40,6 +40,13 @@ impl SettingsDialog {
             "settings_sql_sub_results",
             false,
             |ui| self.sql_result_settings(ui),
+        );
+        Self::sub_section_open(
+            ui,
+            "retype.zones_heading",
+            "settings_sql_sub_zones",
+            false,
+            |ui| self.sql_zone_settings(ui),
         );
         Self::sub_section_open(
             ui,
@@ -312,6 +319,30 @@ impl SettingsDialog {
                     .on_hover_text(crate::i18n::t("settings_hint.sql_diff_secs"));
             });
             ui.end_row();
+        });
+    }
+
+    /// Whether SQL, and joins, compare two time zones by the moment or by the
+    /// clocks shown.
+    fn sql_zone_settings(&mut self, ui: &mut egui::Ui) {
+        crate::ui::control_row::control_grid(ui, "settings_sql_zones", |ui| {
+            for (label, hint, value) in [
+                (
+                    "settings.sql_by_moment",
+                    "settings_hint.sql_by_moment",
+                    &mut self.draft.sql_by_moment,
+                ),
+                (
+                    "settings.join_by_moment",
+                    "settings_hint.join_by_moment",
+                    &mut self.draft.join_by_moment,
+                ),
+            ] {
+                ui.label(crate::i18n::t(label))
+                    .on_hover_text(crate::i18n::t(hint));
+                ui.checkbox(value, "").on_hover_text(crate::i18n::t(hint));
+                ui.end_row();
+            }
         });
     }
 

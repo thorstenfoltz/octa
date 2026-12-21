@@ -13,6 +13,7 @@ pub mod docx_reader;
 mod duckdb_nested;
 pub mod duckdb_reader;
 pub mod einvoice;
+pub mod emptied;
 pub mod encrypt;
 pub mod epub_reader;
 pub mod excel_layout;
@@ -64,6 +65,7 @@ mod xlsx_cell_formats;
 pub mod xlsx_patch;
 pub mod xlsx_pivot;
 pub mod xlsx_style;
+mod xlsx_table_columns;
 pub mod xml_reader;
 pub mod xpt_reader;
 mod xpt_writer;
@@ -84,15 +86,28 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 ///
 /// The closure is handed the temp path and writes there. The temp is removed
 /// on failure, and the target's permissions are carried over so replacing a
-/// 0600 file does not hand it back at 0644.
+/// 0600 file does not hand it back at 0644. A link is followed first: the
+/// rename would put a plain file where the link was and leave the file behind
+/// it as it was.
 ///
-/// ponytail: used by the plain-file writers that rewrite a whole file. The
-/// SQLite / DuckDB writers deliberately do NOT use it - they edit the existing
-/// database in a transaction, which is its own atomicity.
+/// A folder that takes no new file beside an existing one (the file is
+/// writable, the folder is not) leaves only the old way, writing into the file
+/// itself, and so does a name already as long as a name may be.
+///
+/// Every writer of a whole file goes through here
+/// (`tests/round_trip_tests.rs` walks them all). The SQLite / DuckDB writers
+/// deliberately do NOT - they edit the existing database in a transaction,
+/// which is its own atomicity.
 pub fn write_atomically<T>(
     path: &Path,
     write: impl FnOnce(&Path) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
+    use std::io::ErrorKind;
+    let behind_link = path
+        .is_symlink()
+        .then(|| std::fs::canonicalize(path).ok())
+        .flatten();
+    let path = behind_link.as_deref().unwrap_or(path);
     let Some(name) = path.file_name() else {
         anyhow::bail!("{} is not a file path", path.display());
     };
@@ -102,10 +117,22 @@ pub fn write_atomically<T>(
         s.push(format!(".octa-tmp-{}", std::process::id()));
         path.with_file_name(s)
     };
+    if path.is_file()
+        && let Err(e) = std::fs::File::create(&tmp)
+        && matches!(
+            e.kind(),
+            ErrorKind::PermissionDenied | ErrorKind::InvalidFilename
+        )
+    {
+        let done = write(path);
+        emptied::written(done.is_ok().then(|| name.to_string_lossy()).as_deref());
+        return done;
+    }
     let value = match write(&tmp) {
         Ok(v) => v,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
+            emptied::written(None);
             return Err(e);
         }
     };
@@ -113,9 +140,19 @@ pub fn write_atomically<T>(
         let _ = std::fs::set_permissions(&tmp, meta.permissions());
     }
     if let Err(e) = std::fs::rename(&tmp, path) {
+        // A file mounted on its own into a container, or one owned by somebody
+        // else in a shared folder, cannot be swapped but can be written.
+        let copied = matches!(
+            e.kind(),
+            ErrorKind::ResourceBusy | ErrorKind::PermissionDenied
+        ) && std::fs::copy(&tmp, path).is_ok();
         let _ = std::fs::remove_file(&tmp);
-        return Err(anyhow::anyhow!("replacing {}: {e}", path.display()));
+        if !copied {
+            emptied::written(None);
+            return Err(anyhow::anyhow!("replacing {}: {e}", path.display()));
+        }
     }
+    emptied::written(Some(&name.to_string_lossy()));
     Ok(value)
 }
 
@@ -154,6 +191,47 @@ pub fn write_slices<T: std::borrow::Borrow<DataTable>>(
             }
             writer.finish()
         }
+    })
+}
+
+/// A changed row is written over the one it was read from. `rows` is how many
+/// the file had for it: none when another program removed it meanwhile, and
+/// the change would be lost with a success message. `row` counts from 0.
+pub(crate) fn refuse_unless_one_row(rows: usize, row: usize) -> anyhow::Result<()> {
+    if rows == 1 {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "row {} was changed here, but the file has {rows} rows in its place: another program \
+         changed the file since it was opened. Nothing was written. Save as another file, or \
+         open this one again.",
+        row + 1
+    )
+}
+
+/// Refuse two columns of one name, for a format that finds a value by its
+/// column's name: one of the two would be lost. `file` reads as "a JSON".
+pub(crate) fn refuse_repeated_names(
+    columns: &[crate::data::ColumnInfo],
+    file: &str,
+) -> anyhow::Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    match columns.iter().find(|c| !seen.insert(c.name.as_str())) {
+        Some(c) => anyhow::bail!("{file} file cannot hold two columns named '{}'", c.name),
+        None => Ok(()),
+    }
+}
+
+/// Whether a format whose numbers are all floats (SPSS, Stata) holds every
+/// value of a number or true/false column exactly. Otherwise (text typed into
+/// it, the digits of a long number) the column goes out as text, where a number
+/// column could only drop or round them.
+pub(crate) fn fits_floats(table: &DataTable, col: usize) -> bool {
+    use crate::data::CellValue;
+    (0..table.row_count()).all(|r| match table.get(r, col) {
+        None | Some(CellValue::Null | CellValue::Bool(_) | CellValue::Float(_)) => true,
+        Some(CellValue::Int(i)) => crate::data::float_holds(*i),
+        Some(_) => false,
     })
 }
 
@@ -305,6 +383,9 @@ pub fn read_table_unpacked(
         .and_then(|name| excel_reader::layout_in_sheet(&read_path, &name))
         .and_then(|n| n.text())
     {
+        partial_reads::note_layout(path, &note);
+    }
+    if let Some(note) = csv_reader::longer_rows_note(&t) {
         partial_reads::note_layout(path, &note);
     }
     // Point provenance at the file the user named, not the temp.
@@ -523,6 +604,21 @@ pub trait FormatReader: Send + Sync {
     /// alone, so a save asks what becomes of the zone (`data::zone_save`).
     fn keeps_time_zones(&self) -> bool {
         false
+    }
+
+    /// The values of `table` a write would leave empty, as they do not fit the
+    /// type of their column. A save asks about them first. Most formats write
+    /// such a column as text and lose nothing.
+    fn emptied(&self, _table: &crate::data::DataTable) -> Vec<emptied::Emptied> {
+        Vec::new()
+    }
+
+    /// Whether a date and time is stored as one. The rest store the text the
+    /// cell holds, an offset included (`2020-07-01T09:35:48+02:00`); these have
+    /// nowhere to put it, so a save settles such columns first
+    /// (`data::zone_save::OffsetFix`).
+    fn types_dates(&self) -> bool {
+        self.keeps_time_zones()
     }
 
     /// Whether what this format writes is a folder, not a file. Whatever goes on

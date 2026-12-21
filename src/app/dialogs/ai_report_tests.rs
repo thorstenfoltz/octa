@@ -61,6 +61,38 @@ fn the_report_dialog_names_typesafe_for_jev_labels() {
     assert!(octa::api::jev::REPORT_URL.starts_with("https://typesafe.ai/"));
 }
 
+/// TypeSafe has no say in what somebody else's model answered.
+#[test]
+fn with_an_own_server_the_report_dialog_does_not_point_to_typesafe() {
+    let mut app = app();
+    app.settings.jev.server = "http://localhost:8000".into();
+    app.show_ai_report_dialog = true;
+    let ctx = egui::Context::default();
+    painted(&mut app, vec![], &ctx);
+    let texts = painted(&mut app, vec![], &ctx);
+    let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
+    assert!(has("on your own server"), "{texts:?}");
+    assert!(!has("TypeSafe"), "{texts:?}");
+}
+
+/// The dialog that sends says where to, above the button.
+#[test]
+fn the_classify_dialog_says_where_the_cells_go() {
+    let mut app = app();
+    app.tabs[0].table.columns = vec![octa::data::ColumnInfo {
+        name: "msg".into(),
+        data_type: "Utf8".into(),
+    }];
+    app.settings.jev.server = "http://gpu.example.org:8000".into();
+    app.classify_dialog = Some(Default::default());
+    let ctx = egui::Context::default();
+    painted(&mut app, vec![], &ctx);
+    let texts = painted(&mut app, vec![], &ctx);
+    let has = |needle: &str| texts.iter().any(|(t, _)| t.contains(needle));
+    assert!(has("gpu.example.org:8000"), "{texts:?}");
+    assert!(!has("United States"), "{texts:?}");
+}
+
 #[test]
 fn the_classify_dialog_has_a_report_button_that_opens_it() {
     let mut app = app();

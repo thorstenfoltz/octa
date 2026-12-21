@@ -28,8 +28,8 @@ pub enum SeasonalityError {
 impl SeasonalityError {
     pub fn i18n_key(self) -> &'static str {
         match self {
-            Self::TooShort => "forecast.err_too_short",
-            Self::Uneven => "forecast.err_uneven",
+            Self::TooShort => "seasonality.err_too_short",
+            Self::Uneven => "seasonality.err_uneven",
             Self::NoSeason => "seasonality.err_no_season",
             Self::TooFewSeasons(_) => "seasonality.err_too_few",
         }

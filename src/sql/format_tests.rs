@@ -55,7 +55,10 @@ fn leading_commas_move_to_the_next_line() {
 
 #[test]
 fn leading_commas_leave_comment_lines_and_strings_alone() {
-    let out = move_commas_to_line_start("SELECT\n    'x,y' AS s, -- one, two,\n    b");
+    let out = move_commas_to_line_start(
+        "SELECT\n    'x,y' AS s, -- one, two,\n    b",
+        FormatDialect::Generic,
+    );
     assert_eq!(out, "SELECT\n    'x,y' AS s, -- one, two,\n    b");
 }
 
@@ -197,4 +200,78 @@ fn the_settings_explanations_tell_the_truth() {
     .to_uppercase();
     assert!(brackets.contains("COALESCE(SUM(O.TOTAL), 0)"), "{brackets}");
     assert!(brackets.contains("IN (1, 2, 3)"), "{brackets}");
+}
+
+/// Each server's own rule about a backslash decides where a string ends, and
+/// what is in it stays as typed.
+#[test]
+fn strings_with_a_backslash_stay_as_typed() {
+    for (dialect, sql) in [
+        (
+            FormatDialect::Postgres,
+            r"select a from t where p = 'C:\' and q like '%\_' escape '\'",
+        ),
+        (FormatDialect::Postgres, r"select e'it\'s  -- no' from t"),
+        (
+            FormatDialect::Generic,
+            r"select a from t where p = 'C:\' and q = '  x'",
+        ),
+        (
+            FormatDialect::MySql,
+            r"select 'it\'s  -- no', 'C:\\', '  x' from t",
+        ),
+        (
+            FormatDialect::Backslash,
+            r"select 'it\'s  -- no', 'C:\\', '  x' from t",
+        ),
+        (
+            FormatDialect::Redshift,
+            r"select 'it\'s  -- no', 'C:\\', '  x' from t",
+        ),
+        (FormatDialect::MySql, "select 5 --1 from t"),
+    ] {
+        let opts = SqlFormatOptions {
+            one_line: true,
+            keyword_case: KeywordCase::AsWritten,
+            ..Default::default()
+        };
+        assert_eq!(format_sql(sql, &opts, dialect), sql, "{dialect:?}");
+    }
+}
+
+#[test]
+fn a_comment_on_one_line_ends_where_it_ended() {
+    let opts = SqlFormatOptions {
+        one_line: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        fmt("select a -- why, */ x\nfrom t", &opts),
+        "SELECT a /* why, * / x */ FROM t"
+    );
+    assert_eq!(
+        format_sql("select a # why\nfrom t", &opts, FormatDialect::MySql),
+        "SELECT a /* why */ FROM t"
+    );
+}
+
+/// `status` in capitals renames the result's column, and on ClickHouse it is
+/// another column.
+#[test]
+fn names_keep_their_case_and_keywords_do_not() {
+    let opts = SqlFormatOptions {
+        one_line: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        fmt(
+            "select status, t.order, x as type from t where d > interval 1 day",
+            &opts
+        ),
+        "SELECT status, t.order, x AS type FROM t WHERE d > INTERVAL 1 DAY"
+    );
+    assert_eq!(
+        fmt("create table t (key int primary key)", &opts),
+        "CREATE TABLE t (key int PRIMARY KEY)"
+    );
 }

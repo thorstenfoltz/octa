@@ -443,6 +443,16 @@ to also satisfy. Then **Save** writes the tab back to its original
 object. Uploads run in the background, in blocks, so a big file never has to
 fit in memory; the status bar reports success or failure.
 
+Closing the tab, or quitting Octa, waits until the upload has finished and then
+goes on by itself. When that takes more than a moment, a window names the file:
+**Close without waiting** closes right away, and **Cancel** leaves everything
+open. The tab is read-only while it waits. If the upload fails, the tab counts
+as unsaved again and Octa asks what to do with it. Quitting waits for files on
+their way from **Save to cloud/SFTP...** too.
+
+Saving again before the first upload has finished is fine: uploads to the same
+file run one after the other, so the newest save always arrives last.
+
 The checkbox is off for every new connection. Tick it only on the connections
 you actually want to write to. The rest stay strictly read-only, and the
 connection list marks them with "writes off".

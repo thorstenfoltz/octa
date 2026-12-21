@@ -59,11 +59,12 @@ impl Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_octa"))
             .arg("--mcp")
             .args(extra_args)
-            .envs(env.iter().copied())
             .env("OCTA_CONFIG_DIR", config_dir)
             // Never let a test run send data to TypeSafe because the
             // developer's shell switched Classify with Jev on.
             .env_remove("OCTA_JEV_ENABLED")
+            .env_remove("OCTA_JEV_SERVER")
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -392,14 +393,12 @@ fn tool_calls_read_the_file_and_run_sql() {
         .as_array()
         .unwrap_or_else(|| panic!("no rows array in: {sql}"));
     assert_eq!(rows.len(), 2, "unexpected rows: {sql}");
-    // ORDER BY city, so Helsinki precedes Tokyo. The SQL workspace hands
-    // every result column back as text, so compare on the string form
-    // rather than a numeric type.
+    // ORDER BY city, so Helsinki precedes Tokyo. A sum is a number.
     assert_eq!(rows[0][0].as_str(), Some("Helsinki"));
-    assert_eq!(rows[0][1].as_str(), Some("20"));
+    assert_eq!(rows[0][1], json!(20));
     // Tokyo appears twice in the fixture: 10 + 30.
     assert_eq!(rows[1][0].as_str(), Some("Tokyo"));
-    assert_eq!(rows[1][1].as_str(), Some("40"));
+    assert_eq!(rows[1][1], json!(40));
 
     // Distribution comparison over the wire. The fixture is tiny, so the
     // engine's own floor answers rather than a verdict - which is the
@@ -932,6 +931,66 @@ fn classify_rows_is_refused_until_the_user_switches_it_on() {
     let text = serde_json::to_string(&resp).unwrap();
     assert!(text.contains("switched off"), "{text}");
     assert!(!out.exists(), "nothing may be written");
+}
+
+/// With the user's own server set, the answer says it was that server.
+#[test]
+fn classify_rows_names_the_users_own_server() {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut line, mut len) = (String::new(), 0);
+            while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+                line.clear();
+            }
+            let _ = reader.read_exact(&mut vec![0; len]);
+            let body = r#"{"answers":{"q":{"noul":0.9}}}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    let dir = fixture_dir();
+    let out = dir.path().join("classified.csv");
+    let address = format!("http://{host}");
+    let mut server = Server::start_with_env(
+        &dir.path().join("config"),
+        &[],
+        &[
+            ("OCTA_NO_KEYRING", "1"),
+            ("OCTA_JEV_SERVER", &address),
+            ("OCTA_JEV_MODEL", "kev"),
+        ],
+    );
+    server.handshake();
+    let resp = server.request(
+        2,
+        "tools/call",
+        json!({
+            "name": "classify_rows",
+            "arguments": {
+                "path": dir.path().join("a.csv"),
+                "columns": ["city"],
+                "mode": "yes_no",
+                "instructions": "Is this city in Asia?",
+                "output_path": out
+            }
+        }),
+    );
+    let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+    let answer: Value = serde_json::from_str(text).unwrap_or_else(|_| panic!("{resp}"));
+    assert_eq!(answer["server"], host.as_str(), "{answer}");
+    assert_eq!(answer["model"], "kev", "{answer}");
+    assert!(out.exists());
 }
 
 /// `db_relationships` is reachable over the wire and reports an unknown
@@ -2782,6 +2841,9 @@ fn every_analysis_tool_answers_over_the_wire() {
     let profile = call("profile", json!({ "path": a }));
     assert_eq!(profile["column_count"], json!(3), "{profile}");
     assert_eq!(profile["columns"][2]["max"], json!("30"), "{profile}");
+    // The exact median, where SUMMARIZE's own is an estimate.
+    let prices = call("profile", json!({ "path": dec }));
+    assert_eq!(prices["columns"][0]["q50"], json!("100.375"), "{prices}");
 
     assert_eq!(
         rows(&call("sample", json!({ "path": a, "limit": 2, "seed": 1 }))).len(),
@@ -2864,31 +2926,32 @@ fn every_analysis_tool_answers_over_the_wire() {
 
 /// A cast to a date and time reads the text the way Change type does,
 /// counts the zones of a mixed column and keeps them in a column when asked.
+/// A value that is no date refuses the cast: a typed file would write it empty.
 #[test]
 fn transform_columns_reads_dates_and_reports_mixed_zones() {
     let dir = tempfile::tempdir().unwrap();
     let csv = dir.path().join("trips.csv");
-    std::fs::write(
-        &csv,
-        "pickup\n2020-07-01 07:35:48 UTC\n2020-07-01 09:35:48 +02:00\nabc\n",
-    )
-    .unwrap();
+    let trips = "pickup\n2020-07-01 07:35:48 UTC\n2020-07-01 09:35:48 +02:00\n";
+    std::fs::write(&csv, format!("{trips}abc\n")).unwrap();
     let csv = csv.to_string_lossy().into_owned();
     let out = dir.path().join("out.csv");
     let out_s = out.to_string_lossy().into_owned();
     let mut server = Server::start(&dir.path().join("config"), &[]);
     server.handshake();
-    let answer = call_payload(&server.ok_request(
-        2,
-        "tools/call",
-        json!({ "name": "transform_columns", "arguments": {
-            "path": csv, "output_path": out_s, "keep_zone": true,
-            "cast": [{ "column": "pickup", "type": "Timestamp(Microsecond, None)" }]
-        } }),
-    ));
+    let call = json!({ "name": "transform_columns", "arguments": {
+        "path": csv, "output_path": out_s, "keep_zone": true,
+        "cast": [{ "column": "pickup", "type": "Timestamp(Microsecond, None)" }]
+    } });
+    let msg = server.request(2, "tools/call", call.clone());
+    assert_call_failed(&msg, "abc is no date");
+    assert!(msg.to_string().contains("`abc` in row 3"), "{msg}");
+    assert!(!out.exists(), "nothing may be written");
+
+    std::fs::write(&csv, trips).unwrap();
+    let answer = call_payload(&server.ok_request(2, "tools/call", call));
     let cast = &answer["date_casts"][0];
     assert_eq!(cast["converted"], 2, "{answer}");
-    assert_eq!(cast["kept_as_text"], 1, "abc is no date: {answer}");
+    assert_eq!(cast["kept_as_text"], 0, "{answer}");
     assert_eq!(cast["zones"]["UTC"], 1, "{answer}");
     assert_eq!(cast["zones"]["+02:00"], 1, "{answer}");
     assert_eq!(cast["zone_column"], "pickup_zone", "{answer}");
@@ -3094,4 +3157,74 @@ fn conversions_report_lost_time_zones() {
         } }),
     );
     assert_call_failed(&wrong, "an unknown time_zones word");
+}
+
+/// A cast to a number never drops a leading zero: the call is refused, names
+/// the value and writes nothing.
+#[test]
+fn transform_columns_refuses_to_drop_a_leading_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv = dir.path().join("z.csv");
+    std::fs::write(&csv, "zip,amount\n01067,12\n10115,7\n").unwrap();
+    let csv = csv.to_string_lossy().into_owned();
+    let out = dir.path().join("z.parquet");
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    for (id, ty) in [(2, "Int64"), (3, "Float64")] {
+        let msg = server.request(
+            id,
+            "tools/call",
+            json!({ "name": "transform_columns", "arguments": {
+                "path": csv, "output_path": out.to_string_lossy(),
+                "cast": [{ "column": "zip", "type": ty }]
+            } }),
+        );
+        assert_call_failed(&msg, "a cast that drops a zero");
+        let said = msg.to_string();
+        assert!(said.contains("zip") && said.contains("01067"), "{said}");
+        assert!(!out.exists(), "nothing may be written");
+    }
+}
+
+/// A value the written file has no place for is named in the answer, which
+/// otherwise reads like a whole copy.
+#[test]
+fn a_write_that_leaves_a_value_empty_says_so() {
+    let dir = fixture_dir();
+    let db = dir.path().join("shop.sqlite");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE t (price INTEGER); INSERT INTO t VALUES (5), ('n/a');")
+        .unwrap();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let mut convert = |id, to: &str| {
+        call_payload(&server.ok_request(
+            id,
+            "tools/call",
+            json!({ "name": "convert", "arguments": {
+                "input": db, "output": dir.path().join(to)
+            } }),
+        ))
+    };
+    let answer = convert(2, "shop.parquet");
+    let lost = answer["cells_left_empty"].as_array().expect("named");
+    assert_eq!(lost.len(), 1, "{answer}");
+    assert!(lost[0].as_str().unwrap().contains("n/a"), "{answer}");
+    let answer = convert(3, "shop.csv");
+    assert!(answer.get("cells_left_empty").is_none(), "{answer}");
+
+    let answer = call_payload(&server.ok_request(
+        4,
+        "tools/call",
+        json!({ "name": "batch_convert", "arguments": {
+            "inputs": [db], "to": "parquet", "out_dir": dir.path().join("out")
+        } }),
+    ));
+    let item = &answer["items"][0];
+    assert_eq!(
+        item["cells_left_empty"].as_array().unwrap().len(),
+        1,
+        "{answer}"
+    );
 }

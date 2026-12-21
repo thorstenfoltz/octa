@@ -1,4 +1,4 @@
-//! MCP tool: `edit_table` - edit an existing file in place. Set individual
+//! MCP tool: `edit_table` - edit an existing file in place (or into `output_path`). Set individual
 //! cells, insert rows, delete rows, and append computed columns, then save
 //! back through the same reader the file was loaded with. Database sources
 //! (SQLite / DuckDB) keep their diff-based save semantics: only the rows that
@@ -29,7 +29,10 @@ pub const DESCRIPTION: &str = "Edit an existing tabular file in place via its na
 (e.g. `price * 0.9` or a window function), and `drop_column` removes columns by index or name. \
 SQLite / DuckDB keep diff-based save (only changed rows are written). Adding or dropping a \
 column on a DuckDB, SQLite, or GeoPackage file is a schema change, refused while the user's setting \
-\"Refuse column changes in database files\" (Settings > Databases) is on. Use `table` for multi-table sources.";
+\"Refuse column changes in database files\" (Settings > Databases) is on. Use `table` for multi-table sources. \
+`output_path` writes the result to another file instead (any writable file format by its extension, \
+not a database file) and leaves `path` as it was; default: edit `path` in place. Returns the counts \
+and `path`, the file written.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AddColumnOp {
@@ -84,6 +87,12 @@ pub struct Params {
     #[serde(default)]
     pub drop_column: Vec<ColRef>,
 
+    /// Where to write the result. Defaults to `path` (edit in place). Another
+    /// file leaves `path` untouched; its format follows its extension, and a
+    /// database file is not a valid target.
+    #[serde(default)]
+    pub output_path: Option<PathBuf>,
+
     /// Lift the streaming initial-load cap so the whole file is loaded before
     /// editing (and rewritten in full for non-DB formats). Default `false`.
     #[serde(default)]
@@ -124,8 +133,14 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         );
     }
 
+    let path = &p.path;
+    let in_place = p
+        .output_path
+        .as_deref()
+        .is_none_or(|out| octa::data::same_file(out, path));
+
     // Chat in-place gate: the profile's Allow writes must be on to modify existing files.
-    if ctx.restrict_filesystem && !ctx.allow_existing_writes {
+    if in_place && ctx.restrict_filesystem && !ctx.allow_existing_writes {
         anyhow::bail!(
             "Modifying existing files is turned off for this profile. Tick Allow writes on the profile \
              in Settings to let the assistant edit files in place, or write the result to a new file in the export \
@@ -137,7 +152,6 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         .unlimited
         .then(|| octa::formats::InitialLoadRowsGuard::new(usize::MAX));
 
-    let path = &p.path;
     // In-place edits are only allowed on files the user has open (no-op for
     // MCP / CLI).
     ctx.ensure_readable(path)?;
@@ -145,7 +159,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     let reader = registry
         .reader_for_path(path)
         .ok_or_else(|| anyhow::anyhow!("no reader available for {}", path.display()))?;
-    if !reader.supports_write() {
+    if in_place && !reader.supports_write() {
         anyhow::bail!(
             "format {} does not support writing - cannot edit {}",
             reader.name(),
@@ -154,7 +168,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     }
 
     let mut table = read_with_registry(path, p.table.as_deref())?;
-    table.refuse_partial_overwrite(path, path)?;
+    table.refuse_partial_overwrite(path, p.output_path.as_deref().unwrap_or(path))?;
     let col_count_before = table.col_count();
 
     use octa::data::{EditColRef, EditOp};
@@ -230,7 +244,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     // A column add/remove against a DB file is a schema change: give a friendly
     // refusal before the writer would fail.
     let schema_changed = table.col_count() != col_count_before;
-    if schema_changed && !ctx.allow_schema_changes && is_db_file(path) {
+    if in_place && schema_changed && !ctx.allow_schema_changes && is_db_file(path) {
         anyhow::bail!(
             "Adding or removing columns on a database file is a schema change, which is turned \
              off. Switch off \"Refuse column changes in database files\" in Settings > Databases to allow it."
@@ -241,10 +255,16 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     // sequence). DB diff-save keys off db_meta.original, which apply_edits
     // leaves untouched.
     table.apply_edits();
-    if ctx.backup_before_modify && path.exists() {
-        octa::formats::backup_existing_file(path)?;
-    }
-    reader.write_file_schema_aware(path, &table, ctx.allow_schema_changes, &Default::default())?;
+    let written = match p.output_path.as_deref().filter(|_| !in_place) {
+        Some(out) => ctx.write_transformed(out, &table)?,
+        None => {
+            if ctx.backup_before_modify && path.exists() {
+                octa::formats::backup_existing_file(path)?;
+            }
+            super::write_keeping_layout(reader, path, &table, ctx.allow_schema_changes)?;
+            path.display().to_string()
+        }
+    };
 
     let mut out = Map::new();
     out.insert(
@@ -264,10 +284,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         "columns_dropped".to_string(),
         Value::from(summary.columns_dropped),
     );
-    out.insert(
-        "path".to_string(),
-        Value::String(path.display().to_string()),
-    );
+    out.insert("path".to_string(), Value::String(written));
     Ok(Value::Object(out))
 }
 
@@ -291,3 +308,7 @@ fn is_db_file(path: &std::path::Path) -> bool {
         Some("duckdb" | "ddb" | "sqlite" | "sqlite3" | "db" | "gpkg")
     )
 }
+
+#[cfg(test)]
+#[path = "edit_table_tests.rs"]
+mod tests;

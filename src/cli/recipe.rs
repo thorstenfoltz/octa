@@ -53,7 +53,8 @@ pub fn run(
             if !writer.supports_write() {
                 anyhow::bail!("format {} does not support writing", writer.name());
             }
-            writer.write_file(&path, &table)?;
+            let opts = octa::formats::write_options::WriteOptions::over_source(&table, &path);
+            writer.write_file_with_options(&path, &table, &opts)?;
             eprintln!(
                 "applied {} step(s); wrote {} rows x {} columns to {}",
                 outcome.len(),

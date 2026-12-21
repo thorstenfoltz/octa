@@ -423,17 +423,13 @@ fn test_analyze_reads_damaged_utf8_as_utf8() {
 fn test_analyze_flags_a_damaged_legacy_file_and_repairs_it_in_its_charset() {
     use std::io::Write as _;
     let mut f = NamedTempFile::with_suffix(".csv").unwrap();
-    // Windows-1252 with a stray BEL and a row one field too wide.
+    // Windows-1252 with a stray BEL and a row one field too wide (no defect,
+    // its extra value gets a column).
     f.write_all(b"name,city\nJ\xf6rg,K\xf6ln\nAnna,Bonn,extra\nBob\x07,M\xfcnchen\n")
         .unwrap();
     let plan = analyze_delimited(f.path(), b',').expect("malformed");
     assert!(
         plan.issues.iter().any(|i| i.contains("control")),
-        "{:?}",
-        plan.issues
-    );
-    assert!(
-        plan.issues.iter().any(|i| i.contains("inconsistent")),
         "{:?}",
         plan.issues
     );
@@ -485,7 +481,8 @@ fn test_examples_malformed_csv_triggers_repair() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/features/malformed.csv");
     let plan = analyze_delimited(&path, b',').expect("example should be malformed");
-    // A control character and ragged rows; its BOM is not an issue.
+    // A control character; its BOM is not an issue, and neither are its rows
+    // of other lengths, which every read keeps.
     assert!(plan.options.strip_bom_controls, "control char");
     assert!(
         !plan.issues.iter().any(|i| i.contains("BOM")),
@@ -497,54 +494,72 @@ fn test_examples_malformed_csv_triggers_repair() {
         "issues: {:?}",
         plan.issues
     );
-    assert!(
-        plan.issues.iter().any(|i| i.contains("inconsistent")),
-        "issues: {:?}",
-        plan.issues
-    );
     // And it still loads once repaired.
     assert!(read_delimited_opts(&path, b',', "CSV", &plan.options).is_ok());
 }
 
+/// A row with more fields than the header keeps them in columns of their own,
+/// as Excel and LibreOffice keep them, and the table says so. They were
+/// dropped without a word until 2026-12-19, unless the repair was asked for.
 #[test]
-fn test_preserve_ragged_keeps_extra_fields() {
-    // The repair must not lose data: a row with more fields than the header
-    // gets its extra value kept in a new column, not silently dropped.
+fn a_longer_row_keeps_its_extra_values_in_added_columns() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/features/malformed.csv");
-    let plan = analyze_delimited(&path, b',').expect("example should be malformed");
-    assert!(
-        plan.options.preserve_ragged,
-        "ragged file should opt into widening"
-    );
-    let table = read_delimited_opts(&path, b',', "CSV", &plan.options).unwrap();
-    // Header had 3 columns; the widest data row has 4, so a 4th is synthesised.
-    assert_eq!(table.columns.len(), 4);
-    assert_eq!(table.columns[3].name, "column_4");
-    // Rows in order: alice, bob, carol, dave. carol's extra value survives.
-    assert_eq!(
-        table.get(2, 3).map(|v| v.to_string()),
-        Some("extra".to_string())
-    );
-    assert_eq!(
-        table.get(3, 1).map(|v| v.to_string()),
-        Some("dave".to_string())
-    );
-    // dave's missing trailing fields pad with Null.
-    assert!(matches!(table.get(3, 3), None | Some(CellValue::Null)));
+    for table in [
+        CsvReader.read_file(&path).unwrap(),
+        read_delimited_opts(&path, b',', "CSV", &ReadOptions::default()).unwrap(),
+    ] {
+        // Header had 3 columns; the widest data row has 4.
+        assert_eq!(table.columns.len(), 4);
+        assert_eq!(table.columns[3].name, "column_4");
+        // Rows in order: alice, bob, carol, dave. carol's extra value survives.
+        assert_eq!(table.get(2, 3).map(|v| v.to_string()), Some("extra".into()));
+        assert_eq!(table.get(3, 1).map(|v| v.to_string()), Some("dave".into()));
+        // dave's missing trailing fields pad with Null.
+        assert!(matches!(table.get(3, 3), None | Some(CellValue::Null)));
+        let note = longer_rows_note(&table).unwrap();
+        assert!(
+            note.starts_with("1 ") && note.contains("column_4"),
+            "{note}"
+        );
+    }
+
+    // A name written with a comma, read the way Excel reads it.
+    let mut f = NamedTempFile::with_suffix(".csv").unwrap();
+    f.write_all(b"name,city\nSmith, John,Berlin\nAnna,Paris\nBen,Rome\n")
+        .unwrap();
+    let table = CsvReader.read_file(f.path()).unwrap();
+    let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["name", "city", "column_3"]);
+    assert_eq!(table.rows[0][2].to_string(), "Berlin");
+    assert_eq!(table.rows[1][2], CellValue::Null);
 }
 
+/// Rows streamed in after the first part may be longer than any before:
+/// the table gains columns for them, earlier rows are padded, and the count
+/// in the banner grows.
 #[test]
-fn test_trim_to_header_when_not_preserving() {
-    // Default (preserve_ragged off) keeps the historical trim-to-header shape.
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/features/malformed.csv");
-    let opts = ReadOptions {
-        strip_bom_controls: true,
-        ..Default::default()
-    };
-    let table = read_delimited_opts(&path, b',', "CSV", &opts).unwrap();
+fn a_longer_row_further_down_widens_the_table() {
+    let mut f = NamedTempFile::with_suffix(".csv").unwrap();
+    f.write_all(b"a,b\n1,2\n").unwrap();
+    let mut table = CsvReader.read_file(f.path()).unwrap();
+    let mut chunk = vec![
+        vec![CellValue::Int(3), CellValue::Int(4), CellValue::Int(9)],
+        vec![CellValue::Int(5)],
+    ];
+    assert!(widen_for_longer_rows(&mut table, &mut chunk));
     assert_eq!(table.columns.len(), 3);
+    assert_eq!(table.columns[2].name, "column_3");
+    assert_eq!(
+        table.rows[0],
+        [CellValue::Int(1), CellValue::Int(2), CellValue::Null]
+    );
+    assert!(chunk.iter().all(|r| r.len() == 3));
+    assert!(longer_rows_note(&table).unwrap().starts_with("1 "));
+    // A chunk that fits changes nothing.
+    let mut fits = vec![vec![CellValue::Int(7), CellValue::Int(8)]];
+    assert!(!widen_for_longer_rows(&mut table, &mut fits));
+    assert_eq!(fits[0].len(), 3);
 }
 
 #[test]
@@ -593,12 +608,20 @@ fn test_title_line_keeps_every_field() {
 fn test_trailing_delimiter_adds_no_empty_column() {
     let t = read_csv("a;b;c\n1;2;3;\n4;5;6;\n");
     assert_eq!(col_names(&t), ["a", "b", "c"]);
+    assert_eq!(longer_rows_note(&t), None);
 }
 
+/// A few long rows do not make the header a title line: the header stays,
+/// and their extra values get a column of their own.
 #[test]
-fn test_a_few_long_rows_do_not_widen_the_table() {
+fn test_a_few_long_rows_keep_their_extra_values() {
     let t = read_csv("a,b,c\n1,2,3\n4,5,6,7\n");
-    assert_eq!(t.col_count(), 3);
+    assert_eq!(col_names(&t), ["a", "b", "c", "column_4"]);
+    assert_eq!(t.get(1, 3), Some(&CellValue::Int(7)));
+    assert_eq!(
+        t.source_layout.map(|l| (l.fields, l.longer_rows)),
+        Some((3, 1))
+    );
 }
 
 #[test]
@@ -655,6 +678,7 @@ fn csv_chunks_resume_where_the_last_one_stopped() {
                 max_rows: 3,
                 num_cols: 2,
                 charset: None,
+                as_written: Vec::new(),
             },
             ChunkSink {
                 buffer: buffer.clone(),
@@ -682,5 +706,82 @@ fn csv_chunks_resume_where_the_last_one_stopped() {
     assert!(
         chunk(4, &after_six).is_empty(),
         "seeked to the end, not row 4"
+    );
+}
+
+/// A `;` file whose header names `x,y` and a few of whose values hold a
+/// comma: both read one per line from the first, and the comma won by
+/// order, so every line was cut at the wrong place. Python's `csv.Sniffer`
+/// and DuckDB both say `;`.
+#[test]
+fn test_detect_semicolon_when_the_header_holds_a_comma() {
+    let text = "id;x,y\n1.10;-444.608\nx,y;\n2024-02-29;886.91\n1.10;586.77\n";
+    assert_eq!(detect_delimiter_in(text), Some(b';'));
+}
+
+/// A one-column list where two values hold a `|` has no separator: taking
+/// `|` cut those values in two and dropped the second half without a word.
+#[test]
+fn test_detect_no_separator_in_a_one_column_list() {
+    let text = "name\nAnna\nBen\np|q\nCarla\nDirk\nEva\nr|s\nFynn\nGreta\n";
+    assert_eq!(detect_delimiter_in(text), None);
+}
+
+/// A column that turns out text keeps every field as the file spells it, as
+/// pandas and DuckDB keep it (user, 2026-12-20): `TRUE`, `1.50`, `1e3` and
+/// `-0` used to come back `true`, `1.5`, `1000.0` and `0`, so a CSV opened
+/// and saved changed its values. So does a column mixing dates, numbers and
+/// true or false, which no one type holds. Later chunks keep them too.
+#[test]
+fn a_text_column_keeps_its_fields_as_written() {
+    let source =
+        "flag,mix,when,num\nTRUE,1.50,2026-01-02,1\nyes,abc,5,2\nFalse,1e3,,3\n1,-0,,4\n,0x1F,,5\n";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.csv");
+    std::fs::write(&path, source).unwrap();
+
+    let table = CsvReader.read_file(&path).unwrap();
+    let types: Vec<&str> = table.columns.iter().map(|c| c.data_type.as_str()).collect();
+    assert_eq!(types, ["Utf8", "Utf8", "Utf8", "Int64"]);
+    let text = |c: usize| -> Vec<CellValue> { table.rows.iter().map(|r| r[c].clone()).collect() };
+    let s = |v: &str| CellValue::String(v.to_string());
+    assert_eq!(
+        text(0),
+        [s("TRUE"), s("yes"), s("False"), s("1"), CellValue::Null]
+    );
+    assert_eq!(text(1), [s("1.50"), s("abc"), s("1e3"), s("-0"), s("0x1F")]);
+    assert_eq!(text(2)[..2], [s("2026-01-02"), s("5")]);
+
+    let out = dir.path().join("out.csv");
+    CsvReader.write_file(&out, &table).unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), source);
+
+    // A chunk told which columns are text keeps their fields as written.
+    use octa::formats::csv_reader::{ChunkSink, ChunkSpec, load_csv_rows_chunk};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+    let buffer = Arc::new(Mutex::new(Vec::new()));
+    load_csv_rows_chunk(
+        &path,
+        b',',
+        ChunkSpec {
+            skip_rows: 2,
+            max_rows: 10,
+            num_cols: 4,
+            charset: None,
+            as_written: vec![true, true, true, false],
+        },
+        ChunkSink {
+            buffer: buffer.clone(),
+            done: Arc::new(AtomicBool::new(false)),
+            exhausted: Arc::new(AtomicBool::new(false)),
+            resume: Default::default(),
+        },
+    )
+    .unwrap();
+    let rows = std::mem::take(&mut *buffer.lock().unwrap());
+    assert_eq!(
+        rows[0],
+        [s("False"), s("1e3"), CellValue::Null, CellValue::Int(3)]
     );
 }

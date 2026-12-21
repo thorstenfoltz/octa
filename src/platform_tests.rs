@@ -1,6 +1,12 @@
 use super::*;
 
 #[test]
+fn stamps_minted_back_to_back_never_repeat() {
+    let stamps: Vec<u64> = (0..10_000).map(|_| unique_nanos()).collect();
+    assert!(stamps.windows(2).all(|w| w[0] < w[1]));
+}
+
+#[test]
 fn detects_windowsapps_install() {
     assert!(path_is_packaged(Path::new(
         r"C:\Program Files\WindowsApps\Octa_1.2.3.0_x64__abc123\octa.exe"

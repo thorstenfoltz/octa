@@ -45,7 +45,9 @@ added columns, deletes, full-row updates, inserts.
 
 - **Nothing is written.** The tool reads the server table and returns text.
 - Numbers are compared as numbers, so a file's `120.50` and a `numeric(12,2)`
-  column's `120.50` do not produce a phantom `UPDATE`.
+  column's `120.50` do not produce a phantom `UPDATE`, and neither do true and
+  the 1 SQLite keeps for it. Text is compared letter by letter, so `0007` and
+  `7` are a change. An empty text and no value count as the same.
 - Columns present only in the source are listed in `ignored_columns` and
   skipped. This never emits `ALTER TABLE`.
 - Only the rows the source file holds are compared, so a partially loaded

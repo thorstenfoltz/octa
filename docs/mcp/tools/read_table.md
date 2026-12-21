@@ -26,6 +26,10 @@ and a merged cell's value repeats in every cell it covers. The answer's
 `layout_note` says what Excel hides: rows, columns, sheets. See
 [Hidden rows and merged cells](../../usage/hidden-and-merged-cells.md).
 
+A CSV or TSV row with more values than the header has names keeps them in
+columns added after the file's own (`column_3`, ...), as Excel does, and
+`layout_note` says how many rows held more and names those columns.
+
 ## Input schema
 
 | Parameter   | Type   | Required? | Default               | Description                                                                                                    |
@@ -164,7 +168,8 @@ out only when the user has a real need.
 | Excel / SPSS / Stata / SAS / RDS / DBF | Full file load; `limit` truncates after the read                                                                                                                                              |
 | SAS transport / QVD                    | A transport file with several datasets is multi-table: pass `table`. Else a full file load                                                                                                    |
 | Microsoft Access                       | Multi-table: pass `table` to pick, [`list_tables`](list_tables.md) names them. Read-only                                                                                                      |
-| HDF5 / NetCDF                          | Same; full load + truncate                                                                                                                                                                    |
+| NetCDF                                 | Same; full load + truncate                                                                                                                                                                    |
+| HDF5                                   | Every dataset is a table named by its path (`/sensors/temperature`): pass `table`, [`list_tables`](list_tables.md) names them; without it the first that reads                                |
 | MATLAB                                 | Every variable is a table: pass `table`, [`list_tables`](list_tables.md) names them                                                                                                           |
 | EPUB                                   | Returns the paragraph table: `chapter`, `paragraph`, `text`                                                                                                                                   |
 | GeoJSON                                | Returns one row per feature with WKT in `__geometry`                                                                                                                                          |

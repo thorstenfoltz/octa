@@ -169,3 +169,39 @@ fn sample_size_bounds_the_scan() {
     );
     assert!(!suggest_keys(&[&a, &b], 3).is_empty());
 }
+
+/// `10` and `10.0` are one key between two number columns (pandas writes an id
+/// column with a gap as floats), but not between a number and a text column.
+#[test]
+fn numbers_match_by_value_only_between_number_columns() {
+    let ints = DataTable {
+        columns: vec![ColumnInfo {
+            name: "id".into(),
+            data_type: "Int64".into(),
+        }],
+        rows: (1..=20).map(|i| vec![CellValue::Int(i)]).collect(),
+        ..DataTable::empty()
+    };
+    let mut floats = ints.clone();
+    floats.columns[0] = ColumnInfo {
+        name: "customer_id".into(),
+        data_type: "Float64".into(),
+    };
+    floats.rows = (1..=20).map(|i| vec![CellValue::Float(i as f64)]).collect();
+    let found = suggest_keys(&[&ints, &floats], DEFAULT_SAMPLE_ROWS);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].overlap, 1.0);
+
+    let texts = table(
+        &["code"],
+        (1..=20)
+            .map(|i| vec![if i % 2 == 0 { "x" } else { "y" }])
+            .collect(),
+    );
+    let mut floats_as_text = texts.clone();
+    floats_as_text.rows = (1..=20)
+        .map(|i| vec![CellValue::String(format!("{i}.0"))])
+        .collect();
+    let found = suggest_keys(&[&ints, &floats_as_text], DEFAULT_SAMPLE_ROWS);
+    assert!(found.is_empty(), "text keeps its text: {found:?}");
+}

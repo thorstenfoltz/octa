@@ -363,7 +363,7 @@ fn spawn_run(st: &mut HarmoniseState, ctx: &egui::Context) {
             &write_opts,
         );
         if let Ok(mut s) = slot.lock() {
-            *s = Some(Ok(report));
+            *s = Some(Ok((report, octa::formats::emptied::take())));
         }
         ctx.request_repaint();
     });
@@ -419,7 +419,7 @@ impl OctaApp {
         let Some(outcome) = done else {
             return;
         };
-        let report = match outcome {
+        let (report, lost) = match outcome {
             Ok(r) => r,
             Err(reason) => {
                 self.status_message = Some((reason, std::time::Instant::now()));
@@ -439,6 +439,7 @@ impl OctaApp {
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
         self.harmonise_dialog = None;
+        self.warn_emptied(self.tabs[self.active_tab].id, &lost);
         self.status_message = Some((note, std::time::Instant::now()));
     }
 }

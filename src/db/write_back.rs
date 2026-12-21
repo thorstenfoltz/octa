@@ -976,29 +976,13 @@ fn alter_add_sql(engine: DbEngine, schema: &str, table: &str, col: &ColumnInfo) 
 #[derive(Debug, Default)]
 pub struct SyncPlan {
     pub plan: DbWriteBackPlan,
+    /// The columns a row of `plan` holds, in their order: the ones both sides
+    /// have.
+    pub columns: Vec<ColumnInfo>,
     /// Columns in the desired table that the server table does not have. They
     /// are reported, never added: a script that silently ALTERs a production
     /// table is not what a reviewer asked for.
     pub ignored_columns: Vec<String>,
-}
-
-/// Whether two cells differ in a way worth writing.
-///
-/// [`crate::data::compare`] compares cells as text, which is right for a diff
-/// report and wrong for generating SQL: a CSV `120.50` parses to `Float(120.5)`
-/// while Postgres returns the exact `120.50`, so an unchanged row would be
-/// reported as changed and the script would carry an UPDATE that changes
-/// nothing. A reviewer who sees phantom statements stops trusting the script,
-/// so numbers are compared as numbers and everything else as text.
-fn cells_differ(a: &CellValue, b: &CellValue) -> bool {
-    let (sa, sb) = (a.to_string(), b.to_string());
-    if sa == sb {
-        return false;
-    }
-    match (sa.trim().parse::<f64>(), sb.trim().parse::<f64>()) {
-        (Ok(x), Ok(y)) => x != y,
-        _ => true,
-    }
 }
 
 /// Turn a key-matched comparison of a server table against a desired table
@@ -1044,25 +1028,26 @@ pub fn plan_from_comparison(
             .map(|&c| t.get(row, c).cloned().unwrap_or(CellValue::Null))
             .collect()
     };
-    let full_row = |t: &DataTable, row: usize| -> Vec<CellValue> {
-        (0..t.col_count())
-            .map(|c| t.get(row, c).cloned().unwrap_or(CellValue::Null))
+    let (written, ignored): (Vec<usize>, Vec<usize>) = (0..desired.col_count()).partition(|&c| {
+        server
+            .columns
+            .iter()
+            .any(|sc| sc.name == desired.columns[c].name)
+    });
+    let row_to_write = |row: usize| -> Vec<CellValue> {
+        written
+            .iter()
+            .map(|&c| desired.get(row, c).cloned().unwrap_or(CellValue::Null))
             .collect()
     };
-
-    let ignored_columns: Vec<String> = desired
-        .columns
-        .iter()
-        .filter(|c| !server.columns.iter().any(|sc| sc.name == c.name))
-        .map(|c| c.name.clone())
-        .collect();
 
     let updates = result
         .changed
         .iter()
         .filter(|ch| {
-            // `changed_columns` is text-based; re-check each named column
-            // numerically so formatting alone does not produce an UPDATE.
+            // `changed_columns` compares text. A server spells some values its
+            // own way (`120.50`, SQLite's 1 for true), and an UPDATE that
+            // changes nothing costs the script its reader's trust.
             ch.changed_columns.iter().any(|name| {
                 let si = server.columns.iter().position(|c| &c.name == name);
                 let di = desired.columns.iter().position(|c| &c.name == name);
@@ -1073,14 +1058,14 @@ pub fn plan_from_comparison(
                             .get(ch.row_b, di)
                             .cloned()
                             .unwrap_or(CellValue::Null);
-                        cells_differ(&sv, &dv)
+                        !super::upsert::same_content(&sv, &dv)
                     }
-                    // A column only one side has is a real difference.
-                    _ => true,
+                    // No UPDATE settles a column only one side has.
+                    _ => false,
                 }
             })
         })
-        .map(|ch| (key_values(server, ch.row_a), full_row(desired, ch.row_b)))
+        .map(|ch| (key_values(server, ch.row_a), row_to_write(ch.row_b)))
         .collect();
 
     Ok(SyncPlan {
@@ -1094,12 +1079,19 @@ pub fn plan_from_comparison(
             inserts: result
                 .only_in_b
                 .iter()
-                .map(|&row| full_row(desired, row))
+                .map(|&row| row_to_write(row))
                 .collect(),
             added_columns: Vec::new(),
             merge: None,
         },
-        ignored_columns,
+        columns: written
+            .iter()
+            .map(|&c| desired.columns[c].clone())
+            .collect(),
+        ignored_columns: ignored
+            .iter()
+            .map(|&c| desired.columns[c].name.clone())
+            .collect(),
     })
 }
 

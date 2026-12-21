@@ -11,8 +11,8 @@ use octa::data::{CellValue, ColumnInfo, DataTable};
 use super::OutputFormat;
 use super::output::write_table;
 
-pub fn run(path: PathBuf, format: OutputFormat) -> anyhow::Result<()> {
-    let table = super::read_table(&path)?;
+pub fn run(path: PathBuf, table_name: Option<String>, format: OutputFormat) -> anyhow::Result<()> {
+    let table = super::read_one(&path, table_name.as_deref())?;
     let schema_table = build_schema_table(&table);
     write_table(&schema_table, format)?;
     Ok(())

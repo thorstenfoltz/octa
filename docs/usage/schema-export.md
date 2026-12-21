@@ -130,16 +130,28 @@ Column names with spaces, hyphens, or leading digits would make invalid identifi
 - **SQL DDL**: identifiers are emitted bare when they're already
   valid. A name with spaces, punctuation, or a leading digit is quoted
   (`"name"` for Postgres / SQLite / Snowflake, `` `name` `` for MySQL /
-  Databricks), with embedded quotes doubled.
+  Databricks), with embedded quotes doubled. So is a reserved word such
+  as `order`, `group` or `user`, in any dialect, spelled the way that
+  dialect reads a bare name (`"order"` for Postgres, `"ORDER"` for
+  Snowflake), so it names the same column. The table name follows the
+  same rule.
 - **Pydantic**: invalid identifier names get `_` substitution +
   `Field(..., alias="<original>")` so JSON round-trip preserves the
-  source key.
+  source key. A Python keyword, or a name Pydantic's `BaseModel` already
+  uses (`json`, `schema`, `copy`, `model_config`), gets a `_` after it
+  (`from_`, `json_`), and a name
+  starting with `_`, which Pydantic does not accept as a field, gets
+  `field` in front (`_id` becomes `field_id`).
 - **TypeScript**: invalid keys are wrapped in `"…"`, which is valid TS for
   object properties.
 - **JSON Schema**: keys are passed through verbatim (JSON allows any
   string).
 - **Rust**: invalid names get `_` substitution + `#[serde(rename =
-  "<original>")]`.
+  "<original>")]`. A Rust keyword gets a `_` after it (`type_`).
+- Two names that would come out the same (`a b` and `a_b`) are numbered
+  (`a_b`, `a_b_2`), each keeping its original name in its alias.
+- A class or struct name that would be `None`, `True`, `False`, `Self`,
+  `String` or `Vec` gets a `_` after it (`none.csv` gives `None_`).
 
 The table-level identifier (used for `CREATE TABLE`, the class /
 interface / struct name) comes from the source file's stem (or

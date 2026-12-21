@@ -1,6 +1,6 @@
 use crate::data::{CellValue, ColumnInfo, DataTable};
-use crate::formats::FormatReader;
-use anyhow::Result;
+use crate::formats::{FormatReader, TableInfo};
+use anyhow::{Context, Result};
 use std::path::Path;
 
 pub struct Hdf5Reader;
@@ -14,37 +14,95 @@ impl FormatReader for Hdf5Reader {
         &["h5", "hdf5", "hdf"]
     }
 
+    /// The first dataset that reads, in the order [`Self::list_tables`]
+    /// lists them; the first one's error when none does.
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        // hdf5-reader 0.10 refuses chunks over 256 MiB by default; 0.9 had no
-        // such cap, so allow what the format allows rather than a hidden limit.
-        let options = hdf5_reader::OpenOptions::default()
-            .with_max_chunk_bytes(hdf5_reader::HDF5_MAX_CHUNK_BYTES);
-        let file = hdf5_reader::Hdf5File::open_with_options(path, options)?;
-        let root = file.root_group()?;
-
-        let (groups, datasets) = root.members()?;
-
-        // Strategy 1: If root has datasets directly, try the first one
-        if !datasets.is_empty() {
-            return read_first_dataset(path, &datasets);
-        }
-
-        // Strategy 2: If root has groups, try the first group's datasets
-        for group in &groups {
-            let (_, sub_datasets) = group.members()?;
-            if !sub_datasets.is_empty() {
-                return read_first_dataset(path, &sub_datasets);
+        let mut first_error = None;
+        for (_, dataset) in datasets(&open(path)?)? {
+            match read_dataset(path, &dataset) {
+                Ok(table) => return Ok(table),
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
             }
         }
+        Err(first_error
+            .unwrap_or_else(|| anyhow::anyhow!("No readable datasets found in HDF5 file")))
+    }
 
-        anyhow::bail!("No readable datasets found in HDF5 file")
+    /// Every dataset, however deep, named by its path (`/sensors/temperature`).
+    /// One the reader cannot read is listed too, so the picker shows it and
+    /// opening it says why.
+    fn list_tables(&self, path: &Path) -> Result<Option<Vec<TableInfo>>> {
+        let tables = datasets(&open(path)?)?
+            .into_iter()
+            .map(|(name, dataset)| TableInfo {
+                name,
+                schema: None,
+                columns: columns_of(&dataset),
+                row_count: Some(dataset.shape().first().map_or(1, |n| *n as usize)),
+            })
+            .collect();
+        Ok(Some(tables))
+    }
+
+    fn read_table(&self, path: &Path, table: &str) -> Result<DataTable> {
+        let dataset = open(path)?
+            .dataset(table)
+            .with_context(|| format!("no dataset {table} in {}", path.display()))?;
+        read_dataset(path, &dataset)
     }
 }
 
-fn read_first_dataset(path: &Path, datasets: &[hdf5_reader::Dataset]) -> Result<DataTable> {
+fn open(path: &Path) -> Result<hdf5_reader::Hdf5File> {
+    // hdf5-reader 0.10 refuses chunks over 256 MiB by default; 0.9 had no
+    // such cap, so allow what the format allows rather than a hidden limit.
+    let options =
+        hdf5_reader::OpenOptions::default().with_max_chunk_bytes(hdf5_reader::HDF5_MAX_CHUNK_BYTES);
+    Ok(hdf5_reader::Hdf5File::open_with_options(path, options)?)
+}
+
+/// Every dataset with its path: a group's own datasets first, then each of
+/// its groups in turn. A group linked twice (HDF5 allows loops) is walked once.
+fn datasets(file: &hdf5_reader::Hdf5File) -> Result<Vec<(String, hdf5_reader::Dataset)>> {
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![(String::new(), file.root_group()?)];
+    while let Some((prefix, group)) = stack.pop() {
+        if !seen.insert(group.address()) {
+            continue;
+        }
+        let (groups, sets) = group.members()?;
+        found.extend(
+            sets.into_iter()
+                .map(|d| (format!("{prefix}/{}", d.name()), d)),
+        );
+        // Reversed, so the stack hands them back in the file's order.
+        for g in groups.into_iter().rev() {
+            stack.push((format!("{prefix}/{}", g.name()), g));
+        }
+    }
+    Ok(found)
+}
+
+/// The columns [`read_dataset`] gives `dataset`, worked out from its type
+/// and shape without reading it; none for a type it cannot read.
+fn columns_of(dataset: &hdf5_reader::Dataset) -> Vec<ColumnInfo> {
+    use hdf5_reader::messages::datatype::Datatype;
+    let dtype = dataset.dtype();
+    match dtype {
+        Datatype::Compound { fields, .. } => compound_columns(fields),
+        Datatype::String { .. } | Datatype::VarLen { .. } => value_columns(dataset.shape(), "Utf8"),
+        _ if scalar_size(dtype).is_some() => {
+            value_columns(dataset.shape(), &hdf5_type_to_string(dtype))
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn read_dataset(path: &Path, dataset: &hdf5_reader::Dataset) -> Result<DataTable> {
     use hdf5_reader::messages::datatype::Datatype;
 
-    let dataset = &datasets[0];
     let dtype = dataset.dtype();
     let shape = dataset.shape();
 
@@ -55,11 +113,8 @@ fn read_first_dataset(path: &Path, datasets: &[hdf5_reader::Dataset]) -> Result<
         Datatype::String { .. } | Datatype::VarLen { .. } => {
             read_string_dataset(path, dataset, shape)
         }
-        // Numeric 2D array
-        Datatype::FixedPoint { size, signed, .. } => {
-            read_numeric_dataset(path, dataset, shape, *size, *signed)
-        }
-        Datatype::FloatingPoint { size, .. } => read_float_dataset(path, dataset, shape, *size),
+        // Numbers of any width, and h5py's true/false, which is an enumeration.
+        _ if scalar_size(dtype).is_some() => read_scalar_dataset(path, dataset, shape),
         _ => anyhow::bail!("Unsupported HDF5 dataset type: {:?}", dtype),
     }
 }
@@ -70,13 +125,7 @@ fn read_compound_dataset(
     fields: &[hdf5_reader::messages::datatype::CompoundField],
 ) -> Result<DataTable> {
     use hdf5_reader::dtype_element_size;
-    let columns: Vec<ColumnInfo> = fields
-        .iter()
-        .map(|f| ColumnInfo {
-            name: f.name.clone(),
-            data_type: hdf5_type_to_string(&f.datatype),
-        })
-        .collect();
+    let columns = compound_columns(fields);
 
     // Read every record into a flat Vec<u8> via a one-off H5Type wrapper,
     // then slice each field from its byte offset using the declared layout.
@@ -109,6 +158,16 @@ fn read_compound_dataset(
         format_name: Some("HDF5".to_string()),
         ..DataTable::empty()
     })
+}
+
+fn compound_columns(fields: &[hdf5_reader::messages::datatype::CompoundField]) -> Vec<ColumnInfo> {
+    fields
+        .iter()
+        .map(|f| ColumnInfo {
+            name: f.name.clone(),
+            data_type: hdf5_type_to_string(&f.datatype),
+        })
+        .collect()
 }
 
 /// Wraps a single compound record as an opaque byte buffer so we can use
@@ -202,6 +261,16 @@ fn decode_compound_field(bytes: &[u8], dtype: &hdf5_reader::Datatype) -> CellVal
                 return CellValue::Null;
             }
             match size {
+                2 => {
+                    type Half = <arrow::datatypes::Float16Type as arrow::datatypes::ArrowPrimitiveType>::Native;
+                    let arr = [bytes[0], bytes[1]];
+                    let v = if little_endian(*byte_order) {
+                        Half::from_le_bytes(arr)
+                    } else {
+                        Half::from_be_bytes(arr)
+                    };
+                    CellValue::Float(v.to_f64())
+                }
                 4 => {
                     let mut arr = [0u8; 4];
                     arr.copy_from_slice(&bytes[..4]);
@@ -210,7 +279,7 @@ fn decode_compound_field(bytes: &[u8], dtype: &hdf5_reader::Datatype) -> CellVal
                     } else {
                         f32::from_be_bytes(arr)
                     };
-                    CellValue::Float(v as f64)
+                    CellValue::Float(crate::data::f32_number(v))
                 }
                 8 => {
                     let mut arr = [0u8; 8];
@@ -223,6 +292,16 @@ fn decode_compound_field(bytes: &[u8], dtype: &hdf5_reader::Datatype) -> CellVal
                     CellValue::Float(v)
                 }
                 _ => CellValue::Null,
+            }
+        }
+        // h5py's true/false is an enumeration of FALSE and TRUE; a value of any
+        // other one is shown by its name.
+        Datatype::Enum { base, members } => {
+            let size = scalar_size(base).unwrap_or(bytes.len()).min(bytes.len());
+            match members.iter().find(|m| m.value == bytes[..size]) {
+                Some(m) if is_bool(members) => CellValue::Bool(m.name == "TRUE"),
+                Some(m) => CellValue::String(m.name.clone()),
+                None => decode_compound_field(bytes, base),
             }
         }
         Datatype::String {
@@ -258,250 +337,103 @@ fn read_string_dataset(
     dataset: &hdf5_reader::Dataset,
     shape: &[u64],
 ) -> Result<DataTable> {
-    let strings = dataset.read_strings()?;
-    let ncols = if shape.len() >= 2 {
-        shape[1] as usize
-    } else {
-        1
-    };
-    let nrows = if shape.is_empty() {
-        strings.len()
-    } else {
-        shape[0] as usize
-    };
+    let cells = dataset.read_strings()?.into_iter().map(CellValue::String);
+    Ok(table_of(path, shape, "Utf8".to_string(), cells))
+}
 
-    let columns: Vec<ColumnInfo> = (0..ncols)
+/// A dataset as a table: one row per index of its first dimension and one
+/// column per position in the others, in the order they are stored (as for a
+/// NumPy array). A single value is one row.
+fn table_of(
+    path: &Path,
+    shape: &[u64],
+    data_type: String,
+    cells: impl Iterator<Item = CellValue>,
+) -> DataTable {
+    let columns = value_columns(shape, &data_type);
+    let ncols = columns.len();
+    let mut cells = cells.fuse();
+    let rows = std::iter::from_fn(|| {
+        let row: Vec<CellValue> = cells.by_ref().take(ncols).collect();
+        (ncols > 0 && row.len() == ncols).then_some(row)
+    })
+    .collect();
+    DataTable {
+        columns,
+        rows,
+        source_path: Some(path.to_string_lossy().to_string()),
+        format_name: Some("HDF5".to_string()),
+        ..DataTable::empty()
+    }
+}
+
+/// One column per position past the first dimension: `value` when there is
+/// one, else `col_0`, `col_1`...
+fn value_columns(shape: &[u64], data_type: &str) -> Vec<ColumnInfo> {
+    let ncols = shape.iter().skip(1).product::<u64>() as usize;
+    (0..ncols)
         .map(|i| ColumnInfo {
             name: if ncols == 1 {
                 "value".to_string()
             } else {
                 format!("col_{i}")
             },
-            data_type: "Utf8".to_string(),
+            data_type: data_type.to_string(),
         })
-        .collect();
-
-    let mut rows = Vec::with_capacity(nrows);
-    for row_idx in 0..nrows {
-        let mut row = Vec::with_capacity(ncols);
-        for col_idx in 0..ncols {
-            let flat_idx = row_idx * ncols + col_idx;
-            if flat_idx < strings.len() {
-                row.push(CellValue::String(strings[flat_idx].clone()));
-            } else {
-                row.push(CellValue::Null);
-            }
-        }
-        rows.push(row);
-    }
-
-    Ok(DataTable {
-        columns,
-        rows,
-        source_path: Some(path.to_string_lossy().to_string()),
-        format_name: Some("HDF5".to_string()),
-        ..DataTable::empty()
-    })
+        .collect()
 }
 
-fn read_numeric_dataset(
+/// The bytes of one number, or of one enumeration value, that
+/// [`decode_compound_field`] knows how to read.
+fn scalar_size(dtype: &hdf5_reader::Datatype) -> Option<usize> {
+    use hdf5_reader::Datatype;
+    match dtype {
+        Datatype::FixedPoint { size, .. } if matches!(size, 1 | 2 | 4 | 8) => Some(*size as usize),
+        Datatype::FloatingPoint { size, .. } if matches!(size, 2 | 4 | 8) => Some(*size as usize),
+        Datatype::Enum { base, .. } => scalar_size(base),
+        _ => None,
+    }
+}
+
+fn is_bool(members: &[hdf5_reader::EnumMember]) -> bool {
+    members.len() == 2
+        && members
+            .iter()
+            .all(|m| m.name == "TRUE" || m.name == "FALSE")
+}
+
+/// The raw bytes of one number, at most eight of them, as [`CompoundRow`] is
+/// for a whole record.
+#[derive(Clone)]
+struct RawScalar([u8; 8]);
+
+impl hdf5_reader::H5Type for RawScalar {
+    fn hdf5_type() -> hdf5_reader::Datatype {
+        CompoundRow::hdf5_type()
+    }
+
+    fn from_bytes(bytes: &[u8], _: &hdf5_reader::Datatype) -> hdf5_reader::error::Result<Self> {
+        let mut raw = [0u8; 8];
+        let take = bytes.len().min(8);
+        raw[..take].copy_from_slice(&bytes[..take]);
+        Ok(Self(raw))
+    }
+
+    fn element_size(dtype: &hdf5_reader::Datatype) -> usize {
+        CompoundRow::element_size(dtype)
+    }
+}
+
+fn read_scalar_dataset(
     path: &Path,
     dataset: &hdf5_reader::Dataset,
     shape: &[u64],
-    size: u8,
-    signed: bool,
 ) -> Result<DataTable> {
-    let ncols = if shape.len() >= 2 {
-        shape[1] as usize
-    } else {
-        1
-    };
-    let nrows = shape.first().copied().unwrap_or(1) as usize;
-
-    let columns: Vec<ColumnInfo> = (0..ncols)
-        .map(|i| ColumnInfo {
-            name: if ncols == 1 {
-                "value".to_string()
-            } else {
-                format!("col_{i}")
-            },
-            data_type: match (size, signed) {
-                (1, true) => "Int8".to_string(),
-                (1, false) => "UInt8".to_string(),
-                (2, true) => "Int16".to_string(),
-                (2, false) => "UInt16".to_string(),
-                (4, true) => "Int32".to_string(),
-                (4, false) => "UInt32".to_string(),
-                (8, true) => "Int64".to_string(),
-                (8, false) => "UInt64".to_string(),
-                _ => "Int64".to_string(),
-            },
-        })
-        .collect();
-
-    // Read based on size and signedness
-    let mut rows = Vec::with_capacity(nrows);
-    match (size, signed) {
-        (4, true) => {
-            let array = dataset.read_array::<i32>()?;
-            for row_idx in 0..nrows {
-                let mut row = Vec::with_capacity(ncols);
-                for col_idx in 0..ncols {
-                    let idx: Vec<usize> = if ncols == 1 {
-                        vec![row_idx]
-                    } else {
-                        vec![row_idx, col_idx]
-                    };
-                    let val = array.get(idx.as_slice()).copied().unwrap_or(0);
-                    row.push(CellValue::Int(val as i64));
-                }
-                rows.push(row);
-            }
-        }
-        (8, true) => {
-            let array = dataset.read_array::<i64>()?;
-            for row_idx in 0..nrows {
-                let mut row = Vec::with_capacity(ncols);
-                for col_idx in 0..ncols {
-                    let idx: Vec<usize> = if ncols == 1 {
-                        vec![row_idx]
-                    } else {
-                        vec![row_idx, col_idx]
-                    };
-                    let val = array.get(idx.as_slice()).copied().unwrap_or(0);
-                    row.push(CellValue::Int(val));
-                }
-                rows.push(row);
-            }
-        }
-        (1, false) => {
-            let array = dataset.read_array::<u8>()?;
-            for row_idx in 0..nrows {
-                let mut row = Vec::with_capacity(ncols);
-                for col_idx in 0..ncols {
-                    let idx: Vec<usize> = if ncols == 1 {
-                        vec![row_idx]
-                    } else {
-                        vec![row_idx, col_idx]
-                    };
-                    let val = array.get(idx.as_slice()).copied().unwrap_or(0);
-                    row.push(CellValue::Int(val as i64));
-                }
-                rows.push(row);
-            }
-        }
-        (2, true) => {
-            let array = dataset.read_array::<i16>()?;
-            for row_idx in 0..nrows {
-                let mut row = Vec::with_capacity(ncols);
-                for col_idx in 0..ncols {
-                    let idx: Vec<usize> = if ncols == 1 {
-                        vec![row_idx]
-                    } else {
-                        vec![row_idx, col_idx]
-                    };
-                    let val = array.get(idx.as_slice()).copied().unwrap_or(0);
-                    row.push(CellValue::Int(val as i64));
-                }
-                rows.push(row);
-            }
-        }
-        _ => {
-            // Fallback: read as i64
-            let array = dataset.read_array::<i64>()?;
-            for row_idx in 0..nrows {
-                let mut row = Vec::with_capacity(ncols);
-                for col_idx in 0..ncols {
-                    let idx: Vec<usize> = if ncols == 1 {
-                        vec![row_idx]
-                    } else {
-                        vec![row_idx, col_idx]
-                    };
-                    let val = array.get(idx.as_slice()).copied().unwrap_or(0);
-                    row.push(CellValue::Int(val));
-                }
-                rows.push(row);
-            }
-        }
-    }
-
-    Ok(DataTable {
-        columns,
-        rows,
-        source_path: Some(path.to_string_lossy().to_string()),
-        format_name: Some("HDF5".to_string()),
-        ..DataTable::empty()
-    })
-}
-
-fn read_float_dataset(
-    path: &Path,
-    dataset: &hdf5_reader::Dataset,
-    shape: &[u64],
-    size: u8,
-) -> Result<DataTable> {
-    let ncols = if shape.len() >= 2 {
-        shape[1] as usize
-    } else {
-        1
-    };
-    let nrows = shape.first().copied().unwrap_or(1) as usize;
-
-    let columns: Vec<ColumnInfo> = (0..ncols)
-        .map(|i| ColumnInfo {
-            name: if ncols == 1 {
-                "value".to_string()
-            } else {
-                format!("col_{i}")
-            },
-            data_type: if size == 4 {
-                "Float32".to_string()
-            } else {
-                "Float64".to_string()
-            },
-        })
-        .collect();
-
-    let mut rows = Vec::with_capacity(nrows);
-    if size == 4 {
-        let array = dataset.read_array::<f32>()?;
-        for row_idx in 0..nrows {
-            let mut row = Vec::with_capacity(ncols);
-            for col_idx in 0..ncols {
-                let idx: Vec<usize> = if ncols == 1 {
-                    vec![row_idx]
-                } else {
-                    vec![row_idx, col_idx]
-                };
-                let val = array.get(idx.as_slice()).copied().unwrap_or(0.0);
-                row.push(CellValue::Float(val as f64));
-            }
-            rows.push(row);
-        }
-    } else {
-        let array = dataset.read_array::<f64>()?;
-        for row_idx in 0..nrows {
-            let mut row = Vec::with_capacity(ncols);
-            for col_idx in 0..ncols {
-                let idx: Vec<usize> = if ncols == 1 {
-                    vec![row_idx]
-                } else {
-                    vec![row_idx, col_idx]
-                };
-                let val = array.get(idx.as_slice()).copied().unwrap_or(0.0);
-                row.push(CellValue::Float(val));
-            }
-            rows.push(row);
-        }
-    }
-
-    Ok(DataTable {
-        columns,
-        rows,
-        source_path: Some(path.to_string_lossy().to_string()),
-        format_name: Some("HDF5".to_string()),
-        ..DataTable::empty()
-    })
+    let dtype = dataset.dtype();
+    let array = dataset.read_array::<RawScalar>()?;
+    // `iter` walks the last dimension first, whatever the shape.
+    let cells = array.iter().map(|v| decode_compound_field(&v.0, dtype));
+    Ok(table_of(path, shape, hdf5_type_to_string(dtype), cells))
 }
 
 fn hdf5_type_to_string(dt: &hdf5_reader::messages::datatype::Datatype) -> String {
@@ -527,6 +459,7 @@ fn hdf5_type_to_string(dt: &hdf5_reader::messages::datatype::Datatype) -> String
             8 => "UInt64".to_string(),
             _ => "UInt64".to_string(),
         },
+        Datatype::Enum { members, .. } if is_bool(members) => "Boolean".to_string(),
         Datatype::FloatingPoint { size, .. } => match size {
             4 => "Float32".to_string(),
             8 => "Float64".to_string(),

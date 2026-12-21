@@ -163,7 +163,8 @@ pub fn to_bands(values: &[CellValue], by: &BandBy) -> Result<Vec<CellValue>, Ban
                 (max - min) / *n as f64
             };
             let cuts = (1..*n)
-                .map(|k| min + k as f64 * w)
+                // The edge is the number the label shows, not 21.179999999999993.
+                .map(|k| super::unit_convert::tidy(min + k as f64 * w))
                 .filter(|c| *c > min && *c <= max)
                 .collect();
             (cuts, false, whole_values)

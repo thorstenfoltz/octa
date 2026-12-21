@@ -164,6 +164,7 @@ fn duckdb_attach_sql_carries_the_ssl_mode_or_refuses() {
             mode: TlsMode::VerifyFull,
             ca_file: Some("/ca.pem".into()),
             connect_via: Some("127.0.0.1".into()),
+            ..Default::default()
         },
         tunnel_port: None,
     };
@@ -192,6 +193,7 @@ fn duckdb_attach_sql_carries_the_ssl_mode_or_refuses() {
         mode: TlsMode::Require,
         ca_file: Some("/ca.pem".into()),
         connect_via: None,
+        ..Default::default()
     };
     let sql = duckdb_attach_sql(&conn, "pw", "a", true).unwrap();
     assert!(sql.contains("sslmode=require'"), "{sql}");
@@ -722,4 +724,305 @@ fn only_an_agents_workspace_leaves_the_stored_secrets_out() {
     };
     assert_eq!(setting(SqlWorkspace::new_for_agent().unwrap()), "false");
     assert_eq!(setting(SqlWorkspace::new().unwrap()), "true");
+}
+
+/// Without DuckDB's SQLite extension the file's tables are copied in as
+/// `alias__table`. Detaching took every table with such a name, also one that
+/// came from elsewhere.
+#[test]
+fn detaching_drops_only_the_tables_it_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shop.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE orders (id INTEGER); INSERT INTO orders VALUES (1);")
+        .unwrap();
+    let mut ws = SqlWorkspace::new().unwrap();
+    ws.sqlite_extension = Some(false);
+    ws.attach(&path, "shop", AttachKind::Sqlite).unwrap();
+    let mine = DataTable {
+        columns: vec![ColumnInfo {
+            name: "id".into(),
+            data_type: "Int64".into(),
+        }],
+        rows: vec![vec![CellValue::Int(7)]],
+        ..DataTable::empty()
+    };
+    ws.add_table("shop__notes", &mine, TableOrigin::TabClone("notes".into()))
+        .unwrap();
+    assert!(ws.tables.contains_key("shop__orders"));
+    ws.detach("shop").unwrap();
+    let left: Vec<&String> = ws.tables.keys().collect();
+    assert_eq!(left, ["shop__notes"]);
+}
+
+/// Without DuckDB's SQLite extension a table Octa's reader cannot read was
+/// left out without a word, and a query on it failed with only "does not
+/// exist". It is named with the reason now, and the rest still attach.
+#[test]
+fn a_table_the_sqlite_fallback_cannot_read_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shop.sqlite");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TABLE orders (id INTEGER); INSERT INTO orders VALUES (1);")
+        .unwrap();
+    // A virtual table of a module this SQLite lacks: listed, never readable.
+    conn.execute_batch(
+        "PRAGMA writable_schema = ON; \
+         INSERT INTO sqlite_master VALUES \
+           ('table', 'ghost', 'ghost', 0, 'CREATE VIRTUAL TABLE ghost USING nosuchmodule(x)'); \
+         PRAGMA writable_schema = OFF;",
+    )
+    .unwrap();
+    drop(conn);
+    let mut ws = SqlWorkspace::new().unwrap();
+    ws.sqlite_extension = Some(false);
+    let attached = ws.attach(&path, "shop", AttachKind::Sqlite).unwrap();
+    assert!(ws.tables.contains_key("shop__orders"));
+    assert!(!ws.tables.contains_key("shop__ghost"));
+    let [(table, why)] = attached.left_out.as_slice() else {
+        panic!("{:?}", attached.left_out);
+    };
+    assert_eq!(table, "ghost");
+    assert!(why.contains("nosuchmodule"), "{why}");
+    let notes = attached.left_out_notes();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].starts_with("table 'ghost' of 'shop' was left out, because"),
+        "{}",
+        notes[0]
+    );
+}
+
+const UTC: &str = "Timestamp(Microsecond, Some(\"UTC\"))";
+const BERLIN: &str = "Timestamp(Microsecond, Some(\"Europe/Berlin\"))";
+
+/// Clocks in one column `at` of type `ty`, numbered in `n`.
+fn clocks(ty: &str, at: &[&str]) -> DataTable {
+    let column = |name: &str, ty: &str| ColumnInfo {
+        name: name.into(),
+        data_type: ty.into(),
+    };
+    DataTable {
+        columns: vec![column("at", ty), column("n", "Int64")],
+        rows: at
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                vec![
+                    CellValue::DateTime((*s).into()),
+                    CellValue::Int(i as i64 + 1),
+                ]
+            })
+            .collect(),
+        ..DataTable::empty()
+    }
+}
+
+/// The rows of `sql` over `data` and `other`, as text.
+fn over(ws: &mut SqlWorkspace, data: &DataTable, other: &DataTable, sql: &str) -> Vec<String> {
+    ws.set_active_table(data).unwrap();
+    ws.add_table("other", other, TableOrigin::TabClone("other".into()))
+        .unwrap();
+    let out = ws.execute(sql).unwrap().table;
+    out.rows
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect()
+}
+
+/// 07:00 in UTC and 09:00 in Berlin are one summer moment: two clocks in SQL by
+/// default, one moment with the setting on.
+#[test]
+fn two_zones_compare_by_the_clock_or_by_the_moment() {
+    let utc = clocks(UTC, &["2024-07-01 07:00:00", "2024-07-01 09:00:00"]);
+    let berlin = clocks(BERLIN, &["2024-07-01 09:00:00"]);
+    let sql = "SELECT d.n, d.at, o.at FROM data d JOIN other o ON d.at = o.at";
+    let mut ws = SqlWorkspace::new().unwrap();
+    assert_eq!(
+        over(&mut ws, &utc, &berlin, sql),
+        ["2|2024-07-01 09:00:00|2024-07-01 09:00:00"]
+    );
+
+    assert!(ws.set_by_moment(true).unwrap());
+    assert!(!ws.set_by_moment(true).unwrap(), "already on");
+    assert_eq!(
+        over(&mut ws, &utc, &berlin, sql),
+        ["1|2024-07-01 07:00:00|2024-07-01 07:00:00"]
+    );
+    // The result says it is in UTC, and so does a clock the query spells out.
+    let out = ws
+        .execute(
+            "SELECT o.at, extract(hour FROM o.at) FROM other o WHERE o.at = '2024-07-01 07:00:00'",
+        )
+        .unwrap()
+        .table;
+    assert_eq!(
+        crate::data::timestamp_timezone(&out.columns[0].data_type),
+        Some("UTC")
+    );
+    assert_eq!(out.rows[0][1], CellValue::Int(7));
+    // A column that names no zone counts as UTC.
+    let naive = clocks("Timestamp(Microsecond, None)", &["2024-07-01 07:00:00"]);
+    assert_eq!(
+        over(&mut ws, &naive, &berlin, sql),
+        ["1|2024-07-01 07:00:00|2024-07-01 07:00:00"]
+    );
+}
+
+/// pandas counts in nanoseconds. As text, every date function refused them.
+#[test]
+fn a_nanosecond_column_is_a_date_and_time_in_sql() {
+    for ty in ["Timestamp(ns)", "Timestamp(Nanosecond, Some(\"UTC\"))"] {
+        let table = clocks(
+            ty,
+            &["2024-01-15 10:00:00.123456789", "2024-02-15 00:00:00"],
+        );
+        let mut ws = SqlWorkspace::new().unwrap();
+        ws.set_active_table(&table).unwrap();
+        let out = ws
+            .execute(
+                "SELECT d.at, year(d.at), CAST(date_trunc('month', d.at) AS DATE) AS m
+                 FROM data d WHERE d.at < DATE '2024-02-01'",
+            )
+            .unwrap()
+            .table;
+        let cells: Vec<String> = out.rows[0].iter().map(|c| c.to_string()).collect();
+        assert_eq!(
+            cells,
+            ["2024-01-15 10:00:00.123456789", "2024", "2024-01-01"]
+        );
+        assert!(crate::data::counts_nanoseconds(&out.columns[0].data_type));
+    }
+}
+
+/// By the moment a nanosecond column is text, and still meets its own moment.
+#[test]
+fn nanoseconds_in_two_zones_compare_by_the_moment_too() {
+    let ns = |zone: &str| format!("Timestamp(Nanosecond, Some(\"{zone}\"))");
+    let a = clocks(&ns("UTC"), &["2024-07-01 07:00:00.123456789"]);
+    let b = clocks(&ns("Europe/Berlin"), &["2024-07-01 09:00:00.123456789"]);
+    let micros = clocks(BERLIN, &["2024-07-01 09:00:00.5"]);
+    let sql = "SELECT count(*) FROM data d JOIN other o ON d.at = o.at";
+    let mut ws = SqlWorkspace::new().unwrap();
+    ws.set_by_moment(true).unwrap();
+    assert_eq!(over(&mut ws, &a, &b, sql), ["1"]);
+    let half = clocks(&ns("UTC"), &["2024-07-01 07:00:00.5"]);
+    assert_eq!(over(&mut ws, &half, &micros, sql), ["1"]);
+}
+
+/// An UPDATE by the moment hands the table back on its own clock, unchanged where
+/// the statement changed nothing.
+#[test]
+fn a_change_by_the_moment_keeps_the_columns_own_clock() {
+    let ns = "Timestamp(Nanosecond, Some(\"Europe/Berlin\"))";
+    for (ty, clock) in [
+        (BERLIN, "2024-07-01 09:00:00"),
+        (ns, "2024-07-01 09:00:00.123456789"),
+    ] {
+        let table = clocks(ty, &[clock, "2024-01-01 09:00:00"]);
+        let mut ws = SqlWorkspace::new().unwrap();
+        ws.set_by_moment(true).unwrap();
+        ws.set_active_table(&table).unwrap();
+        let mut out = ws.execute("UPDATE data SET n = n + 10").unwrap().table;
+        crate::data::date_infer::take_types(&mut out, &table.columns);
+        assert_eq!(out.columns[0].data_type, ty);
+        let cells: Vec<_> = out.rows.iter().map(|r| r[0].clone()).collect();
+        assert_eq!(
+            cells,
+            [
+                CellValue::DateTime(clock.into()),
+                CellValue::DateTime("2024-01-01 09:00:00".into())
+            ]
+        );
+        assert_eq!(out.rows[0][1], CellValue::Int(11));
+    }
+}
+
+/// The worker's connection, where the panel runs its queries, follows the setting,
+/// and switching it off gives both connections their own zone back.
+#[test]
+fn both_connections_follow_the_setting() {
+    let zone = |ws: &SqlWorkspace| {
+        let query = JobQuery {
+            sql: "SELECT current_setting('TimeZone')".into(),
+            page_rows: 0,
+            slot: 1,
+        };
+        let (job, _) = ws.run_job(None, None, Some(query)).unwrap();
+        let runner = job().query.unwrap().unwrap().outcome.table;
+        let own = execute_query(&ws.conn, "SELECT current_setting('TimeZone')").unwrap();
+        [runner, own].map(|t| t.rows[0][0].to_string())
+    };
+    let mut ws = SqlWorkspace::new().unwrap();
+    let before = zone(&ws);
+    ws.set_by_moment(true).unwrap();
+    assert_eq!(zone(&ws), ["UTC", "UTC"]);
+
+    let berlin = clocks(BERLIN, &["2024-07-01 09:00:00"]);
+    let (tx, rx) = std::sync::mpsc::sync_channel(2);
+    tx.send(Some(berlin.clone())).unwrap();
+    tx.send(None).unwrap();
+    let feed = DataFeed {
+        columns: berlin.columns.clone(),
+        rows: rx,
+    };
+    let query = JobQuery {
+        sql: "SELECT d.at FROM data d".into(),
+        page_rows: 10,
+        slot: 2,
+    };
+    let (job, _) = ws.run_job(Some(feed), None, Some(query)).unwrap();
+    let out = job().query.unwrap().unwrap().outcome.table;
+    assert_eq!(out.rows[0][0].to_string(), "2024-07-01 07:00:00");
+
+    ws.set_by_moment(false).unwrap();
+    assert_eq!(zone(&ws), before);
+}
+
+/// DuckDB reads its own files' zoned columns as moments. Beside a loaded table that
+/// works in every zone this computer can be in once the setting is on.
+#[test]
+fn an_attached_files_moments_meet_a_loaded_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("z.duckdb");
+    duckdb::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE t AS SELECT TIMESTAMPTZ '2024-07-01 07:00:00+00' AS at")
+        .unwrap();
+    let mut ws = SqlWorkspace::new().unwrap();
+    ws.set_by_moment(true).unwrap();
+    ws.attach(&path, "z", AttachKind::DuckDb).unwrap();
+    ws.set_active_table(&clocks(BERLIN, &["2024-07-01 09:00:00"]))
+        .unwrap();
+    let out = ws
+        .execute("SELECT count(*) FROM data d JOIN z.main.t t ON d.at = t.at")
+        .unwrap();
+    assert_eq!(out.table.rows[0][0], CellValue::Int(1));
+}
+
+/// Each surface says which columns SQL knows by another name, so the
+/// workspace keeps them per table until the table goes.
+#[test]
+fn the_workspace_lists_the_columns_it_renamed() {
+    let mut ws = SqlWorkspace::new().unwrap();
+    let mut t = simple_table("name", "Alice", 9.5);
+    t.columns[1].name = "ID".into();
+    ws.add_table("extra", &t, TableOrigin::TabClone("extra".into()))
+        .unwrap();
+    ws.set_active_table(&simple_table("name", "Alice", 9.5))
+        .unwrap();
+    assert_eq!(
+        ws.renamed_columns(),
+        [("extra".to_string(), "ID".to_string(), "ID_2".to_string())]
+    );
+    assert!(ws.renamed_notes()[0].contains("\"ID_2\""));
+    ws.execute("SELECT ID_2 FROM extra").unwrap();
+    ws.remove_table("extra").unwrap();
+    assert!(ws.renamed_columns().is_empty());
 }

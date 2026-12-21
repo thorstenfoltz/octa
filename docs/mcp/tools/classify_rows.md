@@ -14,6 +14,11 @@ This is a **write** tool, so it is removed under `--mcp-read-only`.
     environment. A model calling the tool cannot do that for them. See
     [Classify with Jev](../../usage/classify-with-jev.md#switching-it-on).
 
+    If the user has set
+    [a server of their own](../../usage/classify-with-jev.md#your-own-server),
+    the cells go there instead. The tool has no parameter for it, and `server`
+    in the answer says who was asked.
+
 ## When to use
 
 - Sorting free text into categories the caller names.
@@ -64,6 +69,7 @@ back over itself with fewer rows; pass `unlimited: true`. Database files
   "rows_written": 1200,
   "new_column": "category",
   "output": "/data/tickets_classified.csv",
+  "server": "TypeSafe",
   "model": "jev-latest",
   "values_sent": 874,
   "failed": 0,
@@ -71,6 +77,7 @@ back over itself with fewer rows; pass `unlimited: true`. Database files
 }
 ```
 
+`server` is `TypeSafe`, or the host and port of the user's own server.
 `failed` counts the values that got no answer; `first_error` is added when it
 is not zero.
 

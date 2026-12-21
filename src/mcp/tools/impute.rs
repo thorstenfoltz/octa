@@ -2,7 +2,7 @@
 //! chosen imputation strategy.
 //!
 //! The source is resolved through the shared `ToolContext` (a file path or an
-//! open GUI tab). Imputation is handled by `octa::data::impute::impute_column`.
+//! open GUI tab). Imputation is handled by `octa::data::impute::fill_column`.
 //! The result table is the source with the target column's cells replaced by
 //! the imputed values.
 
@@ -13,7 +13,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde::Deserialize;
 use serde_json::Value;
 
-use octa::data::impute::{ImputeStrategy, impute_column};
+use octa::data::impute::{ImputeStrategy, fill_column};
 
 use crate::mcp::OctaMcpServer;
 
@@ -98,14 +98,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         .ok_or_else(|| anyhow::anyhow!("no such column: {}", p.column))?;
 
     let strategy = parse_strategy(&p.strategy, p.value.as_deref())?;
-    let imputed = impute_column(&dt, col_idx, &strategy)?;
-
-    // Replace the column's cells in-place on the cloned table.
-    for (r, cell) in imputed.into_iter().enumerate() {
-        if r < dt.rows.len() && col_idx < dt.rows[r].len() {
-            dt.rows[r][col_idx] = cell;
-        }
-    }
+    fill_column(&mut dt, col_idx, &strategy)?;
 
     let row_cap = ctx.resolve_row_cap(p.limit);
     let cell_cap = ctx.cell_byte_cap;

@@ -99,9 +99,17 @@ else
 	# -------------------------------------------------------------------
 	echo "==> Building release binary..."
 	cd "$REPO_DIR"
+	# The build writes the version into Cargo.lock too. Both go back, also when
+	# the build fails.
+	reset_version() {
+		sed -i 's/^version = .*/version = "0.0.0-dev"/' "$REPO_DIR/Cargo.toml"
+		sed -i '/^name = "octa"$/{n;s/^version = .*/version = "0.0.0-dev"/}' "$REPO_DIR/Cargo.lock"
+	}
+	trap reset_version EXIT
 	sed -i "s/^version = .*/version = \"$VERSION\"/" Cargo.toml
 	cargo build --release 2>&1
-	sed -i 's/^version = .*/version = "0.0.0-dev"/' Cargo.toml
+	reset_version
+	trap - EXIT
 
 	cp "$REPO_DIR/target/release/octa" "$BUILD_DIR/octa"
 	cp "$REPO_DIR/assets/octa.svg" "$BUILD_DIR/octa.svg"

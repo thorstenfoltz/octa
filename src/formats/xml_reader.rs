@@ -27,7 +27,8 @@ impl FormatReader for XmlFormatReader {
     }
 
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
-        use std::io::Write;
+        refuse_names(&table.columns)?;
+        crate::formats::refuse_repeated_names(&table.columns, "an XML")?;
         let mut out = String::new();
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<data>\n");
         for row_idx in 0..table.row_count() {
@@ -43,8 +44,7 @@ impl FormatReader for XmlFormatReader {
                 }
                 let escaped = quick_xml::escape::escape(&val);
                 if col.name.starts_with('@') {
-                    let attr_name = quick_xml::escape::escape(&col.name[1..]);
-                    out.push_str(&format!(" {}=\"{}\"", attr_name, escaped));
+                    out.push_str(&format!(" {}=\"{escaped}\"", &col.name[1..]));
                 } else {
                     child_elements.push((col.name.clone(), escaped.into_owned()));
                 }
@@ -54,20 +54,47 @@ impl FormatReader for XmlFormatReader {
             } else {
                 out.push_str(">\n");
                 for (name, val) in &child_elements {
-                    let escaped_name = quick_xml::escape::escape(name);
-                    out.push_str(&format!(
-                        "    <{}>{}</{}>\n",
-                        escaped_name, val, escaped_name
-                    ));
+                    out.push_str(&format!("    <{name}>{val}</{name}>\n"));
                 }
                 out.push_str("  </row>\n");
             }
         }
         out.push_str("</data>\n");
-        let mut file = std::fs::File::create(path)?;
-        file.write_all(out.as_bytes())?;
-        Ok(())
+        crate::formats::write_atomically(path, |tmp| Ok(std::fs::write(tmp, out)?))
     }
+}
+
+/// A column name becomes the name of an element (of an attribute with a leading
+/// `@`), and XML allows no space and few signs there. Written as it is, such a
+/// name gives a file no program opens.
+fn refuse_names(columns: &[ColumnInfo]) -> Result<()> {
+    for ColumnInfo { name, .. } in columns {
+        let own = name.strip_prefix('@').unwrap_or(name);
+        let mut chars = own.chars();
+        if !chars.next().is_some_and(starts_name) || !chars.all(continues_name) {
+            anyhow::bail!(
+                "an XML file cannot hold the column name '{name}': use letters, digits, _, - and \
+                 . only, starting with a letter or _"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// XML 1.0's `NameStartChar`.
+fn starts_name(c: char) -> bool {
+    matches!(c,
+        ':' | '_' | 'A'..='Z' | 'a'..='z'
+        | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
+        | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}'
+        | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
+        | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
+}
+
+/// XML 1.0's `NameChar`.
+fn continues_name(c: char) -> bool {
+    starts_name(c)
+        || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
 }
 
 /// One element of a parsed document. Also read by the Outlook for Mac
@@ -81,7 +108,8 @@ pub(crate) struct XmlElement {
 }
 
 fn parse_xml_to_table(content: &str, path: &Path) -> Result<DataTable> {
-    let elements = parse_tree(content)?;
+    // A cell keeps the spaces at its edges, as a CSV cell does.
+    let elements = parse_tree_with(content, true)?;
 
     // Find repeating elements
     let root = if elements.len() == 1 {
@@ -120,10 +148,21 @@ fn attributes(e: &quick_xml::events::BytesStart) -> Vec<(String, String)> {
 }
 
 /// Close an element: its text trimmed once, now that all of it is in.
-/// (Trimming each piece instead lost the spaces around `&amp;`.)
-fn finish(mut elem: XmlElement, stack: &mut [XmlElement], elements: &mut Vec<XmlElement>) {
-    let trimmed = elem.text.trim();
-    if trimmed.len() != elem.text.len() {
+/// (Trimming each piece instead lost the spaces around `&amp;`.) With
+/// `keep_edges` only layout is trimmed: the indentation between children, and
+/// the line breaks on both sides of a value that stands on lines of its own.
+fn finish(
+    mut elem: XmlElement,
+    keep_edges: bool,
+    stack: &mut [XmlElement],
+    elements: &mut Vec<XmlElement>,
+) {
+    let text = elem.text.as_str();
+    let trimmed = text.trim();
+    let before = &text[..text.len() - text.trim_start().len()];
+    let after = &text[text.trim_end().len()..];
+    let layout = !elem.children.is_empty() || before.contains('\n') && after.contains('\n');
+    if trimmed.len() != text.len() && (!keep_edges || layout) {
         elem.text = trimmed.to_string();
     }
     match stack.last_mut() {
@@ -133,8 +172,13 @@ fn finish(mut elem: XmlElement, stack: &mut [XmlElement], elements: &mut Vec<Xml
 }
 
 /// The document as a tree of elements: the top-level ones, each with its
-/// attributes, text and children.
+/// attributes, text (trimmed) and children.
 pub(crate) fn parse_tree(content: &str) -> Result<Vec<XmlElement>> {
+    parse_tree_with(content, false)
+}
+
+/// [`parse_tree`], a leaf's text kept as written with `keep_edges`.
+fn parse_tree_with(content: &str, keep_edges: bool) -> Result<Vec<XmlElement>> {
     let mut reader = XmlFileReader::from_str(content);
 
     let mut elements: Vec<XmlElement> = Vec::new();
@@ -179,7 +223,7 @@ pub(crate) fn parse_tree(content: &str) -> Result<Vec<XmlElement>> {
             }
             Ok(Event::End(_)) => {
                 if let Some(elem) = stack.pop() {
-                    finish(elem, &mut stack, &mut elements);
+                    finish(elem, keep_edges, &mut stack, &mut elements);
                 }
             }
             Ok(Event::Empty(e)) => {
@@ -189,7 +233,7 @@ pub(crate) fn parse_tree(content: &str) -> Result<Vec<XmlElement>> {
                     text: String::new(),
                     children: Vec::new(),
                 };
-                finish(elem, &mut stack, &mut elements);
+                finish(elem, keep_edges, &mut stack, &mut elements);
             }
             Ok(Event::Eof) => break,
             Err(e) => return Err(anyhow::anyhow!("XML parse error: {}", e)),
@@ -223,7 +267,7 @@ fn xml_elements_to_table(elements: &[XmlElement], path: &Path) -> Result<DataTab
             if seen_keys.insert("#text".to_string()) {
                 all_keys.push("#text".to_string());
             }
-            row.push(("#text".to_string(), elem.text.trim().to_string()));
+            row.push(("#text".to_string(), elem.text.clone()));
         }
 
         // Add child elements

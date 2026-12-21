@@ -232,3 +232,35 @@ fn adding_to_a_zoned_column_keeps_its_zone() {
     assert_eq!(table.columns[2].data_type, zoned);
     assert_eq!(column(&app, 2)[0], "2020-07-01 10:35:48");
 }
+
+/// 09:00 in Berlin to 07:30 in UTC is half an hour in summer, not minus ninety minutes.
+#[test]
+fn a_difference_across_two_zones_is_measured_by_the_moment() {
+    for (kind, expected) in [
+        (TimeCalcKind::Difference, "30"),
+        (TimeCalcKind::DurationBetween, "00:30:00"),
+    ] {
+        let mut app = app();
+        {
+            let table = &mut app.tabs[0].table;
+            for (col, zone, clock) in [(0, "Europe/Berlin", "09:00"), (1, "UTC", "07:30")] {
+                table.columns[col].data_type = octa::data::date_infer::datetime_type(Some(zone));
+                for row in &mut table.rows {
+                    row[col] = CellValue::DateTime(format!("2024-07-01 {clock}:00"));
+                }
+            }
+        }
+        app.open_time_calc_dialog();
+        {
+            let state = app.tabs[0].time_calc.as_mut().unwrap();
+            state.kind = kind;
+            (state.col_a, state.col_b) = (0, 1);
+            state.unit = TimeUnit::Minutes;
+            state.new_name = "gap".into();
+        }
+        apply_time_calc(&mut app);
+        assert_eq!(column(&app, 2)[0].trim_end_matches(".0"), expected);
+        // The two columns keep their own clocks.
+        assert_eq!(column(&app, 0)[0], "2024-07-01 09:00:00");
+    }
+}

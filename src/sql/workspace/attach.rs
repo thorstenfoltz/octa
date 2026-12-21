@@ -72,6 +72,26 @@ pub struct Attachment {
     /// workspace fell back to per-table loading for a SQLite file because the
     /// DuckDB `sqlite` extension wasn't available.
     pub native: bool,
+    /// Tables that per-table loading could not copy, with the reason
+    /// (`{e:#}`), so the caller can name them: a query on one fails with
+    /// only DuckDB's "does not exist". Empty for a native attach.
+    pub left_out: Vec<(String, String)>,
+}
+
+impl Attachment {
+    /// Each table in [`Self::left_out`] as a sentence, for a warning or an
+    /// error.
+    pub fn left_out_notes(&self) -> Vec<String> {
+        self.left_out
+            .iter()
+            .map(|(table, why)| {
+                format!(
+                    "table '{table}' of '{}' was left out, because it could not be read: {why}",
+                    self.alias
+                )
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -133,6 +153,7 @@ impl SqlWorkspace {
                 path: path.clone(),
                 kind,
                 native,
+                left_out: Vec::new(),
             };
             let conn = runner
                 .lock()
@@ -180,6 +201,7 @@ impl SqlWorkspace {
                 .ok_or_else(|| anyhow!("no SQLite reader available"))?;
             let listing = reader.list_tables(&path)?.unwrap_or_default();
             let mut imported = Vec::new();
+            let mut left_out = Vec::new();
             for info in &listing {
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     sink.roll_back();
@@ -188,24 +210,29 @@ impl SqlWorkspace {
                         path.display()
                     );
                 }
-                // Best-effort: a table that fails to load is skipped rather
-                // than failing the whole attach.
-                let Ok(t) = reader.read_table(&path, &info.name) else {
-                    continue;
-                };
-                if let Ok(name) = sink.add(&format!("{alias}__{}", info.name), &t) {
-                    imported.push(ImportedTable {
+                // A table that fails to load is left out rather than failing
+                // the whole attach, and named in `left_out`.
+                let copied = reader.read_table(&path, &info.name).and_then(|t| {
+                    let name = sink.add(&format!("{alias}__{}", info.name), &t)?;
+                    Ok((name, t.row_count()))
+                });
+                match copied {
+                    Ok((name, rows)) => imported.push(ImportedTable {
                         name,
                         origin: TableOrigin::File {
                             path: path.clone(),
                             inner_table: Some(info.name.clone()),
                         },
-                        rows: t.row_count(),
-                    });
+                        rows,
+                    }),
+                    Err(e) => left_out.push((info.name.clone(), format!("{e:#}"))),
                 }
             }
             Ok(FileAttached {
-                attachment: attachment(false),
+                attachment: Attachment {
+                    left_out,
+                    ..attachment(false)
+                },
                 imported,
                 sqlite_extension: Some(loaded),
             })
@@ -236,6 +263,7 @@ impl SqlWorkspace {
             runner: self.runner.clone(),
             taken: self.tables.keys().cloned().collect(),
             made: Vec::new(),
+            by_moment: self.by_moment,
         }
     }
 
@@ -270,13 +298,18 @@ impl SqlWorkspace {
                 .execute(&format!("DETACH {}", quote_ident(alias)), [])
                 .with_context(|| format!("DETACHing {alias}"))?;
         } else {
-            // Fallback registrations carried the alias prefix; drop them all.
+            // The copied tables carry the alias prefix and the file they came
+            // from; another table may have such a name too.
             let prefix = format!("{alias}__");
+            let copied = |t: &RegisteredTable| {
+                t.sql_name.starts_with(&prefix)
+                    && matches!(&t.origin, TableOrigin::File { path, .. } if *path == attachment.path)
+            };
             let keys: Vec<String> = self
                 .tables
-                .keys()
-                .filter(|k| k.starts_with(&prefix))
-                .cloned()
+                .values()
+                .filter(|t| copied(t))
+                .map(|t| t.sql_name.clone())
                 .collect();
             for k in keys {
                 let _ = self.remove_table(&k);
@@ -572,6 +605,7 @@ pub struct ImportSink {
     runner: std::sync::Arc<std::sync::Mutex<duckdb::Connection>>,
     taken: std::collections::HashSet<String>,
     made: Vec<String>,
+    by_moment: bool,
 }
 
 impl ImportSink {
@@ -584,7 +618,7 @@ impl ImportSink {
             .lock()
             .map_err(|_| anyhow!("the SQL worker stopped"))?;
         super::Session(&conn).drop_relation(&name)?;
-        crate::sql::engine::register_table_into(&conn, &name, table)?;
+        crate::sql::engine::register_table_into(&conn, &name, table, self.by_moment)?;
         self.taken.insert(name.clone());
         self.made.push(name.clone());
         Ok(name)

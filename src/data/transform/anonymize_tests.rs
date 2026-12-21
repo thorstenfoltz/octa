@@ -491,3 +491,42 @@ fn mask_with_two_columns_yields_two_column_outputs() {
     assert_eq!(out[0].values[0], CellValue::String("***1234".into()));
     assert_eq!(out[1].values[0], CellValue::String("***8888".into()));
 }
+
+/// A combined hash is named after its columns, and a name the caller chose that
+/// another column has is refused rather than quietly numbered (`city_2`).
+#[test]
+fn a_combined_hash_is_named_by_its_columns_and_a_taken_name_is_refused() {
+    let mut t = DataTable::empty();
+    t.columns = ["id", "city", "joined"]
+        .iter()
+        .map(|n| crate::data::ColumnInfo {
+            name: (*n).into(),
+            data_type: "Utf8".into(),
+        })
+        .collect();
+    t.rows = vec![
+        ["1", "Bonn", "2026-01-01"]
+            .map(|v| CellValue::String(v.into()))
+            .to_vec(),
+    ];
+    let rule = |new_column: Option<&str>| NamedAnonRule {
+        columns: ColumnsField::Many(vec!["id".into(), "joined".into()]),
+        new_column: new_column.map(str::to_string),
+        strategy: AnonStrategy::Hash {
+            algo: HashAlgo::Sha256,
+            length: Some(8),
+        },
+    };
+
+    let mut named = t.clone();
+    anonymize_by_name(&mut named, &[rule(None)], "", false).unwrap();
+    assert_eq!(named.columns[3].name, "hash_id_joined");
+
+    let mut taken = t.clone();
+    let err = anonymize_by_name(&mut taken, &[rule(Some("city"))], "", false).unwrap_err();
+    assert!(format!("{err:#}").contains("city"), "{err:#}");
+    assert_eq!(taken.columns.len(), 3, "nothing added");
+
+    let twice = [rule(Some("person")), rule(Some("person"))];
+    assert!(anonymize_by_name(&mut t.clone(), &twice, "", false).is_err());
+}

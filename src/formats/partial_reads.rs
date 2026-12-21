@@ -112,8 +112,9 @@ pub fn take_pages() -> Vec<String> {
     PAGES.take()
 }
 
-/// Remember what Excel hides in the sheet of `path` that was read (rows,
-/// columns, sheets): the table holds them all the same.
+/// Remember what the shape of the table read from `path` does not show: what
+/// Excel hides in the sheet (rows, columns, sheets), which the table holds all
+/// the same, or the columns added for a CSV's longer rows.
 pub fn note_layout(path: &Path, note: &str) {
     push_note(&LAYOUT, path, note);
 }

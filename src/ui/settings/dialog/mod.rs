@@ -199,6 +199,9 @@ pub struct SettingsDialog {
     /// Buffer backing the Compare folders file limit. Comma-separated
     /// integer, parsed on Apply and refused below 1.
     folder_compare_max_files_buf: String,
+    /// Buffer backing the Graph view's entries per box. Comma-separated
+    /// integer, parsed on Apply and refused below 1.
+    json_graph_items_buf: String,
     /// Buffer backing the personal data map's rows per table.
     /// Comma-separated integer, parsed on Apply and refused below 1.
     pii_map_sample_rows_buf: String,
@@ -507,6 +510,9 @@ pub struct SettingsDialog {
     /// SQL Server DATETIMEOFFSET as a UTC timestamp; maps to
     /// `DbConnection.datetimeoffset_as_timestamp`.
     db_form_dto_as_timestamp: bool,
+    /// Elasticsearch / OpenSearch password over plain HTTP; maps to
+    /// `DbTls.password_over_http`.
+    db_form_password_over_http: bool,
     /// MongoDB DNS seed list (SRV); maps to `DbConnection.srv`.
     db_form_srv: bool,
     /// MongoDB auth database buffer; maps to `DbConnection.auth_database`.
@@ -758,6 +764,7 @@ impl SettingsDialog {
             crate::ui::status_bar::format_number(d.retype_layout_sample);
         self.folder_compare_max_files_buf =
             crate::ui::status_bar::format_number(d.folder_compare_max_files);
+        self.json_graph_items_buf = crate::ui::status_bar::format_number(d.json_graph_items);
         self.pii_map_sample_rows_buf = crate::ui::status_bar::format_number(d.pii_map_sample_rows);
         self.cloud_download_concurrency_buf =
             crate::ui::status_bar::format_number(d.cloud_download_concurrency);
@@ -1030,6 +1037,11 @@ impl SettingsDialog {
                                 && n >= 1
                             {
                                 self.draft.folder_compare_max_files = n;
+                            }
+                            if let Ok(n) = parse_comma_number(&self.json_graph_items_buf)
+                                && n >= 1
+                            {
+                                self.draft.json_graph_items = n;
                             }
                             if let Ok(n) = parse_comma_number(&self.pii_map_sample_rows_buf)
                                 && n >= 1

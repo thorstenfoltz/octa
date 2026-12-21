@@ -181,7 +181,9 @@ prefer `--sql-attach` so every inner table is reachable.
 file. Every table inside is queryable as `ALIAS.schema.tbl` (DuckDB)
 or `ALIAS.tbl` (SQLite through DuckDB's `sqlite` add-on, downloaded on
 first use; without it every table is loaded under a name like
-`ALIAS__table`).
+`ALIAS__table`). A table that cannot be loaded that way is left out and
+named on stderr with the reason, as
+`warning: table 'ghost' of 'wh' was left out, because it could not be read: ...`.
 
 ```bash
 $ octa --sql sales.parquet \
@@ -290,6 +292,10 @@ This is the same execution path as the GUI's SQL view, so:
   `VARCHAR`, `TIMESTAMP`, `BLOB`, etc.
 - Quoted identifiers (`"some column"`) work for column names with
   spaces.
+- Two columns whose names differ only in capitals A to Z (`Name` and
+  `name`, or `v` twice) cannot both keep their name: the later one is
+  `name_2` in the query, and a `note:` line on stderr says so. See
+  [Two columns with one name](../usage/sql.md#two-columns-with-one-name).
 
 ## Performance
 
@@ -320,6 +326,9 @@ This is the same execution path as the GUI's SQL view, so:
 - Errors (parse errors, type mismatches) print to **stderr** with a
   DuckDB-formatted error message. The exit code is `1`.
 - `EXPLAIN` / `EXPLAIN ANALYZE` work and print the DuckDB plan.
+- Columns in two time zones compare by the clocks they show, not by the
+  moment. `sql_by_moment = true` in `settings.toml` changes that, see
+  [Two time zones in one query](../usage/sql.md#two-time-zones-in-one-query).
 
 ## See also
 

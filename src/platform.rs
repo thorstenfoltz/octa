@@ -20,6 +20,20 @@ pub fn is_store_packaged() -> bool {
     })
 }
 
+/// Nanoseconds since 1970, never the same twice in one process: the stamp
+/// in every fresh id. The macOS clock ticks in microseconds, so two ids
+/// minted back to back read the same time there and one library hid the
+/// other; a repeat is moved one past the last stamp handed out.
+pub fn unique_nanos() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let last = LAST.update(Ordering::Relaxed, Ordering::Relaxed, |l| now.max(l + 1));
+    now.max(last + 1)
+}
+
 /// Octa's own page in the Microsoft Store app. It shows an **Update** button
 /// when a newer version is out, so a Store copy can be updated at once rather
 /// than whenever the Store gets round to it. Opening it sends no request from

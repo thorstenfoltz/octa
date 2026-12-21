@@ -60,7 +60,7 @@ fn read_bag(
             0x0014 => Some(Value::Int(i64::from_le_bytes(
                 v.try_into().unwrap_or_default(),
             ))),
-            0x0004 => Some(Value::Float(f64::from(f32::from_le_bytes([
+            0x0004 => Some(Value::Float(crate::data::f32_number(f32::from_le_bytes([
                 v[0], v[1], v[2], v[3],
             ])))),
             0x0005 => Some(Value::Float(f64::from_le_bytes(

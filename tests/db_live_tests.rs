@@ -7,14 +7,14 @@
 //! export OCTA_TEST_MSSQL_URL='host=127.0.0.1;port=1433;db=master;user=sa;pass=Str0ng!Pw'
 //! export OCTA_TEST_ORACLE_URL='host=127.0.0.1;port=1521;db=FREEPDB1;user=system;pass=pw'
 //! export OCTA_TEST_TRINO_URL='host=http://127.0.0.1;port=8080;db=tpch;user=octa'
-//! export OCTA_TEST_CLICKHOUSE_URL='host=127.0.0.1;port=8123;user=octa;pass=pw'
+//! export OCTA_TEST_CLICKHOUSE_URL='host=http://127.0.0.1;port=58123;user=octa;pass=pw'
 //! export OCTA_TEST_COCKROACH_URL='host=127.0.0.1;port=26257;db=defaultdb;user=root;pass=any'
 //! export OCTA_TEST_YUGABYTE_URL='host=127.0.0.1;port=5433;db=yugabyte;user=yugabyte;pass=any'
 //! export OCTA_TEST_CASSANDRA_URL='host=127.0.0.1;port=9042;user=cassandra;pass=cassandra'
 //! export OCTA_TEST_MONGODB_URL='host=127.0.0.1;port=27017;user=octa;pass=pw'
 //! export OCTA_TEST_HANA_URL='host=127.0.0.1;port=39041;user=SYSTEM;pass=pw'
-//! export OCTA_TEST_ELASTICSEARCH_URL='host=127.0.0.1;port=59200'
-//! export OCTA_TEST_OPENSEARCH_URL='host=127.0.0.1;port=59201'
+//! export OCTA_TEST_ELASTICSEARCH_URL='host=http://127.0.0.1:59200'
+//! export OCTA_TEST_OPENSEARCH_URL='host=http://127.0.0.1:59201'
 //! export OCTA_TEST_DYNAMODB_URL='host=127.0.0.1;port=58000'
 //! export OCTA_TEST_COSMOSDB_URL='host=127.0.0.1;port=58081;db=octa_live;pass=<emulator key>'
 //! export OCTA_TEST_FIRESTORE_URL='host=127.0.0.1;port=58080;db=octa-test'
@@ -2979,8 +2979,8 @@ fn pushdown_parity(engine: DbEngine, env_var: &str, schema: &str) {
         // Column 0 is the name, 1 the type (BIGINT in memory, Int64 here).
         for col in 2..local.col_count() {
             let id = local.columns[col].name.as_str();
-            // The in-memory quartiles are approximate; the server's
-            // interpolate (`quartiles_interpolate_on_the_server` pins them).
+            // Trino's quartiles are approximate and a server gives none for a
+            // date (`matches_the_in_memory_summary_on_the_same_rows` pins them).
             if matches!(id, "median" | "q25" | "q75") || (r == flag && !counts_only.contains(&id)) {
                 continue;
             }

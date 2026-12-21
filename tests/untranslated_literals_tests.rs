@@ -140,6 +140,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "Ollama's default address",
     ),
     (
+        "dialog/jev_section.rs",
+        "http://localhost:8000",
+        "example address of an own decision server",
+    ),
+    (
         "dialog/cloud_section.rs",
         "files.example.com",
         "example host",

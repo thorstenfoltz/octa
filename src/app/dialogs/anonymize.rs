@@ -33,6 +33,7 @@ pub(crate) fn render_anonymize_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     let mut close = false;
     let mut apply = false;
     let mut st = app.anonymize_dialog.take().unwrap();
+    let taken = octa::data::transform::taken_new_column(&col_names, &draft_rules(&st));
     let mut size = st.size;
     let minimized = size == DialogSize::Minimized;
 
@@ -66,8 +67,21 @@ pub(crate) fn render_anonymize_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(0, 8)))
             .show(ui, |ui| {
                 octa::ui::control_row::control_line(ui, |ui| {
-                    if ui.button(octa::i18n::t("anonymize.apply")).clicked() {
+                    if ui
+                        .add_enabled(
+                            taken.is_none(),
+                            egui::Button::new(octa::i18n::t("anonymize.apply")),
+                        )
+                        .on_disabled_hover_text(octa::i18n::t("hashcols.name_taken"))
+                        .clicked()
+                    {
                         apply = true;
+                    }
+                    if taken.is_some() {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            octa::i18n::t("hashcols.name_taken"),
+                        );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(octa::i18n::t("common.close")).clicked() {
@@ -377,28 +391,27 @@ fn draft_strategy(rule: &AnonRuleDraft) -> AnonStrategy {
     }
 }
 
-/// Resolve drafts to an [`AnonSpec`] and apply per the chosen output mode.
-fn apply_anonymize(app: &mut OctaApp, st: &AnonymizeState) -> Result<(), String> {
-    if app.is_readonly() {
-        return Err(octa::i18n::t("transform.readonly"));
-    }
-    let rules: Vec<AnonRule> = st
-        .rules
+/// The drafts with columns picked, as the engine takes them.
+fn draft_rules(st: &AnonymizeState) -> Vec<AnonRule> {
+    st.rules
         .iter()
         .filter(|r| !r.columns.is_empty())
         .map(|r| AnonRule {
             columns: r.columns.iter().copied().collect(),
             strategy: draft_strategy(r),
-            new_column: {
-                let n = r.new_column.trim();
-                if n.is_empty() {
-                    None
-                } else {
-                    Some(n.to_string())
-                }
-            },
+            new_column: Some(r.new_column.trim())
+                .filter(|n| !n.is_empty())
+                .map(str::to_string),
         })
-        .collect();
+        .collect()
+}
+
+/// Resolve drafts to an [`AnonSpec`] and apply per the chosen output mode.
+fn apply_anonymize(app: &mut OctaApp, st: &AnonymizeState) -> Result<(), String> {
+    if app.is_readonly() {
+        return Err(octa::i18n::t("transform.readonly"));
+    }
+    let rules = draft_rules(st);
     if rules.is_empty() {
         return Err(octa::i18n::t("anonymize.need_rule"));
     }

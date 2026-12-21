@@ -51,8 +51,15 @@ fn a_zoned_date_and_time_is_written_as_one() {
         r#"Timestamp(Microsecond, Some("UTC"))"#,
         r#"Timestamp(Microsecond, Some("+02:00"))"#,
     ] {
+        let table = DataTable {
+            columns: vec![ColumnInfo {
+                name: "moment".into(),
+                data_type: ty.into(),
+            }],
+            ..DataTable::empty()
+        };
         assert_eq!(
-            arrow57_type_for_column(ty),
+            arrow57_type_for_column(&table, 0),
             Arrow57DataType::Timestamp(Arrow57TimeUnit::Microsecond, None),
             "{ty}"
         );

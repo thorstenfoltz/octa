@@ -155,7 +155,7 @@ fn a_one_hour_hole_on_an_ordinary_day_is_missing() {
         .filter(|dt| !(dt.date().day() == 27 && dt.hour() == 14))
         .map(|dt| CellValue::DateTime(dt.format("%Y-%m-%d %H:%M:%S").to_string()))
         .collect();
-    assert_eq!(run(&owned, "DateTime").id(), "gaps");
+    assert_eq!(run(&owned, "Timestamp(Microsecond, None)").id(), "gaps");
 }
 
 #[test]

@@ -17,6 +17,11 @@ octa --classify QUESTION --classify-columns COLS FILE
     under `[jev]` in `settings.toml`, or set `OCTA_JEV_ENABLED=1`. The key
     comes from `TYPESAFE_API_KEY`, else from the one saved in Settings.
 
+    With [a server of your own](../usage/classify-with-jev.md#your-own-server)
+    the cells go there instead, and nothing goes to TypeSafe AI. Set it in
+    Settings, or with `OCTA_JEV_SERVER`, `OCTA_JEV_MODEL` and, if the server
+    asks for a key, `OCTA_JEV_SERVER_KEY`.
+
 ## The kind of answer
 
 The flags you give decide it:
@@ -40,8 +45,8 @@ The four `--classify-*` flags only work together with `--classify`.
 
 Each distinct combination of values is sent once. A row whose chosen cells are
 all empty is not sent, and a value that got no answer leaves its rows empty.
-One line on stderr says how many values were sent, how many input tokens the
-server counted, and how many values failed.
+One line on stderr says how many values were sent and to which server, how many
+input tokens the server counted, and how many values failed.
 
 ## Examples
 
@@ -55,6 +60,9 @@ octa --classify "Is this a complaint?" --classify-columns subject,message ticket
 
 octa --classify "How satisfied is the customer?" --classify-columns feedback \
      --classify-levels "unhappy,neutral,happy" --classify-name mood survey.parquet
+
+OCTA_JEV_SERVER=http://localhost:8000 OCTA_JEV_MODEL=kev \
+octa --classify "Is this a complaint?" --classify-columns message tickets.csv
 ```
 
 ## See also

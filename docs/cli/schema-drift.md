@@ -34,6 +34,11 @@ Column names are compared **case-sensitively by default**, because
 differing case is a real difference that some downstream tools care
 about. `--ignore-case` folds it away.
 
+Decimals in text files such as CSV agree whatever their length: `2.50` in one
+file and `12.50` in the next is no drift, since a text file states no length.
+Both show the longest decimal the folder has for that column. Parquet and other
+typed files are compared by the length they state.
+
 ## Output
 
 The report table goes to **stdout**: a `status` column, a `column`

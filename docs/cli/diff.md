@@ -34,6 +34,14 @@ keys are equal. Two consequences follow:
   row and a Parquet row with the same logical content match. You can
   diff `before.csv` against `after.parquet`.
 
+In every mode a date and time counts by its moment: `09:00:00` and
+`09:00:00.000` are the same, and so are 09:00 in Berlin and 07:00 in UTC on
+a summer day. When only one file names a time zone, the clocks are compared
+as they stand. A number counts by its value: where both files have a number
+column, `10`, `10.0` and `10.00` are the same, as key and as value. Against a
+text column the text has to match. The output shows each side as its file has
+it.
+
 You learn *which whole rows* are unique to each side, but not which
 cells changed within a row.
 

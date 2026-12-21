@@ -42,3 +42,17 @@ fn a_document_saves_back_line_for_line() {
     MarkdownReader.write_file(&out, &t).unwrap();
     assert_eq!(std::fs::read_to_string(&out).unwrap(), text);
 }
+
+/// A one-column table from a data file was written as bare lines, so its
+/// column name was lost and a converted list read back as a document.
+#[test]
+fn a_one_column_data_table_keeps_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.md");
+    let t = table(&["id"], &[&["1"], &["2"]]);
+    MarkdownReader.write_file(&path, &t).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "| id |\n| --- |\n| 1 |\n| 2 |\n"
+    );
+}

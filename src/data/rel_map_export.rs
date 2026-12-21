@@ -186,7 +186,7 @@ const CHIP_W: f32 = 46.0;
 const CHIP_H: f32 = 18.0;
 const MARGIN: f32 = 24.0;
 
-fn rgba(c: [u8; 4]) -> String {
+pub(crate) fn rgba(c: [u8; 4]) -> String {
     format!(
         "rgba({},{},{},{:.3})",
         c[0],

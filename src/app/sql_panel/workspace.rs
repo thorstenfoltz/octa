@@ -136,13 +136,26 @@ impl OctaApp {
             let Some(ws) = tab.sql_workspace.as_mut() else {
                 continue;
             };
+            let mut said = Vec::new();
             for ((name, copied), copy) in outcome.unwrap_or_default().into_iter().zip(&job.copies) {
                 if let Ok(rows) = copied {
                     let origin = octa::sql::TableOrigin::TabClone(copy.title.clone());
                     ws.note_table(&name, origin, rows);
+                    said.push((name.clone(), copy.tab));
                     tab.sql_auto_registered.push(name);
                 }
             }
+            let notes: Vec<String> = said
+                .iter()
+                .filter_map(|(name, other)| {
+                    Some(super::renamed_notes(
+                        name,
+                        &self.tabs.get(*other)?.table.columns,
+                    ))
+                })
+                .flatten()
+                .collect();
+            super::say_notes(&mut self.status_message, &notes);
         }
     }
 

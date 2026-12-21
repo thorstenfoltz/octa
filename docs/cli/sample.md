@@ -7,15 +7,16 @@ replacement**, the chosen rows keep their **original order**, and it is
 ## Synopsis
 
 ```bash
-octa --sample FILE [-n N] [--seed S] [-f tsv|json|csv] [--rows N|all]
+octa --sample FILE [--table NAME] [-n N] [--seed S] [-f tsv|json|csv] [--rows N|all]
 ```
 
-| Flag                | Default | Meaning                                                         |
-|---------------------|---------|-----------------------------------------------------------------|
-| `-n N`, `--lines N` | `20`    | Sample size. When N ≥ row count, every row is returned.         |
-| `--seed S`          | `0`     | RNG seed. The same seed + file yields the same sample.          |
-| `-f`, `--format`    | `tsv`   | Output format (see [CLI overview](index.md#output-formatting)). |
-| `--rows N\|all`     | 2 M     | Initial-load row cap for streaming formats (see Performance).   |
+| Flag                | Default | Meaning                                                                 |
+|---------------------|---------|-------------------------------------------------------------------------|
+| `-n N`, `--lines N` | `20`    | Sample size. When N ≥ row count, every row is returned.                 |
+| `--table NAME`      | first   | Which table of a file that holds several (SQLite, DuckDB, Excel, HDF5). |
+| `--seed S`          | `0`     | RNG seed. The same seed + file yields the same sample.                  |
+| `-f`, `--format`    | `tsv`   | Output format (see [CLI overview](index.md#output-formatting)).         |
+| `--rows N\|all`     | 2 M     | Initial-load row cap for streaming formats (see Performance).           |
 
 ## Examples
 

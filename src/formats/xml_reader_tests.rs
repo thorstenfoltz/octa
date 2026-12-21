@@ -54,3 +54,45 @@ fn whole_numbers_are_typed() {
     assert_eq!(t.columns[id].data_type, "Int64");
     assert_eq!(t.rows[1][id], CellValue::Int(22));
 }
+
+/// A table cell keeps the spaces at its edges, as a CSV cell does; the
+/// indentation between elements is still no value.
+#[test]
+fn a_cell_keeps_the_spaces_at_its_edges() {
+    let f = tempfile::Builder::new().suffix(".xml").tempfile().unwrap();
+    std::fs::write(
+        f.path(),
+        "<rows>\n  <row>\n    <pad>  y  </pad>\n    <name>a</name>\n  </row>\n  \
+         <row>\n    <pad> z</pad>\n    <name>b </name>\n  </row>\n</rows>\n",
+    )
+    .unwrap();
+    let t = XmlFormatReader.read_file(f.path()).unwrap();
+    let names: Vec<&str> = t.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["pad", "name"]);
+    assert_eq!(t.rows[0][0], CellValue::String("  y  ".into()));
+    assert_eq!(t.rows[1][0], CellValue::String(" z".into()));
+    assert_eq!(t.rows[1][1], CellValue::String("b ".into()));
+    // What Octa writes reads back the same.
+    let out = tempfile::Builder::new().suffix(".xml").tempfile().unwrap();
+    XmlFormatReader.write_file(out.path(), &t).unwrap();
+    let back = XmlFormatReader.read_file(out.path()).unwrap();
+    assert_eq!(back.rows, t.rows);
+}
+
+/// A value on lines of its own is indented for the reader's eye, and an
+/// element closed on the next line is empty.
+#[test]
+fn line_breaks_round_a_value_are_layout() {
+    let f = tempfile::Builder::new().suffix(".xml").tempfile().unwrap();
+    std::fs::write(
+        f.path(),
+        "<rows>\n  <row>\n    <name>\n      Anna Lee\n    </name>\n    <age>\n    </age>\n  \
+         </row>\n  <row>\n    <name>Bo\n</name>\n    <age>7</age>\n  </row>\n</rows>\n",
+    )
+    .unwrap();
+    let t = XmlFormatReader.read_file(f.path()).unwrap();
+    assert_eq!(t.rows[0][0], CellValue::String("Anna Lee".into()));
+    assert_eq!(t.rows[0][1], CellValue::Null);
+    assert_eq!(t.rows[1][0], CellValue::String("Bo\n".into()));
+    assert_eq!(t.columns[1].data_type, "Int64");
+}

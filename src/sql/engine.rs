@@ -10,6 +10,7 @@ use anyhow::{Context, Result, anyhow};
 use duckdb::Connection;
 use duckdb::core::{LogicalTypeHandle, LogicalTypeId};
 
+use crate::data::decimal::{SERVER_DECIMAL, decimal_parts, settle_server_decimals};
 use crate::data::{CellValue, ColumnInfo, DataTable};
 
 /// Classification of a SQL statement.
@@ -121,8 +122,13 @@ pub fn first_keyword(query: &str) -> String {
 /// via DuckDB's appender API, in one go. The SQL panel's copy of `data`
 /// uses the two halves itself ([`create_table_for`], then [`append_rows`]
 /// per slice).
-pub(super) fn register_table_into(conn: &Connection, name: &str, table: &DataTable) -> Result<()> {
-    register_table_as(conn, name, table, &table.columns)
+pub(super) fn register_table_into(
+    conn: &Connection,
+    name: &str,
+    table: &DataTable,
+    by_moment: bool,
+) -> Result<()> {
+    register_table_as(conn, name, table, &table.columns, by_moment)
 }
 
 /// [`register_table_into`] with `columns` as the SQL types instead of the
@@ -132,28 +138,89 @@ pub(super) fn register_table_as(
     name: &str,
     table: &DataTable,
     columns: &[ColumnInfo],
+    by_moment: bool,
 ) -> Result<()> {
     if columns.is_empty() {
         return Ok(());
     }
-    create_table_for(conn, name, columns)?;
-    append_rows(conn, name, table, columns)
+    create_table_for(conn, name, columns, by_moment)?;
+    append_rows(conn, name, table, columns, by_moment)
 }
 
-/// The empty table [`register_table_into`] fills, typed from `columns`.
+/// The names `columns` go by in SQL, in order. DuckDB tells column names apart
+/// only beyond the capitals of A to Z, so a later `name` or `Name` cannot sit
+/// beside an earlier `name`: it becomes the first free `name_2`, `name_3`,
+/// skipping every name the table already has. Everything else keeps its own.
+pub fn sql_column_names(columns: &[ColumnInfo]) -> Vec<String> {
+    let fold = |n: &str| n.to_ascii_lowercase();
+    let own: std::collections::HashSet<String> = columns.iter().map(|c| fold(&c.name)).collect();
+    let mut used = std::collections::HashSet::new();
+    columns
+        .iter()
+        .map(|c| {
+            let name = if used.contains(&fold(&c.name)) {
+                crate::data::unique_name(&c.name, |n| {
+                    used.contains(&fold(n)) || own.contains(&fold(n))
+                })
+            } else {
+                c.name.clone()
+            };
+            used.insert(fold(&name));
+            name
+        })
+        .collect()
+}
+
+/// The columns [`sql_column_names`] renames, as (own name, name in SQL), so
+/// each surface can say so.
+pub fn renamed_columns(columns: &[ColumnInfo]) -> Vec<(String, String)> {
+    columns
+        .iter()
+        .zip(sql_column_names(columns))
+        .filter(|(c, sql)| c.name != *sql)
+        .map(|(c, sql)| (c.name.clone(), sql))
+        .collect()
+}
+
+/// The sentence that says SQL knows `column` of `table` as `sql`, in English
+/// (CLI, MCP) or the user's language.
+pub fn renamed_note(table: &str, column: &str, sql: &str, english: bool) -> String {
+    let text = if english {
+        crate::i18n::t_english("sql.column_renamed")
+    } else {
+        crate::i18n::t("sql.column_renamed")
+    };
+    text.replace("{table}", table)
+        .replace("{column}", column)
+        .replace("{new}", sql)
+}
+
+/// The empty table [`register_table_into`] fills, typed from `columns`. With
+/// `by_moment` a column that names a zone is a TIMESTAMPTZ (see
+/// [`crate::sql::by_moment`]).
 pub(super) fn create_table_for(
     conn: &Connection,
     name: &str,
     columns: &[ColumnInfo],
+    by_moment: bool,
 ) -> Result<()> {
+    let names = sql_column_names(columns);
     let cols_sql: Vec<String> = columns
         .iter()
-        .map(|c| {
-            format!(
-                "{} {}",
-                quote_ident(&c.name),
+        .zip(&names)
+        .map(|(c, name)| {
+            let ty = if by_moment && crate::data::timestamp_timezone(&c.data_type).is_some() {
+                // ponytail: the driver cannot read DuckDB's TIMESTAMPTZ_NS, so
+                // a zoned nanosecond column is text here; that type once it can.
+                if timestamp_to_micros(&c.data_type) {
+                    "TIMESTAMPTZ".to_string()
+                } else {
+                    "VARCHAR".to_string()
+                }
+            } else {
                 arrow_to_duckdb_type(&c.data_type)
-            )
+            };
+            format!("{} {ty}", quote_ident(name))
         })
         .collect();
     conn.execute(
@@ -168,12 +235,13 @@ pub(super) fn create_table_for(
 }
 
 /// Append every row of `table` (pending edits read through) to `name`, whose
-/// SQL types came from `columns`.
+/// SQL types came from `columns`, with the same `by_moment` it was made with.
 pub(super) fn append_rows(
     conn: &Connection,
     name: &str,
     table: &DataTable,
     columns: &[ColumnInfo],
+    by_moment: bool,
 ) -> Result<()> {
     if table.row_count() == 0 {
         return Ok(());
@@ -184,6 +252,19 @@ pub(super) fn append_rows(
     let decimal: Vec<bool> = columns
         .iter()
         .map(|c| crate::data::decimal::decimal_parts(&c.data_type).is_some())
+        .collect();
+    // The zone each TIMESTAMP column's clock is on (`None` = not one).
+    let clocks: Vec<Option<&str>> = columns
+        .iter()
+        .map(|c| {
+            (timestamp_to_micros(&c.data_type) || crate::data::counts_nanoseconds(&c.data_type))
+                .then(|| crate::data::timestamp_timezone(&c.data_type).unwrap_or("UTC"))
+        })
+        .collect();
+    // The columns whose cells go in as their moment.
+    let moments: Vec<bool> = columns
+        .iter()
+        .map(|c| by_moment && crate::data::timestamp_timezone(&c.data_type).is_some())
         .collect();
 
     let mut app = conn
@@ -196,7 +277,15 @@ pub(super) fn append_rows(
                     CellValue::Float(f) if decimal.get(c) == Some(&true) && f.is_finite() => {
                         duckdb::types::Value::Text(f.to_string())
                     }
-                    cell => cell_to_value(cell),
+                    CellValue::DateTime(clock) if moments.get(c) == Some(&true) => {
+                        utc_spelled(clock, &columns[c].data_type)
+                    }
+                    cell => clocks
+                        .get(c)
+                        .copied()
+                        .flatten()
+                        .and_then(|zone| own_moment(cell, zone))
+                        .unwrap_or_else(|| cell_to_value(cell)),
                 },
             )
             .collect();
@@ -214,10 +303,10 @@ pub(super) fn execute_query_cut(conn: &Connection, query: &str) -> Result<(DataT
     query_table_cut(conn, query, false)
 }
 
-/// [`execute_query`]; with `typed`, each column carries the result's Arrow
-/// type (`Int32`, `Float64`, `Date32`, ...) instead of `Utf8`. The live
-/// DuckDB file connection wants that: its tab sorts, filters and writes back
-/// by type, like every other database tab.
+/// [`execute_query`]; with `typed`, each column carries the result's exact Arrow
+/// type (`Int32`, `Dictionary(..)`, `VARIANT`, ...) instead of [`result_type`]'s.
+/// The live DuckDB file connection wants that: its tab writes back by type, like
+/// every other database tab.
 pub(crate) fn query_table(conn: &Connection, query: &str, typed: bool) -> Result<DataTable> {
     query_table_cut(conn, query, typed).map(|(table, _)| table)
 }
@@ -283,6 +372,25 @@ fn columns_as_text<'c>(conn: &'c Connection, query: &str) -> Option<duckdb::Stat
     .ok()
 }
 
+/// The type a query's result column has in Octa, from the Arrow one: the same names a
+/// `.duckdb` file's columns get, and `Utf8` for what a cell holds as text (a list, an
+/// ENUM, a VARIANT). Until 2026-12-19 every column was `Utf8`, so a result saved as
+/// Parquet held its numbers and dates as text.
+fn result_type(arrow: String) -> String {
+    use arrow::datatypes::DataType as T;
+    match crate::formats::parquet_reader::data_type_from_string(&arrow) {
+        T::Utf8 | T::LargeUtf8 => "Utf8".to_string(),
+        T::Int8 | T::Int16 | T::Int32 | T::UInt8 | T::UInt16 | T::UInt32 => "Int64".to_string(),
+        T::Float16 | T::Float32 => "Float64".to_string(),
+        _ => match decimal_parts(&arrow) {
+            // `SUM` of whole numbers is a HUGEINT: sized from its values, so an
+            // ordinary sum is an `Int64` like the column it adds up.
+            Some((_, 0)) => SERVER_DECIMAL.to_string(),
+            _ => arrow,
+        },
+    }
+}
+
 /// [`query_table`], and whether the row cap left rows behind: it looks one row
 /// past the cap, so a result that only just fits is not called cut.
 fn query_table_cut(conn: &Connection, query: &str, typed: bool) -> Result<(DataTable, bool)> {
@@ -333,10 +441,10 @@ fn query_table_cut(conn: &Connection, query: &str, typed: bool) -> Result<(DataT
                 if typed && variants.contains(&i) {
                     // Not `Utf8`, so a connection tab knows not to write it back.
                     "VARIANT".to_string()
-                } else if typed || crate::data::times::TimeKind::of_type(&ty).is_some() {
+                } else if typed {
                     ty
                 } else {
-                    "Utf8".to_string()
+                    result_type(ty)
                 }
             },
         })
@@ -369,6 +477,9 @@ fn query_table_cut(conn: &Connection, query: &str, typed: bool) -> Result<(DataT
         ..DataTable::empty()
     };
     crate::data::times::settle_interval_columns(&mut table);
+    if !typed {
+        settle_server_decimals(&mut table);
+    }
     Ok((table, cut))
 }
 
@@ -383,14 +494,18 @@ pub(super) fn arrow_to_duckdb_type(arrow_ty: &str) -> String {
         None => {}
     }
     match arrow_ty {
-        "Int64" | "Int32" | "Int16" | "Int8" => "BIGINT",
-        "Float64" | "Float32" => "DOUBLE",
+        "Int64" | "Int32" | "Int16" | "Int8" | "UInt32" | "UInt16" | "UInt8" => "BIGINT",
+        // Signed, so a difference of two such columns can go below zero.
+        "UInt64" => "HUGEINT",
+        "Float64" | "Float32" | "Float16" => "DOUBLE",
         "Boolean" => "BOOLEAN",
-        "Date32" => "DATE",
+        "Date32" | "Date64" => "DATE",
         // With or without a zone: a zoned column's cells are the clock in its
         // zone, and SQL sees that clock. TIMESTAMPTZ would show them in this
         // computer's zone instead.
         t if timestamp_to_micros(t) => "TIMESTAMP",
+        // pandas counts in nanoseconds. As text every date function refused it.
+        t if crate::data::counts_nanoseconds(t) => "TIMESTAMP_NS",
         "Binary" | "LargeBinary" => "BLOB",
         _ => "VARCHAR",
     }
@@ -398,8 +513,7 @@ pub(super) fn arrow_to_duckdb_type(arrow_ty: &str) -> String {
 }
 
 /// Whether `arrow_ty` is a date and time a microsecond `TIMESTAMP` holds
-/// whole: seconds, milliseconds or microseconds, any zone. Nanoseconds stay
-/// text, where their last digits survive.
+/// whole: seconds, milliseconds or microseconds, any zone.
 fn timestamp_to_micros(arrow_ty: &str) -> bool {
     arrow_ty
         .strip_prefix("Timestamp(")
@@ -410,6 +524,37 @@ fn timestamp_to_micros(arrow_ty: &str) -> bool {
                 "Second" | "Millisecond" | "Microsecond" | "s" | "ms" | "\u{b5}s"
             )
         })
+}
+
+/// A date and time that names its own zone (a CSV keeps
+/// `2020-07-01T09:35:48+02:00` as written) as the clock in `zone` of its
+/// moment. DuckDB's TIMESTAMP drops the offset, so `+02:00` and `-05:00` at
+/// 09:35 compared equal.
+/// ponytail: the two 02:30s of an autumn night are one clock here, and a
+/// mutation folds both back as the first; `sql_by_moment` keeps them apart.
+fn own_moment(cell: &CellValue, zone: &str) -> Option<duckdb::types::Value> {
+    let CellValue::DateTime(s) = cell else {
+        return None;
+    };
+    let (utc, _) = crate::data::date_infer::zoned_moment(s)?;
+    let clock = crate::data::date_infer::clock_in(utc, zone);
+    Some(duckdb::types::Value::Text(
+        crate::data::date_infer::format_moment(clock),
+    ))
+}
+
+/// A clock of a zoned column as its moment in UTC, the offset written out. A
+/// nanosecond column stays text in SQL, so two of them have to spell one
+/// moment alike.
+fn utc_spelled(clock: &str, data_type: &str) -> duckdb::types::Value {
+    use crate::data::date_infer::{format_moment, read_iso, utc_cell};
+    let cell = CellValue::DateTime(clock.to_string());
+    let utc = match utc_cell(&cell, data_type) {
+        Some(CellValue::DateTime(utc)) => utc,
+        _ => clock.to_string(),
+    };
+    let utc = read_iso(&utc).map_or(utc, |r| format_moment(r.moment));
+    duckdb::types::Value::Text(format!("{utc}+00"))
 }
 
 pub(crate) fn cell_to_value(v: &CellValue) -> duckdb::types::Value {

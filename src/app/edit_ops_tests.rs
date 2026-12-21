@@ -63,3 +63,23 @@ fn without_marked_rows_the_cursor_row_goes() {
     assert_eq!(values(&tab), (0..9).collect::<Vec<_>>());
     assert_eq!(tab.table_state.selected_cell, Some((8, 0)));
 }
+
+/// The case shortcuts changed cells in a read-only session, unlike every other
+/// edit.
+#[test]
+fn changing_case_leaves_a_read_only_table_alone() {
+    let mut app = OctaApp::new(
+        vec![],
+        octa::ui::settings::AppSettings::default(),
+        octa::ui::settings::IconVariant::Rose,
+    );
+    app.tabs[0] = tab();
+    app.tabs[0].table.rows = vec![vec![CellValue::String("ab".into())]];
+    app.tabs[0].table_state.selected_cell = Some((0, 0));
+    app.readonly_mode = true;
+    app.transform_selected_cells(str::to_uppercase);
+    assert_eq!(app.tabs[0].table.get(0, 0).unwrap().to_string(), "ab");
+    app.readonly_mode = false;
+    app.transform_selected_cells(str::to_uppercase);
+    assert_eq!(app.tabs[0].table.get(0, 0).unwrap().to_string(), "AB");
+}

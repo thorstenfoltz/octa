@@ -71,16 +71,41 @@ impl Default for FwfOptions {
     }
 }
 
-/// The text each cell of `row` is written as: the CSV writer's own.
+/// The text each cell of `row` is written as: the CSV writer's own, on one
+/// line.
 fn texts(table: &DataTable, row: usize, decimal: &[bool], decimal_comma: bool) -> Vec<String> {
     (0..table.col_count())
         .map(|c| {
             table
                 .get(row, c)
-                .map(|v| crate::formats::csv_reader::cell_text(v, decimal[c], decimal_comma))
+                .map(|v| {
+                    one_line(crate::formats::csv_reader::cell_text(
+                        v,
+                        decimal[c],
+                        decimal_comma,
+                    ))
+                })
                 .unwrap_or_default()
         })
         .collect()
+}
+
+/// The column names as the header line writes them.
+fn header_names(table: &DataTable) -> Vec<String> {
+    table
+        .columns
+        .iter()
+        .map(|c| one_line(c.name.clone()))
+        .collect()
+}
+
+/// A line break would start a new record and shift every line after it, so
+/// it is written as a space (CRLF as one). The user's choice over refusing.
+fn one_line(text: String) -> String {
+    if !text.contains(['\r', '\n']) {
+        return text;
+    }
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
 fn decimal_columns(table: &DataTable) -> Vec<bool> {
@@ -95,10 +120,9 @@ fn decimal_columns(table: &DataTable) -> Vec<bool> {
 /// `header`), at least 1; number columns right-aligned.
 pub fn auto_columns(table: &DataTable, header: bool, decimal_comma: bool) -> Vec<FwfColumn> {
     let decimal = decimal_columns(table);
-    let mut widths: Vec<usize> = table
-        .columns
+    let mut widths: Vec<usize> = header_names(table)
         .iter()
-        .map(|c| if header { c.name.chars().count() } else { 0 })
+        .map(|n| if header { n.chars().count() } else { 0 })
         .collect();
     for row in 0..table.row_count() {
         for (c, text) in texts(table, row, &decimal, decimal_comma)
@@ -227,8 +251,9 @@ pub fn preview(
     let cols = columns_for(table, opts, decimal_comma);
     let mut out = Vec::new();
     if opts.header && lines > 0 {
-        let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
-        out.push(format_line(&names, &cols, opts.gap, false).0);
+        let names = header_names(table);
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        out.push(format_line(&refs, &cols, opts.gap, false).0);
     }
     let decimal = decimal_columns(table);
     for row in 0..table.row_count().min(lines.saturating_sub(out.len())) {
@@ -334,7 +359,8 @@ pub fn write_fwf(
         );
     }
     let cols = columns_for(table, fwf, csv.decimal_comma);
-    let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+    let header = header_names(table);
+    let names: Vec<&str> = header.iter().map(String::as_str).collect();
     let target = csv.target()?;
     crate::formats::write_atomically(path, |tmp| {
         let file = std::io::BufWriter::new(std::fs::File::create(tmp)?);

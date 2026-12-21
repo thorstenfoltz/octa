@@ -201,7 +201,7 @@ impl OctaApp {
     pub(crate) fn upload_saved_copy(&mut self, path: &Path) {
         if let Some(i) = self.pending_uploads.iter().position(|u| u.path == path) {
             let u = self.pending_uploads.swap_remove(i);
-            self.start_cloud_upload(u.conn_id, u.key, u.path, Some(u.dir));
+            self.start_cloud_upload(u.conn_id, u.key, u.path, Some(u.dir), None);
         }
     }
 

@@ -45,6 +45,9 @@ pub fn dispatch(action: Action, format: OutputFormat, rows_override: Option<usiz
     {
         eprintln!("note: {note}");
     }
+    for lost in octa::formats::emptied::take() {
+        eprintln!("warning: {lost}");
+    }
     // The run folder of tables libraries fetched, unless they are kept.
     octa::sql::library::cache::LibraryCache::global().shutdown();
     if warn {
@@ -88,7 +91,7 @@ fn reads_the_whole_file(action: &Action) -> bool {
 fn rows_change_the_answer(action: &Action) -> bool {
     !matches!(
         action,
-        Action::Schema(_)
+        Action::Schema { .. }
             | Action::ExportSchema { .. }
             | Action::CompareSchemas { .. }
             | Action::ValidateSchema { .. }
@@ -308,10 +311,20 @@ fn run_action(action: Action, format: OutputFormat) -> ExitCode {
         };
     }
     let result = match action {
-        Action::Schema(path) => schema::run(path, format),
-        Action::Head { path, n, sort } => head::run(path, n, sort, format),
-        Action::Tail { path, n } => tail::run(path, n, format),
-        Action::Sample { path, n, seed } => sample::run(path, n, seed, format),
+        Action::Schema { path, table } => schema::run(path, table, format),
+        Action::Head {
+            path,
+            table,
+            n,
+            sort,
+        } => head::run(path, table, n, sort, format),
+        Action::Tail { path, table, n } => tail::run(path, table, n, format),
+        Action::Sample {
+            path,
+            table,
+            n,
+            seed,
+        } => sample::run(path, table, n, seed, format),
         Action::Convert {
             input,
             output,
@@ -730,6 +743,16 @@ fn stdin_to_temp() -> anyhow::Result<std::path::PathBuf> {
 
 /// Read a table from `-` (stdin), a URL, or a path.
 pub(crate) fn read_table(path: &std::path::Path) -> anyhow::Result<octa::data::DataTable> {
+    read_one(path, None)
+}
+
+/// Read `path`, or one `table` of a multi-table file, with this run's
+/// decompression cap: stdin (`-`), a web address and a cloud object as
+/// [`read_table`] reads them, for the actions that take `--table`.
+pub(crate) fn read_one(
+    path: &std::path::Path,
+    table: Option<&str>,
+) -> anyhow::Result<octa::data::DataTable> {
     if path.as_os_str() == "-" {
         let tmp = stdin_to_temp()?;
         // A pipe has no name, so the format has to come from the bytes.
@@ -743,9 +766,12 @@ pub(crate) fn read_table(path: &std::path::Path) -> anyhow::Result<octa::data::D
         let reader = registry
             .reader_by_name(name)
             .ok_or_else(|| anyhow::anyhow!("no reader named {name}"))?;
-        let table = reader.read_file(&tmp)?;
-        octa::formats::partial_reads::note(path, &table);
-        return Ok(table);
+        let read = match table {
+            Some(name) => reader.read_table(&tmp, name)?,
+            None => reader.read_file(&tmp)?,
+        };
+        octa::formats::partial_reads::note(path, &read);
+        return Ok(read);
     }
     let as_str = path.to_string_lossy();
     // The plainest URL of all: no credentials, no provider, just a download.
@@ -761,7 +787,7 @@ pub(crate) fn read_table(path: &std::path::Path) -> anyhow::Result<octa::data::D
         }
         return octa::formats::read_table_auto(
             &fetched.path,
-            None,
+            table,
             octa::formats::compression::max_decompressed(),
         );
     }
@@ -770,18 +796,9 @@ pub(crate) fn read_table(path: &std::path::Path) -> anyhow::Result<octa::data::D
         let tmp = octa::cloud::fetch_url_to_temp(&as_str, &settings)?;
         return octa::formats::read_table_auto(
             &tmp,
-            None,
+            table,
             octa::formats::compression::max_decompressed(),
         );
     }
-    octa::formats::read_table_auto(path, None, octa::formats::compression::max_decompressed())
-}
-
-/// Read `path`, or one `table` of a multi-table file, with this run's
-/// decompression cap. For the actions that compare or check named tables.
-pub(crate) fn read_one(
-    path: &std::path::Path,
-    table: Option<&str>,
-) -> anyhow::Result<octa::data::DataTable> {
     octa::formats::read_table_auto(path, table, octa::formats::compression::max_decompressed())
 }

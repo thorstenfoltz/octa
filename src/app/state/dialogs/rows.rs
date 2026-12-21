@@ -201,12 +201,16 @@ pub(crate) struct PartitionState {
     pub(crate) close_when_done: bool,
 }
 
-/// Where the split worker leaves its outcome and the folder it wrote to.
-pub(crate) type SplitResultSlot = std::sync::Arc<
-    std::sync::Mutex<
-        Option<Result<(octa::data::partition::SplitOutcome, std::path::PathBuf), String>>,
-    >,
->;
+/// What the split worker leaves: its outcome, the folder it wrote to, and the
+/// tab it split with the values its files have no place for.
+pub(crate) type SplitDone = (
+    octa::data::partition::SplitOutcome,
+    std::path::PathBuf,
+    crate::app::tabs::TabId,
+    Vec<octa::formats::emptied::Emptied>,
+);
+pub(crate) type SplitResultSlot =
+    std::sync::Arc<std::sync::Mutex<Option<Result<SplitDone, String>>>>;
 
 impl PartitionState {
     pub(crate) fn new() -> Self {

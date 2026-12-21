@@ -20,22 +20,16 @@ fn table_with(data_type: &str, cell: CellValue) -> DataTable {
     t
 }
 
-/// `orc-rust`'s `create_encoder` covers signed ints, floats, bool, Utf8 and
-/// Binary and `unimplemented!()`s everything else, so naming a type it does
-/// not know **panics the process**. Writing a table with an inferred date
-/// column used to abort `octa --convert` with a Rust backtrace; every one of
-/// these must come back as an ordinary write instead.
+/// `orc-rust`'s `create_encoder` `unimplemented!()`s every type it has no
+/// encoder for, so naming one **panics the process**. Writing a table with an
+/// inferred date column used to abort `octa --convert` with a Rust backtrace
+/// (orc-rust 0.8 had no date encoder); every one of these must come back as an
+/// ordinary write instead.
 #[test]
 fn types_orc_cannot_encode_are_written_as_text_not_a_panic() {
     let registry = FormatRegistry::new();
     let reader = registry.reader_by_name("ORC").expect("ORC reader");
     let cases = [
-        ("Date32", CellValue::Date("2024-01-15".to_string())),
-        ("Date64", CellValue::Date("2024-01-15".to_string())),
-        (
-            "DateTime",
-            CellValue::DateTime("2024-01-15 08:30:00".to_string()),
-        ),
         ("UInt64", CellValue::Int(9_000_000_000)),
         // ORC has no time type: both are written as their display text.
         ("Time64(Microsecond)", CellValue::Time(34_200_000_000_000)),
@@ -79,13 +73,42 @@ fn types_orc_encodes_natively_keep_their_arrow_type() {
         ("Float64", CellValue::Float(1.5), "Float64"),
         ("Boolean", CellValue::Bool(true), "Boolean"),
         ("Utf8", CellValue::String("hi".to_string()), "Utf8"),
+        // ORC's DATE and TIMESTAMP since orc-rust 0.9; they were text.
+        (
+            "Date32",
+            CellValue::Date("2024-01-15".to_string()),
+            "Date32",
+        ),
+        (
+            "Date64",
+            CellValue::Date("2024-01-15".to_string()),
+            "Date32",
+        ),
+        (
+            "Timestamp(Microsecond, None)",
+            CellValue::DateTime("2024-01-15 08:30:00.25".to_string()),
+            "Timestamp(Nanosecond, None)",
+        ),
+        // A cell a change of type left as text keeps the column text.
+        ("Date32", CellValue::String("soon".to_string()), "Utf8"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("out.orc");
         reader
-            .write_file(&path, &table_with(data_type, cell))
+            .write_file(&path, &table_with(data_type, cell.clone()))
             .unwrap();
         let back = reader.read_file(&path).unwrap();
         assert_eq!(back.columns[1].data_type, expect, "for {data_type}");
+        let clock = octa::data::date_infer::cell_clock;
+        let same = match (&cell, back.get(0, 1)) {
+            (CellValue::DateTime(_), Some(got)) => clock(&cell) == clock(got),
+            (_, got) => got == Some(&cell),
+        };
+        assert!(
+            same,
+            "{data_type}: {:?} came back {:?}",
+            cell,
+            back.get(0, 1)
+        );
     }
 }

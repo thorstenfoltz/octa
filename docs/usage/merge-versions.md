@@ -30,7 +30,14 @@ That works, but it asks more questions, so mark the original when you
 have one.
 
 Cells are compared by their displayed value, so a CSV version and a
-Parquet version of the same data merge cleanly.
+Parquet version of the same data merge cleanly. When the versions hold a
+date and time in different time zones, that column is compared by the moment
+and the merged column is in UTC. A column that holds numbers in every version
+is compared by value: a version saved with `10.0` where another has `10`
+changed nothing. A column the versions type differently gets the type that
+holds them all, as in [Union tables](union-tables.md): whole numbers in the
+original and `2.5` in a version make a decimal column, so a save keeps the
+2.5.
 
 ## Matching rows
 
@@ -83,7 +90,8 @@ the branch being merged in) and marks the first as the original. You
 only check the key and settle the conflicts.
 
 The result tab then points at the conflicted file itself, without row
-colours, so **Save** writes the resolution where git expects it. Run
+colours, so **Save** writes the resolution where git expects it. A CSV or TSV
+keeps the separator, decimal mark and character set it has on your branch. Run
 `git add` on the file afterwards.
 
 ### Merge automatically on every git merge

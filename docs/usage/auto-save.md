@@ -38,6 +38,9 @@ Auto-save never interrupts you with a dialog. It quietly skips:
   or CSV (see [Time zones](saving.md#time-zones)). Press Ctrl+S once and
   answer; from then on auto-save follows that answer. A permanent answer in
   Settings avoids the question.
+- A Parquet, Arrow or ORC file that would
+  [leave values empty](saving.md#values-that-do-not-fit-their-column). Press
+  Ctrl+S once and answer.
 - An Excel sheet whose rows or columns you deleted or inserted in a way
   the workbook's cells cannot take (see [Excel](saving.md#excel-xlsx-xlsm)).
   The status bar says why; press Ctrl+S to choose what happens.

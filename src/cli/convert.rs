@@ -78,10 +78,9 @@ pub fn run(
         }
         _ => output.clone(),
     };
-    let keeps = FormatRegistry::new()
-        .reader_for_path(&named)
-        .is_some_and(|r| r.keeps_time_zones());
-    let zones_lost = octa::data::zone_save::settle(&mut table, keeps, &write_options.zones);
+    let registry = FormatRegistry::new();
+    let writer = registry.reader_for_path(&named);
+    let zones_lost = octa::data::zone_save::settle(&mut table, writer, &write_options.zones);
 
     if let Some(pass) = &pass {
         let zip = octa::formats::encrypt::zip_path_for(&output);

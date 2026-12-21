@@ -1417,9 +1417,10 @@ impl Ctx<'_> {
                     data_type: c.data_type.clone(),
                 })
                 .collect();
-            let made =
-                crate::sql::engine::create_table_for(self.conn, &name, &columns).and_then(|()| {
-                    crate::sql::engine::append_rows(self.conn, &name, &answer, &columns)
+            let by_moment = crate::sql::by_moment();
+            let made = crate::sql::engine::create_table_for(self.conn, &name, &columns, by_moment)
+                .and_then(|()| {
+                    crate::sql::engine::append_rows(self.conn, &name, &answer, &columns, by_moment)
                 });
             if made.is_err() {
                 drop_pushed(self.conn, std::slice::from_ref(&name));

@@ -54,6 +54,8 @@ impl OctaApp {
             Some(octa::i18n::t("saving.task").replace("{name}", &job.file_name()))
         } else if let Some(job) = self.tabs.iter().find_map(|t| t.large_export.as_ref()) {
             Some(octa::i18n::t("saving.task").replace("{name}", &job.file_name()))
+        } else if let Some(job) = self.graph_exports.first() {
+            Some(octa::i18n::t("saving.task").replace("{name}", &job.file_name()))
         } else if self.tabs.iter().any(|t| t.date_detect.is_some()) {
             Some(octa::i18n::t("detect_dates.task"))
         } else if self.tabs.iter().any(|t| !t.column_casts.is_empty()) {

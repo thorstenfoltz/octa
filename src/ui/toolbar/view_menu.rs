@@ -187,6 +187,16 @@ pub(super) fn view_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut ToolbarAct
                 action.view_mode_changed = Some(ViewMode::YamlTree);
                 ui.close();
             }
+            if radio(
+                ui,
+                current_view_mode == ViewMode::Graph,
+                "view_menu.graph",
+                "view_menu.graph_hint",
+                view_why(has_json || has_yaml, "greyed.view_graph"),
+            ) {
+                action.view_mode_changed = Some(ViewMode::Graph);
+                ui.close();
+            }
             // Compare with... - always available; the click triggers a
             // file picker that loads the right side and switches the
             // active tab into Compare view.

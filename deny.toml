@@ -76,6 +76,13 @@ ignore = [
   # REMOVE THESE when arrow moves off chrono; migrate octa in the same change.
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no fix; arrow, duckdb and every DB driver depend on it, so it stays in the tree whatever octa does" },
   { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no fix; arrow depends on it, so it stays in the tree whatever octa does" },
+  # RUSTSEC-2024-0320: `yaml-rust` declared unmaintained, no fix. Not a
+  # vulnerability (the one, RUSTSEC-2018-0006, is patched in 0.4.1). syntect
+  # builds it in for its .sublime-syntax files; octa uses the same copy only to
+  # read which YAML texts are quoted (`yaml_reader::bare_places`).
+  # REMOVE THIS when syntect moves off yaml-rust: then switch octa to the
+  # parser syntect takes, or yaml-rust2.
+  { id = "RUSTSEC-2024-0320", reason = "yaml-rust unmaintained, no fix; syntect builds it in, octa reads quoting styles with the same copy" },
 ]
 # Default is "all", which fails on any unmaintained crate anywhere in the tree
 # including ones we cannot influence. "workspace" limits it to crates octa

@@ -119,6 +119,15 @@ pub(crate) struct ZoneSavePrompt {
     pub(crate) remember: bool,
 }
 
+/// A save that would leave values empty, waiting for the user to go on or
+/// not. Set by `file_io::emptied_save`, drawn by `dialogs::emptied_save`.
+pub(crate) struct EmptiedSavePrompt {
+    pub(crate) tab: crate::app::tabs::TabId,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) mode: SaveMode,
+    pub(crate) lost: Vec<octa::formats::emptied::Emptied>,
+}
+
 /// What the user said about the zones of one tab saved to one file.
 pub(crate) struct ZoneAnswer {
     pub(crate) path: std::path::PathBuf,

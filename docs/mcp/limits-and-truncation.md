@@ -254,6 +254,18 @@ of any other are left out, so the answer says which:
 }
 ```
 
+**A written file names the values it has no place for.** Every column of a
+Parquet, Arrow or ORC file has one type. A value of another kind is empty in the
+file, and the answer of whichever tool wrote it says so:
+
+```json
+{
+  "cells_left_empty": ["shop.parquet: 12 value(s) in column price do not fit its type Int64 and are empty in the file, the first is n/a"]
+}
+```
+
+The key is missing when nothing was lost. `batch_convert` carries it in each item.
+
 **A tool never writes part of a file over that file.** `edit_table`,
 `transform_columns`, `anonymize`, `convert`, `write_table` in `append` mode,
 `hash_columns`, `pseudonymize`, `restore_values`, `calculate_column` and `batch_convert` refuse and leave it as it was. Pass `unlimited: true` where the tool takes it.

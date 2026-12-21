@@ -218,6 +218,7 @@ fn chunk(
             max_rows,
             num_cols,
             charset,
+            as_written: Vec::new(),
         },
         ChunkSink {
             buffer: buffer.clone(),

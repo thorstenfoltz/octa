@@ -151,6 +151,38 @@ fn test_arrow_timestamp_before_1970_keeps_its_fraction() {
     );
 }
 
+/// A fixed three decimals cut microseconds and nanoseconds on reading, so a
+/// save of the file (or a convert to CSV) wrote the cut value. Whole
+/// milliseconds keep the `.000` they always showed.
+#[test]
+fn test_arrow_timestamp_keeps_every_digit_of_its_fraction() {
+    let second = 1_704_112_496_i64; // 2024-01-01 12:34:56
+    let cases: [(&dyn Array, &str); 4] = [
+        (
+            &TimestampMillisecondArray::from(vec![second * 1_000 + 123]),
+            "2024-01-01 12:34:56.123",
+        ),
+        (
+            &TimestampMicrosecondArray::from(vec![second * 1_000_000]),
+            "2024-01-01 12:34:56.000",
+        ),
+        (
+            &TimestampMicrosecondArray::from(vec![second * 1_000_000 + 123_456]),
+            "2024-01-01 12:34:56.123456",
+        ),
+        (
+            &TimestampNanosecondArray::from(vec![second * 1_000_000_000 + 123_456_789]),
+            "2024-01-01 12:34:56.123456789",
+        ),
+    ];
+    for (arr, want) in cases {
+        assert_eq!(
+            arrow_value_to_cell(arr, 0),
+            CellValue::DateTime(want.into())
+        );
+    }
+}
+
 /// `as i64` wrapped a UInt64 above i64::MAX negative, and Save then wrote it
 /// as NULL. A Decimal(38, 0) that size wrapped the same way.
 #[test]
@@ -820,4 +852,130 @@ fn a_month_interval_reads_as_text_for_the_whole_column() {
     assert_eq!(t.columns[0].data_type, "Utf8");
     assert_eq!(t.rows[0][0], CellValue::String("1 day 01:00:00".into()));
     assert!(matches!(&t.rows[1][0], CellValue::String(s) if s.contains("mon")));
+}
+
+/// What a Parquet and an Arrow file keep of `cols` when Octa opens and saves
+/// them.
+fn opened_and_saved(cols: Vec<(&str, ArrayRef)>) -> Vec<RecordBatch> {
+    use octa::formats::arrow_ipc_reader::ArrowIpcReader;
+    let batch = RecordBatch::try_from_iter(cols).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (parquet, ipc) = (dir.path().join("t.parquet"), dir.path().join("t.arrow"));
+    let file = std::fs::File::create(&parquet).unwrap();
+    let mut writer = ArrowWriter::try_new(file, batch.schema(), None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+    let file = std::fs::File::create(&ipc).unwrap();
+    let mut writer = arrow::ipc::writer::FileWriter::try_new(file, &batch.schema()).unwrap();
+    writer.write(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let table = ParquetReader.read_file(&parquet).unwrap();
+    ParquetReader.write_file(&parquet, &table).unwrap();
+    let table = ArrowIpcReader.read_file(&ipc).unwrap();
+    ArrowIpcReader.write_file(&ipc, &table).unwrap();
+    let file = std::fs::File::open(&parquet).unwrap();
+    let parquet = parquet::arrow::arrow_reader::ParquetRecordBatchReader::try_new(file, 100)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let file = std::fs::File::open(&ipc).unwrap();
+    let ipc = arrow::ipc::reader::FileReader::try_new(file, None)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    vec![parquet, ipc]
+}
+
+/// pandas counts in nanoseconds. Their last three digits were cut on saving.
+#[test]
+fn a_nanosecond_column_keeps_every_digit_on_saving() {
+    let values = vec![Some(1_700_000_000_123_456_789), None, Some(-1)];
+    let plain = TimestampNanosecondArray::from(values.clone());
+    let zoned = TimestampNanosecondArray::from(values).with_timezone("Europe/Berlin");
+    for saved in opened_and_saved(vec![
+        ("plain", Arc::new(plain.clone())),
+        ("zoned", Arc::new(zoned.clone())),
+    ]) {
+        assert_eq!(saved.column(0).as_ref(), &plain as &dyn Array);
+        assert_eq!(saved.column(1).as_ref(), &zoned as &dyn Array);
+    }
+}
+
+/// A UUID or a hash is stored as bytes of one length, and some programs write
+/// text and bytes as "views". Bytes came back as hex text.
+#[test]
+fn bytes_of_every_layout_stay_bytes_on_saving() {
+    let bytes: Vec<&[u8]> = vec![&[0, 255, 16], &[1, 2, 3]];
+    let fixed = FixedSizeBinaryArray::try_from_iter(bytes.iter()).unwrap();
+    let view = BinaryViewArray::from(bytes.clone());
+    let text = StringViewArray::from(vec!["a", "b"]);
+    for saved in opened_and_saved(vec![
+        ("fixed", Arc::new(fixed)),
+        ("view", Arc::new(view)),
+        ("text", Arc::new(text)),
+    ]) {
+        let same = BinaryArray::from(bytes.clone());
+        assert_eq!(saved.column(0).as_ref(), &same as &dyn Array);
+        assert_eq!(saved.column(1).as_ref(), &same as &dyn Array);
+        assert_eq!(saved.column(2).data_type(), &DataType::Utf8);
+    }
+}
+
+/// Berlin shows 02:30 twice on 27 October 2024. Opened and saved, each of the
+/// two keeps its own moment; the second used to come back as the first.
+#[test]
+fn the_doubled_autumn_hour_keeps_both_moments_on_saving() {
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let micros = vec![
+        1_729_989_000_000_000i64,
+        1_729_992_600_000_000,
+        1_729_996_200_000_000,
+    ];
+    let zone = "Europe/Berlin";
+    let field = Field::new(
+        "seen_at",
+        DataType::Timestamp(TimeUnit::Microsecond, Some(zone.into())),
+        false,
+    );
+    let schema = Arc::new(Schema::new(vec![field]));
+    let array = TimestampMicrosecondArray::from(micros.clone()).with_timezone(zone.to_string());
+    let batch =
+        RecordBatch::try_new(schema.clone(), vec![Arc::new(array) as Arc<dyn Array>]).unwrap();
+    let src = tempfile::NamedTempFile::with_suffix(".parquet").unwrap();
+    let mut writer =
+        ArrowWriter::try_new(std::fs::File::create(src.path()).unwrap(), schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+
+    let read = ParquetReader.read_file(src.path()).unwrap();
+    let shown: Vec<String> = (0..3)
+        .map(|r| read.get(r, 0).unwrap().to_string())
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "2024-10-27 02:30:00.000+02:00",
+            "2024-10-27 02:30:00.000+01:00",
+            "2024-10-27 03:30:00.000"
+        ]
+    );
+
+    let out = tempfile::NamedTempFile::with_suffix(".parquet").unwrap();
+    ParquetReader.write_file(out.path(), &read).unwrap();
+    let saved = ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(out.path()).unwrap())
+        .unwrap()
+        .build()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let col = saved
+        .column(0)
+        .as_any()
+        .downcast_ref::<TimestampMicrosecondArray>()
+        .expect("still microseconds");
+    assert_eq!(col.values().to_vec(), micros);
 }

@@ -98,7 +98,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     let synced = plan_from_comparison(&live, &desired, &result, &keys)?;
     let plan = synced.plan;
 
-    let script = render_plan_sql(conn.engine, &schema, &table, &desired.columns, &keys, &plan);
+    let script = render_plan_sql(conn.engine, &schema, &table, &synced.columns, &keys, &plan);
     Ok(json!({
         "connection": conn.name,
         "target": format!("{schema}.{table}"),

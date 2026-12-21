@@ -39,7 +39,9 @@ fn postgres_basic_types() {
     assert!(out.contains("id BIGINT"));
     assert!(out.contains("name TEXT"));
     assert!(out.contains("score DOUBLE PRECISION"));
-    assert!(out.contains("when TIMESTAMP"));
+    // `when` is reserved in Postgres, so it is quoted (see
+    // `reserved_words_are_quoted_so_the_ddl_runs`).
+    assert!(out.contains("\"when\" TIMESTAMP"), "got: {out}");
 }
 
 #[test]
@@ -109,6 +111,87 @@ fn sql_quotes_only_identifiers_that_need_it() {
     let db = SchemaTarget::DatabricksSqlDdl.export(&c, "t");
     assert!(db.contains("    ok_name BIGINT"), "got: {db}");
     assert!(db.contains("`bad name` STRING"), "got: {db}");
+}
+
+#[test]
+fn reserved_words_are_quoted_so_the_ddl_runs() {
+    // `order`, `group` and `user` are common column names and reserved
+    // words: emitted bare they broke the CREATE TABLE in every dialect.
+    let c = cols(&[
+        ("order", "Int64"),
+        ("Group", "Utf8"),
+        ("user", "Utf8"),
+        ("name", "Utf8"),
+    ]);
+    let sqlite = SchemaTarget::SqliteSqlDdl.export(&c, "order");
+    rusqlite::Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&sqlite)
+        .unwrap_or_else(|e| panic!("{e}: {sqlite}"));
+    // DuckDB parses the Postgres grammar.
+    let pg = SchemaTarget::PostgresSqlDdl.export(&c, "order");
+    duckdb::Connection::open_in_memory()
+        .unwrap()
+        .execute_batch(&pg)
+        .unwrap_or_else(|e| panic!("{e}: {pg}"));
+    // A plain name stays bare; a reserved one is spelled as the dialect folds
+    // a bare name, so it is the column the bare word would have named.
+    assert!(pg.contains("    name TEXT"), "got: {pg}");
+    assert!(pg.contains("    \"group\" TEXT"), "got: {pg}");
+    let sf = SchemaTarget::SnowflakeSqlDdl.export(&c, "t");
+    assert!(sf.contains("    \"ORDER\" BIGINT"), "got: {sf}");
+    let my = SchemaTarget::MysqlSqlDdl.export(&c, "t");
+    assert!(my.contains("    `order` BIGINT"), "got: {my}");
+}
+
+#[test]
+fn language_fields_never_take_a_keyword_or_a_repeated_name() {
+    let c = cols(&[
+        ("from", "Int64"),
+        ("type", "Utf8"),
+        ("_id", "Utf8"),
+        ("a b", "Int64"),
+        ("a_b", "Int64"),
+        ("", "Int64"),
+        ("json", "Utf8"),
+        ("model_config", "Utf8"),
+    ]);
+    // Python refuses `from` as a name and Pydantic a field starting with `_`
+    // (MongoDB's `_id`) or named like a `BaseModel` member; `type` is only a
+    // soft keyword.
+    let py = SchemaTarget::PydanticV2.export(&c, "t");
+    for line in [
+        "    json_: str = Field(..., alias=\"json\")\n",
+        "    model_config_: str = Field(..., alias=\"model_config\")\n",
+        "    from_: int = Field(..., alias=\"from\")\n",
+        "    type: str\n",
+        "    field_id: str = Field(..., alias=\"_id\")\n",
+        "    a_b: int = Field(..., alias=\"a b\")\n",
+        "    a_b_2: int = Field(..., alias=\"a_b\")\n",
+        "    field_: int = Field(..., alias=\"\")\n",
+    ] {
+        assert!(py.contains(line), "{line:?} missing from: {py}");
+    }
+    let rs = SchemaTarget::RustStruct.export(&c, "t");
+    for line in [
+        "    pub from: i64,\n",
+        "    #[serde(rename = \"type\")]\n    pub type_: String,\n",
+        "    pub _id: String,\n",
+        "    #[serde(rename = \"a_b\")]\n    pub a_b_2: i64,\n",
+        "    #[serde(rename = \"\")]\n    pub __: i64,\n",
+    ] {
+        assert!(rs.contains(line), "{line:?} missing from: {rs}");
+    }
+}
+
+#[test]
+fn a_file_name_never_becomes_a_reserved_type_name() {
+    let c = cols(&[("a", "Utf8")]);
+    let py = SchemaTarget::PydanticV2.export(&c, "none");
+    assert!(py.contains("class None_(BaseModel):"), "got: {py}");
+    // The struct's own fields are `String`s.
+    let rs = SchemaTarget::RustStruct.export(&c, "string");
+    assert!(rs.contains("pub struct String_ {"), "got: {rs}");
 }
 
 #[test]
@@ -286,7 +369,8 @@ fn empty_columns_produces_valid_skeleton_for_every_target() {
     // SQL DDL has special-case empty trailing parens — verify it still
     // parses as 'CREATE TABLE <name> (' + ');' at minimum.
     let sql = SchemaTarget::PostgresSqlDdl.export(&c, "empty");
-    assert!(sql.contains("CREATE TABLE empty ("));
+    // `empty` is reserved in MySQL 8, so it is quoted (in every dialect).
+    assert!(sql.contains("CREATE TABLE \"empty\" ("), "got: {sql}");
     assert!(sql.contains(");\n"));
     // JSON Schema must still be valid JSON.
     let js = SchemaTarget::JsonSchema.export(&c, "empty");
@@ -332,7 +416,8 @@ fn mssql_types() {
     assert!(out.contains("score FLOAT"));
     assert!(out.contains("active BIT"));
     assert!(out.contains("born DATE"));
-    assert!(out.contains("when DATETIME2"));
+    // `when` is reserved in T-SQL.
+    assert!(out.contains("[when] DATETIME2"), "got: {out}");
 }
 
 #[test]

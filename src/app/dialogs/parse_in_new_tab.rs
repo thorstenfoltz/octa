@@ -258,8 +258,9 @@ fn execute_parse(app: &mut OctaApp, state: ParseModalState) {
             // Plain Text has no schema, so synthesising a 1-col table
             // would just inject a synthetic header line into the output.
             // Pass the cell text through verbatim and let the TextReader
-            // render it as raw lines.
-            if ext == "txt" {
+            // render it as raw lines. One column parsed as Markdown is its
+            // text too: the Markdown writer puts a data column in a table.
+            if ext == "txt" || (ext == "md" && state.headers.len() <= 1) {
                 // Plain Text has no schema; emit one line per row. For a
                 // multi-column scope, tab-join the cells in each row so the
                 // columns stay aligned in the raw output.

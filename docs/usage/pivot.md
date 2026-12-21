@@ -24,6 +24,9 @@ Pivot spreads one column's distinct values into new columns:
 **Example.** Spread `month`, aggregate `sum` of `sales`, group by
 `region` turns a long sales log into a region-by-month grid of totals.
 
+The rows come out sorted by the group-by columns, so the same pivot gives
+the same order every time.
+
 ## Unpivot (wide to long)
 
 Unpivot is the reverse: it melts several columns into a name/value

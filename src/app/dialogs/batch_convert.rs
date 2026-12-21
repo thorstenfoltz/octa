@@ -298,6 +298,12 @@ impl OctaApp {
         }
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+        let lost: Vec<_> = report
+            .items
+            .iter()
+            .flat_map(|i| i.emptied.clone())
+            .collect();
+        self.warn_emptied(self.tabs[self.active_tab].id, &lost);
         self.batch_convert_dialog = None;
         self.status_message = Some((
             octa::i18n::t("batch.done")

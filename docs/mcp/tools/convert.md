@@ -74,6 +74,9 @@ and time and adds a text column with the zone, named `<column>_zone`. The
 answer names the columns that lost their zone in `time_zones_lost`, which is
 left out when there are none. The tool does not read the app's Settings.
 
+Values a Parquet, Arrow or ORC output has no place for are named in
+[`cells_left_empty`](../limits-and-truncation.md).
+
 ## Response shape
 
 ```json

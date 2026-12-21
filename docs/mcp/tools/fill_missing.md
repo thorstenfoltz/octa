@@ -23,6 +23,10 @@ are left alone.
 
 \* `path` or `open_tab` is required. `mean`/`median` require a numeric column.
 
+`mode` takes the value that stands first when several are equally common. A
+whole-number column filled with a value that has decimals comes back as a
+decimal column.
+
 ## Response shape
 
 Returns the table with the column filled:

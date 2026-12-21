@@ -25,11 +25,11 @@ chosen language. The available statistics are:
 | `type`                          | The data type Octa inferred for it (always shown).   |
 | `min` / `max`                   | Smallest and largest value.                          |
 | `sum`                           | Total of the numeric values.                         |
-| `mean` / `median`               | Average and middle value (numeric columns).          |
+| `mean` / `median`               | Average and middle value.                            |
 | `std_dev`                       | Standard deviation (numeric columns).                |
 | `range`                         | Largest minus smallest value.                        |
 | `iqr`                           | Interquartile range (q75 minus q25).                 |
-| `q25` / `q75`                   | Lower and upper quartiles (numeric columns).         |
+| `q25` / `q75`                   | Lower and upper quartiles.                           |
 | `mode` / `mode_count`           | Most frequent value and how often it occurs.         |
 | `not_null` / `null_count`       | Counts of present and missing values.                |
 | `null_percent`                  | Share of missing values in the column.               |
@@ -37,6 +37,14 @@ chosen language. The available statistics are:
 | `distinct_ratio`                | Unique values divided by total rows.                 |
 | `text_len_min` / `text_len_max` | Shortest and longest text length in characters.      |
 | `total_rows`                    | Row count of the whole table.                        |
+
+## Median and quartiles
+
+The median and the quartiles are exact, worked out from every value. A quartile
+between two values is the point between them, as in Excel's `QUARTILE.INC`,
+pandas and a database's `PERCENTILE_CONT`: for 1, 2, 3 and 4, `q25` is 1.75 and
+the median 2.5. For a column of dates it is the day the quartile falls on, for
+a time or a duration a value the column holds.
 
 ## How Min / Max work for text
 
@@ -67,8 +75,8 @@ you don't need and the Summary tab drops those columns; `column_name` and
 `SUMMARIZE` pass, plus derived null counts and an exact distinct-value
 count (`COUNT(DISTINCT ...)`, so `unique_count` never exceeds the row
 count). Switching on `sum` or the text-length statistics adds one extra
-aggregate pass, and the `mode` statistics add one small pass per column,
-so a minimal Summary stays a single query.
+aggregate pass, and the `mode` statistics and the median and quartiles add
+one small pass per column, so a minimal Summary stays a single query.
 
 ## Number formatting
 

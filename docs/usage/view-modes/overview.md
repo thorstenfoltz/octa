@@ -30,6 +30,7 @@ JSONL and every other format still open in Table view.
 | [**Notebook**](notebook.md)            | `.ipynb`                             | No (cell source is editable)  |
 | [**JSON tree**](json-and-yaml-tree.md) | `.json`, `.jsonl`, `.ipynb`          | Edit keys + values in place   |
 | [**YAML tree**](json-and-yaml-tree.md) | `.yaml`, `.yml`                      | Same as JSON tree             |
+| [**Graph**](graph.md)                  | Every file with a JSON or YAML tree  | Edit keys + values in place   |
 | [**EPUB reader**](epub-reader.md)      | `.epub`                              | Yes                           |
 | [**Map**](map.md)                      | `.geojson`                           | Yes (geometry rendering only) |
 | [**Record**](record.md)                | Any table with columns               | No (click a value to edit)    |
@@ -39,8 +40,8 @@ JSONL and every other format still open in Table view.
 ## Unsaved changes in every view
 
 Switching views never needs a save. Change a cell in the Table view,
-then switch to Raw text, the JSON or YAML tree, Markdown or the Compare
-text diff: the text shows the table the way **Save** would write it.
+then switch to Raw text, the JSON or YAML tree, the graph, Markdown or the
+Compare text diff: the text shows the table the way **Save** would write it.
 Change the text instead and switch back: Table, Record, Chart, Timeline
 and Map all read the edited text. Closing the tab without saving still
 drops the changes, as it always did.
@@ -107,7 +108,7 @@ tab is left exactly as it was, with the error shown in the status bar.
 ([`CycleViewMode`](../../reference/shortcuts.md#view)) advances through the modes available for the current tab in this order:
 
 ```
-Table → Raw → Markdown → Notebook → EpubReader → Map → Record → Timeline → JsonTree → YamlTree → Compare
+Table → Raw → Markdown → Notebook → EpubReader → Map → Record → Timeline → JsonTree → YamlTree → Graph → Compare
 ```
 
 > **Note**: Neither [Chart](../chart.md) nor the [SQL panel](../sql.md)
@@ -134,6 +135,8 @@ so for a CSV, **F4** cycles between Table and Raw only.
   Split / Edit toggle.
 - [JSON & YAML tree](json-and-yaml-tree.md) is a collapsible tree
   view with in-place key + value editing.
+- [Graph](graph.md) draws the same JSON or YAML as boxes joined by
+  lines, editable in place and exported as PDF, PNG or SVG.
 - [Notebook](notebook.md) renders Jupyter notebooks with cell
   outputs.
 - [EPUB reader](epub-reader.md) is a chapter-by-chapter reading
