@@ -105,12 +105,14 @@ impl OctaApp {
             .cloud_transfer_dialog
             .as_ref()
             .is_some_and(|s| s.job.is_some())
+            || !self.closed_transfers.is_empty()
         {
             "notify.task_cloud_transfer"
         } else if self
             .db_copy_dialog
             .as_ref()
             .is_some_and(|s| s.job.is_some())
+            || !self.closed_db_copies.is_empty()
         {
             "notify.task_db_copy"
         } else if self.chat.session.lock().is_ok_and(|s| s.is_running()) {

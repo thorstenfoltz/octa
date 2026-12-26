@@ -32,7 +32,9 @@ const SCROLL_BAR_INNER_MARGIN: f32 = 2.0;
 /// panel height (see `app::toolbar_handler`).
 pub const SCROLL_BAR_STRIP: f32 = SCROLL_BAR_WIDTH + SCROLL_BAR_INNER_MARGIN;
 
-const OPEN_AS_FORMATS: &[(&str, &str)] = &[
+/// What **File > Open as** and **View > Reopen as** offer: the name's key and
+/// the reader it stands for.
+pub const OPEN_AS_FORMATS: &[(&str, &str)] = &[
     ("open_as.json", "JSON"),
     ("open_as.jsonl", "JSON Lines"),
     ("open_as.csv", "CSV"),
@@ -73,7 +75,7 @@ pub fn draw_toolbar(ui: &mut Ui, cx: ToolbarCtx<'_>, search: SearchControls<'_>)
         case_sensitive: search_case_sensitive,
         whole_word: search_whole_word,
         scope_col: search_scope_col,
-        column_names,
+        columns,
         ask,
         history: search_history,
         result_mode: search_result_mode,
@@ -308,9 +310,9 @@ pub fn draw_toolbar(ui: &mut Ui, cx: ToolbarCtx<'_>, search: SearchControls<'_>)
                         // the user always knows what the search covers.
                         let scope_label = match *search_scope_col {
                             None => crate::i18n::t("search.scope_all"),
-                            Some(c) => column_names
+                            Some(c) => columns
                                 .get(c)
-                                .cloned()
+                                .map(|col| col.name.clone())
                                 .unwrap_or_else(|| crate::i18n::t("search.scope_all")),
                         };
                         egui::ComboBox::from_id_salt("search_scope")
@@ -327,9 +329,9 @@ pub fn draw_toolbar(ui: &mut Ui, cx: ToolbarCtx<'_>, search: SearchControls<'_>)
                                     *search_scope_col = None;
                                     action.search_changed = true;
                                 }
-                                for (c, name) in column_names.iter().enumerate() {
+                                for (c, col) in columns.iter().enumerate() {
                                     if ui
-                                        .selectable_label(*search_scope_col == Some(c), name)
+                                        .selectable_label(*search_scope_col == Some(c), &col.name)
                                         .clicked()
                                     {
                                         *search_scope_col = Some(c);

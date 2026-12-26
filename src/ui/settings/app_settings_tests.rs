@@ -137,3 +137,37 @@ fn the_map_sample_defaults_to_1000_and_unlimited_reads_every_row() {
         "a settings file from before keeps the default"
     );
 }
+
+/// A BigQuery connection saved before 0.23.2 browsed `database` and paid
+/// through `billing_project`. It loads with the paying project in Database
+/// and the browsed one under Also show, so it reaches the same data.
+#[test]
+fn an_old_billing_project_loads_as_database_with_the_browsed_project_shown() {
+    let mut conn = crate::db::DbConnection::file(
+        "bq1".into(),
+        "BigQuery",
+        crate::db::DbEngine::BigQuery,
+        "bigquery-public-data",
+        false,
+    );
+    conn.auth = crate::db::DbAuth::GcpAdc;
+    let settings = AppSettings {
+        db_connections: vec![conn],
+        ..AppSettings::default()
+    };
+    let new_shape = toml::to_string(&settings).unwrap();
+    assert!(!new_shape.contains("also_show"), "empty list not written");
+    let old = new_shape.replace(
+        "database = \"bigquery-public-data\"",
+        "database = \"bigquery-public-data\"\nbilling_project = \"mine\"",
+    );
+    assert_ne!(old, new_shape, "the old key went in");
+
+    let loaded: AppSettings = toml::from_str(&settle_billing_projects(old)).unwrap();
+    let c = &loaded.db_connections[0];
+    assert_eq!(c.database, "mine");
+    assert_eq!(c.also_show, ["bigquery-public-data"]);
+
+    // A file without the old key is read exactly as written.
+    assert_eq!(settle_billing_projects(new_shape.clone()), new_shape);
+}

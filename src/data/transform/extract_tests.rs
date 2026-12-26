@@ -30,3 +30,12 @@ fn whole_match_when_no_group() {
     let out = extract_pattern(&t, 0, &re);
     assert_eq!(out[0], CellValue::String("123".into()));
 }
+
+/// The group is what was asked for, so the match around it is no answer.
+#[test]
+fn a_group_that_matched_nothing_is_empty() {
+    let t = table(&["order 12", "order"]);
+    let re = Regex::new(r"order(?: (\d+))?").unwrap();
+    let out = extract_pattern(&t, 0, &re);
+    assert_eq!(out, [CellValue::String("12".into()), CellValue::Null]);
+}

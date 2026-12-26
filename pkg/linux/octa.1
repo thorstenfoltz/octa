@@ -2,12 +2,12 @@
 .\"     Title: octa
 .\"    Author: [see the "AUTHOR(S)" section]
 .\" Generator: Asciidoctor 2.0.26
-.\"      Date: 2026-12-16
+.\"      Date: 2026-12-25
 .\"    Manual: OCTA
 .\"    Source: OCTA
 .\"  Language: English
 .\"
-.TH "OCTA" "1" "2026-12-16" "OCTA" "OCTA"
+.TH "OCTA" "1" "2026-12-25" "OCTA" "OCTA"
 .ie \n(.g .ds Aq \(aq
 .el       .ds Aq '
 .ss \n[.ss] 0
@@ -61,8 +61,9 @@ format left out and named on standard error. A URL or cloud object is downloaded
 file and read as usual. Cloud credentials come from a saved cloud
 connection covering the URL, otherwise from the ambient chain (\f(CRAWS_*\fP
 environment variables, a cached SSO session, \f(CRaz login\fP, Google
-application default credentials). Cloud objects are read\-only here:
-output still goes to a local path. See \fBPipelines\fP and \fBReading from a
+application default credentials). Output goes to a local path. Only
+\fB\-\-cloud\-put\fP, \fB\-\-cloud\-copy\fP, \fB\-\-cloud\-move\fP and \fB\-\-db\-export\-tables\fP with a
+cloud \fB\-\-out\-dir\fP write to the cloud. See \fBPipelines\fP and \fBReading from a
 URL\fP under EXAMPLES.
 .sp
 \fBocta \-\-help\fP prints the flag list, and \fBocta \-\-help\-all\fP adds worked
@@ -1114,7 +1115,9 @@ table to stdout with the answer and its certainty as two new columns.
 The input file is never modified. This sends the cells of the chosen
 columns to TypeSafe AI, whose servers are in the United States only, so
 it is refused until switched on: in Settings, with \fBenabled = true\fP under
-\fB[jev]\fP in \fBsettings.toml\fP, or with \fBOCTA_JEV_ENABLED=1\fP. With
+\fB[jev]\fP in \fBsettings.toml\fP, or with \fBOCTA_JEV_ENABLED=1\fP. With the
+address of your own server in Settings or \fBOCTA_JEV_SERVER\fP they go
+there instead. With
 \fB\-\-classify\-category\fP the answer is one of the categories, with
 \fB\-\-classify\-levels\fP a grade on that scale, with neither yes or no. Each
 distinct combination of values is sent once.
@@ -1325,8 +1328,9 @@ Key column(s), comma\-separated or repeated.
 .sp
 \fB\-\-merge\-prefer\fP \fIN\fP
 .RS 4
-Settle every conflict in favour of version \fIN\fP (1 = the first file
-given to \fB\-\-merge\fP).
+Settle the conflicts in favour of version \fIN\fP (1 = the first file
+given to \fB\-\-merge\fP). One about a row or column that version does not
+have stays open.
 .RE
 .sp
 \fB\-\-merge\-out\fP \fIFILE\fP
@@ -1668,7 +1672,8 @@ listed.
 .sp
 \fB\-\-db\-tables\fP \fB\-\-db\fP \fICONNECTION\fP [\fB\-\-db\-catalog\fP \fINAME\fP]
 .RS 4
-List every schema and table of the connection as a two\-column table.
+List every schema and table of the connection, with a last column
+\fIkind\fP that says table or view.
 On Trino, Snowflake, Databricks and BigQuery, which have a catalog
 level above the schema, the catalogs themselves are listed unless
 \fB\-\-db\-catalog\fP names one.
@@ -1800,10 +1805,14 @@ Target catalog on a three\-level engine.
 .RS 4
 Export the tables of \fISCHEMA\fP into \fB\-\-out\-dir\fP, one file per table
 named after it. \fB\-\-to\fP picks \fBparquet\fP (default), \fBcsv\fP, \fBtsv\fP or
-\fBjsonl\fP. Each table is read page by page, so its size does not
+\fBjsonl\fP. Each table is read with one query, its rows written as they arrive, so its size does not
 matter. A file that is already there is skipped unless \fB\-\-overwrite\fP.
 One failed table does not stop the rest; the exit code is 1 if any
 failed. On a three\-level engine name the catalog with \fB\-\-db\-catalog\fP.
+\fB\-\-out\-dir\fP may be a cloud folder (\f(CRs3://bucket/exports/\fP, \f(CRaz://\fP,
+\f(CRgs://\fP, \f(CRsftp://\fP): each file is written locally first and uploaded
+once complete, with the credentials any cloud address on the command
+line uses.
 .sp
 \fB\-\-db\-export\-tables\fP \fIT1\fP,\fIT2\fP
 .RS 4
@@ -1871,7 +1880,9 @@ Copy a cloud object, or a whole prefix (source ending in \f(CR/\fP), to the
 \fB\-\-to\fP URL. Within one bucket the backend copies server\-side (an SFTP
 server streams, having no copy of its own); across buckets, accounts or
 providers the object is streamed in blocks, so object size does not
-drive memory. At most 10,000 objects per run. With \fB\-\-version\-id\fP it
+drive memory. Run again, a folder copy leaves out the objects that
+already arrived unchanged (same size, written after the source last
+changed), so a stopped one goes on where it stopped. With \fB\-\-version\-id\fP it
 copies that stored version of one file; onto the file\(cqs own URL that
 restores it, and the bucket keeps the replaced content as a version.
 .RE
@@ -1879,7 +1890,8 @@ restores it, and the bucket keeps the replaced content as a version.
 \fB\-\-cloud\-move\fP \fIURL\fP \fB\-\-to\fP \fIURL\fP
 .RS 4
 Like \fB\-\-cloud\-copy\fP, then delete the source. Object stores have no
-rename. The delete runs only after every copy succeeded.
+rename. In a folder each object is deleted at the source as soon as it
+has arrived, so a stopped move, run again, goes on with the rest.
 .RE
 .sp
 \fB\-\-cloud\-delete\fP \fIURL\fP [\fB\-\-recursive\fP]
@@ -1952,10 +1964,12 @@ sslrootcert (a PEM CA file) and hostaddr (an IP address to dial
 instead of host, which then only names the certificate). MongoDB also
 takes srv (true for a mongodb+srv address, as MongoDB Atlas gives it;
 host is then the seed list name and port is not used) and authsource
-(the database the user was created in, default admin). BigQuery also
-takes billing_project (the project queries run in and are billed to;
-default the database project, which a public dataset such as
-bigquery\-public\-data cannot be). Elasticsearch, OpenSearch and
+(the database the user was created in, default admin). On BigQuery
+database is your own project, which runs every query and pays for it;
+BigQuery also takes also_show (more projects for the tree, such as
+bigquery\-public\-data, several separated by ;). The older
+billing_project is still read: that project becomes database and the
+given database goes under also_show. Elasticsearch, OpenSearch and
 ClickHouse also take password_over_http (true to send the password or API key over a
 plain http:// address to another computer, on a network you trust;
 refused otherwise). A spec value
@@ -2299,7 +2313,7 @@ time is written alone and a note on stderr names the columns.
 \fB\-\-encoding\fP \fINAME\fP
 .RS 4
 Character set of every CSV, TSV, text or fixed\-width file written by
-\fB\-\-convert\fP, \fB\-\-batch\-convert\fP, \fB\-\-harmonise\fP and \fB\-\-db\-export\fP:
+\fB\-\-convert\fP, \fB\-\-batch\-convert\fP, \fB\-\-harmonise\-schema\fP and \fB\-\-db\-export\fP:
 \fButf\-8\fP (the default), \fButf\-8\-bom\fP (UTF\-8 for Excel), \fButf\-16le\fP, \fButf\-16be\fP (big\-endian), \fBwindows\-1252\fP, \fBiso\-8859\-15\fP, \fBwindows\-1250\fP, \fBwindows\-1251\fP, \fBwindows\-1253\fP, \fBwindows\-1254\fP, \fBwindows\-1257\fP, \fBshift_jis\fP, \fBgb18030\fP, \fBbig5\fP, \fBeuc\-kr\fP, or any other WHATWG label. Omitted, the character set saved in
 \fBSettings \(-> Saving files \(-> Write options\fP is used, or UTF\-8 when
 nothing is saved. Tables printed to standard output stay UTF\-8. When
@@ -3001,6 +3015,16 @@ allows sending data to TypeSafe AI without the Settings switch,
 the key, taking precedence over the one saved in Settings.
 .RE
 .sp
+\fBOCTA_JEV_SERVER\fP, \fBOCTA_JEV_SERVER_KEY\fP
+.RS 4
+The address of a server of your own (Kev, Laya, Von) that answers
+\fB\-\-classify\fP and \fBclassify_rows\fP instead of TypeSafe AI, for example
+\fB\c
+.URL "http://localhost:8000" "" "\fP,"
+and its key if it asks for one. Both take
+precedence over Settings. \fBOCTA_JEV_MODEL\fP names its model.
+.RE
+.sp
 \fBOCTA_NO_KEYRING\fP
 .RS 4
 Set to 1 to skip the OS keyring entirely, so secrets are read from and
@@ -3037,7 +3061,8 @@ The text recognition models, once downloaded.
 .sp
 \f(CR\fI<settings folder>\fP/backups/\fP
 .RS 4
-Copies of a settings.toml that could not be read, the newest five.
+Copies of a settings.toml, or another of Octa\(cqs own files, that could not be
+read, the newest five of each.
 .RE
 .SH "SEE ALSO"
 .sp

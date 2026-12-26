@@ -38,6 +38,9 @@ machine-readable:
 2 converted, 1 failed, 0 skipped
 ```
 
+An input that is [damaged or cut short](../usage/damaged-files.md) but still opens
+is converted as far as it could be read, with a `warning:` on stderr.
+
 The action ignores the global `-f / --format`: this is a record of work done,
 not a data table.
 

@@ -135,7 +135,7 @@ the whole table, and the rows are fetched again in that order; see
 
 ### Sort text: letter by letter or natural
 
-**Settings -> Table -> Sort text** decides how text sorts. The default,
+**Settings -> Table View -> Sort text** decides how text sorts. The default,
 **Letter by letter**, compares character by character, so `file10` comes
 before `file2`. **Natural** counts the numbers inside text as numbers:
 `file2` comes before `file10`, and `v1.9` before `v1.10`. Numbers and dates
@@ -226,7 +226,7 @@ every row" corner stores one number rather than an entry per row, so it
 costs nothing on a table with millions of rows.
 
 Fitting a row means showing its whole value, so any of the fit gestures
-switches **Settings → Table → cell line breaks** on if it was off; long
+switches **Settings → Table View → Cell line breaks** on if it was off; long
 values then wrap inside the cell and each row takes the height they need.
 The status bar says so. A row is measured when it first comes into view
 and counts as one line until then, so on a long table the scrollbar
@@ -424,6 +424,10 @@ their headers) and pick **Columns → Hide selected columns**, or
 right-click one of the selected headers. With no column selected, the
 entry hides the columns of the selected cells. One column always stays
 visible.
+
+The arrow keys step over hidden columns, and a jump to a cell, for example
+from a search or a bookmark, scrolls as if they were not there. With cell line
+breaks on, long text in a hidden column does not make its row taller.
 
 Hidden state is **per tab and session-only**, so closing the tab or
 reopening the file clears the hidden set. Use it as a

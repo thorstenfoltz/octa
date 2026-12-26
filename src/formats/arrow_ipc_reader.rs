@@ -1,8 +1,10 @@
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
-use anyhow::Result;
-use arrow::ipc::reader::FileReader;
+use anyhow::{Result, bail};
+use arrow::ipc::reader::{FileReader, read_footer_length};
+use arrow::ipc::{Block, root_as_footer};
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -31,11 +33,11 @@ impl FormatReader for ArrowIpcReader {
 
     /// Header only: the IPC file's schema message, no record batch decoded.
     fn read_schema(&self, path: &Path) -> Result<Vec<ColumnInfo>> {
-        guarded(|| schema_of(path))
+        super::guarded("Arrow IPC", || schema_of(path))
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        guarded(|| read_whole(path))
+        super::guarded("Arrow IPC", || read_whole(path))
     }
 
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
@@ -81,17 +83,54 @@ impl FormatReader for ArrowIpcReader {
     }
 }
 
-/// arrow-ipc slices buffers at the offsets the file states and panics on a
-/// damaged one (seen in `tests/malformed_files_tests.rs`); that must be an
-/// error, not a closed window.
-fn guarded<T>(read: impl FnOnce() -> Result<T>) -> Result<T> {
-    crate::diagnostics::crash::caught(read)
-        .unwrap_or_else(|e| Err(anyhow::anyhow!("the Arrow IPC file is damaged ({e})")))
+/// The library reserves as much memory as the footer states, before it reads.
+/// One damaged byte asked for 256 GB: Linux refuses that, macOS hands it out,
+/// and filling it ended the program. So the footer is held against the file.
+fn open(path: &Path) -> Result<FileReader<File>> {
+    let mut file = File::open(path)?;
+    if !footer_fits(&mut file)? {
+        bail!("the Arrow IPC file is damaged (it states more than the file holds)");
+    }
+    Ok(FileReader::try_new(file, None)?)
+}
+
+/// Whether the footer and every block it lists lie inside the file. A footer
+/// that cannot be read passes: the library says what is wrong with it.
+fn footer_fits(file: &mut File) -> Result<bool> {
+    const TAIL: u64 = 10;
+    let size = file.metadata()?.len();
+    if size < TAIL {
+        return Ok(true);
+    }
+    let mut tail = [0; TAIL as usize];
+    file.seek(SeekFrom::Start(size - TAIL))?;
+    file.read_exact(&mut tail)?;
+    let length = read_footer_length(tail)?;
+    let Some(start) = (size - TAIL).checked_sub(length as u64) else {
+        return Ok(false);
+    };
+    let mut footer = vec![0; length];
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut footer)?;
+    let Ok(footer) = root_as_footer(&footer) else {
+        return Ok(true);
+    };
+    let fits = |block: &Block| {
+        [
+            block.offset(),
+            block.metaDataLength().into(),
+            block.bodyLength(),
+        ]
+        .into_iter()
+        .try_fold(0_u64, |sum, part| sum.checked_add(part.try_into().ok()?))
+        .is_some_and(|end| end <= size)
+    };
+    let blocks = [footer.dictionaries(), footer.recordBatches()];
+    Ok(blocks.into_iter().flatten().flatten().all(fits))
 }
 
 fn schema_of(path: &Path) -> Result<Vec<ColumnInfo>> {
-    let file = File::open(path)?;
-    let reader = FileReader::try_new(file, None)?;
+    let reader = open(path)?;
     Ok(reader
         .schema()
         .fields()
@@ -104,8 +143,7 @@ fn schema_of(path: &Path) -> Result<Vec<ColumnInfo>> {
 }
 
 fn read_whole(path: &Path) -> Result<DataTable> {
-    let file = File::open(path)?;
-    let reader = FileReader::try_new(file, None)?;
+    let reader = open(path)?;
     let schema = reader.schema();
 
     let columns: Vec<ColumnInfo> = schema
@@ -141,3 +179,7 @@ fn read_whole(path: &Path) -> Result<DataTable> {
     crate::data::times::settle_interval_columns(&mut table);
     Ok(table)
 }
+
+#[cfg(test)]
+#[path = "arrow_ipc_reader_tests.rs"]
+mod tests;

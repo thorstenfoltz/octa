@@ -111,7 +111,10 @@ pub fn build_webdav_provider(
         .build()
         .with_context(|| format!("building the WebDAV client for {root}"))?;
     Ok(WebDavProvider {
-        inner: ObjectStoreProvider::new(Arc::new(store)),
+        // One server root and one user: the same files, whatever path the
+        // connection starts at.
+        inner: ObjectStoreProvider::new(Arc::new(store))
+            .with_store_name(format!("WebDav|{root}|{}", user.unwrap_or(""))),
         root,
         auth,
         agent: ureq::Agent::config_builder()
@@ -205,8 +208,22 @@ impl WebDavProvider {
 }
 
 impl CloudProvider for WebDavProvider {
+    fn store_name(&self) -> Option<&str> {
+        self.inner.store_name()
+    }
+
     fn list(&self, prefix: &str) -> Result<Vec<ObjectEntry>> {
         self.inner.list(prefix)
+    }
+
+    /// One question for the file. A server whose answer lacks the size or the
+    /// date, which `HttpStore` insists on, is asked for the folder instead.
+    fn find(&self, key: &str) -> Result<Option<ObjectEntry>> {
+        self.inner.find(key).or_else(|_| {
+            let parent = key.rfind('/').map_or("", |i| &key[..=i]);
+            let listed = self.list(parent)?;
+            Ok(listed.into_iter().find(|e| !e.is_prefix && e.key == key))
+        })
     }
 
     fn list_recursive(&self, prefix: &str, cap: usize) -> Result<(Vec<ObjectEntry>, bool)> {
@@ -241,7 +258,14 @@ impl CloudProvider for WebDavProvider {
         self.inner.delete(key)
     }
 
+    /// `HttpStore` creates a missing folder itself, but fails when another
+    /// copy running beside it was quicker. Make the folders our way then,
+    /// which takes one that is there, and copy once more.
     fn copy(&self, from: &str, to: &str) -> Result<()> {
+        if self.inner.copy(from, to).is_ok() {
+            return Ok(());
+        }
+        self.mkcol_parents(to)?;
         self.inner.copy(from, to)
     }
 

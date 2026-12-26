@@ -11,15 +11,21 @@ use mail_parser::mailbox::mbox::MessageIterator;
 
 use super::{MailBook, mime, with_format};
 use crate::data::DataTable;
+use crate::formats::damage::Damage;
 use crate::formats::{FormatReader, TableInfo};
 
 pub struct MboxReader;
 
 fn book(path: &Path, with_bytes: bool) -> Result<MailBook> {
     let mut book = MailBook::default();
+    let mut whole = true;
     let messages = MessageIterator::new(BufReader::new(File::open(path)?));
     for msg in messages.take(crate::formats::initial_load_rows()) {
-        mime::push_message(&mut book, msg?.contents(), "", with_bytes);
+        whole = mime::push_message(&mut book, msg?.contents(), "", with_bytes);
+    }
+    // Only the last message can be cut, the others were sent like that.
+    if !whole {
+        book.damage.push(Damage::CutShort);
     }
     Ok(book)
 }

@@ -127,3 +127,25 @@ fn the_diagonal_is_exactly_one() {
     assert!((m.matrix[0][2].unwrap() + 0.839).abs() < 5e-4);
     assert!((m.matrix[1][2].unwrap() + 0.784).abs() < 5e-4);
 }
+
+/// The mean of seven 0.1 is not quite 0.1, which made two columns that never
+/// change a perfect -1.
+#[test]
+fn a_column_that_never_changes_has_no_correlation() {
+    let mut t = DataTable::empty();
+    t.columns = ["a", "b", "c"]
+        .map(|n| ColumnInfo {
+            name: n.into(),
+            data_type: "Float64".into(),
+        })
+        .to_vec();
+    t.rows = [1.0, 2.0, 3.0, 5.0, 8.0, 1.0, 2.0]
+        .iter()
+        .map(|b| [0.1, *b, 0.7].map(CellValue::Float).to_vec())
+        .collect();
+    for method in [CorrMethod::Pearson, CorrMethod::Spearman] {
+        let m = correlation_matrix(&t, method).matrix;
+        assert_eq!(m[0], vec![None; 3], "{method:?}");
+        assert_eq!(m[1], vec![None, Some(1.0), None], "{method:?}");
+    }
+}

@@ -61,6 +61,9 @@ pub fn read_file_as(
     let (content, used) = crate::data::encoding::decode_with(&bytes, forced);
     let mut table = read_fwf(&content, path)?;
     table.source_charset = (used != encoding_rs::UTF_8).then(|| used.name());
+    table
+        .damage
+        .extend(crate::formats::damage::bad_bytes(&bytes, used));
     Ok(table)
 }
 

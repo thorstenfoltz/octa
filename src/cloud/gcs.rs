@@ -43,7 +43,9 @@ fn with_versions(
         store: signed.then(|| store.clone()),
         bucket: conn.bucket.clone(),
     };
-    ObjectStoreProvider::new(store).with_versioning(versioning)
+    ObjectStoreProvider::new(store)
+        .with_versioning(versioning)
+        .with_store_name(conn.store_name())
 }
 
 /// Build a GCS provider authenticated with a raw OAuth bearer token (native

@@ -221,31 +221,14 @@ impl ResolvedOp {
                 }
             }
             ResolvedOp::InsertRows { at, rows } => {
-                for row in rows {
-                    let at_i = at
-                        .unwrap_or_else(|| table.row_count())
-                        .min(table.row_count());
-                    table.insert_row(at_i);
-                    for (c, v) in row.iter().enumerate() {
-                        table.set(at_i, c, v.clone());
-                    }
-                }
+                octa::data::table_edits::insert_rows(table, *at, rows);
             }
             ResolvedOp::SetCells(cells) => {
                 for (r, c, v) in cells {
                     table.set(*r, *c, v.clone());
                 }
             }
-            ResolvedOp::DeleteRows(idxs) => {
-                let mut sorted = idxs.clone();
-                sorted.sort_unstable();
-                sorted.dedup();
-                for &i in sorted.iter().rev() {
-                    if i < table.row_count() {
-                        table.delete_row(i);
-                    }
-                }
-            }
+            ResolvedOp::DeleteRows(idxs) => table.delete_rows(idxs),
             ResolvedOp::DropColumns(idxs) => {
                 let mut sorted = idxs.clone();
                 sorted.sort_unstable();
@@ -1344,6 +1327,7 @@ pub fn say_if_partial<E>(run: impl FnOnce() -> Result<Value, E>) -> Result<Value
     octa::formats::partial_reads::take_left_out();
     octa::formats::partial_reads::take_pages();
     octa::formats::partial_reads::take_layout();
+    octa::formats::partial_reads::take_damage();
     octa::formats::emptied::take();
     let mut answer = run();
     let emptied = octa::formats::emptied::take();
@@ -1377,6 +1361,11 @@ pub fn say_if_partial<E>(run: impl FnOnce() -> Result<Value, E>) -> Result<Value
     if let (Ok(Value::Object(out)), false) = (&mut answer, layout.is_empty()) {
         out.entry("layout_note")
             .or_insert_with(|| layout.join(" ").into());
+    }
+    let damage = octa::formats::partial_reads::take_damage();
+    if let (Ok(Value::Object(out)), false) = (&mut answer, damage.is_empty()) {
+        out.entry("damage_note")
+            .or_insert_with(|| damage.join(" ").into());
     }
     // A written file has no place for a value that does not fit its column.
     if let (Ok(Value::Object(out)), false) = (&mut answer, emptied.is_empty()) {

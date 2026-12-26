@@ -15,7 +15,8 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use super::{CellValue, DataTable, TextOrder, cmp_cell_values_in};
+use super::sort_key::in_order;
+use super::{CellValue, DataTable, TextOrder};
 
 /// The dialog lists at most this many values; a column with more is no
 /// list anybody arranges by hand.
@@ -93,12 +94,15 @@ pub fn values_of(table: &DataTable, col: usize, text_order: TextOrder) -> (Vec<S
         seen.entry(fold(&shown)).or_insert_with(|| cell.clone());
     }
     let mut cells: Vec<CellValue> = seen.into_values().collect();
-    cells.sort_by(|a, b| {
-        cmp_cell_values_in(a, b, text_order).then_with(|| a.to_string().cmp(&b.to_string()))
-    });
-    let more = cells.len() > MAX_VALUES;
-    cells.truncate(MAX_VALUES);
-    (cells.iter().map(|c| c.to_string()).collect(), more)
+    // Equal ones by their text: a hash map gives them in any order.
+    cells.sort_by_cached_key(CellValue::to_string);
+    let cells: Vec<&CellValue> = cells.iter().collect();
+    let sorted = in_order(&cells, text_order);
+    let shown = sorted.iter().take(MAX_VALUES);
+    (
+        shown.map(|&i| cells[i].to_string()).collect(),
+        sorted.len() > MAX_VALUES,
+    )
 }
 
 /// Put `values` in weekday or month order. `names` holds the short-name

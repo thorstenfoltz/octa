@@ -112,6 +112,68 @@ impl MssqlConnector {
         Ok(())
     }
 
+    /// Run `sql` once and hand the rows of its first result set to `sink`
+    /// in batches of `size`, up to `cap` rows. A TDS stream must be read to
+    /// its end before the connection takes another statement, so past the
+    /// cap the rest is read without being kept. SQL Server has no read-only
+    /// session, and a batch needs no semicolon between statements, so
+    /// `SELECT 1 DELETE FROM t` is two. Without "Allow writes" the batch runs
+    /// in a transaction that is always rolled back; `db::write_risk` refuses
+    /// the words that could end it early.
+    fn read(
+        &mut self,
+        sql: &str,
+        cap: usize,
+        size: usize,
+        sink: super::batches::Sink<'_>,
+    ) -> Result<()> {
+        self.ensure_alive()?;
+        let read_only = !self.reconnect.0.allow_writes;
+        let label = format!("querying '{}'", self.conn_label);
+        if read_only {
+            let client = &mut self.client;
+            runtime()
+                .block_on(async {
+                    client
+                        .simple_query("BEGIN TRANSACTION")
+                        .await?
+                        .into_results()
+                        .await
+                })
+                .with_context(|| label.clone())?;
+        }
+        let mut out = super::batches::Batches::new(cap, size, sink);
+        let offset_as_timestamp = self.reconnect.0.datetimeoffset_as_timestamp;
+        match stream_rows(&mut self.client, sql, &mut out, size, offset_as_timestamp) {
+            Err(Stop::Sink(e)) => {
+                // The stream is left unread, so this session takes no other
+                // statement: end it (the connection cache reconnects, and a
+                // read-only batch's transaction ends with it) instead of
+                // reading the rest of a result nobody wants.
+                self.killed.cancel();
+                return Err(e);
+            }
+            read => {
+                if read_only {
+                    // After a failed batch too: nothing it did may stay.
+                    let client = &mut self.client;
+                    let rolled_back = runtime().block_on(async {
+                        client
+                            .simple_query("IF @@TRANCOUNT > 0 ROLLBACK")
+                            .await?
+                            .into_results()
+                            .await
+                    });
+                    read.map_err(Stop::error).with_context(|| label.clone())?;
+                    rolled_back.with_context(|| label.clone())?;
+                } else {
+                    read.map_err(Stop::error).with_context(|| label.clone())?;
+                }
+            }
+        }
+        out.finish()
+    }
+
     fn string_column_query(&mut self, sql: &str, what: &str) -> Result<Vec<String>> {
         let rows = runtime()
             .block_on(async {
@@ -123,6 +185,86 @@ impl MssqlConnector {
             .iter()
             .filter_map(|r| r.get::<&str, _>(0).map(|s| s.to_string()))
             .collect())
+    }
+}
+
+/// Why [`stream_rows`] stopped early.
+enum Stop {
+    Server(tiberius::error::Error),
+    Sink(anyhow::Error),
+}
+
+impl Stop {
+    fn error(self) -> anyhow::Error {
+        match self {
+            Stop::Server(e) => e.into(),
+            Stop::Sink(e) => e,
+        }
+    }
+}
+
+/// Read the first result set of `sql` into `out`, each batch in its own
+/// `block_on` and handed on outside it, since the sink may write to another
+/// server through the same runtime.
+fn stream_rows(
+    client: &mut tiberius::Client<Compat<tokio::net::TcpStream>>,
+    sql: &str,
+    out: &mut super::batches::Batches<'_>,
+    size: usize,
+    offset_as_timestamp: bool,
+) -> std::result::Result<(), Stop> {
+    use futures_util::TryStreamExt;
+    let mut stream = runtime()
+        .block_on(client.simple_query(sql))
+        .map_err(Stop::Server)?;
+    loop {
+        let want = out.room().min(size);
+        let columns = &mut out.columns;
+        let (rows, ended) = runtime()
+            .block_on(async {
+                let mut rows: Vec<Vec<CellValue>> = Vec::new();
+                while rows.len() < want {
+                    match stream.try_next().await? {
+                        None => return Ok((rows, true)),
+                        Some(tiberius::QueryItem::Metadata(meta)) if meta.result_index() == 0 => {
+                            *columns = meta
+                                .columns()
+                                .iter()
+                                .map(|c| ColumnInfo {
+                                    name: c.name().to_string(),
+                                    data_type: tds_type_to_arrow(
+                                        c.column_type(),
+                                        offset_as_timestamp,
+                                    )
+                                    .to_string(),
+                                })
+                                .collect();
+                        }
+                        Some(tiberius::QueryItem::Row(row)) if row.result_index() == 0 => rows
+                            .push(
+                                row.cells()
+                                    .map(|(_, data)| tds_cell(data, offset_as_timestamp))
+                                    .collect(),
+                            ),
+                        Some(_) => {}
+                    }
+                }
+                Ok::<_, tiberius::error::Error>((rows, false))
+            })
+            .map_err(Stop::Server)?;
+        out.rows.extend(rows);
+        out.settle().map_err(Stop::Sink)?;
+        if ended {
+            return Ok(());
+        }
+        if out.done() {
+            return runtime()
+                .block_on(async {
+                    while stream.try_next().await?.is_some() {}
+                    Ok(())
+                })
+                .map_err(Stop::Server);
+        }
     }
 }
 
@@ -223,94 +365,56 @@ impl DbConnector for MssqlConnector {
         )
     }
 
-    fn list_tables(&mut self, _catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+    fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(super::overview::names_only(
+            self.list_tables_with_kind(catalog, schema)?,
+        ))
+    }
+
+    /// Tables and views: `sys.tables` alone left every view out of the tree.
+    fn list_tables_with_kind(
+        &mut self,
+        _catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, super::overview::TableKind)>> {
         let quoted = schema.replace('\'', "''");
-        self.string_column_query(
-            &format!(
-                "SELECT t.name FROM sys.tables t \
-                 JOIN sys.schemas s ON t.schema_id = s.schema_id \
-                 WHERE s.name = '{quoted}' ORDER BY t.name"
-            ),
-            "listing tables",
-        )
+        let rows = runtime()
+            .block_on(async {
+                let stream = self
+                    .client
+                    .simple_query(format!(
+                        "SELECT o.name, CASE WHEN o.type = 'V' THEN 'VIEW' ELSE 'TABLE' END \
+                         FROM sys.objects o JOIN sys.schemas s ON o.schema_id = s.schema_id \
+                         WHERE s.name = '{quoted}' AND o.type IN ('U', 'V') ORDER BY o.name"
+                    ))
+                    .await?;
+                stream.into_first_result().await
+            })
+            .with_context(|| format!("listing tables on '{}'", self.conn_label))?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| {
+                let name = r.get::<&str, _>(0)?.to_string();
+                let kind = r.get::<&str, _>(1).unwrap_or("");
+                Some((name, super::overview::TableKind::of_type(kind)))
+            })
+            .collect())
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {
-        self.ensure_alive()?;
-        // Collect the first result set up to the initial-load row cap, then
-        // drain the rest without storing it (a TDS stream must be consumed
-        // before the connection can be reused), so an unbounded SELECT
-        // cannot exhaust memory.
         let cap = crate::formats::initial_load_rows();
-        // SQL Server has no read-only session, and a batch needs no semicolon
-        // between statements, so `SELECT 1 DELETE FROM t` is two. Without
-        // "Allow writes" the batch runs in a transaction that is always rolled
-        // back; `db::write_risk` refuses the words that could end it early.
-        let read_only = !self.reconnect.0.allow_writes;
-        let client = &mut self.client;
-        let rows = runtime()
-            .block_on(async {
-                use futures_util::TryStreamExt;
-                if read_only {
-                    client
-                        .simple_query("BEGIN TRANSACTION")
-                        .await?
-                        .into_results()
-                        .await?;
-                }
-                let rows = async {
-                    let mut stream = client.simple_query(sql).await?;
-                    let mut rows = Vec::new();
-                    while let Some(item) = stream.try_next().await? {
-                        if let tiberius::QueryItem::Row(row) = item
-                            && row.result_index() == 0
-                            && rows.len() < cap
-                        {
-                            rows.push(row);
-                        }
-                    }
-                    Ok::<_, tiberius::error::Error>(rows)
-                }
-                .await;
-                if read_only {
-                    // After a failed batch too: nothing it did may stay.
-                    let rolled_back = async {
-                        client
-                            .simple_query("IF @@TRANCOUNT > 0 ROLLBACK")
-                            .await?
-                            .into_results()
-                            .await
-                    }
-                    .await;
-                    let rows = rows?;
-                    rolled_back?;
-                    return Ok(rows);
-                }
-                rows
-            })
-            .with_context(|| format!("querying '{}'", self.conn_label))?;
-        let offset_as_timestamp = self.reconnect.0.datetimeoffset_as_timestamp;
-        let mut table = DataTable::empty();
-        let Some(first) = rows.first() else {
-            return Ok(table);
-        };
-        table.columns = first
-            .columns()
-            .iter()
-            .map(|c| ColumnInfo {
-                name: c.name().to_string(),
-                data_type: tds_type_to_arrow(c.column_type(), offset_as_timestamp).to_string(),
-            })
-            .collect();
-        table.rows = rows
-            .iter()
-            .map(|row| {
-                row.cells()
-                    .map(|(_, data)| tds_cell(data, offset_as_timestamp))
-                    .collect()
-            })
-            .collect();
-        Ok(table)
+        super::batches::one_table(cap, |cap, size, sink| self.read(sql, cap, size, sink))
+    }
+
+    fn fetch_batches(
+        &mut self,
+        sql: &str,
+        batch_rows: usize,
+        sink: &mut dyn FnMut(DataTable) -> Result<()>,
+    ) -> Result<()> {
+        super::batches::every_batch(batch_rows, sink, |cap, size, sink| {
+            self.read(sql, cap, size, sink)
+        })
     }
 
     fn execute(&mut self, sql: &str) -> Result<u64> {

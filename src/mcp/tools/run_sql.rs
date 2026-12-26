@@ -199,8 +199,8 @@ pub(super) fn server_statement(
 
 /// `s` after its first word, when that is `word` in any case.
 fn strip_word<'a>(s: &'a str, word: &str) -> Option<&'a str> {
-    let rest = s.get(word.len()..)?;
-    (s[..word.len()].eq_ignore_ascii_case(word) && rest.starts_with(char::is_whitespace))
+    let (first, rest) = s.split_at_checked(word.len())?;
+    (first.eq_ignore_ascii_case(word) && rest.starts_with(char::is_whitespace))
         .then(|| rest.trim_start())
 }
 

@@ -75,6 +75,24 @@ fn the_default_sftp_port_is_dropped_so_a_saved_host_matches() {
     assert_eq!(sftp_authority("h", 2222), "h:2222");
 }
 
+/// `fe80::1` was read as the host `fe80:` on port 1.
+#[test]
+fn an_ipv6_sftp_host_keeps_its_last_group() {
+    for (host, port, stored) in [
+        ("fe80::1", 22, "fe80::1"),
+        ("fe80::1", 2222, "[fe80::1]:2222"),
+    ] {
+        assert_eq!(sftp_authority(host, port), stored);
+        assert_eq!(split_host_port(stored, 22), (host.to_string(), port));
+    }
+    assert_eq!(
+        split_host_port("[fe80::1]", 22),
+        ("fe80::1".to_string(), 22)
+    );
+    let url = "sftp://me@[fe80::1]:2222/x";
+    assert_eq!(parse_cloud_url(url).unwrap().bucket, "[fe80::1]:2222");
+}
+
 #[test]
 fn parses_webdav_in_both_spellings() {
     let loc =

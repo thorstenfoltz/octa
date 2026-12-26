@@ -190,7 +190,7 @@ fn the_newest_five_settings_backups_stay() {
         put(root.join(format!("backups/settings.toml.bak-{at}")), "");
     }
     put(root.join("backups/settings.toml.overwritten-by-0.1.3"), "");
-    let copy = back_up_settings(root, 20000).unwrap();
+    let copy = back_up(root, &root.join("settings.toml"), 20000).unwrap();
     assert_eq!(fs::read_to_string(&copy).unwrap(), "broken =");
     let names: Vec<String> = tree(&root.join("backups"))
         .into_iter()
@@ -208,7 +208,10 @@ fn the_newest_five_settings_backups_stay() {
         ]
     );
     // Started again with the same broken file: no second copy of it.
-    assert_eq!(back_up_settings(root, 30000).unwrap(), copy);
+    assert_eq!(
+        back_up(root, &root.join("settings.toml"), 30000).unwrap(),
+        copy
+    );
     assert_eq!(fs::read_dir(root.join("backups")).unwrap().count(), 6);
 }
 
@@ -221,4 +224,28 @@ fn unit_tests_never_reach_the_real_folder() {
     // Fails when cargo names its test programs another way.
     let dir = unit_test_dir().expect("this is a unit test");
     assert!(fs::create_dir_all(dir).is_err(), "nothing can be put there");
+}
+
+/// One Latin-1 byte, or a file cut short, read as nothing, and the next save
+/// wrote over what was there.
+#[test]
+fn an_own_file_that_cannot_be_read_leaves_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("prompts.json");
+    let parse = |text: &str| serde_json::from_str::<Vec<String>>(text).ok();
+    let read = || read_own_in(root, &file, parse);
+
+    assert_eq!(read(), None);
+    assert!(!root.join("backups").exists(), "no file is no problem");
+
+    fs::write(&file, b"[\"K\xf6ln\"]").unwrap();
+    assert_eq!(read(), Some(vec!["K\u{f6}ln".to_string()]));
+    assert!(!root.join("backups").exists());
+
+    fs::write(&file, "[\"half").unwrap();
+    assert_eq!(read(), None);
+    let copies = tree(&root.join("backups"));
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(copies[0].0.starts_with("prompts.json.bak-"), "{copies:?}");
 }

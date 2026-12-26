@@ -1251,9 +1251,10 @@ impl TabState {
         };
         match res {
             Ok(vf) => {
-                st.facet_rows = vf.rows.iter().map(|r| (r.label.clone(), r.count)).collect();
+                let (rows, unique) = octa::ui::table_view::facet_rows(vf);
+                st.facet_rows = rows;
                 if unsearched {
-                    st.facet_unique = vf.unique_count;
+                    st.facet_unique = unique;
                     st.facet_external_note = Some(Ok(t(counted).replace(
                         "{total}",
                         &octa::ui::status_bar::format_number(vf.nulls + vf.total_non_null),

@@ -10,6 +10,7 @@
 pub mod aggregate;
 pub mod assign;
 pub mod cache;
+pub mod direct;
 pub mod env;
 pub mod lake;
 pub mod pushdown;

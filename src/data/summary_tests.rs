@@ -5,6 +5,18 @@
 use super::*;
 use crate::data::ColumnInfo;
 
+/// The label keys are handed to `t` through `i18n_key` / `hint_key`, so the
+/// scan for literal `t("...")` calls does not see them: the sum showed up as
+/// `summary_stat.sum` in the window.
+#[test]
+fn every_statistic_has_its_label_and_hint() {
+    for stat in SummaryStat::all() {
+        for key in [stat.i18n_key(), stat.hint_key()] {
+            assert_ne!(crate::i18n::t(key), key);
+        }
+    }
+}
+
 fn sample_table() -> DataTable {
     // 4 rows: one null in `score`, distinct ids.
     let columns = vec![
@@ -467,4 +479,71 @@ fn quartiles_of_dates_and_times() {
             "2024-01-01 08:45:00"
         ]
     );
+}
+
+/// `9999-12-31`, the usual "no end yet", failed the whole Summary: DuckDB
+/// averages a date in nanoseconds, which end in 2262.
+#[test]
+fn dates_far_from_today_do_not_fail_the_summary() {
+    let date = |s: &str| CellValue::Date(s.to_string());
+    let table = |rows: Vec<CellValue>| DataTable {
+        columns: vec![ColumnInfo {
+            name: "until".into(),
+            data_type: "Date32".into(),
+        }],
+        rows: rows.into_iter().map(|c| vec![c]).collect(),
+        ..DataTable::empty()
+    };
+    let all: Vec<SummaryStat> = SummaryStat::iter().collect();
+    let of = |rows| column_stats(&table(rows), &all).unwrap().remove(0);
+    let text = |c: &Option<CellValue>| c.as_ref().unwrap().to_string();
+
+    let far = of(vec![
+        date("0001-01-01"),
+        date("9999-12-31"),
+        CellValue::Null,
+    ]);
+    assert_eq!(far.type_name, "DATE");
+    assert_eq!(text(&far.min), "0001-01-01");
+    assert_eq!(text(&far.max), "9999-12-31");
+    assert_eq!(text(&far.mean), "5000-07-02 00:00:00");
+
+    // Text typed into the column is no reason to fail either.
+    let mixed = of(vec![date("2024-01-01"), CellValue::String("open".into())]);
+    assert_eq!(mixed.unique, Some(2));
+    assert_eq!(mixed.type_name, "VARCHAR");
+
+    // Nor in a number column, and the column beside it keeps its figures.
+    let mut numbers = sample_table();
+    numbers.rows[1][0] = CellValue::String("open".into());
+    let stats = column_stats(&numbers, &all).unwrap();
+    assert_eq!(stats[0].unique, Some(4));
+    assert_eq!(text(&stats[1].max), "30");
+}
+
+/// "Valid until 9999-12-31" is a common way to say forever. One such date
+/// failed the whole `profile` tool.
+#[test]
+fn a_date_far_away_summarises_as_the_day_it_is() {
+    let mut t = DataTable::empty();
+    t.columns = ["from", "id"]
+        .map(|n| ColumnInfo {
+            name: n.into(),
+            data_type: if n == "id" { "Int64" } else { "Date32" }.into(),
+        })
+        .to_vec();
+    t.rows = ["0001-01-01", "2024-05-01", "9999-12-31"]
+        .iter()
+        .enumerate()
+        .map(|(i, d)| vec![CellValue::Date((*d).into()), CellValue::Int(i as i64)])
+        .collect();
+    let out = summarize(&t).unwrap();
+    let get = |row: usize, name: &str| {
+        let c = out.columns.iter().position(|c| c.name == name).unwrap();
+        out.get(row, c).unwrap().to_string()
+    };
+    assert_eq!(get(0, "column_type"), "DATE");
+    assert_eq!(get(0, "min"), "0001-01-01");
+    assert_eq!(get(0, "max"), "9999-12-31");
+    assert_eq!(get(1, "max"), "2");
 }

@@ -76,7 +76,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         anyhow::bail!("database files (SQLite/DuckDB/GeoPackage) are not valid sources");
     }
 
-    let new_columns = matches!(p.output.as_deref(), Some("new_columns"));
+    let new_columns = octa::data::transform::to_new_columns(p.output.as_deref())?;
 
     let columns_anonymized = anonymize_by_name(&mut table, &p.rules, &p.salt, new_columns)?;
 

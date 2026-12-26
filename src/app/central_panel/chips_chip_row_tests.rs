@@ -48,6 +48,15 @@ fn chip_labels_name_the_column_and_the_value_count() {
     );
 }
 
+/// "city: " with nothing behind it says nothing.
+#[test]
+fn a_chip_for_empty_cells_names_them() {
+    let t = two_col_table();
+    let filters = HashMap::from([(0, HashSet::from([String::new()]))]);
+    let labels = column_filter_chip_labels(&t, &filters);
+    assert_eq!(labels, vec![(0, "city: (empty)".to_string())]);
+}
+
 /// Chips come back in column order whatever order the map iterates, or
 /// the row would reshuffle itself between frames.
 #[test]

@@ -21,11 +21,11 @@
 //! All functions are pure so the CLI (`--diff --diff-mode`) and the MCP
 //! `diff_tables` tool share them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::data::date_infer::{named_alike, on_one_clock};
 use crate::data::fuzzy_duplicates::{NormalizeOpts, normalize};
-use crate::data::{CellValue, ColumnInfo, DataTable, all_numbers, compare_text};
+use crate::data::{CellValue, ColumnInfo, DataTable, all_numbers, compare_text, same_value};
 
 /// Which comparison strategy to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,8 +167,11 @@ pub fn cells_equal(
     opts: &CompareOptions,
 ) -> Equality {
     let text = |v: Option<&CellValue>| v.map(|v| compare_text(v, numbers)).unwrap_or_default();
-    let (sa, sb) = (text(a), text(b));
-    if sa == sb {
+    let same = match (a, b) {
+        (Some(a), Some(b)) => same_value(a, b, numbers),
+        _ => text(a) == text(b),
+    };
+    if same {
         return Equality::Same;
     }
     if opts.is_exact() {
@@ -180,7 +183,8 @@ pub fn cells_equal(
     if matches!(a, CellValue::Null) || matches!(b, CellValue::Null) {
         return Equality::Different;
     }
-    if opts.normalises_text() && opts.norm(&sa) == opts.norm(&sb) {
+    let norm = |v| opts.norm(&compare_text(v, numbers));
+    if opts.normalises_text() && norm(a) == norm(b) {
         return Equality::WithinTolerance;
     }
     if (opts.number_abs.is_some() || opts.number_pct.is_some())
@@ -206,10 +210,7 @@ pub fn cells_equal(
         };
     }
     if let Some(secs) = opts.seconds
-        && let (Some((x, _)), Some((y, _))) = (
-            crate::data::time_calc::cell_to_datetime(a),
-            crate::data::time_calc::cell_to_datetime(b),
-        )
+        && let Some((x, y)) = crate::data::time_calc::cells_to_datetimes(a, b)
     {
         let apart = (x - y).num_milliseconds().unsigned_abs() as f64 / 1000.0;
         return if apart <= secs {
@@ -400,12 +401,12 @@ pub fn compare_join(
         .collect();
 
     // key -> queue of row indices, preserving input order.
-    let mut b_groups: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut b_groups: HashMap<String, VecDeque<usize>> = HashMap::new();
     for r in 0..b.row_count() {
         b_groups
             .entry(join_key(b, r, &b_keys, opts))
             .or_default()
-            .push(r);
+            .push_back(r);
     }
     // Track which b rows got matched so leftovers become only_in_b.
     let mut b_matched = vec![false; b.row_count()];
@@ -416,13 +417,7 @@ pub fn compare_join(
     };
     for ra in 0..a.row_count() {
         let key = join_key(a, ra, &a_keys, opts);
-        let matched_rb = b_groups.get_mut(&key).and_then(|q| {
-            if q.is_empty() {
-                None
-            } else {
-                Some(q.remove(0))
-            }
-        });
+        let matched_rb = b_groups.get_mut(&key).and_then(VecDeque::pop_front);
         match matched_rb {
             Some(rb) => {
                 b_matched[rb] = true;

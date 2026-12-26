@@ -12,14 +12,14 @@ pass `merged` on to [`write_table`](write_table.md).
 
 ## Input schema
 
-| Name        | Type     | Meaning                                                                    |
-|-------------|----------|----------------------------------------------------------------------------|
-| `versions`  | array    | Two or more `{ path }` or `{ open_tab }` objects. Paths may be cloud URLs. |
-| `original`  | object   | `{ path }` or `{ open_tab }`: what every version was edited from.          |
-| `keys`      | string[] | Column(s) that identify a row. Empty matches rows by position.             |
-| `prefer`    | number   | Settle every conflict in favour of this version (1 = the first).           |
-| `limit`     | number   | Maximum merged rows to return. 0 for unlimited.                            |
-| `unlimited` | bool     | Lift the streaming row cap for this call.                                  |
+| Name        | Type     | Meaning                                                                                                                |
+|-------------|----------|------------------------------------------------------------------------------------------------------------------------|
+| `versions`  | array    | Two or more `{ path }` or `{ open_tab }` objects. Paths may be cloud URLs.                                             |
+| `original`  | object   | `{ path }` or `{ open_tab }`: what every version was edited from.                                                      |
+| `keys`      | string[] | Column(s) that identify a row. Empty matches rows by position.                                                         |
+| `prefer`    | number   | Settle the conflicts in favour of this version (1 = the first). One about a row or column it does not have stays open. |
+| `limit`     | number   | Maximum merged rows to return. 0 for unlimited.                                                                        |
+| `unlimited` | bool     | Lift the streaming row cap for this call.                                                                              |
 
 Use [`suggest_join_keys`](suggest_join_keys.md) when you do not know the key.
 

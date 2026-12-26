@@ -145,3 +145,85 @@ fn excel_hidden_rows_columns_and_sheets_arrive_in_the_tabs() {
         Some(octa::formats::excel_layout::SheetState::Hidden)
     );
 }
+
+fn app() -> OctaApp {
+    OctaApp::new(
+        vec![],
+        ui::settings::AppSettings::default(),
+        ui::settings::IconVariant::Rose,
+    )
+}
+
+/// A database file with a view offers it after its tables. The view opens
+/// read-only, since there is nothing to write an edit back to, and becomes an
+/// ordinary table once it is saved as a file of its own.
+#[test]
+fn a_view_of_a_database_file_opens_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let sql = "CREATE TABLE items (id INTEGER, name TEXT, price DOUBLE); \
+               INSERT INTO items VALUES (1, 'pen', 2.5), (2, 'desk', 90); \
+               CREATE VIEW cheap AS SELECT id, name FROM items WHERE price < 10;";
+    let lite = dir.path().join("shop.sqlite");
+    rusqlite::Connection::open(&lite)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+    let duck = dir.path().join("shop.duckdb");
+    duckdb::Connection::open(&duck)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+    for path in [lite, duck] {
+        let mut app = app();
+        app.load_file(path.clone());
+        let picker = app.pending_table_picker.take().expect("the table picker");
+        let names: Vec<&str> = picker.tables.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!((names, picker.first_view), (vec!["items", "cheap"], 1));
+
+        app.load_tables(path.clone(), vec!["items".into()], None);
+        assert!(!app.is_readonly(), "a table stays editable");
+        app.load_tables(path, vec!["cheap".into()], None);
+        assert_eq!(app.tabs[app.active_tab].table.row_count(), 1);
+        assert!(app.is_readonly(), "a view is not");
+        let note = app.status_message.as_ref().unwrap().0.clone();
+        assert_eq!(note, octa::i18n::t("db.tab_view_note"));
+
+        let csv = dir.path().join("cheap.csv");
+        let idx = app.active_tab;
+        app.do_save_tab_inner(
+            idx,
+            csv.clone(),
+            crate::app::state::SaveMode::Rebase,
+            None,
+            None,
+            None,
+        );
+        let saved = std::fs::read_to_string(&csv).unwrap();
+        assert_eq!(saved.trim_end(), "id,name\n1,pen");
+        assert!(!app.is_readonly(), "its own file now");
+        std::fs::remove_file(csv).unwrap();
+    }
+}
+
+/// The only table of a file was asked for without its schema, and a DuckDB
+/// file whose table is not in `main` did not open: "has no columns".
+#[test]
+fn a_lone_table_or_view_opens_at_once_whatever_its_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    for (file, sql) in [
+        ("table", "CREATE TABLE an.q4 AS SELECT 7 AS id;"),
+        ("view", "CREATE VIEW an.q4 AS SELECT 7 AS id;"),
+    ] {
+        let path = dir.path().join(format!("{file}.duckdb"));
+        duckdb::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("CREATE SCHEMA an; {sql}"))
+            .unwrap();
+        let mut app = app();
+        app.load_file(path);
+        assert!(app.pending_table_picker.is_none());
+        let table = &app.tabs[app.active_tab].table;
+        assert_eq!(table.row_count(), 1, "{file}: {:?}", app.status_message);
+        assert_eq!(app.is_readonly(), file == "view");
+    }
+}

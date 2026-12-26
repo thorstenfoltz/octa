@@ -6,6 +6,7 @@ use crate::i18n::t;
 /// Repair text decoded with the wrong character set (`MÃ¼ller` -> `Müller`).
 /// Cells the repair cannot prove stay as they are.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RepairEncoding {
     pub column: String,
 }

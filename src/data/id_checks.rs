@@ -16,7 +16,8 @@
 //! changes), and a half-right check would paint good numbers red.
 
 use regex::Regex;
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, OnceLock};
 
 /// The kinds of ID Octa can check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -352,7 +353,7 @@ fn weighted(d: &[u32], w: &[u32]) -> u32 {
     d.iter().zip(w).map(|(a, b)| a * b).sum()
 }
 
-/// Per-country body check. `None` = the country has no check digit Octa
+/// Per-country body check. `None` = a number without a check digit Octa
 /// knows (format only), `Some(ok)` otherwise.
 fn vat_check(country: &str, body: &str) -> Option<bool> {
     let d = digits(body);
@@ -373,8 +374,77 @@ fn vat_check(country: &str, body: &str) -> Option<bool> {
             let n: u64 = body.parse().ok()?;
             97 - (n / 100) % 97 == n % 100
         }
+        "BG" => {
+            let d = d?;
+            let counted = |from: u32| {
+                let w = d[..8].iter().zip(from..);
+                w.map(|(n, w)| n * w).sum::<u32>() % 11
+            };
+            if d.len() == 9 {
+                let r = counted(1);
+                (if r == 10 { counted(3) } else { r }) % 10 == d[8]
+            } else {
+                // Persons: a citizen's number, a foreigner's, or another's.
+                let sum = |w: &[u32]| weighted(&d[..9], w);
+                sum(&[2, 4, 8, 5, 10, 9, 7, 3, 6]) % 11 % 10 == d[9]
+                    || sum(&[21, 19, 17, 13, 11, 9, 7, 3, 1]) % 10 == d[9]
+                    || (11 - sum(&[4, 3, 2, 7, 6, 5, 4, 3, 2]) % 11) % 11 == d[9]
+            }
+        }
+        "CY" => {
+            let d = digits(&body[..8])?;
+            let odd = |n: u32| [1, 0, 5, 7, 9, 13, 15, 17, 19, 21][n as usize];
+            let places = d.iter().enumerate();
+            let sum: u32 = places
+                .map(|(i, &n)| if i % 2 == 0 { odd(n) } else { n })
+                .sum();
+            body.ends_with(char::from(b'A' + (sum % 26) as u8))
+        }
+        "CZ" => {
+            let d = d?;
+            let eight_down = |d: &[u32]| weighted(d, &[8, 7, 6, 5, 4, 3, 2]) % 11;
+            match d.len() {
+                8 => {
+                    let r = (11 - eight_down(&d[..7])) % 11;
+                    (if r == 0 { 1 } else { r }) % 10 == d[7]
+                }
+                9 if d[0] == 6 => (18 - (21 - eight_down(&d[1..8])) % 11) % 10 == d[8],
+                // Nine digits: a person born before 1954, without a check digit.
+                9 => return None,
+                _ => {
+                    let n: u64 = body[..9].parse().ok()?;
+                    n % 11 % 10 == u64::from(d[9])
+                }
+            }
+        }
         "DE" | "HR" => mod11_10(&d?),
         "DK" => weighted(&d?, &[2, 7, 6, 5, 4, 3, 2, 1]).is_multiple_of(11),
+        "EE" => weighted(&d?, &[3, 7, 1, 3, 7, 1, 3, 7, 1]).is_multiple_of(10),
+        "EL" => {
+            let d = d?;
+            weighted(&d, &[256, 128, 64, 32, 16, 8, 4, 2]) % 11 % 10 == d[8]
+        }
+        "ES" => {
+            let (first, rest) = (body.chars().next()?, &body[1..8]);
+            // Residents, foreigners (X, Y, Z are 0, 1, 2) and the K, L, M
+            // numbers end in the letter for the rest by 23.
+            let person = match first {
+                '0'..='9' => Some(format!("{first}{rest}")),
+                'X' | 'Y' | 'Z' => Some(format!("{}{rest}", first as u32 - 'X' as u32)),
+                'K' | 'L' | 'M' => Some(rest.to_string()),
+                _ => None,
+            };
+            if let Some(n) = person {
+                let at = n.parse::<usize>().ok()? % 23;
+                body.ends_with(char::from(b"TRWAGMYFPDXBNJZSQVHLCKE"[at]))
+            } else {
+                // Companies: a digit or its letter, sources differ on which.
+                let check = luhn_check_digit(rest);
+                "ABCDEFGHJNPQRSUVW".contains(first)
+                    && (body.ends_with(char::from_digit(check, 10)?)
+                        || body.ends_with(char::from(b"JABCDEFGHI"[check as usize])))
+            }
+        }
         "FI" => {
             let d = d?;
             let r = weighted(&d, &[7, 9, 10, 5, 8, 4, 2]) % 11;
@@ -387,11 +457,50 @@ fn vat_check(country: &str, body: &str) -> Option<bool> {
             let siren: u64 = body[2..].parse().ok()?;
             (12 + 3 * (siren % 97)) % 97 == key
         }
+        "HU" => weighted(&d?, &[9, 7, 3, 1, 9, 7, 3, 1]).is_multiple_of(10),
+        "IE" => {
+            const LETTERS: &str = "WABCDEFGHIJKLMNOPQRSTUV";
+            let (front, letters) = body.split_at(7);
+            // The older shape has a letter in second place: its digits move
+            // to the front, the first one to the end.
+            let today = front.as_bytes()[1].is_ascii_digit();
+            let number = if today {
+                front.to_string()
+            } else {
+                format!("0{}{}", &front[2..], &front[..1])
+            };
+            let mut letters = letters.chars();
+            let check = LETTERS.find(letters.next()?);
+            // A second letter, new with today's shape, counts nine times.
+            let more = letters.next().filter(|_| today);
+            let more = more.map_or(Some(0), |c| LETTERS.find(c));
+            let sum = weighted(&digits(&number)?, &[8, 7, 6, 5, 4, 3, 2]) as usize;
+            more.is_some_and(|more| check == Some((sum + 9 * more) % 23))
+        }
         "IT" => luhn(&d?),
+        "LT" => {
+            let d = d?;
+            let (body, check) = d.split_at(d.len() - 1);
+            let counted = |from: usize| {
+                let places = body.iter().enumerate();
+                let sum = places.map(|(i, n)| n * (1 + (i + from) % 9) as u32);
+                sum.sum::<u32>() % 11
+            };
+            let r = counted(0);
+            (if r == 10 { counted(2) } else { r }) % 10 == check[0] && body.last() == Some(&1)
+        }
         "LU" => {
             let n: u64 = body.parse().ok()?;
             (n / 100) % 89 == n % 100
         }
+        "LV" => {
+            let d = d?;
+            if d[0] <= 3 {
+                return None; // a person's code, whose check is not published
+            }
+            weighted(&d, &[9, 1, 4, 8, 3, 10, 2, 5, 7, 6, 1]) % 11 == 3
+        }
+        "MT" => weighted(&d?, &[3, 4, 6, 7, 8, 9, 10, 1]).is_multiple_of(37),
         "NL" => {
             let (num, _) = body.split_once('B')?;
             let d = digits(num)?;
@@ -410,7 +519,19 @@ fn vat_check(country: &str, body: &str) -> Option<bool> {
             let r = 11 - weighted(&d, &[9, 8, 7, 6, 5, 4, 3, 2]) % 11;
             (if r >= 10 { 0 } else { r }) == d[8]
         }
+        "RO" => {
+            let d = d?;
+            let (body, check) = d.split_at(d.len() - 1);
+            let weights = [2, 3, 5, 7, 1, 2, 3, 5, 7];
+            let sum: u32 = body.iter().rev().zip(weights).map(|(n, w)| n * w).sum();
+            sum * 10 % 11 % 10 == check[0]
+        }
         "SE" => luhn(&d?[..10]),
+        "SI" => {
+            let d = d?;
+            let r = 11 - weighted(&d, &[8, 7, 6, 5, 4, 3, 2]) % 11;
+            r != 11 && r % 10 == d[7]
+        }
         "SK" => body.parse::<u64>().ok()?.is_multiple_of(11),
         _ => return None,
     })
@@ -452,17 +573,25 @@ fn vat_pattern(country: &str) -> Option<&'static str> {
     })
 }
 
+/// The shape of each country's number, built once: a rule asks for it per row.
+static VAT_SHAPES: LazyLock<HashMap<String, Regex>> = LazyLock::new(|| {
+    let codes = ('A'..='Z').flat_map(|a| ('A'..='Z').map(move |b| format!("{a}{b}")));
+    codes
+        .filter_map(|code| {
+            let shape = format!("^(?:{})$", vat_pattern(&code)?);
+            Some((code, Regex::new(&shape).expect("static VAT pattern")))
+        })
+        .collect()
+});
+
 pub fn vat_ok(value: &str) -> bool {
     let s = compact(value, " -.").to_ascii_uppercase();
     if s.len() < 4 || !s.is_ascii() {
         return false;
     }
     let (country, body) = s.split_at(2);
-    let Some(pat) = vat_pattern(country) else {
-        return false;
-    };
-    let shape = Regex::new(&format!("^(?:{pat})$")).expect("static VAT pattern");
-    shape.is_match(body) && vat_check(country, body).unwrap_or(true)
+    let known = VAT_SHAPES.get(country);
+    known.is_some_and(|shape| shape.is_match(body)) && vat_check(country, body).unwrap_or(true)
 }
 
 // ---------------------------------------------------------------- email

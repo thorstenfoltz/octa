@@ -121,18 +121,18 @@ Octa's SQL engine is DuckDB, which loads some of its parts as add-ons (DuckDB ca
 them extensions). The ones everyday work needs, for time zones, JSON and Parquet, are
 **built into Octa**. The others are downloaded the first time you use the feature:
 
-| Feature                                                                            | Add-on                 | Download    |
-|------------------------------------------------------------------------------------|------------------------|-------------|
-| Open a [Delta Lake](../getting-started/supported-formats.md) folder                | `delta`                | 23 to 31 MB |
-| Open an Iceberg folder                                                             | `iceberg`, `avro`      | 14 to 19 MB |
-| Open or save a [Lance](../getting-started/supported-formats.md#lance) dataset      | `lance`                | 74 to 93 MB |
-| A library over a PostgreSQL or Redshift connection, or copy a table from or to one | `postgres`             | 15 to 19 MB |
-| A library over a MySQL connection, or copy a table from or to one                  | `mysql`                | 14 to 19 MB |
-| A library over a SQLite file, `--sql-attach` or `run_sql`'s `attach`               | `sqlite`               | 13 to 17 MB |
-| A Delta or Iceberg table in a cloud library: S3 or Google Cloud                    | `httpfs`               | 6 to 17 MB  |
-| A Delta or Iceberg table in a cloud library: Azure                                 | `azure`                | 6 to 15 MB  |
-| A Delta or Iceberg table in a cloud library: S3 with a profile or SSO              | `aws`                  | 16 to 23 MB |
-| A query of yours that uses one, such as `read_xlsx` or an `https://` address       | `excel`, `httpfs`, ... | varies      |
+| Feature                                                                                  | Add-on                 | Download    |
+|------------------------------------------------------------------------------------------|------------------------|-------------|
+| Open a [Delta Lake](../getting-started/supported-formats.md) folder                      | `delta`                | 23 to 31 MB |
+| Open an Iceberg folder                                                                   | `iceberg`, `avro`      | 14 to 19 MB |
+| Open or save a [Lance](../getting-started/supported-formats.md#lance) dataset            | `lance`                | 74 to 93 MB |
+| A library over a PostgreSQL or Redshift connection, or copy a table from or to one       | `postgres`             | 15 to 19 MB |
+| A library over a MySQL connection, or copy a table from or to one                        | `mysql`                | 14 to 19 MB |
+| A library over a SQLite file, `--sql-attach` or `run_sql`'s `attach`                     | `sqlite`               | 13 to 17 MB |
+| A Delta or Iceberg table, or large Parquet, in a cloud library: S3 or Google Cloud       | `httpfs`               | 6 to 17 MB  |
+| A Delta or Iceberg table, or large Parquet, in a cloud library: Azure                    | `azure`                | 6 to 15 MB  |
+| A Delta or Iceberg table, or large Parquet, in a cloud library: S3 with a profile or SSO | `aws`                  | 16 to 23 MB |
+| A query of yours that uses one, such as `read_xlsx` or an `https://` address             | `excel`, `httpfs`, ... | varies      |
 
 - They come from `extensions.duckdb.org`. The request names the DuckDB version and
   your platform, and nothing about you or your data. DuckDB checks each add-on's

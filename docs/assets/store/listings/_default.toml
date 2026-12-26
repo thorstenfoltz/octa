@@ -2,33 +2,39 @@
 # column left blank inherits this, so this file alone produces 35 complete
 # listings. Per-language files override `short`, `long` and `features` only.
 
-short = "Open Parquet, CSV, XLSX, SQLite and around thirty more data formats in a fast native table. Sort, filter, search, edit and run SQL on your own machine."
+short = "View, edit and analyse tables from more than 50 file formats, including CSV, XLSX, Parquet, JSON and SQLite. Free, open source, no account and no cloud needed."
 
 long = """
-Octa opens Parquet, CSV, XLSX, SQLite, DuckDB and JSON files, plus around thirty more data formats, with no import step and no lengthy setup.
+Octa is a desktop app for viewing, editing and analysing tables. It opens CSV and XLSX as well as Parquet, JSON, SQLite, SAS and SPSS, more than 50 formats in all. It can also read tables out of PDF documents.
 
-Sort, filter, search and edit your data, run DuckDB SQL queries, build charts or compare two files. The built-in chat also lets you ask about your data in plain language.
+Rows can be sorted, filtered and searched, and values changed right in the cell. For tidying up, Octa finds duplicate rows, outliers, missing values and columns with personal data. Charts, pivot tables, correlations and forecasts are built in, and two files can be compared with each other.
 
-Your data is processed locally on your own machine, as long as the feature you are using does not need an external API.
+Open files can also be queried with SQL, on their own or together, for example a CSV export and a SQLite database. With files of several million rows, the first rows appear straight away and the rest load in the background.
 
-The interface is available in 35 languages. Octa is free software under the MIT licence: https://github.com/thorstenfoltz/octa
+Octa connects to 22 database systems, including PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks and BigQuery. It also opens files stored in Amazon S3, Azure Blob Storage and Google Cloud Storage.
+
+There is an AI assistant too, but nobody has to use it. It answers questions about the open table and stays off until an API key or a local model has been set up. Everything else works without AI.
+
+Octa runs on the computer it is installed on and needs neither an account nor the cloud. It collects no usage data. Data leaves the computer only for features that rely on an outside service, such as a cloud database or an online AI model.
+
+Octa is free, open-source software under the MIT licence. The interface is available in English and 34 other languages. The source code is on GitHub: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Opens around thirty formats: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata and more",
-  "Run DuckDB SQL against any open file, with no import step",
-  "Sort, filter and search with plain text, wildcards or regular expressions",
-  "Edit cells, columns and rows, with full undo and diff-based database saves",
-  "Charts in their own tab, exportable to PNG, SVG or PDF",
-  "Compare two files line by line or row by row",
-  "Column statistics, duplicate detection, outlier detection and pivot tables",
-  "Streams multi-million-row Parquet files in the background",
-  "Reads directly from Amazon S3, Azure Blob Storage and Google Cloud Storage",
-  "Connects to PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery and more",
-  "Optional AI assistant, bring your own key or run a local model",
-  "Also a command-line tool and a Model Context Protocol server",
-  "Interface in 35 languages",
-  "Free and open source, MIT licence",
+  "More than 50 file formats, including CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS and Stata",
+  "Suitable for files with several million rows",
+  "Sort, filter and search, with wildcards or regular expressions if needed",
+  "Edit cells, rows and columns directly in the table",
+  "Save in the original format or another one, for example CSV as Parquet",
+  "SQL queries on open files, including across several files",
+  "Find duplicate rows, outliers, missing values and personal data",
+  "Create charts and save them as PNG, SVG or PDF",
+  "Pivot tables, column statistics, correlations and forecasts",
+  "Compare two files and see the differences row by row",
+  "Connections to 22 database systems, including PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks and BigQuery",
+  "Access to Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP and WebDAV",
+  "AI assistant only if wanted, with an API key or a local model through Ollama",
+  "Free, open-source software with no account, no cloud and no telemetry",
 ]
 
 [fields]

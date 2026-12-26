@@ -28,6 +28,7 @@ fn base_table() -> DataTable {
         row_tags: vec![Some(0), Some(1), Some(2)],
         original,
         original_columns: vec!["id".into(), "name".into()],
+        is_view: false,
     });
     t
 }
@@ -1054,6 +1055,7 @@ fn a_colleague_changing_another_cell_merges_and_reports_it() {
         row_tags: vec![Some(0)],
         original,
         original_columns: cols,
+        is_view: false,
     });
     t.rows[0][1] = s("aM");
     let plan = build_write_back_plan(&t, &pk()).unwrap();
@@ -1761,4 +1763,27 @@ fn a_choice_reaches_a_row_with_a_hash_column_after_a_column_was_added() {
     assert!(save_plan(&t).1.is_empty(), "theirs is what the server has");
     assert_eq!(t.get(1, 1), Some(&s("digest")), "kept until the next read");
     assert_eq!(t.get(1, 2), Some(&s("b-theirs")));
+}
+
+/// A row gone from the server leaves the tab, and every row below it moves up.
+/// The undo history names rows by place: an older edit undone after that landed
+/// on the row below the one it was made in.
+#[test]
+fn an_undo_after_rows_went_with_the_server_changes_no_other_row() {
+    let mut t = base_table();
+    t.set(1, 1, s("mine"));
+    t.apply_edits();
+    let report = DbWriteBackReport {
+        deleted: 0,
+        updated: 1,
+        inserted: 0,
+        added_columns: 0,
+        merged: Vec::new(),
+        gone: vec![0],
+    };
+    report.apply_to(&mut t, &names(&["id", "name"]));
+    t.undo();
+    let shown: Vec<_> = (0..t.row_count()).map(|r| t.get(r, 1).cloned()).collect();
+    assert_ne!(shown[1], Some(s("b")), "the undo reached another row");
+    assert_eq!(shown[1], Some(s("c")));
 }

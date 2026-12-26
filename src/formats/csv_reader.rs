@@ -1,6 +1,7 @@
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
 use crate::formats::charset::{EncodingWriter, Fitter};
+use crate::formats::damage::Damage;
 use anyhow::{Context, Result};
 use std::path::Path;
 
@@ -403,6 +404,14 @@ fn read_delimited(path: &Path, delimiter: u8, format_name: &str) -> Result<DataT
         format_name,
         delimiter,
         super::initial_load_rows(),
+        |at| {
+            use std::io::{Read, Seek};
+            let mut file = std::fs::File::open(path)?;
+            file.seek(std::io::SeekFrom::Start(at))?;
+            let mut rest = Vec::new();
+            file.read_to_end(&mut rest)?;
+            Ok(rest)
+        },
     )
 }
 
@@ -470,6 +479,10 @@ pub fn read_delimited_auto(
     let mut table = read_delimited(&copy, delim, format_name)?;
     table.source_path = Some(path.to_string_lossy().to_string());
     table.source_charset = Some(enc.name());
+    // Only a damaged UTF-8 file is read through a copy in UTF-8.
+    if enc == utf8 {
+        table.damage.push(Damage::BadBytes);
+    }
     if let Some(layout) = &mut table.source_layout {
         layout.bom = starts_with_bom(path);
     }
@@ -547,6 +560,13 @@ pub fn read_delimited_opts(
         format_name,
         delimiter,
         super::initial_load_rows(),
+        |at| {
+            Ok(content
+                .as_bytes()
+                .get(at as usize..)
+                .unwrap_or_default()
+                .to_vec())
+        },
     )?;
     // Any answer is a copy, damaged UTF-8 included, as `read_delimited_auto`.
     table.source_charset = legacy.map(|_| used.name());
@@ -647,6 +667,14 @@ impl NumberNotes {
         }
     }
 
+    fn add(&mut self, more: &NumberNotes) {
+        let width = self.exponent.len().max(more.exponent.len());
+        self.exponent.resize(width, false);
+        for (mine, theirs) in self.exponent.iter_mut().zip(&more.exponent) {
+            *mine |= theirs;
+        }
+    }
+
     /// The column's type as the cells gave it, corrected by the text.
     fn settle(&self, col: usize, data_type: String) -> String {
         if crate::data::decimal::decimal_parts(&data_type).is_some()
@@ -684,6 +712,7 @@ fn build_table_from_reader<R: std::io::Read>(
     format_name: &str,
     delimiter: u8,
     max_rows: usize,
+    rest_from: impl Fn(u64) -> std::io::Result<Vec<u8>>,
 ) -> Result<DataTable> {
     let mut rdr = open()?;
     let headers: Vec<String> = rdr.headers()?.iter().map(|h| h.to_string()).collect();
@@ -691,7 +720,6 @@ fn build_table_from_reader<R: std::io::Read>(
 
     let mut rows: Vec<Vec<CellValue>> = Vec::new();
     let mut notes = NumberNotes::default();
-    let mut truncated = false;
     // Peek at the first records: a title line above the real header makes
     // the header narrower than the data, and sizing rows to it would cut
     // every later field off.
@@ -706,30 +734,53 @@ fn build_table_from_reader<R: std::io::Read>(
     // own, as Excel and LibreOffice keep them.
     let mut col_count = fields;
     let mut longer_rows = 0;
-    let mut take = |record: &csv::StringRecord, rows: &mut Vec<Vec<CellValue>>| {
-        let row = record_to_row(record, fields, &mut notes);
-        longer_rows += usize::from(row.len() > fields);
-        col_count = col_count.max(row.len());
-        rows.push(row);
-    };
-    for record in &head {
-        if rows.len() >= max_rows {
-            truncated = true;
-            break;
-        }
-        take(record, &mut rows);
-    }
-    if !truncated {
-        for result in records {
-            if rows.len() >= max_rows {
-                truncated = true;
-                break;
+    let mut shorter_rows = 0;
+    let mut last = None;
+    let mut truncated = head.len() > max_rows;
+    head.truncate(max_rows);
+    // The parser finds the records one after the other; what their fields hold
+    // is worked out on every core.
+    const ROUND: usize = 65_536;
+    const PART: usize = 2_048;
+    let mut round = head;
+    while !round.is_empty() {
+        let parts: Vec<&[csv::StringRecord]> = round.chunks(PART).collect();
+        let read = crate::data::on_every_core(&parts, |records| {
+            let mut notes = NumberNotes::default();
+            let row = |record| record_to_row(record, fields, &mut notes);
+            let rows: Vec<Vec<CellValue>> = records.iter().map(row).collect();
+            (rows, notes)
+        });
+        shorter_rows += round.iter().filter(|r| r.len() < fields).count();
+        last = round.pop().or(last);
+        for (part, more) in read {
+            notes.add(&more);
+            for row in part {
+                longer_rows += usize::from(row.len() > fields);
+                col_count = col_count.max(row.len());
+                rows.push(row);
             }
-            take(&result?, &mut rows);
+        }
+        let left = max_rows - rows.len();
+        round = records
+            .by_ref()
+            .take(left.min(ROUND))
+            .collect::<csv::Result<_>>()?;
+        if left == 0 {
+            truncated = truncated || records.next().is_some();
         }
     }
     for row in &mut rows {
         row.resize(col_count, CellValue::Null);
+    }
+    // ponytail: only a file read to its end in one go. The rest of one past
+    // the row cap comes in chunks, whose end nobody looks at.
+    let mut damage = Vec::new();
+    if !truncated
+        && let Some(last) = &last
+        && let Some(at) = last.position()
+    {
+        damage.extend(end_of_file(last, &rest_from(at.byte())?, shorter_rows == 1));
     }
 
     // Build columns, adding synthetic names for any overflow beyond the header.
@@ -770,13 +821,17 @@ fn build_table_from_reader<R: std::io::Read>(
     // Refine column types based on actual data
     let mut refined_columns = columns;
     let mut as_written = Vec::new();
-    for (col_idx, col) in refined_columns.iter_mut().enumerate() {
-        let cells = || rows.iter().filter_map(|r| r.get(col_idx));
-        col.data_type = notes.settle(col_idx, crate::data::column_type_from_cells(cells()));
-        if col.data_type == "Utf8" || kinds_mix(cells()) {
-            col.data_type = "Utf8".to_string();
-            as_written.push(col_idx);
+    let each: Vec<usize> = (0..refined_columns.len()).collect();
+    let types = crate::data::on_every_core(&each, |&col| {
+        let cells = || rows.iter().filter_map(|r| r.get(col));
+        let found = notes.settle(col, crate::data::column_type_from_cells(cells()));
+        (found != "Utf8" && !kinds_mix(cells())).then_some(found)
+    });
+    for (col, found) in types.into_iter().enumerate() {
+        if found.is_none() {
+            as_written.push(col);
         }
+        refined_columns[col].data_type = found.unwrap_or_else(|| "Utf8".to_string());
     }
     keep_as_written(open, &mut rows, &as_written)?;
 
@@ -793,8 +848,30 @@ fn build_table_from_reader<R: std::io::Read>(
         source_path: Some(path.to_string_lossy().to_string()),
         format_name: Some(format_name.to_string()),
         total_rows,
+        damage,
         ..DataTable::empty()
     })
+}
+
+/// What the last record says about the end of the file. `raw` is the file from
+/// where the record starts, `only_short` that no other row has fewer fields.
+fn end_of_file(last: &csv::StringRecord, raw: &[u8], only_short: bool) -> Option<Damage> {
+    let field = last.iter().next_back()?;
+    let count = |bytes: &[u8], b: u8| bytes.iter().filter(|&&x| x == b).count();
+    // The parser takes a quote without an end for a field that goes on to the
+    // end of the file.
+    let open = format!("\"{}", field.replace('"', "\"\""));
+    if count(raw, b'"') % 2 == 1 && raw.ends_with(open.as_bytes()) {
+        if !field.contains('\n') {
+            return Some(Damage::CutShort);
+        }
+        let before = count(raw, b'\n') - count(field.as_bytes(), b'\n');
+        let line = last.position()?.line() + before as u64;
+        return Some(Damage::OpenQuote { line });
+    }
+    let ended = matches!(raw.last(), Some(b'\n' | b'\r'));
+    let text = raw.iter().any(|b| !b.is_ascii_control() && *b != b' ');
+    (only_short && !ended && text).then_some(Damage::ShortLastRow)
 }
 
 /// Inspect a delimited file for signs of malformation and, if any are found,

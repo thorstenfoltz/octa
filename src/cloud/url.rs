@@ -165,8 +165,16 @@ fn parse_hf(rest: &str) -> Option<CloudLocation> {
 }
 
 /// `host:port` -> (`host`, port); no port, or one that does not parse, gives
-/// `default_port`.
+/// `default_port`. An IPv6 address is one bare (its last group is no port) or in
+/// brackets, which the returned host drops.
 pub fn split_host_port(authority: &str, default_port: u16) -> (String, u16) {
+    if authority.parse::<std::net::Ipv6Addr>().is_ok() {
+        return (authority.to_string(), default_port);
+    }
+    if let Some((host, rest)) = authority.strip_prefix('[').and_then(|a| a.split_once(']')) {
+        let port = rest.strip_prefix(':').and_then(|p| p.parse().ok());
+        return (host.to_string(), port.unwrap_or(default_port));
+    }
     match authority.rsplit_once(':') {
         Some((host, port)) => match port.parse() {
             Ok(p) => (host.to_string(), p),
@@ -181,6 +189,8 @@ pub fn sftp_authority(host: &str, port: u16) -> String {
     let host = host.trim();
     if port == 22 {
         host.to_string()
+    } else if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
     } else {
         format!("{host}:{port}")
     }

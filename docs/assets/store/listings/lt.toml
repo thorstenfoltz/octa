@@ -1,32 +1,38 @@
 # lt: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite ir apie trisdešimt kitų duomenų formatų iš karto kaip lentelė. Rikiavimas, filtravimas, paieška, redagavimas ir SQL užklausos vietoje, savame kompiuteryje."
+short = "Programa lentelėms peržiūrėti, redaguoti ir analizuoti. Per 50 formatų, tarp jų CSV, XLSX, Parquet, JSON ir SQLite. Nemokama, atvirojo kodo, be paskyros ir be debesies."
 
 long = """
-Octa atveria Parquet, CSV, XLSX, SQLite, DuckDB ir JSON failus bei apie trisdešimt kitų duomenų formatų tiesiogiai kaip lentelę. Importo, sąrankos ar projekto failo nereikia.
+„Octa“ yra programa lentelėms peržiūrėti, redaguoti ir analizuoti. Ji atveria CSV ir XLSX failus, taip pat „Parquet“, JSON, SQLite, SAS, SPSS ir kitus, iš viso daugiau kaip 50 formatų. Nuskaito ir lenteles iš PDF dokumentų.
 
-Lentelę galima rikiuoti, filtruoti ir peržiūrėti per paiešką; langeliai, stulpeliai ir eilutės redaguojami, o kiekvieną pakeitimą galima atšaukti. Kiekvienas atvertas failas DuckDB pasiekiamas kaip SQL lentelė, o kelis failus galima sujungti vienoje užklausoje. Papildomai yra diagramos, stulpelių statistika, dublikatų ir išskirčių aptikimas, suvestinės lentelės ir dviejų failų palyginimas. Milijonų eilučių Parquet failai įkeliami fone.
+Eilutes galima rikiuoti, filtruoti, jose ieškoti, o reikšmes keisti tiesiog langelyje. Kai duomenis reikia sutvarkyti, „Octa“ randa pasikartojančias eilutes, išskirtis, trūkstamas reikšmes ir stulpelius su asmens duomenimis. Yra diagramos, suvestinės lentelės, koreliacijos ir prognozės, o du failus galima palyginti tarpusavyje.
 
-Duomenys Amazon S3, Azure Blob Storage ir Google Cloud Storage arba PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery ir kitose duomenų bazėse atveriami tiesiogiai; rašymo prieiga pagal numatytuosius nustatymus išjungta. Pasirenkamas DI asistentas atsako į klausimus apie duomenis įprasta kalba, naudodamas savą API raktą arba vietinį modelį per Ollama, ir lieka neaktyvus, kol nesukonfigūruotas.
+Atvertiems failams galima rašyti SQL užklausas, net keliems iš karto, pavyzdžiui, CSV eksportui ir SQLite duomenų bazei. Jei faile milijonai eilučių, pirmosios pasirodo iškart, o kitos įkeliamos fone.
 
-Apdorojimas vyksta vietoje, savame kompiuteryje, išskyrus funkcijas, kurioms reikia išorinės API. Sąsaja pateikiama 35 kalbomis. Octa yra laisva programinė įranga pagal MIT licenciją: https://github.com/thorstenfoltz/octa
+„Octa“ jungiasi prie 22 duomenų bazių sistemų, tarp kurių yra PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks ir BigQuery, ir atveria failus iš „Amazon S3“, „Azure Blob Storage“ ir „Google Cloud Storage“.
+
+Yra ir DI asistentas, bet juo naudotis nebūtina. Jis atsako į klausimus apie atvertą lentelę ir pradeda veikti tik tada, kai pridedamas API raktas arba nustatomas vietinis modelis. Visa kita veikia be dirbtinio intelekto.
+
+„Octa“ veikia pačiame kompiuteryje, jai nereikia nei paskyros, nei debesies, ji nerenka naudojimo duomenų. Duomenys iš kompiuterio iškeliauja tik naudojant funkcijas, kurioms būtina išorinė paslauga, pavyzdžiui, duomenų bazė debesyje ar DI modelis internete.
+
+„Octa“ yra nemokama atvirojo kodo programa, platinama pagal MIT licenciją. Sąsaja pateikiama lietuvių ir dar 34 kalbomis. Pirminis kodas skelbiamas „GitHub“: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Apie trisdešimt formatų: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata ir kiti",
-  "DuckDB SQL tiesiogiai bet kuriam atvertam failui, be importo",
-  "Rikiavimas, filtravimas ir paieška paprastu tekstu, pakaitos simboliais arba reguliariosiomis išraiškomis",
-  "Langelių, stulpelių ir eilučių redagavimas su visišku atšaukimu; į duomenų bazę patenka tik pakeitimai",
-  "Diagramos atskiroje kortelėje, eksportas į PNG, SVG arba PDF",
-  "Dviejų failų palyginimas eilutė po eilutės arba įrašas po įrašo",
-  "Stulpelių statistika, dublikatų ir išskirčių aptikimas, suvestinės lentelės",
-  "Milijonų eilučių Parquet failai įkeliami fone",
-  "Tiesioginė prieiga prie Amazon S3, Azure Blob Storage ir Google Cloud Storage",
-  "Ryšys su PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery ir kitomis",
-  "Pasirenkamas DI asistentas su savu API raktu arba vietiniu modeliu",
-  "Taip pat komandinės eilutės įrankis ir Model Context Protocol serveris",
-  "Sąsaja 35 kalbomis",
-  "Laisva atvirojo kodo programinė įranga, MIT licencija",
+  "Daugiau kaip 50 formatų, tarp jų CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS ir Stata",
+  "Tinka ir failams su milijonais eilučių",
+  "Rikiavimas, filtravimas ir paieška, prireikus su pakaitos simboliais ar reguliariosiomis išraiškomis",
+  "Langelių, eilučių ir stulpelių redagavimas tiesiog lentelėje",
+  "Įrašymas pradiniu arba kitu formatu, pavyzdžiui, CSV kaip Parquet",
+  "SQL užklausos atvertiems failams, net keliems iš karto",
+  "Pasikartojančių eilučių, išskirčių, trūkstamų reikšmių ir asmens duomenų paieška",
+  "Diagramų kūrimas ir įrašymas PNG, SVG arba PDF formatu",
+  "Suvestinės lentelės, stulpelių statistika, koreliacijos ir prognozės",
+  "Dviejų failų palyginimas, skirtumai rodomi eilutė po eilutės",
+  "Ryšys su 22 duomenų bazėmis, tarp jų PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks ir BigQuery",
+  "Prieiga prie Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP ir WebDAV",
+  "DI asistentas tik pageidaujant, su savo API raktu arba vietiniu modeliu per „Ollama“",
+  "Nemokama atvirojo kodo programa, be paskyros, be debesies ir be telemetrijos",
 ]
 
 [fields]

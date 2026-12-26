@@ -1487,6 +1487,12 @@ impl OctaApp {
             }
             octa::data::sheet_origin::rebase_after_whole_write(&mut tab.table, &path);
             tab.replace_whole_file = false;
+            // The rows of a view are in a file of their own now, so they are
+            // the tab's to edit.
+            if tab.table.is_view() {
+                tab.table.db_meta = None;
+                tab.sheet_name = None;
+            }
             // A diff-based writer (SQLite / DuckDB) reports the identity the
             // saved rows now have. Without it the rows added this session stay
             // untagged and the next save INSERTs them again.

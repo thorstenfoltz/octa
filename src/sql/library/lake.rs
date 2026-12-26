@@ -8,6 +8,12 @@
 //! says, and the SQL panel runs the user's SQL unsealed. The table is
 //! therefore fetched like a database table ([`LakeConnector`] is the
 //! "server"), and the user's query reads the copy.
+//!
+//! Large plain Parquet files are read the same way when a query needs only a
+//! part of them ([`super::direct`]).
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 use duckdb::Connection;
@@ -74,6 +80,18 @@ fn s3_endpoint(conn: &CloudConnection) -> Option<(String, bool)> {
     Some((host.to_string(), http || conn.allow_http))
 }
 
+/// The DuckDB add-ons that reach `conn`'s storage.
+pub fn storage_extensions(
+    conn: &CloudConnection,
+    creds: Option<&ProviderCreds>,
+) -> Vec<&'static str> {
+    match conn.kind {
+        CloudKind::AzureBlob => vec!["azure"],
+        CloudKind::S3 if matches!(creds, Some(ProviderCreds::Ambient)) => vec!["httpfs", "aws"],
+        _ => vec!["httpfs"],
+    }
+}
+
 /// The DuckDB add-ons a read of `kind` needs, in load order: the table
 /// format's own, then what reaches `conn`'s storage (none for a local table).
 pub fn extensions(
@@ -81,20 +99,11 @@ pub fn extensions(
     conn: Option<&CloudConnection>,
     creds: Option<&ProviderCreds>,
 ) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if let Some(conn) = conn {
-        match (conn.kind, kind) {
-            // Lance reaches S3 through its own store and its own secret.
-            (_, Lake::Lance) => {}
-            (CloudKind::AzureBlob, _) => out.push("azure"),
-            _ => {
-                out.push("httpfs");
-                if matches!(creds, Some(ProviderCreds::Ambient)) && conn.kind == CloudKind::S3 {
-                    out.push("aws");
-                }
-            }
-        }
-    }
+    let mut out = match conn {
+        // Lance reaches S3 through its own store and its own secret.
+        Some(conn) if kind != Lake::Lance => storage_extensions(conn, creds),
+        _ => Vec::new(),
+    };
     out.push(match kind {
         Lake::Delta => "delta",
         Lake::Iceberg => "iceberg",
@@ -250,10 +259,8 @@ pub struct LakeConnector {
 }
 
 impl LakeConnector {
-    /// Open the private connection: load `exts`, run `secrets`, and make
-    /// `main.lake` read the table at `location` (an absolute path or an
-    /// address from [`lake_url`]).
-    pub fn open(kind: Lake, location: &str, secrets: &[String], exts: &[&str]) -> Result<Self> {
+    /// The private connection with `exts` loaded and `secrets` handed over.
+    fn session(secrets: &[String], exts: &[&str]) -> Result<Connection> {
         let conn = private_connection()?;
         for ext in exts {
             conn.execute_batch(&format!("INSTALL {ext}; LOAD {ext};"))
@@ -268,6 +275,65 @@ impl LakeConnector {
             conn.execute_batch(s)
                 .map_err(|e| anyhow!("handing the connection's credentials to DuckDB: {e}"))?;
         }
+        Ok(conn)
+    }
+
+    /// Open the private connection over plain Parquet files: `source` makes
+    /// the SQL that `main.lake` reads, with the connection to describe them.
+    pub fn open_parquet(
+        secrets: &[String],
+        exts: &[&str],
+        source: impl FnOnce(&Connection) -> Result<String>,
+    ) -> Result<Self> {
+        let conn = Self::session(secrets, exts)?;
+        let source = source(&conn)?;
+        conn.execute_batch(&format!("CREATE VIEW main.lake AS SELECT * FROM {source}"))?;
+        Ok(Self { conn })
+    }
+
+    /// The columns of `main.lake`.
+    pub fn columns(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("DESCRIBE main.lake")?;
+        let names = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(names.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Read one block of rows after the other. DuckDB otherwise starts one per
+    /// processor thread, so the first ten rows of a file fetch many blocks.
+    pub fn one_block_at_a_time(&self) -> Result<()> {
+        Ok(self.conn.execute_batch("SET threads = 1")?)
+    }
+
+    /// Write the answer of `select` to the Parquet file `out`. DuckDB writes
+    /// it itself, so every column keeps the type it has in the bucket (lists,
+    /// structs, nanoseconds), as a downloaded file does. `stop` ends it.
+    pub fn copy_to(&self, select: &str, out: &Path, stop: &AtomicBool) -> Result<()> {
+        let handle = self.conn.interrupt_handle();
+        let done = AtomicBool::new(false);
+        let ran = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    if stop.load(Ordering::Relaxed) {
+                        handle.interrupt();
+                    }
+                    std::thread::park_timeout(std::time::Duration::from_millis(50));
+                }
+            });
+            let ran = self.conn.execute_batch(&format!(
+                "COPY ({select}) TO {} (FORMAT parquet)",
+                lit(&out.to_string_lossy())
+            ));
+            done.store(true, Ordering::Relaxed);
+            ran
+        });
+        ran.context("reading the Parquet files in the bucket")
+    }
+
+    /// Open the private connection: load `exts`, run `secrets`, and make
+    /// `main.lake` read the table at `location` (an absolute path or an
+    /// address from [`lake_url`]).
+    pub fn open(kind: Lake, location: &str, secrets: &[String], exts: &[&str]) -> Result<Self> {
+        let conn = Self::session(secrets, exts)?;
         let rk = reader_kind(kind);
         let scan = lakehouse_reader::table_scan(&location.replace('\'', "''"), rk, None)?;
         let columns = lakehouse_reader::describe_columns(&conn, &scan, rk)

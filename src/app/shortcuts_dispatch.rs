@@ -7,6 +7,7 @@ use eframe::egui;
 
 use octa::data::ViewMode;
 use octa::ui::shortcuts::ShortcutAction as SA;
+use strum::IntoEnumIterator;
 
 use super::state::OctaApp;
 use crate::view_modes;
@@ -392,6 +393,9 @@ impl OctaApp {
         // / search bar undoes *text*, not the table, and so the F-key dialog
         // shortcuts don't pop a window out from under the user mid-typing.
         if !text_edit_focused {
+            for a in SA::iter().filter(|a| action_fired(*a)) {
+                self.run_menu_command(ctx, a);
+            }
             if action_fired(SA::ExportWorkbook) {
                 self.open_workbook_dialog();
             }
@@ -696,6 +700,9 @@ impl OctaApp {
             }
             if action_fired(SA::OpenDbExport) {
                 self.open_db_export_for_active_tab(ctx);
+            }
+            if action_fired(SA::LoadIntoDatabase) {
+                self.open_cloud_load_for_active_tab();
             }
             if action_fired(SA::Libraries) {
                 self.open_library_form(None);
@@ -1037,6 +1044,9 @@ impl OctaApp {
             if action_fired(SA::OpenAiReport) {
                 self.show_ai_report_dialog = true;
             }
+            if action_fired(SA::OpenMyAddress) {
+                self.open_my_address(ctx);
+            }
             if action_fired(SA::ToggleCloudBrowser) {
                 self.toggle_cloud_browser();
             }
@@ -1064,7 +1074,7 @@ impl OctaApp {
 
         // --- Handle close request ---
         if ctx.input(|i| i.viewport().close_requested())
-            && (self.tabs.iter().any(|t| t.is_modified()) || !self.cloud_browser.uploads.is_empty())
+            && self.exit_has_work()
             && !self.confirmed_close
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1095,14 +1105,17 @@ impl OctaApp {
         // reading them. What closes by itself once an upload has arrived takes
         // no edits either: nobody would be asked about them. This is the single
         // chokepoint every edit path funnels through, so no other gate is
-        // needed.
+        // needed. A view out of a database file has no rows of its own to
+        // write an edit back to.
         self.readonly_mode
             || self.exit_after_uploads
+            || self.stop_ask == Some(crate::app::dialogs::big_copy::StopAsk::Quit)
             || self.tabs.get(idx).is_some_and(|t| {
                 t.large.is_some()
                     || t.close_after_upload
                     || t.view_task.is_some()
                     || t.holds_rows()
+                    || t.table.is_view()
                     || t.db_origin
                         .as_ref()
                         .is_some_and(|o| !self.db_origin_writable(o))

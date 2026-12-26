@@ -181,6 +181,46 @@ fn with_from(sql: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+impl HanaConnector {
+    /// Run `sql` once and hand its rows to `sink` in batches of `size`, up
+    /// to `cap` rows; the driver fetches the result set as it is read.
+    fn read(
+        &mut self,
+        sql: &str,
+        cap: usize,
+        size: usize,
+        sink: super::batches::Sink<'_>,
+    ) -> Result<()> {
+        let sql = with_from(sql);
+        let mut response = self
+            .conn
+            .statement(sql.as_ref())
+            .map_err(hdb_error)
+            .with_context(|| format!("querying '{}'", self.conn_label))?;
+        let mut out = super::batches::Batches::new(cap, size, sink);
+        // A statement without a result set (DML from the SQL panel) answers
+        // with an empty table, as the other engines do.
+        let Ok(mut rs) = response.get_result_set() else {
+            return out.finish();
+        };
+        out.columns = rs
+            .metadata()
+            .iter()
+            .map(|f| ColumnInfo {
+                name: f.displayname().to_string(),
+                data_type: arrow_type(f.type_id()).to_string(),
+            })
+            .collect();
+        while !out.done()
+            && let Some(row) = rs.next_row().map_err(hdb_error)?
+        {
+            out.rows.push(row.map(cell).collect::<Result<Vec<_>>>()?);
+            out.settle()?;
+        }
+        out.finish()
+    }
+}
+
 impl DbConnector for HanaConnector {
     fn engine(&self) -> DbEngine {
         DbEngine::Hana
@@ -197,47 +237,39 @@ impl DbConnector for HanaConnector {
             .collect())
     }
 
-    fn list_tables(&mut self, _catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+    fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(super::overview::names_only(
+            self.list_tables_with_kind(catalog, schema)?,
+        ))
+    }
+
+    fn list_tables_with_kind(
+        &mut self,
+        _catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, super::overview::TableKind)>> {
         let s = schema.replace('\'', "''");
         let t = self.query(&format!(
-            "SELECT TABLE_NAME AS NAME FROM SYS.TABLES WHERE SCHEMA_NAME = '{s}' \
-             UNION ALL SELECT VIEW_NAME FROM SYS.VIEWS WHERE SCHEMA_NAME = '{s}' ORDER BY 1"
+            "SELECT TABLE_NAME AS NAME, 'TABLE' AS KIND FROM SYS.TABLES WHERE SCHEMA_NAME = '{s}' \
+             UNION ALL SELECT VIEW_NAME, 'VIEW' FROM SYS.VIEWS WHERE SCHEMA_NAME = '{s}' ORDER BY 1"
         ))?;
-        Ok(t.rows
-            .iter()
-            .filter_map(|r| r.first().map(|c| c.to_string()))
-            .collect())
+        Ok(super::overview::named_kinds(&t))
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {
         let cap = crate::formats::initial_load_rows();
-        let sql = with_from(sql);
-        let mut response = self
-            .conn
-            .statement(sql.as_ref())
-            .map_err(hdb_error)
-            .with_context(|| format!("querying '{}'", self.conn_label))?;
-        let mut table = DataTable::empty();
-        // A statement without a result set (DML from the SQL panel) answers
-        // with an empty table, as the other engines do.
-        let Ok(mut rs) = response.get_result_set() else {
-            return Ok(table);
-        };
-        let metadata = rs.metadata();
-        table.columns = metadata
-            .iter()
-            .map(|f| ColumnInfo {
-                name: f.displayname().to_string(),
-                data_type: arrow_type(f.type_id()).to_string(),
-            })
-            .collect();
-        while let Some(row) = rs.next_row().map_err(hdb_error)? {
-            table.rows.push(row.map(cell).collect::<Result<Vec<_>>>()?);
-            if table.rows.len() >= cap {
-                break;
-            }
-        }
-        Ok(table)
+        super::batches::one_table(cap, |cap, size, sink| self.read(sql, cap, size, sink))
+    }
+
+    fn fetch_batches(
+        &mut self,
+        sql: &str,
+        batch_rows: usize,
+        sink: &mut dyn FnMut(DataTable) -> Result<()>,
+    ) -> Result<()> {
+        super::batches::every_batch(batch_rows, sink, |cap, size, sink| {
+            self.read(sql, cap, size, sink)
+        })
     }
 
     fn execute(&mut self, sql: &str) -> Result<u64> {

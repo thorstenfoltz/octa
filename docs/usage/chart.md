@@ -86,6 +86,11 @@ bar is negative, since neither is a share of a total. The category cap
 of Bar applies. To write the classes into the table, use the **ABC
 class** kind of Calculated columns.
 
+## Values without a place
+
+An empty cell, text, `NaN` and infinity have no place on an axis and are left
+out, in every kind of chart. So are values beyond 1e300 in either direction.
+
 ## Dates on the axes
 
 `Date` columns are internally charted as **days since 1970-01-01** and
@@ -145,7 +150,7 @@ The **Customise** collapsible exposes presentation knobs:
   name.
 - **Y-axis label**: same idea.
 - **Legend**: Off / Top-left / Top-right / Bottom-left / Bottom-right.
-- **Grid**: tick **Show grid lines** to render the background grid;
+- **Grid**: tick **Show grid** to render the background grid;
   untick for a clean white plot area.
 - **Series**: per-Y-column **Label** override (used in legend +
   tooltip) and a custom **Colour** picker (tick **Custom** to override

@@ -63,7 +63,7 @@ enabled.
   **File > Export to PDF...** prints the document as the preview shows it.
 - **Notebook view**: a Jupyter notebook cell by cell. Code cells are editable
   and highlighted as Python; Markdown cells show their source. Outputs sit
-  beneath or beside each code cell (Settings, **Notebook output layout**):
+  beneath or beside each code cell (Settings, **Notebook output**):
   text, and pictures (PNG, JPEG, GIF, WebP, SVG) at their own size on a
   white background. Hover a picture for the text the notebook keeps with
   it; click it to open it in the binary viewer, to see it full size, save
@@ -173,7 +173,9 @@ Two entries fix that, depending on whether the file is open yet:
 Both offer JSON, JSON Lines, CSV, TSV, YAML, TOML, XML, Markdown, and Plain
 text. Pick JSON for that `.log` and it parses as JSON, tree view and all,
 exactly as if the file had been named `.json`. Log files holding one JSON
-object per line want **JSON Lines** instead.
+object per line want **JSON Lines** instead. A `.json` file with one object
+per line needs no choice: Octa opens it as JSON Lines and saves it that way
+again.
 
 Nothing on disk is renamed or rewritten: this only changes how Octa reads
 the file. Reopening re-reads from disk, so unsaved edits in that tab are
@@ -333,18 +335,18 @@ too: one row per placemark (`name`, `description`, `folder`, `kind`, and the
 first point's `lat`, `lon`, `altitude`), with lines and polygons drawn whole.
 A `.gpx` file (GPS tracks) opens in the Table view with one row per waypoint,
 track point or route point (`kind`, `track`, `segment`, `name`, `lat`, `lon`,
-`elevation`, `time` in UTC), and **View -> Map** plots those points. Both are
+`elevation`, `time` in UTC), and **View -> Map view** plots those points. Both are
 read-only. GPX extensions such as heart rate, and KML styles, are not read.
 
 You can also plot **any** table that has latitude/longitude columns:
 open a CSV/Parquet/Excel file with columns named `lat`/`latitude` and
-`lon`/`lng`/`long`/`longitude` (numeric, in range) and **View -> Map**
+`lon`/`lng`/`long`/`longitude` (numeric, in range) and **View -> Map view**
 becomes available, drawing one point per row. The Map toolbar shows
 **Lat** / **Lon** dropdowns to correct the column choice; the points
 update live.
 
 Countries mode: a table with a column of countries and no lat/lon pair
-lights up **View > Map** too and opens in **Countries** mode, painting every
+lights up **View > Map view** too and opens in **Countries** mode, painting every
 country by the rows that
 name it. With both kinds of column, the **Points** / **Countries**
 radios switch between them. Three dropdowns steer it:
@@ -448,7 +450,8 @@ named after your columns. `_a` is the row that starts first, `_b` the one that
 starts while `_a` is still running; hover a header for what it holds.
 
 **Rows not drawn.** A row that ends before it starts is counted in the line
-above the timeline (hover it for the row numbers); a row without a start is
+above the timeline (hover it for the row numbers), and so is one whose start or
+end holds something that is not a date, such as `tbd`. A row without a start is
 left out and counted.
 
 **Moving around.** Drag or scroll to move (Shift scrolls sideways), Ctrl and
@@ -460,7 +463,7 @@ axis labels follow the zoom: years, months, days, then hours. Click a bar to sel
 to land on it. The timeline follows the search and column filters.
 
 **Elsewhere.** `octa --overlaps FILE --overlaps-lane room` prints the same
-pairs and exits 1 when there are any; the `find_overlaps` MCP tool does the
+pairs and exits 1 when there are any, or when a start or end cannot be read; the `find_overlaps` MCP tool does the
 same for the Assistant.
 "#;
 
@@ -499,7 +502,10 @@ much of the movement around the trend the pattern explains.
 The season length comes from the spacing, as for the forecast, or from
 **Advanced**. Yearly data and plain numbers need it set there. Two full
 seasons of history are needed; when the split cannot run, the reason is
-shown under the row.
+shown under the row. How much the pattern explains is only said from three full
+seasons on: two always match their own average well, whether there is a pattern
+or not. A missing month or day is fine, the other points keep their place in
+the season.
 
 An example, from `samples/features/monthly_sales.csv` (four years of monthly
 sales with a summer peak), `month` as X and `sales` as Y:
@@ -659,6 +665,11 @@ regardless of window size or DPI.
 Above **Settings > Performance > Chart max points** (default 25,000),
 Histogram / Line / Scatter evenly-spaced downsample. Bar, Box,
 Heatmap and Calendar always work off the full input.
+
+## Values without a place
+
+Empty cells, text, NaN and infinity have no place on an axis and are left
+out, in every kind of chart. So are values beyond 1e300 in either direction.
 
 ## Interacting
 
@@ -1224,8 +1235,8 @@ in the cloud. **Each folder is a table** and **The folder is
 one table** read Parquet, CSV and JSON Lines files and leave out the rest
 (the status line counts them). A folder and a file of one name become
 `orders` and `orders_2`. In the cloud, every file of a table is downloaded the
-first time a query names it and kept while the object is unchanged; each
-query lists the folder again.
+first time a query names it and kept while the object is unchanged (large
+Parquet files are the exception, see below); each query lists the folder again.
 
 A cloud folder read with any choice but **Left out** is listed object by
 object, at any depth, and a public bucket can hold millions of objects. The
@@ -1234,6 +1245,26 @@ Libraries, 100,000 by default, or **Unlimited**), and the query and the
 workspace list say the folder holds more. Point the library at
 a folder further down (`csv/by_year/` rather than the whole bucket), or raise
 the limit.
+
+## Large Parquet files in the cloud
+
+A Parquet table of 64 MB or more, all its files together, is not downloaded
+when a query needs only a part of it. DuckDB reads that part in the bucket: the
+columns the query mentions, the rows its conditions leave, or the first rows of
+a LIMIT. Change the size with **Read Parquet in the bucket from (MB)** under
+Settings > SQL > Libraries: 0 reads every size this way, a very large number
+none.
+
+The files are still downloaded whole when the query needs all of them (SELECT *
+without a condition or a LIMIT), when an up-to-date download is already there,
+when the table holds CSV, JSON or anything else that is not Parquet, over SFTP,
+WebDAV and Hugging Face, on Google Cloud without an HMAC key pair, when a file
+name holds one of `* ? [ ] { } # %`, and when reading in the bucket fails.
+
+What was read is kept and reused while the files are unchanged, by every query
+that needs nothing beyond it. Other columns are read from the bucket again. No
+row limit applies. The first such query downloads DuckDB's `httpfs`, `azure` or
+`aws` add-on.
 
 ## Delta, Iceberg and Lance tables
 
@@ -1308,7 +1339,8 @@ names a table: only the columns the query uses travel, with the conditions its
 WHERE puts on that table alone (text only for `=`, `IN` and `LIKE`), and a
 LIMIT for a plain read. Octa runs the whole query again on what came back, so
 the answer never changes. A fetch holds at most as many rows as the **Initial-load
-row cap**, and the tab says when a table was cut; **Fetch all rows** on the library
+row cap** (cloud files other than Delta, Iceberg and Lance tables have no such
+limit), and the tab says when a table was cut; **Fetch all rows** on the library
 lifts that.
 
 ## Counting and grouping run on the server
@@ -1417,6 +1449,50 @@ Raw view with a banner saying so, rather than showing nothing. That is
 usually the fastest way to see which line is malformed.
 "#;
 
+pub const DAMAGED_FILES: &str = r#"# Damaged Files
+
+A download that broke off, a disk with a bad spot or a copy that ran out of
+space leaves a file that is not all there. Octa opens what it can still read
+and says so in a banner over the table. Read it before you save over the file:
+what is missing from the table is missing from the saved file too.
+
+A file too damaged to open is refused with **This file is damaged or
+incomplete**, followed by what the reader stumbled over.
+
+## What the banner says
+
+- **This file ends too early**: the file stops before its own end. A table,
+  tag, message or statement is still open, or a database is smaller than it
+  says it is.
+- **This file says it holds so many rows, but fewer could be read**: Parquet,
+  ORC and SPSS files state their number of rows.
+- **Some entries in this file are damaged**: messages or contacts of a mail
+  file that could not be read. The others are there.
+- **Its checksums do not match its contents**: the contents changed since the
+  file was written. Do not trust the values. Excel workbooks carry checksums,
+  and so do many Parquet files.
+- **Some characters in this file are damaged**: bytes that are no text, shown
+  as a question mark in a diamond.
+- **A quotation mark is never closed**: everything after it became one value,
+  as in Excel. Go to that line in the **Raw** view and close or delete it.
+- **The last row has fewer values than the others**: a CSV that ends in the
+  middle of a row, often a download that stopped early.
+
+## What nobody can notice
+
+A file without checksums cannot give away a changed value. When a 1 in a CSV
+becomes a 3, the 3 looks like any other number, to Octa and to every other
+program. A CSV cut exactly between two rows looks whole too, and so does a cut
+text, YAML, TOML or log file. If a file matters, compare it with the original,
+for example with **Analyse > Compare folders...**.
+
+A CSV with more rows than the initial-load limit is not checked at its end,
+because the end is not read yet.
+
+The command line prints the same sentences as a warning, the MCP tools return
+them as `damage_note`, and **Batch convert** names them per file in its report.
+"#;
+
 pub const PROTECTED_FILES: &str = r#"# Password-Protected Files
 
 A protected file is not a corrupt file, it is a locked one. Octa opens and
@@ -1436,8 +1512,8 @@ passphrase twice. Only a zip is written, and the window says so every time:
 the file on disk is `report.csv.zip`, holding `report.csv`, encrypted with
 AES-256. Octa opens it (File > Open); so do 7-Zip (Windows) and Keka (Mac).
 The zip tools built into Windows and Mac cannot, so a double-click will not
-work. Tick **Remember** to keep the passphrase in this computer's keychain;
-otherwise it is stored nowhere.
+work. Tick **Remember** to keep the passphrase in this computer's keychain
+(without one, in settings.toml as plain text); otherwise it is stored nowhere.
 
 ## Detection comes first
 
@@ -1458,8 +1534,9 @@ and copy, and asks again. The message never repeats what you tried.
 
 Ticking the box stores the passphrase in your operating system's keyring,
 keyed by the file's full path, so two files with the same name in
-different folders are different secrets. It is never written to
-settings.toml. A stored passphrase that stops working falls through to
+different folders are different secrets. On a computer without a
+keyring it is written to settings.toml as plain text instead, so leave the
+box unticked there if others can read that file. A stored passphrase that stops working falls through to
 the prompt rather than failing with a message about a secret you had
 forgotten existed.
 

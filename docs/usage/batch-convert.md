@@ -38,6 +38,10 @@ report** tab opens with one row per file:
 | `rows`   | Rows written, for successful items                                                                          |
 | `error`  | Why it failed or was skipped                                                                                |
 
+A [damaged file](damaged-files.md) that still opens is converted as far as it
+could be read, and its row says what is wrong with it. A banner on the report
+counts such files.
+
 Cancelling leaves the untouched items as `pending`, so the report always
 says exactly what happened.
 
@@ -100,7 +104,8 @@ Parquet, Arrow or ORC file, `values left empty: price`.
 If two inputs would produce the same name, the later ones get `_2`, `_3`
 and so on in input order. Converting `/jan/data.csv` and `/feb/data.csv`
 into one folder gives `data.parquet` and `data_2.parquet`, never one file
-silently overwriting the other.
+silently overwriting the other. A number an input already has in its own name
+is left out.
 
 An output that already exists is **skipped**, not overwritten, unless you
 ask for it. That is the safe default for a command that can touch a

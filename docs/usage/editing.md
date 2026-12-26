@@ -44,15 +44,15 @@ front never land in a cell behind it.
 
 Values are parsed based on the column's declared type:
 
-| Column type          | Accepts                                                | Notes                                                                                      |
-|----------------------|--------------------------------------------------------|--------------------------------------------------------------------------------------------|
-| `Int64`, `Int32`, …  | Integer digits, with optional `-`                      | Trailing whitespace stripped. Non-numeric → null.                                          |
-| `Float64`, `Float32` | Decimals, scientific notation                          | `1e10` parses; `nan`/`inf` parse to those values.                                          |
-| `Boolean`            | `true`/`false` (case-insensitive), `1`/`0`, `yes`/`no` |                                                                                            |
-| `Utf8`, `LargeUtf8`  | Any text                                               |                                                                                            |
-| `Date32`             | ISO `YYYY-MM-DD` plus common dialects                  | See [Date Inference](../reference/date-inference.md)                                       |
-| `Timestamp`          | ISO 8601 with time                                     |                                                                                            |
-| `Binary`             | Per the active display mode                            | See [**Settings → Table View → Binary display mode**](../reference/settings.md#table-view) |
+| Column type          | Accepts                                                | Notes                                                                                 |
+|----------------------|--------------------------------------------------------|---------------------------------------------------------------------------------------|
+| `Int64`, `Int32`, …  | Integer digits, with optional `-`                      | Trailing whitespace stripped. Non-numeric → null.                                     |
+| `Float64`, `Float32` | Decimals, scientific notation                          | `1e10` parses; `nan`/`inf` parse to those values.                                     |
+| `Boolean`            | `true`/`false` (case-insensitive), `1`/`0`, `yes`/`no` |                                                                                       |
+| `Utf8`, `LargeUtf8`  | Any text                                               |                                                                                       |
+| `Date32`             | ISO `YYYY-MM-DD` plus common dialects                  | See [Date Inference](../reference/date-inference.md)                                  |
+| `Timestamp`          | ISO 8601 with time                                     |                                                                                       |
+| `Binary`             | Per the active display mode                            | See [**Settings → Table View → Binary display**](../reference/settings.md#table-view) |
 
 Edits are tracked in an **overlay**, so the underlying rows aren't
 mutated until **File → Save** or **Edit → Discard all edits**. This

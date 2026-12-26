@@ -15,7 +15,7 @@ fn session_with_pending_tool_call() -> Arc<Mutex<ChatSessionState>> {
 #[test]
 fn cancelling_before_a_tool_ran_leaves_a_replayable_transcript() {
     let state = session_with_pending_tool_call();
-    answer_cancelled_tool_calls(&state);
+    answer_cancelled_tool_calls(&state, Vec::new());
 
     let s = state.lock().unwrap();
     let last = s.messages.last().expect("a result message was appended");
@@ -33,7 +33,7 @@ fn a_transcript_with_nothing_outstanding_is_left_alone() {
     let mut s = ChatSessionState::new("anthropic", "some-model");
     s.messages.push(Message::user_text("hello"));
     let state = Arc::new(Mutex::new(s));
-    answer_cancelled_tool_calls(&state);
+    answer_cancelled_tool_calls(&state, Vec::new());
     assert_eq!(state.lock().unwrap().messages.len(), 1);
 }
 
@@ -263,4 +263,61 @@ fn a_reply_right_after_a_failed_call_carries_a_warning() {
 fn a_reply_without_any_failure_carries_no_warning() {
     let state = run_scripted(vec![vec![ChatEvent::TextDelta("hello".into())]], 12);
     assert!(state.lock().unwrap().error.is_none());
+}
+
+/// A tool that ran before Stop has done its work, a written file included. It
+/// was reported as cancelled, so the next message started from a wrong belief.
+#[test]
+fn cancelling_keeps_the_answers_of_the_tools_that_ran() {
+    let mut s = ChatSessionState::new("anthropic", "some-model");
+    let call = |id: &str| ContentBlock::ToolUse {
+        id: id.into(),
+        name: "write_table".into(),
+        input: serde_json::json!({}),
+    };
+    s.messages
+        .push(Message::assistant(vec![call("ran"), call("waiting")]));
+    let state = Arc::new(Mutex::new(s));
+    let ran = ContentBlock::ToolResult {
+        id: "ran".into(),
+        content: "3 rows written".into(),
+        is_error: false,
+    };
+    answer_cancelled_tool_calls(&state, vec![ran]);
+
+    let s = state.lock().unwrap();
+    match s.messages.last().unwrap().blocks.as_slice() {
+        [
+            ContentBlock::ToolResult {
+                id: a,
+                content,
+                is_error: false,
+            },
+            ContentBlock::ToolResult {
+                id: b,
+                is_error: true,
+                ..
+            },
+        ] => {
+            assert_eq!((a.as_str(), b.as_str()), ("ran", "waiting"));
+            assert_eq!(content, "3 rows written");
+        }
+        other => panic!("one answer per call, got {other:?}"),
+    }
+}
+
+/// The reply stopped after the last allowed round and looked finished.
+#[test]
+fn reaching_the_tool_limit_is_said() {
+    let state = run_scripted(vec![vec![call("a")], vec![call("b")]], 2);
+    let s = state.lock().unwrap();
+    assert_eq!(
+        s.error.as_deref(),
+        Some(
+            octa::i18n::t("chat.tool_limit_reached")
+                .replace("{n}", "2")
+                .replace("{setting}", &octa::i18n::t("chat.max_iterations"))
+                .as_str()
+        )
+    );
 }

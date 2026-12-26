@@ -27,7 +27,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use geo_types::Geometry as GeoGeometry;
-use geojson::{Feature, GeoJson, GeometryValue};
+use geojson::{Feature, GeoJson, GeometryValue, Position};
 use serde_json::Value as JsonValue;
 use wkt::ToWkt;
 
@@ -103,9 +103,11 @@ impl FormatReader for GeoJsonReader {
 /// geometries. Parsing twice would double the JSON deserialisation cost
 /// on large feature collections.
 pub fn read_with_features(path: &Path) -> Result<(DataTable, GeoJsonExtras)> {
-    let raw = crate::data::encoding::read_to_string_detected(path)
+    let (raw, bad) = crate::formats::damage::read_text(path)
         .with_context(|| format!("reading GeoJSON {}", path.display()))?;
-    read_str_with_features(&raw, &path.display().to_string())
+    let (mut table, extras) = read_str_with_features(&raw, &path.display().to_string())?;
+    table.damage.extend(bad);
+    Ok((table, extras))
 }
 
 /// Parse GeoJSON text already in memory. `origin` names the source in error
@@ -114,9 +116,10 @@ pub fn read_with_features(path: &Path) -> Result<(DataTable, GeoJsonExtras)> {
 pub fn read_str_with_features(raw: &str, origin: &str) -> Result<(DataTable, GeoJsonExtras)> {
     let gj: GeoJson = raw
         .parse()
+        .or_else(|e| without_empty_points(raw).ok_or(e))
         .with_context(|| format!("parsing GeoJSON {origin}"))?;
 
-    let features: Vec<Feature> = match gj {
+    let mut features: Vec<Feature> = match gj {
         GeoJson::FeatureCollection(fc) => fc.features,
         GeoJson::Feature(f) => vec![f],
         GeoJson::Geometry(geom) => vec![Feature {
@@ -127,6 +130,10 @@ pub fn read_str_with_features(raw: &str, origin: &str) -> Result<(DataTable, Geo
             foreign_members: None,
         }],
     };
+
+    for f in &mut features {
+        f.geometry.take_if(|g| !has_whole_positions(&g.value));
+    }
 
     // First pass: collect the union of every feature's property keys, in
     // first-seen order. BTreeSet would alphabetise the column list; we
@@ -214,6 +221,41 @@ pub fn read_str_with_features(raw: &str, origin: &str) -> Result<(DataTable, Geo
         features: parsed_features,
     };
     Ok((table, extras))
+}
+
+/// GDAL writes an empty point as `"coordinates": []`. RFC 7946 lets that be read
+/// as no geometry; the parser refuses the whole file over it.
+fn without_empty_points(raw: &str) -> Option<GeoJson> {
+    let mut json: JsonValue = serde_json::from_str(raw).ok()?;
+    for feature in json.get_mut("features")?.as_array_mut()? {
+        let coordinates = feature.pointer("/geometry/coordinates");
+        if coordinates
+            .and_then(JsonValue::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            feature["geometry"] = JsonValue::Null;
+        }
+    }
+    serde_json::from_value(json).ok()
+}
+
+/// Whether every position has a longitude and a latitude. The parser checks that
+/// for points only, and the conversion to `geo-types` panics without the second.
+fn has_whole_positions(value: &GeometryValue) -> bool {
+    let line = |l: &Vec<Position>| l.iter().all(|p| p.len() >= 2);
+    match value {
+        GeometryValue::Point { coordinates } => coordinates.len() >= 2,
+        GeometryValue::MultiPoint { coordinates } | GeometryValue::LineString { coordinates } => {
+            line(coordinates)
+        }
+        GeometryValue::MultiLineString { coordinates } | GeometryValue::Polygon { coordinates } => {
+            coordinates.iter().all(line)
+        }
+        GeometryValue::MultiPolygon { coordinates } => coordinates.iter().flatten().all(line),
+        GeometryValue::GeometryCollection { geometries } => {
+            geometries.iter().all(|g| has_whole_positions(&g.value))
+        }
+    }
 }
 
 /// Convert a `GeometryValue` to its WKT serialisation. `GeometryCollection`

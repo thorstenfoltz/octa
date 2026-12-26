@@ -328,3 +328,21 @@ fn stacked_zones_keep_their_moments() {
     assert_eq!(cells[0].to_string(), "2024-07-01 09:00:00");
     assert_eq!(cells[1].to_string(), "2024-07-01 09:00:00+02:00");
 }
+
+/// One output column has room for one of the two, so the other's values would
+/// be gone without a word. Leaving the column out loses nothing by surprise.
+#[test]
+fn both_spellings_in_one_source_are_refused_when_stacked() {
+    let mut a = DataTable::empty();
+    a.columns = cols(&[("ID", "Int64"), ("id", "Int64")]);
+    a.rows = vec![vec![CellValue::Int(1), CellValue::Int(10)]];
+
+    let strict = union_tables(&[&a], &plan_union(&[&a.columns], false)).unwrap();
+    assert_eq!(strict.rows, a.rows);
+
+    let mut folded = plan_union(&[&a.columns], true);
+    let why = union_tables(&[&a], &folded).unwrap_err().to_string();
+    assert!(why.contains("ID and id"), "{why}");
+    folded.columns[0].include = false;
+    assert!(union_tables(&[&a], &folded).is_ok());
+}

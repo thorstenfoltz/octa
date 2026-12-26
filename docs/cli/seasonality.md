@@ -38,14 +38,23 @@ The season length and how much of the movement around the trend the pattern
 explains go to stderr:
 
 ```text
-season length: 12, the pattern explains 100% of the movement around the trend
+season length: 12, the pattern explains 99% of the movement around the trend
 ```
 
 The season is read from the spacing (24 hourly, 7 daily, 52 weekly, 12
 monthly, 4 quarterly); yearly data and plain numbers need
 `--seasonality-season`. Two full seasons of history are needed, and the x
 values must be evenly spaced; bucket uneven data first, for example with
-[`--resample`](timeseries.md). Either problem exits 1 with the reason.
+[`--resample`](timeseries.md). Either problem exits 1 with the reason. A
+missing month or day is fine: the other points keep their place in the season.
+
+With fewer than three full seasons no percentage is given. Two seasons always
+match their own average well, whether there is a pattern or not, so the number
+would mean nothing:
+
+```text
+season length: 12, fewer than three seasons: too few to say how much the pattern explains
+```
 
 ## See also
 

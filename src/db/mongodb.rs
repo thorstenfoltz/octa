@@ -866,13 +866,38 @@ impl DbConnector for MongoConnector {
         Ok(names)
     }
 
-    fn list_tables(&mut self, _catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
-        let mut names = wait(self.client.database(schema).list_collection_names())
-            .map_err(mongo_error)
-            .with_context(|| format!("listing the collections of {schema}"))?;
-        names.retain(|n| !n.starts_with("system."));
-        names.sort();
-        Ok(names)
+    fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(crate::db::overview::names_only(
+            self.list_tables_with_kind(catalog, schema)?,
+        ))
+    }
+
+    /// Collections and views (`collection_type`), system collections left
+    /// out.
+    fn list_tables_with_kind(
+        &mut self,
+        _catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, crate::db::overview::TableKind)>> {
+        use crate::db::overview::TableKind;
+        let db = self.client.database(schema);
+        let specs: Vec<mongodb::results::CollectionSpecification> =
+            wait(async { db.list_collections().await?.try_collect().await })
+                .map_err(mongo_error)
+                .with_context(|| format!("listing the collections of {schema}"))?;
+        let mut out: Vec<(String, TableKind)> = specs
+            .into_iter()
+            .filter(|s| !s.name.starts_with("system."))
+            .map(|s| {
+                let kind = match s.collection_type {
+                    mongodb::results::CollectionType::View => TableKind::View,
+                    _ => TableKind::Table,
+                };
+                (s.name, kind)
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
     }
 
     /// `$collStats` per collection: documents and bytes on disk. A view has

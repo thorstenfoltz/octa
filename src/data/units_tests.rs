@@ -131,3 +131,48 @@ fn a_tiny_column_is_not_enough_to_go_on() {
 fn a_column_of_plain_numbers_is_not_detected() {
     assert_eq!(detect_column(&col(&["1", "2", "3", "4"])), None);
 }
+
+/// A currency code is compared with the first and last bytes of the text, and
+/// those can end in the middle of a letter. Cutting there was a panic.
+#[test]
+fn text_in_any_alphabet_is_read_without_a_panic() {
+    for v in [
+        "€",
+        "€5 und €7",
+        "₿12",
+        "über",
+        "é",
+        "naïve",
+        "José",
+        "Ömer",
+        "日本",
+        "Привет",
+    ] {
+        assert!(parse_value(v).is_none(), "{v} is no number with a unit");
+        assert!(detect_column(&[Some(v); 12]).is_none(), "{v}");
+    }
+}
+
+/// The signs people type, on either side of the number.
+#[test]
+fn currency_signs_are_read_like_their_codes() {
+    for (text, number, unit) in [
+        ("\u{20ac}5", 5.0, "\u{20ac}"),
+        ("5 \u{20ac}", 5.0, "\u{20ac}"),
+        ("1.234,56 \u{20ac}", 1234.56, "\u{20ac}"),
+        ("\u{a3}3.50", 3.5, "\u{a3}"),
+        ("\u{a5}1200", 1200.0, "\u{a5}"),
+        ("12,50 z\u{142}", 12.5, "z\u{142}"),
+        ("99 K\u{10d}", 99.0, "K\u{10d}"),
+    ] {
+        let p = parse_value(text).unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(
+            (p.number, p.unit.as_str(), p.flavour),
+            (number, unit, Flavour::Currency),
+            "{text}"
+        );
+    }
+    let d =
+        detect_column(&col(&["\u{20ac}5", "7 \u{20ac}", "1.234,56 \u{20ac}"])).expect("detected");
+    assert_eq!((d.flavour, d.mixed_units), (Flavour::Currency, false));
+}

@@ -105,7 +105,7 @@ fn run_turn(state: &Arc<Mutex<ChatSessionState>>, req: TurnRequest, ctx: &egui::
 
     while rounds < max_iterations.max(1) {
         if cancel.load(Ordering::Relaxed) {
-            answer_cancelled_tool_calls(state);
+            answer_cancelled_tool_calls(state, Vec::new());
             return;
         }
 
@@ -207,7 +207,7 @@ fn run_turn(state: &Arc<Mutex<ChatSessionState>>, req: TurnRequest, ctx: &egui::
             return;
         }
         if cancel.load(Ordering::Relaxed) {
-            answer_cancelled_tool_calls(state);
+            answer_cancelled_tool_calls(state, Vec::new());
             return;
         }
 
@@ -265,7 +265,7 @@ fn run_turn(state: &Arc<Mutex<ChatSessionState>>, req: TurnRequest, ctx: &egui::
         let mut round_failed = false;
         for (id, name, input) in tool_calls {
             if cancel.load(Ordering::Relaxed) {
-                answer_cancelled_tool_calls(state);
+                answer_cancelled_tool_calls(state, result_blocks);
                 return;
             }
             let args_bytes = input.to_string().len();
@@ -385,6 +385,18 @@ fn run_turn(state: &Arc<Mutex<ChatSessionState>>, req: TurnRequest, ctx: &egui::
         }
         // Loop: send the tool results back for the model's next step.
     }
+
+    // Out of rounds with the model still working: without a word, the reply
+    // looks finished. A Stop during the last tool is the user's own doing.
+    if !cancel.load(Ordering::Relaxed) {
+        set_error_if_current(
+            state,
+            &running,
+            octa::i18n::t("chat.tool_limit_reached")
+                .replace("{n}", &rounds.to_string())
+                .replace("{setting}", &octa::i18n::t("chat.max_iterations")),
+        );
+    }
 }
 
 /// Record the request about to go out as a new trace step.
@@ -439,8 +451,10 @@ fn trace_step(
 /// `tool_use` has no matching `tool_result`. The session was therefore broken
 /// for good: every later turn failed with the same error and only "New chat"
 /// recovered it. One synthetic result per outstanding call keeps the
-/// transcript valid, and says plainly what happened.
-fn answer_cancelled_tool_calls(state: &Arc<Mutex<ChatSessionState>>) {
+/// transcript valid, and says plainly what happened. `ran` holds the results of
+/// the calls that were done before the cancel: those keep their own answer, or
+/// the model would believe a file it wrote was never written.
+fn answer_cancelled_tool_calls(state: &Arc<Mutex<ChatSessionState>>, mut ran: Vec<ContentBlock>) {
     let Ok(mut s) = state.lock() else {
         return;
     };
@@ -454,11 +468,19 @@ fn answer_cancelled_tool_calls(state: &Arc<Mutex<ChatSessionState>>) {
         .blocks
         .iter()
         .filter_map(|b| match b {
-            ContentBlock::ToolUse { id, .. } => Some(ContentBlock::ToolResult {
-                id: id.clone(),
-                content: "Cancelled by the user.".to_string(),
-                is_error: true,
-            }),
+            ContentBlock::ToolUse { id, .. } => {
+                let done = ran.iter().position(
+                    |r| matches!(r, ContentBlock::ToolResult { id: done, .. } if done == id),
+                );
+                Some(match done {
+                    Some(i) => ran.swap_remove(i),
+                    None => ContentBlock::ToolResult {
+                        id: id.clone(),
+                        content: "Cancelled by the user.".to_string(),
+                        is_error: true,
+                    },
+                })
+            }
             _ => None,
         })
         .collect();

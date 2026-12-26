@@ -146,6 +146,8 @@ impl OctaApp {
             close_queue: Vec::new(),
             exit_queue: None,
             exit_after_uploads: false,
+            exit_after_copies: None,
+            stop_ask: None,
             sql_snippets_window_size: octa::ui::settings::DialogSize::default(),
             chat_prompts: super::chat_prompts::load(),
             chat_prompt_save: None,
@@ -168,6 +170,7 @@ impl OctaApp {
             show_open_confirm: false,
             show_about_dialog: false,
             show_ai_report_dialog: false,
+            my_address: None,
             last_work_calendar: None,
             show_documentation_dialog: false,
             documentation_size: octa::ui::settings::DialogSize::Normal,
@@ -257,8 +260,10 @@ impl OctaApp {
             rel_map_dialog: None,
             run_flow: None,
             db_copy_dialog: None,
+            closed_db_copies: Vec::new(),
             db_export_dialog: None,
             cloud_transfer_dialog: None,
+            closed_transfers: Vec::new(),
             cloud_upload_dialog: None,
             pending_uploads: Vec::new(),
             pending_parse_modal: None,
@@ -333,6 +338,7 @@ impl OctaApp {
             logo_click_count: 0,
             logo_last_click: None,
             rainbow_active: false,
+            eggs: Default::default(),
             readonly_mode: false,
             pending_readonly_notice: None,
             startup_pin_load_done: false,
@@ -345,6 +351,7 @@ impl OctaApp {
             apply_recipe_dialog: None,
             recipe_key_dialog: None,
             api_pending_open: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            api_reads: Vec::new(),
             pending_tab_edits: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cloud_browser: super::cloud_browser::CloudBrowserState::default(),
             db_browser: super::db_browser::DbBrowserState::default(),
@@ -370,8 +377,9 @@ impl OctaApp {
             files: Vec<String>,
         }
         Self::recent_files_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| toml::from_str::<RecentData>(&s).ok())
+            .and_then(|p| {
+                octa::config_paths::read_own(&p, |s| toml::from_str::<RecentData>(s).ok())
+            })
             .map(|d| d.files)
             .unwrap_or_default()
     }
@@ -388,7 +396,9 @@ impl OctaApp {
             if let Ok(contents) = toml::to_string_pretty(&RecentData {
                 files: &self.recent_files,
             }) {
-                let _ = std::fs::write(path, contents);
+                let _ = octa::formats::write_atomically(&path, |tmp| {
+                    Ok(std::fs::write(tmp, contents)?)
+                });
             }
         }
     }

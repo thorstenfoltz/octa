@@ -805,6 +805,9 @@ jobs:
           # Into the local daemon, for the save below; docker-publish pushes.
           load: true
           push: false
+          # The attestation buildx adds by default shows up on ghcr.io as extra
+          # untagged versions of every tag. Nothing reads it.
+          provenance: false
           # Stamps the binary's embedded CARGO_PKG_VERSION so `octa --version`
           # inside the image matches the release tag.
           build-args: |

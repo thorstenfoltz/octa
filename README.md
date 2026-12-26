@@ -187,6 +187,12 @@ docker run --rm -v "$PWD:/data" ghcr.io/thorstenfoltz/octa --schema /data/file.p
 See the [container docs](https://thorstenfoltz.github.io/octa/cli/docker/) for
 the MCP invocation and Podman.
 
+## Articles
+
+- [Octa: A Local Tool for Exploring and Working with Data](https://medium.com/@thorsten.foltz/octa-a-local-tool-for-exploring-and-working-with-data-4825a0732933)
+- [Files, Formats and Views. Getting to Know Octa, Part 1](https://medium.com/@thorsten.foltz/files-formats-and-views-getting-to-know-octa-part-1-5a9d4205dace)
+- [SQL Across Data Sources. Getting to Know Octa, Part 2](https://medium.com/@thorsten.foltz/sql-across-data-sources-getting-to-know-octa-part-2-8e460952e2a0)
+
 ## License
 
 [MIT](LICENSE)

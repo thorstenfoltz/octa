@@ -54,7 +54,8 @@ From the data, not from a parameter:
 
 `headline` is a plain sentence, because `D = 0.184, p = 0.003` is not an answer
 anyone can act on. `headline_id` is the stable machine form: `same`, `higher`,
-`lower`, `category_moved` or `different`. `verdict` is `same` or `different` at
+`lower`, `wider`, `narrower`, `category_moved` or `different`. `wider` and
+`narrower` mean that the middle value stayed and the spread around it changed. `verdict` is `same` or `different` at
 p = 0.05. `degrees_of_freedom` is null for the Kolmogorov-Smirnov test.
 
 For categories the headline names the category whose share moved most.

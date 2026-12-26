@@ -6,6 +6,11 @@ name, gender, country, birthdate, ip, ...) and its **values** (email, phone,
 IP, credit card, IBAN, SSN, date, postal-code shapes), so header-only fields
 like names or country are found while plain number columns are not.
 
+Digits alone are not enough. A card number and an IBAN must pass their check
+digits, and digits count as a phone number when they are written like one
+(`+49 30 123456`, `(030) 12 34 56`) or when the header says phone. So amounts,
+coordinates, barcodes and order numbers stay out.
+
 ## When to use
 
 - Finding sensitive columns before sharing or exporting a file.

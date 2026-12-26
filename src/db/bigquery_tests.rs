@@ -115,35 +115,57 @@ fn time_and_interval_columns_read_typed() {
     assert_eq!(t.rows[1][1], CellValue::String("1-0 0 0:0:0".into()));
 }
 
-fn bq_conn(database: &str, billing: Option<&str>) -> DbConnection {
-    let mut c = DbConnection::file("id".into(), "bq", DbEngine::BigQuery, "", false);
-    c.database = database.into();
-    c.billing_project = billing.map(str::to_string);
-    c
-}
-
-/// Every query is a job, and a job runs in the billing project. Without one
-/// the Database project pays, as before the field existed.
-#[test]
-fn jobs_run_in_the_billing_project_and_fall_back_to_database() {
-    assert_eq!(
-        job_project(&bq_conn("bigquery-public-data", Some("mine"))),
-        "mine"
-    );
-    assert_eq!(job_project(&bq_conn("mine", None)), "mine");
-    assert_eq!(job_project(&bq_conn(" mine ", Some("  "))), "mine");
-}
-
 /// Google's project list names only projects the account belongs to, so a
-/// public project in Database would never show in the sidebar.
+/// public project named under Also show would never show in the sidebar.
 #[test]
-fn the_database_project_is_always_a_catalog() {
+fn the_database_and_also_show_projects_are_always_catalogs() {
     let ids = vec!["b".to_string(), "a".to_string()];
+    let shown = [
+        "a".to_string(),
+        " bigquery-public-data ".to_string(),
+        String::new(),
+    ];
     assert_eq!(
-        with_project(ids.clone(), "bigquery-public-data"),
+        with_projects(ids, &shown),
         ["a", "b", "bigquery-public-data"]
     );
-    assert_eq!(with_project(ids, "a"), ["a", "b"]);
+}
+
+#[test]
+fn several_projects_split_at_commas_semicolons_and_spaces() {
+    assert_eq!(
+        split_projects(" bigquery-public-data, other;third  other\t"),
+        ["bigquery-public-data", "other", "third"]
+    );
+    assert!(split_projects(" , ").is_empty());
+}
+
+/// Before 0.23.2 Database was the browsed project and `billing_project` the
+/// paying one. Today Database pays and the browsed one is shown besides.
+#[test]
+fn an_old_billing_project_becomes_the_database() {
+    assert_eq!(
+        settle_billing_project("bigquery-public-data", "mine", &[]),
+        ("mine".to_string(), vec!["bigquery-public-data".to_string()])
+    );
+    // Nothing to move: no billing project, or the same one.
+    assert_eq!(
+        settle_billing_project(" mine ", "  ", &["x".to_string()]),
+        ("mine".to_string(), vec!["x".to_string()])
+    );
+    assert_eq!(
+        settle_billing_project("mine", "mine", &[]),
+        ("mine".to_string(), vec![])
+    );
+    // The paying project is not listed twice, nor is a repeat.
+    assert_eq!(
+        settle_billing_project(
+            "bigquery-public-data",
+            "mine",
+            &["mine".to_string(), "bigquery-public-data".to_string()]
+        ),
+        ("mine".to_string(), vec!["bigquery-public-data".to_string()])
+    );
 }
 
 /// `datasets.list` answers 50 at a time; bigquery-public-data holds hundreds.
@@ -183,12 +205,154 @@ fn a_page_query_joins_onto_a_path_with_or_without_a_query() {
 }
 
 #[test]
-fn a_missing_jobs_permission_points_at_billing_project() {
+fn a_missing_jobs_permission_points_at_database_and_also_show() {
     let e = anyhow::anyhow!(
         "HTTP 403: Access Denied: Project bigquery-public-data: User does not have \
          bigquery.jobs.create permission in project bigquery-public-data"
     );
-    assert!(format!("{:#}", jobs_create_hint(e)).contains("Billing project"));
+    let said = format!("{:#}", jobs_create_hint(e));
+    assert!(
+        said.contains("Database") && said.contains("Also show projects"),
+        "{said}"
+    );
     let other = anyhow::anyhow!("HTTP 404: Not found");
-    assert!(!format!("{:#}", jobs_create_hint(other)).contains("Billing project"));
+    assert!(!format!("{:#}", jobs_create_hint(other)).contains("Also show"));
+}
+
+/// `tables.list` names each item's type; views and materialised views are
+/// marked, tables, external tables and snapshots are not.
+#[test]
+fn listed_tables_carry_their_type() {
+    use crate::db::overview::TableKind;
+    let items: Vec<Value> = serde_json::from_str(
+        r#"[
+          {"tableReference": {"tableId": "orders"}, "type": "TABLE"},
+          {"tableReference": {"tableId": "v_daily"}, "type": "VIEW"},
+          {"tableReference": {"tableId": "mv_sum"}, "type": "MATERIALIZED_VIEW"},
+          {"tableReference": {"tableId": "ext"}, "type": "EXTERNAL"},
+          {"tableReference": {"tableId": "snap"}, "type": "SNAPSHOT"},
+          {"type": "TABLE"}
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        table_kinds(&items),
+        vec![
+            ("orders".to_string(), TableKind::Table),
+            ("v_daily".to_string(), TableKind::View),
+            ("mv_sum".to_string(), TableKind::View),
+            ("ext".to_string(), TableKind::Table),
+            ("snap".to_string(), TableKind::Table),
+        ]
+    );
+}
+
+/// A copy or export runs ONE query job and reads its pages: a job per
+/// 50,000 rows billed the whole table once per page. The fake server hands
+/// out the numbers 1 to 7 in pages of the size asked, and counts jobs.
+#[test]
+fn fetch_batches_runs_one_job_and_reads_its_pages() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const TOTAL: usize = 7;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let jobs = Arc::new(AtomicUsize::new(0));
+    let counted = jobs.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let target = first.split(' ').nth(1).unwrap().to_string();
+            let (page, from) = if first.starts_with("POST") {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                (v["maxResults"].as_u64().unwrap() as usize, 0)
+            } else {
+                let arg = |k: &str| {
+                    target
+                        .split(['?', '&'])
+                        .find_map(|kv| kv.strip_prefix(k))
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap()
+                };
+                (arg("maxResults="), arg("pageToken="))
+            };
+            let to = (from + page).min(TOTAL);
+            let rows: Vec<Value> = (from..to)
+                .map(|i| serde_json::json!({ "f": [{ "v": (i + 1).to_string() }] }))
+                .collect();
+            let mut answer = serde_json::json!({
+                "jobComplete": true,
+                "jobReference": { "jobId": "j" },
+                "schema": { "fields": [{ "name": "n", "type": "INTEGER" }] },
+                "rows": rows,
+            });
+            if to < TOTAL {
+                answer["pageToken"] = to.to_string().into();
+            }
+            let text = answer.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                text.len()
+            )
+            .unwrap();
+        }
+    });
+    let mut c = BigQueryConnector {
+        client: RestClient::new(format!("http://{addr}")),
+        bearer: "token".into(),
+        project: "p".into(),
+        also_show: Vec::new(),
+        conn_label: "bq".into(),
+        timeout_secs: 5,
+        cancel: CancelFlag::new(),
+        in_flight: InFlight::default(),
+    };
+    let mut batches = Vec::new();
+    c.fetch_batches("SELECT n FROM t", 3, &mut |t| {
+        batches.push(t.rows.iter().map(|r| r[0].to_string()).collect::<Vec<_>>());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        batches,
+        vec![vec!["1", "2", "3"], vec!["4", "5", "6"], vec!["7"]]
+    );
+    assert_eq!(jobs.load(Ordering::SeqCst), 1, "one job");
+}
+
+#[test]
+fn a_script_is_sent_and_a_lone_begin_is_not() {
+    let (address, seen) = crate::db::test_server::refusing();
+    let mut c = BigQueryConnector {
+        client: RestClient::new(address),
+        bearer: "token".into(),
+        project: "p".into(),
+        also_show: Vec::new(),
+        conn_label: "bq".into(),
+        timeout_secs: 5,
+        cancel: CancelFlag::new(),
+        in_flight: InFlight::default(),
+    };
+    crate::db::test_server::only_scripts_are_sent(&mut c, &seen);
 }

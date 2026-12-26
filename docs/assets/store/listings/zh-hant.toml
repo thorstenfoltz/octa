@@ -1,32 +1,38 @@
 # zh-hant: Taiwan wording (列 = row, 欄 = column), written in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet、CSV、XLSX、SQLite 等約三十種資料格式即刻以表格呈現。排序、篩選、搜尋、編輯與 SQL 查詢均在本機完成。"
+short = "檢視、編輯與分析表格資料的桌面軟體，支援 CSV、XLSX、Parquet、JSON、SQLite 等 50 多種格式。免費開源，不必註冊帳號，也不需要雲端。"
 
 long = """
-Octa 可直接以表格形式開啟 Parquet、CSV、XLSX、SQLite、DuckDB、JSON 檔案以及約三十種其他資料格式，無需匯入、設定或專案檔案。
+Octa 是一套免費的桌面軟體，用途是檢視、編輯與分析表格資料。CSV 和 XLSX 之外，Parquet、JSON、SQLite、SAS、SPSS 也都能開啟，總共支援 50 多種格式，就連 PDF 文件裡的表格也讀得到。
 
-表格支援排序、篩選和搜尋；儲存格、欄和列均可編輯，所有修改都可復原。每個開啟的檔案都會作為 SQL 資料表提供給 DuckDB，多個檔案可在同一條查詢中聯結。此外還提供圖表、欄統計、重複值與離群值偵測、樞紐分析表以及兩個檔案的比較。數百萬列的 Parquet 檔案在背景載入。
+表格可以排序、篩選、搜尋，內容直接在儲存格裡修改。需要整理資料的時候，Octa 會找出重複列、離群值、遺漏值，以及含有個資的欄位。圖表、樞紐分析表、相關性與預測功能都已內建，也能比對兩個檔案的差異。
 
-存放在 Amazon S3、Azure Blob Storage、Google Cloud Storage 中的資料，以及 PostgreSQL、MySQL、SQL Server、Snowflake、BigQuery 等資料庫，均可直接開啟；寫入權限預設關閉。選用的 AI 助理使用自有 API 金鑰或透過 Ollama 執行的本機模型，以自然語言回答關於資料的問題，在完成設定前不會啟用。
+已開啟的檔案可以用 SQL 查詢，而且能同時查詢好幾個檔案，像是一份 CSV 匯出檔加上一個 SQLite 資料庫。就算檔案有數百萬列，前面的內容也會馬上出現，其餘在背景載入。
 
-除所用功能需要外部 API 的情況外，全部處理均在本機完成。介面提供 35 種語言。Octa 是 MIT 授權條款下的自由軟體：https://github.com/thorstenfoltz/octa
+Octa 能連線到 22 種資料庫系統，例如 PostgreSQL、MySQL、SQL Server、Oracle、Snowflake、Databricks 與 BigQuery，也能開啟 Amazon S3、Azure Blob Storage 和 Google Cloud Storage 上的檔案。
+
+程式另外附有 AI 助理，不想用也沒關係。它會回答與目前表格相關的問題，要先設定 API 金鑰或本機模型才會啟用，其他功能完全不需要 AI。
+
+Octa 在自己的電腦上執行，不需要帳號，不需要雲端，也不會蒐集使用資料。只有需要外部服務的功能，例如雲端資料庫或線上 AI 模型，才會把資料傳到電腦以外的地方。
+
+Octa 採用 MIT 授權，是免費的開源軟體，介面提供繁體中文等 35 種語言。原始碼公開在 GitHub：https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "約三十種格式：Parquet、CSV、XLSX、SQLite、DuckDB、JSON、Arrow、Avro、ORC、SAS、SPSS、Stata 等",
-  "對任何已開啟的檔案直接執行 DuckDB SQL，無需匯入",
-  "支援純文字、萬用字元或規則運算式的排序、篩選與搜尋",
-  "編輯儲存格、欄和列，全部可復原；寫入資料庫的只有變更部分",
-  "圖表位於獨立分頁，可匯出為 PNG、SVG 或 PDF",
-  "逐列或逐筆記錄比較兩個檔案",
-  "欄統計、重複值與離群值偵測、樞紐分析表",
-  "數百萬列的 Parquet 檔案在背景載入",
-  "直接存取 Amazon S3、Azure Blob Storage 和 Google Cloud Storage",
-  "連線 PostgreSQL、MySQL、SQL Server、Snowflake、BigQuery 等資料庫",
-  "選用的 AI 助理，使用自有 API 金鑰或本機模型",
-  "同時提供命令列工具和 Model Context Protocol 伺服器",
-  "介面支援 35 種語言",
-  "自由開放原始碼軟體，MIT 授權條款",
+  "支援 50 多種格式，包括 CSV、XLSX、ODS、JSON、XML、Parquet、SQLite、DuckDB、SAS、SPSS 與 Stata",
+  "數百萬列的大型檔案也適用",
+  "排序、篩選與搜尋，必要時可用萬用字元或正規表示式",
+  "直接在表格裡編輯儲存格、列與欄",
+  "以原本的格式儲存，或轉存成其他格式，例如把 CSV 存成 Parquet",
+  "用 SQL 查詢已開啟的檔案，也能跨檔案查詢",
+  "找出重複列、離群值、遺漏值與個資",
+  "製作圖表，並存成 PNG、SVG 或 PDF",
+  "樞紐分析表、欄統計、相關性與預測",
+  "比對兩個檔案，逐列顯示差異",
+  "連線到 22 種資料庫，包括 PostgreSQL、MySQL、SQL Server、Oracle、Snowflake、Databricks 與 BigQuery",
+  "存取 Amazon S3、Azure Blob Storage、Google Cloud Storage、SFTP 與 WebDAV",
+  "AI 助理可用可不用，搭配自己的 API 金鑰，或透過 Ollama 使用本機模型",
+  "免費開源軟體，不需帳號，不需雲端，沒有遙測",
 ]
 
 [fields]

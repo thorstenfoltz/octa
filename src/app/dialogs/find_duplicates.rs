@@ -421,19 +421,13 @@ pub(crate) fn drop_duplicates(app: &mut OctaApp, key_cols: &[usize], keep: KeepW
     // Merge pending cell edits so dedupe sees the visible values.
     app.tabs[active].table.apply_edits();
 
-    // The engine tells us exactly which original rows to drop, in descending
-    // order. Delete each (highest first, so indices don't shift) and coalesce
-    // the per-row DeleteRow undo actions into one Batch, so a single Ctrl+Z
-    // restores the full table.
+    // The engine tells us exactly which original rows to drop. They go in one
+    // undo step, so a single Ctrl+Z restores the full table.
     let dropped = dedupe_dropped_indices(&app.tabs[active].table, key_cols, keep);
     let removed = dropped.len();
 
     if removed > 0 {
-        let undo_start = app.tabs[active].table.undo_stack.len();
-        for row_idx in dropped {
-            app.tabs[active].table.delete_row(row_idx);
-        }
-        app.tabs[active].table.coalesce_undo_since(undo_start);
+        app.tabs[active].table.delete_rows(&dropped);
         app.tabs[active].table.structural_changes = true;
         app.tabs[active].filter_dirty = true;
         app.tabs[active].table_state.widths_initialized = false;

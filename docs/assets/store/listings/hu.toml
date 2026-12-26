@@ -1,32 +1,38 @@
 # hu: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite és mintegy harminc további adatformátum azonnal táblázatként. Rendezés, szűrés, keresés, szerkesztés és SQL-lekérdezés, helyben, a saját gépen."
+short = "Táblázatok megtekintése, szerkesztése és elemzése több mint 50 formátumban, például CSV, XLSX, Parquet, JSON és SQLite. Ingyenes, nyílt forráskódú, fiók és felhő nélkül."
 
 long = """
-Az Octa a Parquet, CSV, XLSX, SQLite, DuckDB és JSON fájlokat, valamint mintegy harminc további adatformátumot közvetlenül táblázatként nyitja meg. Importálásra, beállításra vagy projektfájlra nincs szükség.
+Az Octa táblázatok megtekintésére, szerkesztésére és elemzésére készült program. A CSV és az XLSX mellett megnyitja a Parquet, JSON, SQLite, SAS és SPSS fájlokat is, összesen több mint 50 formátumot. A PDF dokumentumokban lévő táblázatokat is be tudja olvasni.
 
-A táblázat rendezhető, szűrhető és kereshető; a cellák, oszlopok és sorok szerkeszthetők, és minden módosítás visszavonható. Minden megnyitott fájl SQL-táblaként érhető el a DuckDB-ben, több fájl pedig egyetlen lekérdezésben összekapcsolható. Ehhez jönnek a diagramok, az oszlopstatisztikák, a duplikátumok és kiugró értékek felismerése, a kimutatások és két fájl összehasonlítása. A többmillió soros Parquet fájlok a háttérben töltődnek be.
+A táblázat rendezhető, szűrhető és kereshető, az értékek pedig közvetlenül a cellában módosíthatók. Adattisztításkor az Octa megtalálja az ismétlődő sorokat, a kiugró és a hiányzó értékeket, valamint a személyes adatokat tartalmazó oszlopokat. Diagramok, kimutatások, korrelációk és előrejelzések is készíthetők vele, és két fájl össze is hasonlítható.
 
-Az Amazon S3-ban, az Azure Blob Storage-ban és a Google Cloud Storage-ban, illetve a PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery és más adatbázisokban tárolt adatok közvetlenül megnyithatók; az írási hozzáférés alapértelmezés szerint ki van kapcsolva. Egy opcionális MI-asszisztens hétköznapi nyelven válaszol az adatokra vonatkozó kérdésekre, saját API-kulccsal vagy Ollama-n keresztül futó helyi modellel, és beállításig inaktív marad.
+A megnyitott fájlok SQL-lel is lekérdezhetők, akár több egyszerre, például egy CSV-export és egy SQLite-adatbázis. A több millió soros fájloknál az első sorok azonnal megjelennek, a többi a háttérben töltődik be.
 
-A feldolgozás helyben, a saját gépen történik, kivéve ha a használt funkció külső API-t igényel. A felület 35 nyelven érhető el. Az Octa szabad szoftver MIT-licenc alatt: https://github.com/thorstenfoltz/octa
+Az Octa 22 adatbázisrendszerhez csatlakozik, köztük a PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks és BigQuery rendszerekhez, és megnyitja az Amazon S3, az Azure Blob Storage és a Google Cloud Storage tárhelyén lévő fájlokat is.
+
+MI-asszisztens is van benne, de használata nem kötelező. A megnyitott táblázattal kapcsolatos kérdésekre válaszol, és csak akkor kapcsol be, ha már be van állítva egy API-kulcs vagy egy helyi modell. Minden más MI nélkül is működik.
+
+Az Octa a saját számítógépen fut, nem kell hozzá sem fiók, sem felhő, és nem gyűjt használati adatokat. Az adatok csak azoknál a funkcióknál hagyják el a gépet, amelyekhez külső szolgáltatás kell, ilyen például egy felhőalapú adatbázis vagy egy internetes MI-modell.
+
+Az Octa ingyenes, nyílt forráskódú szoftver, MIT licenccel. A kezelőfelület magyarul és további 34 nyelven érhető el. A forráskód a GitHubon található: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Mintegy harminc formátum: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata és további",
-  "DuckDB SQL közvetlenül bármely megnyitott fájlon, importálás nélkül",
-  "Rendezés, szűrés és keresés egyszerű szöveggel, helyettesítő karakterekkel vagy reguláris kifejezésekkel",
-  "Cellák, oszlopok és sorok szerkesztése teljes visszavonással; az adatbázisba csak a módosítások kerülnek",
-  "Diagramok külön lapon, exportálás PNG, SVG vagy PDF formátumba",
-  "Két fájl összehasonlítása soronként vagy rekordonként",
-  "Oszlopstatisztikák, duplikátumok és kiugró értékek felismerése, kimutatások",
-  "Többmillió soros Parquet fájlok betöltése a háttérben",
-  "Közvetlen hozzáférés az Amazon S3, Azure Blob Storage és Google Cloud Storage tárolókhoz",
-  "Kapcsolódás PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery és más adatbázisokhoz",
-  "Opcionális MI-asszisztens saját API-kulccsal vagy helyi modellel",
-  "Parancssori eszköz és Model Context Protocol kiszolgáló is",
-  "Felület 35 nyelven",
-  "Szabad és nyílt forráskódú szoftver, MIT-licenc",
+  "Több mint 50 formátum, köztük CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS és Stata",
+  "Több millió soros fájlokhoz is alkalmas",
+  "Rendezés, szűrés és keresés, igény szerint helyettesítő karakterekkel vagy reguláris kifejezésekkel",
+  "Cellák, sorok és oszlopok szerkesztése közvetlenül a táblázatban",
+  "Mentés az eredeti vagy más formátumban, például CSV-ből Parquet",
+  "SQL-lekérdezések a megnyitott fájlokon, akár több fájlon együtt",
+  "Ismétlődő sorok, kiugró és hiányzó értékek, valamint személyes adatok keresése",
+  "Diagramok készítése és mentése PNG, SVG vagy PDF formátumban",
+  "Kimutatások, oszlopstatisztikák, korrelációk és előrejelzések",
+  "Két fájl összehasonlítása, az eltérések soronkénti megjelenítésével",
+  "Kapcsolódás 22 adatbázishoz, köztük PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks és BigQuery",
+  "Hozzáférés az Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP és WebDAV tárhelyekhez",
+  "MI-asszisztens csak igény szerint, saját API-kulccsal vagy helyi modellel (Ollama)",
+  "Ingyenes, nyílt forráskódú szoftver, fiók, felhő és telemetria nélkül",
 ]
 
 [fields]

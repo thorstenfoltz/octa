@@ -73,10 +73,12 @@ fn a_move_whose_copy_fails_behind_a_200_keeps_the_original() {
         token: None,
     };
     let store = build_s3_provider(&conn, Some(&keys)).unwrap();
-    let moved = crate::cloud::ops::move_(&store, "a.csv", &store, "b.csv", true, 1);
+    let moved = crate::cloud::ops::move_(&store, "a.csv", &store, "b.csv", 1);
+    // A refused copy asks the size once (HEAD), in case the object is over
+    // the 5 GiB a single copy takes; it deletes nothing.
     assert_eq!(
         *seen.lock().unwrap(),
-        ["PUT"],
+        ["PUT", "HEAD"],
         "copied once, deleted nothing"
     );
     let err = format!("{:#}", moved.unwrap_err());

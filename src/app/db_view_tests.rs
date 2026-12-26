@@ -19,7 +19,7 @@ pub(crate) fn conn() -> DbConnection {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
-        billing_project: None,
+        also_show: Vec::new(),
         srv: false,
         auth_database: None,
         query_timeout_secs: DEFAULT_QUERY_TIMEOUT_SECS,
@@ -672,6 +672,20 @@ fn the_popup_takes_only_the_answer_for_what_it_shows() {
 }
 
 #[test]
+fn the_popup_lists_the_servers_empty_cells() {
+    let mut tab = db_tab();
+    tab.table_state.facet_col = Some(0);
+    let mut values = answered((0, ""), &["a", "b"], 9);
+    if let Some(Ok(vf)) = &mut values.result {
+        vf.nulls = 4;
+    }
+    tab.facet_values = Some(values);
+    tab.take_popup_values();
+    assert!(tab.table_state.facet_rows.contains(&(String::new(), 4)));
+    assert_eq!(tab.table_state.facet_unique, 10, "nine values and empty");
+}
+
+#[test]
 fn a_page_lands_in_the_tab_column_order() {
     // The tab shows `n` first (moved); the server answers in its own order.
     let mut tab = db_tab();
@@ -857,6 +871,7 @@ fn a_variant_cell_cannot_be_typed_into() {
         row_tags: vec![None; tab.table.row_count()],
         original: Default::default(),
         original_columns: tab.table.columns.iter().map(|c| c.name.clone()).collect(),
+        is_view: false,
     });
     tab.table_state.begin_edit(0, 1, "a".into());
     let why = tab.close_locked_editor().expect("locked");
@@ -918,5 +933,38 @@ fn a_server_column_goes_when_a_column_it_reads_goes() {
         let kept: Vec<&str> = tab.server_columns.iter().map(|c| c.name()).collect();
         assert_eq!(kept.contains(&"h"), hash_stays, "gone {gone:?}");
         assert_eq!(kept.contains(&"c"), calc_stays, "gone {gone:?}");
+    }
+}
+
+/// A save numbers the rows afresh. A deleted row brought back by Undo kept its
+/// old number, so the next save wrote it over the row that has the number now.
+#[test]
+fn a_deleted_row_undone_after_a_save_is_added_again() {
+    use octa::db::write_back::{RowIdentity, build_write_back_plan};
+    let key = RowIdentity::Key(vec!["n".into()]);
+    for gone in 0..3 {
+        let mut tab = db_tab();
+        tab.table.rows = ["a", "b", "c"]
+            .iter()
+            .zip(1..)
+            .map(|(s, n)| vec![CellValue::String(s.to_string()), CellValue::Int(n)])
+            .collect();
+        crate::app::dialogs::db_write_back::retag_db_meta(&mut tab);
+        let row = tab.table.rows[gone].clone();
+
+        tab.table.delete_row(gone);
+        crate::app::dialogs::db_write_back::retag_db_meta(&mut tab);
+        assert!(tab.table.undo());
+        let plan = build_write_back_plan(&tab.table, &key).unwrap();
+        assert_eq!(plan.inserts, vec![row], "row {gone}");
+        assert!(plan.updates.is_empty(), "row {gone}: {:?}", plan.updates);
+        assert!(plan.deletes.is_empty(), "row {gone}: {:?}", plan.deletes);
+
+        // Taken out again after that save, it is the saved row that goes.
+        crate::app::dialogs::db_write_back::retag_db_meta(&mut tab);
+        assert!(tab.table.redo());
+        assert!(tab.table.undo());
+        let plan = build_write_back_plan(&tab.table, &key).unwrap();
+        assert!(plan.is_empty(), "row {gone}: {plan:?}");
     }
 }

@@ -259,3 +259,18 @@ fn a_markup_file_is_read_in_the_charset_it_declares() {
     let csv = b"note,charset=utf-8\nM\xfcller \x80,K\xf6ln\n";
     assert_eq!(decode_bytes(csv).1, "windows-1252");
 }
+
+/// One bad byte in a UTF-8 file turned every umlaut of it into two letters.
+#[test]
+fn damaged_utf8_is_decoded_as_utf8() {
+    let (text, charset) = decode_bytes(b"M\xc3\xbcller\nM\xfcnchen\n");
+    assert_eq!(
+        (text.as_str(), charset),
+        ("Müller\nM\u{fffd}nchen\n", "UTF-8")
+    );
+    let (text, charset) = decode_bytes(b"Miller\nM\xfcnchen\n");
+    assert_eq!(
+        (text.as_str(), charset),
+        ("Miller\nMünchen\n", "windows-1252")
+    );
+}

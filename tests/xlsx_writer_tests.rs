@@ -73,6 +73,20 @@ fn dates_are_written_as_dates_not_text() {
     );
 }
 
+/// Excel's day 0 is no date: 1899-12-31 came back as the time 00:00:00.
+#[test]
+fn a_date_before_excels_first_day_stays_that_date() {
+    let days = ["1899-12-31", "1900-01-01", "1900-02-28", "1900-03-01"];
+    let mut t = DataTable::empty();
+    t.columns = vec![col("day", "Date32")];
+    t.rows = days.map(|d| vec![CellValue::Date(d.into())]).to_vec();
+
+    let (_, back) = round_trip(&t, &WriteOptions::default());
+
+    let read = (0..days.len()).map(|r| back.get(r, 0).unwrap().to_string());
+    assert_eq!(read.collect::<Vec<_>>(), days);
+}
+
 /// One junk value in a date column must not cost the user the whole save.
 #[test]
 fn an_unparseable_date_falls_back_to_text() {

@@ -42,8 +42,8 @@ impl super::CloudProvider for Watched {
         self.caps.lock().unwrap().push(cap);
         self.store.list_recursive_until(prefix, cap, stop)
     }
-    fn exists(&self, key: &str) -> anyhow::Result<bool> {
-        self.store.exists(key)
+    fn find(&self, key: &str) -> anyhow::Result<Option<super::ObjectEntry>> {
+        self.store.find(key)
     }
     fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
         self.store.get(key)

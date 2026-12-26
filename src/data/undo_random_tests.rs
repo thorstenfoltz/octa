@@ -50,6 +50,7 @@ fn table() -> DataTable {
         row_tags: (0..5).map(Some).collect(),
         original: HashMap::new(),
         original_columns: vec!["a".into(), "b".into(), "c".into()],
+        is_view: false,
     });
     t
 }
@@ -59,7 +60,7 @@ fn change(t: &mut DataTable, rng: &mut StdRng, n: usize) -> &'static str {
     let (r, c) = (rng.random_range(0..rows), rng.random_range(0..cols));
     let (r2, c2) = (rng.random_range(0..rows), rng.random_range(0..cols));
     let color = [MarkColor::Red, MarkColor::Green, MarkColor::Blue][n % 3];
-    match rng.random_range(0..15) {
+    match rng.random_range(0..17) {
         0 | 1 => {
             let value = match t.columns.get(c).map(|c| c.data_type.as_str()) {
                 Some("Utf8") => CellValue::String(n.to_string()),
@@ -75,6 +76,15 @@ fn change(t: &mut DataTable, rng: &mut StdRng, n: usize) -> &'static str {
         3 => {
             t.delete_row(r);
             "delete row"
+        }
+        14 => {
+            t.insert_row(rows);
+            "append row"
+        }
+        15 => {
+            let some: Vec<usize> = (0..rows + 1).filter(|_| rng.random()).collect();
+            t.delete_rows(&some);
+            "delete rows"
         }
         4 => {
             t.insert_column(c, format!("n{n}"), "Int64".into());
@@ -96,6 +106,8 @@ fn change(t: &mut DataTable, rng: &mut StdRng, n: usize) -> &'static str {
             t.sort_rows_by_columns(&[(c, n.is_multiple_of(2))], TextOrder::Letters);
             "sort"
         }
+        // A mark needs its row: every one of them can be gone by now.
+        9 | 10 if t.rows.is_empty() => "nothing",
         9 => {
             t.set_mark(MarkKey::Cell(r, c), color);
             "mark cell"

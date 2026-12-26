@@ -4,6 +4,9 @@ use super::*;
 fn redshift_uses_svv_catalog() {
     assert!(list_tables_sql(PgDialect::Redshift, "public").contains("svv_redshift_tables"));
     assert!(list_tables_sql(PgDialect::Postgres, "public").contains("information_schema"));
+    // Materialised views are not in information_schema.tables.
+    assert!(list_tables_sql(PgDialect::Postgres, "public").contains("pg_matviews"));
+    assert!(list_tables_sql(PgDialect::Yugabyte, "public").contains("pg_matviews"));
     assert!(list_schemas_sql(PgDialect::Redshift).contains("svv_redshift_schemas"));
 }
 

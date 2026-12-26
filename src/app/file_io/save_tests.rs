@@ -359,6 +359,7 @@ fn a_failed_save_as_keeps_the_link_to_the_server() {
         row_tags: vec![Some(1)],
         original_columns: vec!["id".into()],
         original: [(1, vec![octa::data::CellValue::Int(1)])].into(),
+        is_view: false,
     });
     app.finish_save_as(0, dir.path().join("gone/a.csv"), false, true, None);
     assert!(app.tabs[0].db_origin.is_some());

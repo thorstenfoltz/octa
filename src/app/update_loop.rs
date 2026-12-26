@@ -89,6 +89,7 @@ impl eframe::App for OctaApp {
         self.update_easter_egg_inputs(&ctx);
         self.drain_background_rows(&ctx);
         self.drive_pending_load(&ctx);
+        self.drive_compare_loads(&ctx);
         self.poll_date_detection(&ctx);
         self.poll_column_casts(&ctx);
         self.drive_other_tab_copies(&ctx);
@@ -177,6 +178,7 @@ impl eframe::App for OctaApp {
         self.render_window_resize_handles(&ctx);
         self.render_confetti(&ctx);
         self.render_snowfall(&ctx);
+        self.render_ink(&ctx);
         self.render_new_year_overlay(&ctx);
         self.render_crash_offer(&ctx);
         // Last, so the overlays it switches on describe the frame just built.

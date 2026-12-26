@@ -116,7 +116,8 @@ pub fn recent_commits(root: &Path, relpath: &str, n: usize) -> Vec<Commit> {
 }
 
 /// Raw bytes of `relpath` at revision `rev` (e.g. "HEAD", a short SHA).
-/// Bytes, not String, so binary formats (Parquet, etc.) round-trip.
+/// Bytes, not String, so binary formats (Parquet, etc.) round-trip. A file
+/// kept in Git LFS comes back as its content, not as the pointer Git holds.
 pub fn show_at(root: &Path, rev: &str, relpath: &str) -> anyhow::Result<Vec<u8>> {
     let out = tool_command("git")
         .arg("-C")
@@ -127,7 +128,49 @@ pub fn show_at(root: &Path, rev: &str, relpath: &str) -> anyhow::Result<Vec<u8>>
         let err = String::from_utf8_lossy(&out.stderr);
         anyhow::bail!("git show {rev}:{relpath} failed: {}", err.trim());
     }
-    Ok(out.stdout)
+    match lfs_oid(&out.stdout) {
+        Some(oid) => lfs_object(root, oid).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{relpath} is kept in Git LFS, and its content at {rev} is not on this computer. \
+                 Run git lfs fetch --all in {} to get every version.",
+                root.display()
+            )
+        }),
+        None => Ok(out.stdout),
+    }
+}
+
+/// The content id in a Git LFS pointer file, `None` for any other file.
+fn lfs_oid(bytes: &[u8]) -> Option<&str> {
+    // A pointer is always smaller than this, by its specification.
+    let text = std::str::from_utf8(bytes.get(..bytes.len().min(1024))?).ok()?;
+    text.strip_prefix("version https://git-lfs.github.com/spec/v1\n")?
+        .lines()
+        .find_map(|l| l.strip_prefix("oid sha256:"))
+        .filter(|oid| oid.len() == 64 && oid.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A Git LFS object from the repository's own storage. Read here instead of
+/// through `git lfs`, which would download what is missing: fifty versions of
+/// a large file, only to look at one cell.
+/// ponytail: the default storage folder only, `lfs.storage` when someone asks.
+fn lfs_object(root: &Path, oid: &str) -> Option<Vec<u8>> {
+    let out = tool_command("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--git-common-dir"])
+        .output()
+        .ok()?;
+    // Relative to `root` in a plain checkout, absolute in a worktree.
+    let git_dir = root.join(String::from_utf8_lossy(&out.stdout).trim());
+    std::fs::read(
+        git_dir
+            .join("lfs/objects")
+            .join(&oid[..2])
+            .join(&oid[2..4])
+            .join(oid),
+    )
+    .ok()
 }
 
 /// The commit HEAD points at, or `None` outside a repository.

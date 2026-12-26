@@ -81,6 +81,23 @@ fn a_backwards_row_is_counted_and_a_row_without_a_start_skipped() {
     assert_eq!(tl.bars.len(), 8);
 }
 
+/// An end that is no date made the row a point, so its overlaps were lost
+/// without a word.
+#[test]
+fn a_start_or_end_that_is_no_date_is_listed_and_not_drawn() {
+    let mut t = bookings();
+    t.rows[0][3] = CellValue::String("around noon".into());
+    t.rows[1][2] = CellValue::String("n/a".into());
+    t.rows[2][3] = CellValue::Null;
+    let tl = build(&t, &all_rows(&t), 2, Some(3), Some(1), Some(0));
+    assert_eq!(tl.unreadable, vec![0, 1]);
+    assert_eq!(tl.skipped, 1, "an empty start is no mistake");
+    assert!(
+        tl.bars.iter().any(|b| b.row == 2),
+        "an empty end is a point"
+    );
+}
+
 #[test]
 fn overlapping_bars_get_their_own_track() {
     let t = bookings();

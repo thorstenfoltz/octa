@@ -56,17 +56,16 @@ pub fn cloud_scope(conn_id: &str, key: &str) -> String {
 
 /// Parse the history file. Takes the current flat list, or the older
 /// `scope -> entries` map, which is flattened (the scope becomes each entry's
-/// `source`) and re-sorted newest first so nobody loses their history.
-pub fn parse(text: &str) -> Vec<SqlHistoryEntry> {
+/// `source`) and re-sorted newest first so nobody loses their history. `None`
+/// for a file that is neither.
+pub fn parse(text: &str) -> Option<Vec<SqlHistoryEntry>> {
     if let Ok(mut v) = serde_json::from_str::<Vec<SqlHistoryEntry>>(text) {
         // Newest first whatever wrote the file. Stable, so entries of one
         // second keep the order they were folded in.
         v.sort_by_key(|e| std::cmp::Reverse(e.at_unix));
-        return v;
+        return Some(v);
     }
-    let Ok(old) = serde_json::from_str::<BTreeMap<String, Vec<SqlHistoryEntry>>>(text) else {
-        return Vec::new();
-    };
+    let old = serde_json::from_str::<BTreeMap<String, Vec<SqlHistoryEntry>>>(text).ok()?;
     let mut out: Vec<SqlHistoryEntry> = old
         .into_iter()
         .flat_map(|(scope, entries)| {
@@ -77,7 +76,7 @@ pub fn parse(text: &str) -> Vec<SqlHistoryEntry> {
         })
         .collect();
     out.sort_by_key(|e| std::cmp::Reverse(e.at_unix));
-    out
+    Some(out)
 }
 
 fn history_path() -> Option<PathBuf> {
@@ -86,11 +85,8 @@ fn history_path() -> Option<PathBuf> {
 
 /// Every recorded query, most recent first.
 pub fn load() -> Vec<SqlHistoryEntry> {
-    let Some(path) = history_path() else {
-        return Vec::new();
-    };
-    std::fs::read_to_string(&path)
-        .map(|t| parse(&t))
+    history_path()
+        .and_then(|path| crate::config_paths::read_own(&path, parse))
         .unwrap_or_default()
 }
 
@@ -102,7 +98,7 @@ fn save_all(history: &[SqlHistoryEntry]) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(text) = serde_json::to_string_pretty(history) {
-        let _ = std::fs::write(&path, text);
+        let _ = crate::formats::write_atomically(&path, |tmp| Ok(std::fs::write(tmp, text)?));
     }
 }
 

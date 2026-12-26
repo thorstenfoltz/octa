@@ -1,10 +1,16 @@
 //! Excel-like formula evaluation against a [`DataTable`].
 //!
-//! Supports cell references (e.g. `A1`, `BC42`), numeric literals, the four
-//! arithmetic operators (`+`, `-`, `*`, `/`) and parenthesised sub-expressions.
+//! Supports cell references (e.g. `A1`, `BC42`), numeric literals (`42`, `3.14`,
+//! `1e6`), the four arithmetic operators (`+`, `-`, `*`, `/`), a sign in front of
+//! anything, and parenthesised sub-expressions. Reading ([`Formula::parse`]) and
+//! working out ([`Formula::evaluate`]) are two steps, so a formula that cannot be
+//! read is told apart from one that has no value in some row.
+//! It calculates with the digits each value shows ([`Exact`]), so `0.1+0.2` is
+//! 0.3, and with floats where those have no end or do not fit.
 //! Re-exported from [`crate::data`] so call sites keep their existing import
 //! path (`use octa::data::evaluate_formula`).
 
+use super::decimal::Exact;
 use super::{CellValue, DataTable};
 
 /// Snapshot of one referenced cell that could not be coerced to a number
@@ -21,21 +27,20 @@ pub struct FormulaBadCell {
 
 /// Result of evaluating a formula for one row.
 ///
-/// `value` is `Some(_)` when every referenced cell coerced cleanly; `None`
-/// when at least one didn't (or when the formula was malformed). `bad_cell`
-/// carries the first offender so callers can build a "first non-numeric
-/// cell: X" banner without re-walking the row.
+/// `value` is `None` when a referenced cell is no number (`bad_cell` carries the
+/// first one, so callers can name it without re-walking the row), when the
+/// formula divides by zero there, or when it could not be read at all.
 #[derive(Debug, Clone)]
 pub struct FormulaOutcome {
-    pub value: Option<f64>,
+    pub value: Option<CellValue>,
     pub bad_cell: Option<FormulaBadCell>,
 }
 
 /// Evaluate a simple Excel-like formula.
 /// Supports cell references (e.g. A1, B2), numeric literals, and operators +, -, *, /.
 /// Column letters: A=0, B=1, ..., Z=25, AA=26, etc. Row numbers are 1-based.
-/// Returns the computed f64 result, or None if the formula is invalid.
-pub fn evaluate_formula(formula: &str, table: &DataTable) -> Option<f64> {
+/// Returns the cell the formula gives, or None if it is invalid.
+pub fn evaluate_formula(formula: &str, table: &DataTable) -> Option<CellValue> {
     evaluate_formula_with_diagnostics(formula, table).value
 }
 
@@ -43,24 +48,142 @@ pub fn evaluate_formula(formula: &str, table: &DataTable) -> Option<f64> {
 /// pointed at a non-numeric value (e.g. a string column or an unparseable
 /// piece of text). Returns `value: None` when any referenced cell failed.
 pub fn evaluate_formula_with_diagnostics(formula: &str, table: &DataTable) -> FormulaOutcome {
-    let expr = formula.trim();
-    if expr.is_empty() {
-        return FormulaOutcome {
+    match Formula::parse(formula) {
+        Some(f) => f.evaluate(table, 0),
+        None => FormulaOutcome {
             value: None,
             bad_cell: None,
-        };
+        },
     }
-    let Some(tokens) = tokenize_formula(expr) else {
-        return FormulaOutcome {
-            value: None,
-            bad_cell: None,
+}
+
+/// A formula that was read, ready to be worked out for any number of rows.
+#[derive(Debug, Clone)]
+pub struct Formula(Node);
+
+#[derive(Debug, Clone)]
+enum Node {
+    Number(Num),
+    /// Zero-indexed `(row, col)`.
+    Cell(usize, usize),
+    Negate(Box<Node>),
+    Op(char, Box<Node>, Box<Node>),
+}
+
+impl Formula {
+    /// Read `text`, with or without its leading `=`. `None` when any part of it
+    /// is not understood: a formula read halfway gives a wrong number.
+    pub fn parse(text: &str) -> Option<Formula> {
+        let text = text.trim();
+        let tokens = tokenize_formula(text.strip_prefix('=').unwrap_or(text))?;
+        let mut reader = Reader {
+            tokens: &tokens,
+            pos: 0,
+            depth: 0,
         };
-    };
-    let mut bad: Option<FormulaBadCell> = None;
-    let value = eval_expression(&tokens, 0, table, &mut bad).map(|(val, _)| val);
-    FormulaOutcome {
-        value,
-        bad_cell: bad,
+        let node = reader.expression()?;
+        (reader.pos == tokens.len()).then_some(Formula(node))
+    }
+
+    /// Its value with every cell taken `down` rows further down.
+    pub fn evaluate(&self, table: &DataTable, down: usize) -> FormulaOutcome {
+        let mut bad_cell = None;
+        let value = self.0.value(table, down, &mut bad_cell).map(Num::cell);
+        FormulaOutcome { value, bad_cell }
+    }
+}
+
+impl Node {
+    /// `None` when there is no number, `bad` naming the cell that has none.
+    fn value(
+        &self,
+        table: &DataTable,
+        down: usize,
+        bad: &mut Option<FormulaBadCell>,
+    ) -> Option<Num> {
+        match self {
+            Node::Number(n) => Some(*n),
+            Node::Cell(row, col) => match cell_as_number(table, row.saturating_add(down), *col) {
+                // Out-of-bounds reference: treat as 0 so a partly-overrun
+                // formula still produces a result for the rows that do fit.
+                Ok(v) => Some(v.unwrap_or(Num::ZERO)),
+                Err(b) => {
+                    *bad = Some(b);
+                    None
+                }
+            },
+            Node::Negate(n) => Num::ZERO.op('-', n.value(table, down, bad)?),
+            Node::Op(op, left, right) => {
+                let l = left.value(table, down, bad)?;
+                let r = right.value(table, down, bad)?;
+                l.op(*op, r)
+            }
+        }
+    }
+}
+
+/// A number on its way through a formula.
+#[derive(Debug, Clone, Copy)]
+enum Num {
+    Exact(Exact),
+    /// What has no exact digits: 1/3, 1e200.
+    Float(f64),
+}
+
+impl Num {
+    const ZERO: Num = Num::Exact(Exact::ZERO);
+
+    /// A number as it is written, exponent included. `None` for anything else,
+    /// `nan` and `inf` too.
+    fn read(text: &str) -> Option<Num> {
+        Exact::parse_scientific(text).map(Num::Exact).or_else(|| {
+            let float: f64 = text.parse().ok()?;
+            float.is_finite().then_some(Num::Float(float))
+        })
+    }
+
+    fn float(self) -> f64 {
+        match self {
+            Num::Exact(e) => e.to_f64(),
+            Num::Float(f) => f,
+        }
+    }
+
+    /// `None` for a division by zero.
+    fn op(self, op: char, other: Num) -> Option<Num> {
+        if let (Num::Exact(l), Num::Exact(r)) = (self, other) {
+            let exact = match op {
+                '+' => l.checked_add(r),
+                '-' => l.checked_sub(r),
+                '*' => l.checked_mul(r),
+                _ => l.quotient(r),
+            };
+            if let Some(exact) = exact {
+                return Some(Num::Exact(exact));
+            }
+        }
+        let (l, r) = (self.float(), other.float());
+        match op {
+            '+' => Some(Num::Float(l + r)),
+            '-' => Some(Num::Float(l - r)),
+            '*' => Some(Num::Float(l * r)),
+            _ => (r != 0.0).then(|| Num::Float(l / r)),
+        }
+    }
+
+    /// An Int when it is whole and fits, else a Float.
+    fn cell(self) -> CellValue {
+        if let Num::Exact(e) = self
+            && let CellValue::Int(n) = e.to_cell()
+        {
+            return CellValue::Int(n);
+        }
+        let float = self.float();
+        if float.fract() == 0.0 && float.abs() < i64::MAX as f64 {
+            CellValue::Int(float as i64)
+        } else {
+            CellValue::Float(float)
+        }
     }
 }
 
@@ -82,7 +205,9 @@ fn parse_cell_ref(s: &str) -> Option<(usize, usize)> {
         if !ch.is_ascii_alphabetic() {
             return None;
         }
-        col = col * 26 + (ch.to_ascii_uppercase() as usize - b'A' as usize + 1);
+        col = col
+            .checked_mul(26)?
+            .checked_add(ch.to_ascii_uppercase() as usize - b'A' as usize + 1)?;
     }
     col -= 1; // zero-indexed
     let row: usize = row_str.parse::<usize>().ok()?;
@@ -92,33 +217,37 @@ fn parse_cell_ref(s: &str) -> Option<(usize, usize)> {
     Some((row - 1, col))
 }
 
-/// Try to read a cell as f64. Returns:
+/// Try to read a cell as a number. Returns:
 ///
-/// * `Ok(Some(f))` - numeric (int / float, or a Null treated as 0).
+/// * `Ok(Some(n))` - numeric (int / float, or a Null treated as 0).
 /// * `Ok(None)` - the cell is out of bounds (`table.get` returned None);
 ///   not a "bad value", just a missing one.
 /// * `Err(FormulaBadCell)` - the cell exists but isn't a number. Includes a
 ///   short content snippet so the caller can build a user-facing error.
 ///
-/// Strings are accepted only when they parse cleanly as f64; "abc" returns
+/// Strings are accepted only when they parse cleanly as a number; "abc" returns
 /// `Err` rather than silently coercing to 0.0 (which previously corrupted
 /// formula results when a referenced column was Utf8).
-fn cell_as_f64(table: &DataTable, row: usize, col: usize) -> Result<Option<f64>, FormulaBadCell> {
+fn cell_as_number(
+    table: &DataTable,
+    row: usize,
+    col: usize,
+) -> Result<Option<Num>, FormulaBadCell> {
     let Some(cell) = table.get(row, col) else {
         return Ok(None);
     };
     match cell {
-        CellValue::Int(n) => Ok(Some(*n as f64)),
-        CellValue::Float(f) => Ok(Some(*f)),
-        CellValue::String(s) => match s.trim().parse::<f64>() {
-            Ok(v) => Ok(Some(v)),
-            Err(_) => Err(FormulaBadCell {
+        CellValue::Int(n) => Ok(Some(Num::Exact(Exact::from_raw(i128::from(*n), 0)))),
+        CellValue::Float(f) => Ok(Some(Exact::of_f64(*f).map_or(Num::Float(*f), Num::Exact))),
+        CellValue::String(s) => match Num::read(s.trim()) {
+            Some(v) => Ok(Some(v)),
+            None => Err(FormulaBadCell {
                 row,
                 col,
                 content: snippet(s),
             }),
         },
-        CellValue::Null => Ok(Some(0.0)),
+        CellValue::Null => Ok(Some(Num::ZERO)),
         other => Err(FormulaBadCell {
             row,
             col,
@@ -139,13 +268,36 @@ fn snippet(s: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 enum FormulaToken {
-    Number(f64),
+    Number(Num),
     CellRef(usize, usize), // (row, col)
     Op(char),              // +, -, *, /
     LParen,
     RParen,
+}
+
+/// How many characters from `i` on are a number: digits, a point, and an
+/// exponent (`e6`, `E-3`) when digits follow it.
+fn number_length(chars: &[char]) -> usize {
+    let digits = |from: usize| {
+        chars[from..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count()
+    };
+    let end = chars
+        .iter()
+        .take_while(|c| c.is_ascii_digit() || **c == '.')
+        .count();
+    if !matches!(chars.get(end), Some('e' | 'E')) {
+        return end;
+    }
+    let sign = usize::from(matches!(chars.get(end + 1), Some('+' | '-')));
+    match digits((end + 1 + sign).min(chars.len())) {
+        0 => end,
+        n => end + 1 + sign + n,
+    }
 }
 
 fn tokenize_formula(expr: &str) -> Option<Vec<FormulaToken>> {
@@ -154,34 +306,9 @@ fn tokenize_formula(expr: &str) -> Option<Vec<FormulaToken>> {
     let mut i = 0;
     while i < chars.len() {
         match chars[i] {
-            ' ' => {
-                i += 1;
-            }
-            '+' | '-' | '*' | '/' => {
-                // Unary minus: treat as part of number if at start or after operator/lparen
-                if chars[i] == '-' {
-                    let is_unary = tokens.is_empty()
-                        || matches!(
-                            tokens.last(),
-                            Some(FormulaToken::Op(_)) | Some(FormulaToken::LParen)
-                        );
-                    if is_unary {
-                        // Collect the number after the minus
-                        i += 1;
-                        let start = i;
-                        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
-                            i += 1;
-                        }
-                        if i == start {
-                            return None;
-                        }
-                        let num_str: String = chars[start..i].iter().collect();
-                        let val: f64 = num_str.parse().ok()?;
-                        tokens.push(FormulaToken::Number(-val));
-                        continue;
-                    }
-                }
-                tokens.push(FormulaToken::Op(chars[i]));
+            c if c.is_whitespace() => i += 1,
+            c @ ('+' | '-' | '*' | '/') => {
+                tokens.push(FormulaToken::Op(c));
                 i += 1;
             }
             '(' => {
@@ -193,13 +320,10 @@ fn tokenize_formula(expr: &str) -> Option<Vec<FormulaToken>> {
                 i += 1;
             }
             c if c.is_ascii_digit() || c == '.' => {
-                let start = i;
-                while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
-                    i += 1;
-                }
-                let num_str: String = chars[start..i].iter().collect();
-                let val: f64 = num_str.parse().ok()?;
-                tokens.push(FormulaToken::Number(val));
+                let end = i + number_length(&chars[i..]);
+                let text: String = chars[i..end].iter().collect();
+                tokens.push(FormulaToken::Number(Num::read(&text)?));
+                i = end;
             }
             c if c.is_ascii_alphabetic() => {
                 let start = i;
@@ -216,101 +340,74 @@ fn tokenize_formula(expr: &str) -> Option<Vec<FormulaToken>> {
     Some(tokens)
 }
 
-/// Recursive descent parser: expression = term (('+' | '-') term)*
-///
-/// `bad` captures the first non-numeric cell ref encountered during the
-/// walk. Once set, evaluation still continues so we can drain the full
-/// token stream, but the final value is dropped by the caller (None).
-fn eval_expression(
-    tokens: &[FormulaToken],
+/// Brackets and signs inside each other, more than anyone types. Each one is a
+/// call deeper, and the stack ends somewhere.
+const MAX_DEPTH: usize = 200;
+
+/// Recursive descent over the tokens.
+struct Reader<'a> {
+    tokens: &'a [FormulaToken],
     pos: usize,
-    table: &DataTable,
-    bad: &mut Option<FormulaBadCell>,
-) -> Option<(f64, usize)> {
-    let (mut left, mut p) = eval_term(tokens, pos, table, bad)?;
-    while p < tokens.len() {
-        match &tokens[p] {
-            FormulaToken::Op('+') => {
-                let (right, np) = eval_term(tokens, p + 1, table, bad)?;
-                left += right;
-                p = np;
-            }
-            FormulaToken::Op('-') => {
-                let (right, np) = eval_term(tokens, p + 1, table, bad)?;
-                left -= right;
-                p = np;
-            }
-            _ => break,
-        }
-    }
-    Some((left, p))
+    depth: usize,
 }
 
-/// term = factor (('*' | '/') factor)*
-fn eval_term(
-    tokens: &[FormulaToken],
-    pos: usize,
-    table: &DataTable,
-    bad: &mut Option<FormulaBadCell>,
-) -> Option<(f64, usize)> {
-    let (mut left, mut p) = eval_factor(tokens, pos, table, bad)?;
-    while p < tokens.len() {
-        match &tokens[p] {
-            FormulaToken::Op('*') => {
-                let (right, np) = eval_factor(tokens, p + 1, table, bad)?;
-                left *= right;
-                p = np;
+impl Reader<'_> {
+    /// The operator at the current place, when it is one of `wanted`, passed.
+    fn operator(&mut self, wanted: [char; 2]) -> Option<char> {
+        match self.tokens.get(self.pos) {
+            Some(FormulaToken::Op(op)) if wanted.contains(op) => {
+                self.pos += 1;
+                Some(*op)
             }
-            FormulaToken::Op('/') => {
-                let (right, np) = eval_factor(tokens, p + 1, table, bad)?;
-                if right == 0.0 {
-                    return None; // division by zero
-                }
-                left /= right;
-                p = np;
-            }
-            _ => break,
+            _ => None,
         }
     }
-    Some((left, p))
-}
 
-/// factor = Number | CellRef | '(' expression ')'
-fn eval_factor(
-    tokens: &[FormulaToken],
-    pos: usize,
-    table: &DataTable,
-    bad: &mut Option<FormulaBadCell>,
-) -> Option<(f64, usize)> {
-    if pos >= tokens.len() {
-        return None;
+    /// expression = term (('+' | '-') term)*
+    fn expression(&mut self) -> Option<Node> {
+        let mut left = self.term()?;
+        while let Some(op) = self.operator(['+', '-']) {
+            left = Node::Op(op, Box::new(left), Box::new(self.term()?));
+        }
+        Some(left)
     }
-    match &tokens[pos] {
-        FormulaToken::Number(n) => Some((*n, pos + 1)),
-        FormulaToken::CellRef(row, col) => {
-            match cell_as_f64(table, *row, *col) {
-                Ok(Some(v)) => Some((v, pos + 1)),
-                // Out-of-bounds reference: treat as 0 so a partly-overrun
-                // formula still produces a result for the rows that do fit.
-                Ok(None) => Some((0.0, pos + 1)),
-                Err(b) => {
-                    if bad.is_none() {
-                        *bad = Some(b);
+
+    /// term = factor (('*' | '/') factor)*
+    fn term(&mut self) -> Option<Node> {
+        let mut left = self.factor()?;
+        while let Some(op) = self.operator(['*', '/']) {
+            left = Node::Op(op, Box::new(left), Box::new(self.factor()?));
+        }
+        Some(left)
+    }
+
+    /// factor = ('+' | '-') factor | Number | CellRef | '(' expression ')'
+    fn factor(&mut self) -> Option<Node> {
+        if self.depth >= MAX_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let node = match self.operator(['+', '-']) {
+            Some('-') => Node::Negate(Box::new(self.factor()?)),
+            Some(_) => self.factor()?,
+            None => {
+                let token = *self.tokens.get(self.pos)?;
+                self.pos += 1;
+                match token {
+                    FormulaToken::Number(n) => Node::Number(n),
+                    FormulaToken::CellRef(row, col) => Node::Cell(row, col),
+                    FormulaToken::LParen => {
+                        let inner = self.expression()?;
+                        let closed =
+                            matches!(self.tokens.get(self.pos), Some(FormulaToken::RParen));
+                        self.pos += 1;
+                        closed.then_some(inner)?
                     }
-                    // Tell the caller "this row can't be numerically
-                    // resolved" by aborting the walk.
-                    None
+                    FormulaToken::Op(_) | FormulaToken::RParen => return None,
                 }
             }
-        }
-        FormulaToken::LParen => {
-            let (val, p) = eval_expression(tokens, pos + 1, table, bad)?;
-            if p < tokens.len() && matches!(tokens[p], FormulaToken::RParen) {
-                Some((val, p + 1))
-            } else {
-                None
-            }
-        }
-        _ => None,
+        };
+        self.depth -= 1;
+        Some(node)
     }
 }

@@ -591,10 +591,17 @@ impl SettingsDialog {
             let outcome = crate::api::client::fetch_first_page(&conn, secret.as_deref(), None)
                 .map(|body| {
                     let candidates = crate::api::records::candidate_record_paths(&body);
-                    let rows = crate::api::records::records_at(&body, &conn.records_pointer)
+                    // The rows the endpoint will open with.
+                    let path = if conn.records_pointer.trim().is_empty() {
+                        let in_pages = conn.paging != crate::api::ApiPaging::None;
+                        crate::api::records::find_rows(&body, in_pages).unwrap_or_default()
+                    } else {
+                        conn.records_pointer.clone()
+                    };
+                    let rows = crate::api::records::records_at(&body, &path)
                         .map(|v| crate::api::records::row_count(&v))
                         .unwrap_or(0);
-                    let columns = crate::api::records::records_at(&body, &conn.records_pointer)
+                    let columns = crate::api::records::records_at(&body, &path)
                         .and_then(|v| {
                             crate::formats::json_reader::json_to_table(
                                 v,

@@ -718,8 +718,10 @@ expired needs the same step again.
 Octa checks GitHub releases via HTTPS. Common blockers:
 
 - No internet (or firewall blocking github.com).
-- Corporate proxy. Octa doesn't yet honor `HTTPS_PROXY` env vars;
-  this is a known limitation.
+- Corporate proxy. Octa takes the proxy from the environment variable
+  `HTTPS_PROXY` (or `ALL_PROXY`), and `NO_PROXY` names the hosts that go
+  without it. Octa has to see the variable when it starts: one set only in a
+  terminal does not reach an Octa opened from the desktop.
 - Rate-limiting from the GitHub API (very rare for individual users).
 
 You can always download the latest binary manually from the

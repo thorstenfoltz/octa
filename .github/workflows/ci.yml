@@ -207,8 +207,10 @@ jobs:
       # `cargo test` builds every target in the workspace (lib, bin, tests)
       # before running them, so a separate `cargo build` step would just
       # repeat the compilation that `cargo test` is about to do.
+      # `--no-fail-fast`: without it the first failing test program stops the
+      # rest, so a system showed its failures one push at a time.
       - name: Build and run tests
-        run: cargo test
+        run: cargo test --no-fail-fast
 
   # Lance against DuckDB's real extension, a download of about 100 MB per runner.
   # Without the env var every test in `tests/lance_live_tests.rs` prints "skipped"

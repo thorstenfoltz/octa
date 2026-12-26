@@ -38,6 +38,7 @@ until you click **Apply**, so **Cancel** still discards the whole lot.
 | Export to PDF...              | *(unbound)*                                   | Render the table to a paginated PDF. See [PDF Export](../usage/pdf-export.md).                                                                                      |
 | Open directory...             | *(unbound)*                                   | Show a folder in the sidebar tree and open files straight from it.                                                                                                  |
 | Clear recent files            | *(unbound)*                                   | Empty **File -> Recent files**. The files themselves are not touched.                                                                                               |
+| Close directory               | *(unbound)*                                   | Close the folder shown in the sidebar.                                                                                                                              |
 
 ## Tabs
 
@@ -105,6 +106,19 @@ same precedence Ctrl+M uses from the keyboard.
 | Fill series...            | *(unbound)*                                       | Fill the selected cells with a series. See [Editing](../usage/editing.md#fill-with-a-series). |
 | Undo last change          | <kbd>Ctrl</kbd>+<kbd>Z</kbd>                      | Covers cell edits, structural changes, marks.                                                 |
 | Redo last undone change   | <kbd>Ctrl</kbd>+<kbd>Y</kbd>                      |                                                                                               |
+| Insert column...          | *(unbound)*                                       | Add a column right of the selected one, empty or filled by a formula.                         |
+| Delete columns...         | *(unbound)*                                       | Tick the columns to delete. The selected one is ticked already.                               |
+| Move column left          | *(unbound)*                                       | The selected cell's column, one place to the left.                                            |
+| Move column right         | *(unbound)*                                       | The same, one place to the right.                                                             |
+| Sort columns A -> Z       | *(unbound)*                                       | Put the columns in the order of their names.                                                  |
+| Sort columns Z -> A       | *(unbound)*                                       | The same, from the end of the alphabet.                                                       |
+| Detect dates              | *(unbound)*                                       | Turn text columns that hold only dates into date columns.                                     |
+| Move row up               | *(unbound)*                                       | The selected cell's row, one place up.                                                        |
+| Move row down             | *(unbound)*                                       | The same, one place down.                                                                     |
+| Sort rows A -> Z          | *(unbound)*                                       | Sort by the selected cell's column. See [Table View](../usage/table-view.md).                 |
+| Sort rows Z -> A          | *(unbound)*                                       | The same, in descending order.                                                                |
+| First row is header       | *(unbound)*                                       | Use the first row as column names, or turn the names back into a row.                         |
+| Discard all edits         | *(unbound)*                                       | Go back to the values the file was read with.                                                 |
 
 ## Clipboard
 
@@ -120,10 +134,12 @@ same precedence Ctrl+M uses from the keyboard.
 
 ## Marking
 
-| Action                          | Default                                     | Notes                                                 |
-|---------------------------------|---------------------------------------------|-------------------------------------------------------|
-| Mark selection (default colour) | <kbd>Ctrl</kbd>+<kbd>M</kbd>                | Colour is **Settings → Table → Default mark colour**. |
-| Filter to marked                | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> | Keep only marked rows/columns; press again to clear.  |
+| Action                          | Default                                     | Notes                                                      |
+|---------------------------------|---------------------------------------------|------------------------------------------------------------|
+| Mark selection (default colour) | <kbd>Ctrl</kbd>+<kbd>M</kbd>                | Colour is **Settings → Table View → Default mark colour**. |
+| Filter to marked                | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>M</kbd> | Keep only marked rows/columns; press again to clear.       |
+| Clear mark                      | *(unbound)*                                 | Take the colour off the selection.                         |
+| Clear all marks                 | *(unbound)*                                 | Take every colour mark off the table.                      |
 
 ## Text-case
 
@@ -166,6 +182,19 @@ same precedence Ctrl+M uses from the keyboard.
 | Toggle databases panel            | *(unbound)*                                   | Show or hide the databases sidebar. See [Databases](../usage/database-connections.md).                                                      |
 | Add split pane                    | *(unbound)*                                   | One more band, up to 6. Needs a split already showing.                                                                                      |
 | Remove split pane                 | *(unbound)*                                   | One band fewer, down to two. Silent at either limit.                                                                                        |
+| Show hidden columns               | *(unbound)*                                   | Brings every hidden column back.                                                                                                            |
+| Table view                        | *(unbound)*                                   | The rows and columns.                                                                                                                       |
+| Raw text                          | *(unbound)*                                   | The file as plain text.                                                                                                                     |
+| Markdown view                     | *(unbound)*                                   | Only for Markdown files.                                                                                                                    |
+| Notebook view                     | *(unbound)*                                   | Only for Jupyter notebooks.                                                                                                                 |
+| EPUB reader                       | *(unbound)*                                   | Only for EPUB books.                                                                                                                        |
+| Map view                          | *(unbound)*                                   | Needs coordinates or a column of countries.                                                                                                 |
+| Record view                       | *(unbound)*                                   | One row at a time, as a list of fields.                                                                                                     |
+| Timeline                          | *(unbound)*                                   | Needs a date or timestamp column.                                                                                                           |
+| JSON tree                         | *(unbound)*                                   | Only for JSON files.                                                                                                                        |
+| YAML tree                         | *(unbound)*                                   | Only for YAML files.                                                                                                                        |
+| Compare with...                   | *(unbound)*                                   | Pick a second file and compare it with this one.                                                                                            |
+| Show invisible characters         | *(unbound)*                                   | Marks spaces, tabs and line breaks inside text cells.                                                                                       |
 
 ## SQL panel
 
@@ -262,6 +291,7 @@ plain click goes back to one caret, and that cannot be changed.
 | Open the cell's file in new tab...   | *(unbound)*                                   | Read that file into a new tab. See [File paths in cells](../usage/table-view.md#file-paths-in-cells).                                                       |
 | Copy the cell's file path            | *(unbound)*                                   | Copy the full path the selected cell names. See [File paths in cells](../usage/table-view.md#file-paths-in-cells).                                          |
 | Export database tables...            | *(unbound)*                                   | Export a schema's tables to files. See [Database Connections](../usage/database-connections.md).                                                            |
+| Load into database...                | *(unbound)*                                   | Write the cloud file of the active tab into a database table. See [Cloud Storage](../usage/cloud-storage.md#load-a-file-into-a-database).                   |
 | Generate test data...                | *(unbound)*                                   | New rows shaped like the table, to share. See [Test Data](../usage/test-data.md).                                                                           |
 | Report...                            | *(unbound)*                                   | HTML profiling report. See [Report](../usage/report.md).                                                                                                    |
 | SEPA transfer file...                | *(unbound)*                                   | Write the rows as payments into a SEPA credit transfer file for online banking. See [SEPA transfer file](../usage/sepa-transfer.md).                        |
@@ -285,6 +315,15 @@ plain click goes back to one caret, and that cannot be changed.
 | Compare with git version...          | *(unbound)*                                   | Diff the open file against a revision from its git history.                                                                                                 |
 | Explain this file                    | *(unbound)*                                   | Ask the assistant what the open table is. Needs a chat profile.                                                                                             |
 | Report AI content...                 | *(unbound)*                                   | Report inappropriate assistant output.                                                                                                                      |
+| My IP address...                     | *(unbound)*                                   | Show the IPv4 and IPv6 addresses servers see this computer at, for a firewall rule.                                                                         |
+| Fix duplicate names...               | *(unbound)*                                   | Rename columns, opened on those that share a name.                                                                                                          |
+| Parse in new tab: Cell...            | *(unbound)*                                   | Read the selected cell's text as another format, in a tab of its own.                                                                                       |
+| Parse in new tab: Row...             | *(unbound)*                                   | The same for the selected cell's row.                                                                                                                       |
+| Parse in new tab: Column...          | *(unbound)*                                   | The same for its column.                                                                                                                                    |
+| Parse in new tab: Whole table...     | *(unbound)*                                   | The same for the whole table.                                                                                                                               |
+| Check for updates...                 | *(unbound)*                                   | Ask for a newer version. A copy from the Microsoft Store opens Octa's page there.                                                                           |
+| Export debug report                  | *(unbound)*                                   | Write a report without personal data for a bug report.                                                                                                      |
+| About...                             | *(unbound)*                                   | Version, licence and links.                                                                                                                                 |
 
 All of these are rebindable in **Settings → Shortcuts**, which refuses to let two
 actions share the same combination.

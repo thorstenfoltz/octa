@@ -42,6 +42,9 @@ pub struct LibraryEnv {
     /// How many objects a cloud folder whose library reads subfolders lists
     /// before it stops (`usize::MAX` for Unlimited).
     pub list_cap: usize,
+    /// Parquet of at least this many bytes in a cloud library is read in the
+    /// bucket when a query needs only a part of it ([`super::direct`]).
+    pub direct_from: u64,
     pub parquet: ParquetOptions,
     /// A browser sign-in can be offered (the GUI), instead of an error that
     /// names the command to run (CLI, MCP).
@@ -89,6 +92,7 @@ impl LibraryEnv {
             row_cap: crate::formats::initial_load_rows(),
             reuse_minutes: settings.library_reuse_minutes,
             list_cap: settings.library_list_cap(),
+            direct_from: settings.library_direct_from(),
             parquet: settings.write_options.parquet.clone(),
             gui,
             connect: None,
@@ -236,6 +240,7 @@ pub fn listing(settings: &AppSettings) -> Vec<LibraryInfo> {
         row_cap: 0,
         reuse_minutes: 0,
         list_cap: 0,
+        direct_from: 0,
         parquet: ParquetOptions::default(),
         gui: false,
         connect: None,

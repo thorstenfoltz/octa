@@ -3,8 +3,8 @@
 Octa includes a built-in **MCP (Model Context Protocol) server**.
 Run `octa --mcp` and Octa speaks JSON-RPC over stdin/stdout,
 exposing a set of tools that let an MCP-aware client (Claude Desktop,
-Claude Code, MCP Inspector, etc.) interact with your local data
-files.
+Claude Code, OpenAI Codex, GitHub Copilot, MCP Inspector, etc.)
+interact with your local data files.
 
 The MCP server is the most popular way to wire Octa into AI
 workflows: instead of describing your data file to Claude in words,
@@ -196,7 +196,8 @@ the CLI, and MCP.
 ## See also
 
 - **[Setup](setup.md)** wires Octa into Claude Desktop, Claude Code,
-  or MCP Inspector.
+  OpenAI Codex, GitHub Copilot or MCP Inspector, in full, read-only or
+  with fewer tools.
 - **[Tools reference](tools/index.md)** covers input schemas,
   response formats, and examples for each tool.
 - **[Limits & truncation](limits-and-truncation.md)** explains what

@@ -20,9 +20,10 @@ pub const DESCRIPTION: &str = "Split a column over time into its trend, its repe
 and the rest (classical additive decomposition), to tell a real spike from one that comes every \
 season. The season is read from the date spacing (24 hourly, 7 daily, 52 weekly, 12 monthly, 4 \
 quarterly; `season` overrides it) and needs two full seasons of history. `x` is a date, date-time \
-or number column with evenly spaced values (bucket uneven data first with `resample_timeseries`), \
+or number column with evenly spaced values, a few missing ones allowed (bucket uneven data first with `resample_timeseries`), \
 `y` the numbers. Returns `{season, strength, decomposition}`: `strength` is the share of the \
-movement around the trend the pattern explains (0 to 1), `decomposition` has `x, value, trend, \
+movement around the trend the pattern explains (0 to 1, null with fewer than three seasons, too \
+few to tell a pattern from chance), `decomposition` has `x, value, trend, \
 seasonal, rest` per point, `trend` and `rest` null for the first and last half season.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -55,7 +56,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     let d = decompose(&series.points, kind, p.season).map_err(|e| anyhow::anyhow!(e.message()))?;
     Ok(json!({
         "season": d.season,
-        "strength": (d.strength * 1000.0).round() / 1000.0,
+        "strength": d.strength.map(|s| (s * 1000.0).round() / 1000.0),
         "decomposition": table_to_json(&decomposition_table(&d, kind), ctx.resolve_row_cap(p.limit), ctx.cell_byte_cap),
     }))
 }

@@ -94,8 +94,10 @@ exact in every case.
   and 0.4 it is 0.23333333333333334. The same holds for `avg()` in your own
   SQL, the CLI's `--resample` and `--rolling`, and the MCP tools `pivot`,
   `resample_timeseries`, `rolling_window` and `profile`.
-- Percent of total and percent change in **Calculated columns** are
-  floating-point numbers too.
+- Percent of total and percent change in **Calculated columns**, and a
+  division in a [formula](formulas.md), are exact when the result ends within
+  15 decimals: from 0.1 to 19.99 is a change of 19890 percent. Any other
+  result is rounded to about 16 digits.
 
 ## On a database tab
 

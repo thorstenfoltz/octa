@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use octa::data::cohort::{CohortSpec, Period, Show, collect, wide};
+use octa::data::cohort::{CohortSpec, ONCE, Period, Show, collect, wide};
 
 use super::OutputFormat;
 use super::output::write_table;
@@ -55,6 +55,11 @@ pub fn run(path: PathBuf, o: Options, format: OutputFormat) -> anyhow::Result<()
             "{} rows had no who or no readable date and were left out",
             cells.skipped
         );
+    }
+    match cells.size_note(ONCE) {
+        Ok(None) => {}
+        Ok(Some(note)) => eprintln!("warning: {note}"),
+        Err(no_room) => anyhow::bail!("--cohort: {no_room}"),
     }
     write_table(&wide(&cells), format)
 }

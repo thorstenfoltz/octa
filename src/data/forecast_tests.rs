@@ -198,3 +198,24 @@ fn months_ahead_keep_the_time_of_day() {
     assert_eq!(f.points[0].x, at(7, 31));
     assert_eq!(f.points[1].x, at(8, 31));
 }
+
+/// One month missing from the history moved every later month one place back
+/// in the season, so the December peak was forecast for November.
+#[test]
+fn a_missing_month_does_not_move_the_season() {
+    let first = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+    let day = |m: u32| {
+        let at = first + chrono::Months::new(m);
+        (at - chrono::NaiveDate::default()).num_days() as f64
+    };
+    let points: Vec<[f64; 2]> = (0..48)
+        .filter(|m| *m != 17)
+        .map(|m| [day(m), 100.0 + if m % 12 == 11 { 60.0 } else { 0.0 }])
+        .collect();
+    let f = forecast(&points, XAxisKind::Date, 12, None).unwrap();
+    let peak = (0..12)
+        .max_by(|a, b| f.points[*a].value.total_cmp(&f.points[*b].value))
+        .unwrap();
+    assert_eq!(peak, 11, "{:?}", f.points);
+    assert!((f.points[11].value - 160.0).abs() < 5.0);
+}

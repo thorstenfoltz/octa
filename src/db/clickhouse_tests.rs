@@ -92,6 +92,7 @@ fn a_bare_host_is_https_and_a_typed_address_is_kept() {
         "http://10.0.0.5:9000/"
     );
     assert_eq!(address(&ch("https://[::1]", 8443)), "https://[::1]:8443/");
+    assert_eq!(address(&ch("fe80::1", 8443)), "https://[fe80::1]:8443/");
     let mut tunnelled = ch("ch.internal", 8123);
     tunnelled.tunnel_port = Some(40123);
     assert_eq!(address(&tunnelled), "http://127.0.0.1:40123/");
@@ -147,4 +148,27 @@ fn a_bare_host_on_a_plain_http_server_says_to_write_http() {
         format!("{err:#}").contains(&format!("http://127.0.0.1:{port}")),
         "{err:#}"
     );
+}
+
+/// One row per line after a line of names and one of types; every batch
+/// names the columns, and an error the server writes after the rows started
+/// is its message, not a parse failure.
+#[test]
+fn each_row_lines_become_batches_and_a_late_error_is_the_servers() {
+    let body =
+        "[\"id\",\"name\"]\n[\"UInt64\",\"String\"]\n[\"1\",\"a\"]\n[\"2\",\"b\"]\n[\"3\",\"c\"]\n";
+    let mut got = Vec::new();
+    read_each_row(body.as_bytes(), 2, &mut |t| {
+        got.push((t.columns.len(), t.row_count()));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(got, [(2, 2), (2, 1)]);
+
+    let body = "[\"n\"]\n[\"UInt64\"]\n[\"1\"]\nCode: 241. DB::Exception: Memory limit exceeded\n";
+    let err = read_each_row(body.as_bytes(), 10, &mut |_| Ok(())).unwrap_err();
+    assert!(format!("{err:#}").starts_with("Code: 241."), "{err:#}");
+    let body = "[\"n\"]\n[\"UInt64\"]\n{\"exception\": \"Code: 160. too slow\"}\n";
+    let err = read_each_row(body.as_bytes(), 10, &mut |_| Ok(())).unwrap_err();
+    assert_eq!(format!("{err:#}"), "Code: 160. too slow");
 }

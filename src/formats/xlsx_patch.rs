@@ -90,10 +90,8 @@ pub(crate) fn parse_cell_name(name: &str) -> Option<(u32, u32)> {
     Some((row.checked_sub(1)?, col - 1))
 }
 
-/// Excel's serial number for a date, time or duration cell.
-// ponytail: dates before 1900-03-01 come out one day off (Excel's 1900 leap
-// year), and dates before the epoch are written as text; neither occurs in
-// data anyone patches.
+/// Excel's serial number for a date, time or duration cell. `None` for a date
+/// before Excel's first day, which is written as text.
 pub(crate) fn serial(value: &CellValue, date1904: bool) -> Option<f64> {
     use chrono::{NaiveDate, NaiveDateTime};
     let epoch = if date1904 {
@@ -101,7 +99,10 @@ pub(crate) fn serial(value: &CellValue, date1904: bool) -> Option<f64> {
     } else {
         NaiveDate::from_ymd_opt(1899, 12, 30)?
     };
-    let days = |d: NaiveDate| Some((d - epoch).num_days() as f64).filter(|n| *n >= 0.0);
+    // Excel counts a 29 February 1900 that never was, so the days before it have
+    // one less. Its day 0 is no date: it reads back as a time.
+    let day = |n: f64| Some(if !date1904 && n < 61.0 { n - 1.0 } else { n }).filter(|n| *n >= 1.0);
+    let days = |d: NaiveDate| day((d - epoch).num_days() as f64);
     match value {
         CellValue::Date(s) => days(NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?),
         CellValue::DateTime(s) => {
@@ -113,7 +114,7 @@ pub(crate) fn serial(value: &CellValue, date1904: bool) -> Option<f64> {
             .iter()
             .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())?;
             let ms = (dt - epoch.and_hms_opt(0, 0, 0)?).num_milliseconds() as f64;
-            Some(ms / 86_400_000.0).filter(|n| *n >= 0.0)
+            day(ms / 86_400_000.0)
         }
         CellValue::Time(ns) | CellValue::Duration(ns) => {
             Some(*ns as f64 / 86_400e9).filter(|n| *n >= 0.0)

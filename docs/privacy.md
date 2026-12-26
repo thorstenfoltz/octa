@@ -92,6 +92,15 @@ There are a few optional outbound network calls, all of which you control:
 - **Map tiles.** When you open a geographic file in **Map** view, Octa fetches
   background map tiles from OpenStreetMap (`tile.openstreetmap.org`). Switch the
   Map view to geometry-only to avoid this.
+- **My IP address.** When you open **Help -> My IP address...** (or the button
+  beside **Test connection**), Octa asks `api64.ipify.org` for the address
+  the internet sees, over IPv4 and over IPv6, and again only on
+  **Ask again**. If it does not answer, `api.ipify.org` (IPv4) or
+  `api6.ipify.org` (IPv6) of the same service is asked, then the first one
+  once more. The request carries Octa's version in the `User-Agent`
+  header and nothing else. The service sees your address, which is the
+  answer it gives. This computer's own addresses are read locally, with
+  nothing sent.
 - **Cloud object storage.** If you add a connection to Amazon S3, Azure Blob
   Storage or Google Cloud Storage, Octa contacts that service to list and
   download the objects you open, and to upload files if you turn writing on
@@ -122,7 +131,7 @@ There are a few optional outbound network calls, all of which you control:
   engine, from `extensions.duckdb.org` the first time you use them: opening Delta
   Lake, Iceberg or Lance folders, a Delta, Iceberg or Lance table in a
   library (with the storage add-ons `httpfs`, `azure` or `aws` for one in
-  the cloud), a library over a PostgreSQL, MySQL or SQLite database,
+  the cloud), large Parquet files in a cloud library (the same storage add-ons), a library over a PostgreSQL, MySQL or SQLite database,
   copying tables between servers, and a query you write that needs one. The request names the DuckDB version and your platform, and nothing
   about you or your data. [Other programs Octa
   works with](reference/external-programs.md#duckdb-add-ons-octa-downloads) lists

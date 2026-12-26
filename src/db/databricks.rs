@@ -26,6 +26,8 @@ use serde_json::Value;
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
 
+use super::overview::{TableKind, named_kinds};
+use super::relationships::{catalog_prefix, lit};
 use super::rest::{
     InFlight, POLL_DELAY, RestClient, databricks_cancel_path, poll, poll_tries, string_cell,
 };
@@ -137,6 +139,45 @@ impl DatabricksConnector {
             .collect())
     }
 
+    /// Which names of a schema are views. The information schema tells every
+    /// kind, materialised and metric views too; SHOW VIEWS is documented for
+    /// plain ones, and answers where there is none (a `hive_metastore`).
+    /// Empty when neither can be read: no marks rather than no tree.
+    fn view_names(
+        &self,
+        catalog: Option<&str>,
+        schema: &str,
+        place: &str,
+    ) -> std::collections::HashSet<String> {
+        let typed = format!(
+            "SELECT table_name, table_type FROM {}information_schema.tables \
+             WHERE table_schema = {}",
+            catalog_prefix(DbEngine::Databricks, catalog),
+            lit(schema)
+        );
+        let kinds = self
+            .submit(&typed, "INLINE")
+            .and_then(|v| parse_dbx_result(&v))
+            .map(|t| named_kinds(&t));
+        match kinds {
+            Ok(kinds) if !kinds.is_empty() => {
+                return kinds
+                    .into_iter()
+                    .filter_map(|(n, k)| (k == TableKind::View).then_some(n))
+                    .collect();
+            }
+            Ok(_) => {}
+            Err(e) => tracing::debug!("no information schema for {place}: {e:#}"),
+        }
+        self.show_column(
+            &format!("SHOW VIEWS IN {place}"),
+            &["viewName", "view_name", "name"],
+        )
+        .inspect_err(|e| tracing::warn!("the views of {place} could not be told apart: {e:#}"))
+        .map(|v| v.into_iter().collect())
+        .unwrap_or_default()
+    }
+
     /// Download an `EXTERNAL_LINKS` result's chunks onto `out`, stopping at
     /// `cap` rows.
     ///
@@ -149,8 +190,7 @@ impl DatabricksConnector {
         &self,
         first: &Value,
         columns: &[ColumnInfo],
-        cap: usize,
-        out: &mut Vec<Vec<CellValue>>,
+        out: &mut super::batches::Batches<'_>,
     ) -> Result<()> {
         // The walk is bounded, not `while there is a next link`: a server
         // that pointed back at a chunk already fetched would otherwise spin
@@ -169,7 +209,7 @@ impl DatabricksConnector {
                 return Ok(());
             }
             for link in &links {
-                if out.len() >= cap {
+                if out.done() {
                     return Ok(());
                 }
                 if self.cancel.is_cancelled() {
@@ -181,13 +221,17 @@ impl DatabricksConnector {
                         link.index, self.conn_label
                     )
                 })?;
-                append_dbx_rows(&body, columns, out);
+                // ponytail: a chunk's link expires after about 15 minutes, so a
+                // sink slower than that per chunk loses the rest; ask
+                // `result/chunks/{index}` for a fresh link if that happens.
+                append_dbx_rows(&body, columns, &mut out.rows);
+                out.settle()?;
             }
             // The last link of a batch is the one that names what follows it.
             let Some(path) = links.last().and_then(|l| l.next_path.clone()) else {
                 return Ok(());
             };
-            if out.len() >= cap {
+            if out.done() {
                 return Ok(());
             }
             let v = self.client.get_json(&path, &self.bearer).with_context(|| {
@@ -196,6 +240,30 @@ impl DatabricksConnector {
             links = dbx_external_links(&v);
         }
         Ok(())
+    }
+
+    /// Run `sql` once and hand its rows to `sink` in batches of `size`, up
+    /// to `cap` rows, chunk by chunk. A run per page kept the warehouse
+    /// busy, and billed, once per page.
+    fn read(
+        &self,
+        sql: &str,
+        cap: usize,
+        size: usize,
+        sink: super::batches::Sink<'_>,
+    ) -> Result<()> {
+        self.cancel.reset();
+        let v = self.submit(sql, "EXTERNAL_LINKS")?;
+        // `parse_dbx_result` takes the columns off the manifest and finds no
+        // inline `data_array`; the rows arrive from the chunk links instead.
+        let first = parse_dbx_result(&v)?;
+        let mut out = super::batches::Batches::new(cap, size, sink);
+        out.columns = first.columns;
+        out.rows = first.rows;
+        out.settle()?;
+        let columns = out.columns.clone();
+        self.read_external_rows(&v, &columns, &mut out)?;
+        out.finish()
     }
 }
 
@@ -217,36 +285,61 @@ impl DbConnector for DatabricksConnector {
     }
 
     fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(super::overview::names_only(
+            self.list_tables_with_kind(catalog, schema)?,
+        ))
+    }
+
+    /// SHOW TABLES lists views too, without saying which.
+    fn list_tables_with_kind(
+        &mut self,
+        catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, TableKind)>> {
         let sch = schema.replace('`', "``");
-        let sql = match catalog {
-            Some(c) => format!("SHOW TABLES IN `{}`.`{sch}`", c.replace('`', "``")),
-            None => format!("SHOW TABLES IN `{sch}`"),
+        let place = match catalog {
+            Some(c) => format!("`{}`.`{sch}`", c.replace('`', "``")),
+            None => format!("`{sch}`"),
         };
-        self.show_column(&sql, &["tableName", "table_name", "name"])
+        let names = self.show_column(
+            &format!("SHOW TABLES IN {place}"),
+            &["tableName", "table_name", "name"],
+        )?;
+        let views = self.view_names(catalog, schema, &place);
+        Ok(names
+            .into_iter()
+            .map(|n| {
+                let kind = if views.contains(&n) {
+                    TableKind::View
+                } else {
+                    TableKind::Table
+                };
+                (n, kind)
+            })
+            .collect())
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {
-        self.cancel.reset();
         let cap = crate::formats::initial_load_rows();
-        let v = self.submit(sql, "EXTERNAL_LINKS")?;
-        // `parse_dbx_result` takes the columns off the manifest and finds no
-        // inline `data_array`; the rows arrive from the chunk links instead.
-        let mut t = parse_dbx_result(&v)?;
-        let columns = t.columns.clone();
-        self.read_external_rows(&v, &columns, cap, &mut t.rows)?;
-        if t.rows.len() > cap {
-            t.rows.truncate(cap);
-        }
-        Ok(t)
+        super::batches::one_table(cap, |cap, size, sink| self.read(sql, cap, size, sink))
+    }
+
+    fn fetch_batches(
+        &mut self,
+        sql: &str,
+        batch_rows: usize,
+        sink: &mut dyn FnMut(DataTable) -> Result<()>,
+    ) -> Result<()> {
+        super::batches::every_batch(batch_rows, sink, |cap, size, sink| {
+            self.read(sql, cap, size, sink)
+        })
     }
 
     fn execute(&mut self, sql: &str) -> Result<u64> {
         self.cancel.reset();
         // The Statement API runs one statement per call (no shared transaction),
         // so swallow BEGIN/COMMIT/ROLLBACK from the shared writer (non-atomic).
-        let upper = sql.trim_start();
-        let head = upper[..upper.len().min(9)].to_ascii_uppercase();
-        if head.starts_with("BEGIN") || head.starts_with("COMMIT") || head.starts_with("ROLLBACK") {
+        if super::is_transaction_control(sql) {
             return Ok(0);
         }
         // No rows come back from DDL/DML, so the cheap disposition is right.

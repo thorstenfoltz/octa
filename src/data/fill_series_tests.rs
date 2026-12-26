@@ -111,6 +111,40 @@ fn a_timestamp_keeps_its_time() {
     );
 }
 
+/// In the hour an autumn clock change repeats, a cell names its offset. The series
+/// goes on by the clock, and the start keeps saying which of the two hours it is.
+#[test]
+fn a_series_starts_in_the_repeated_autumn_hour() {
+    let own = [
+        CellValue::DateTime("2024-10-27 02:00:00+01:00".into()),
+        CellValue::Null,
+    ];
+    let g = guess(&own);
+    assert_eq!((g.kind, g.unit), (FillKind::Dates, DateUnit::Day));
+    let daily = ["2024-10-27 02:00:00+01:00", "2024-10-28 02:00:00"];
+    assert_eq!(values(&g, &own, 2).unwrap(), daily);
+    // As the dialog writes them: over the start, and into the empty cell below.
+    let zoned = "Timestamp(Microsecond, Some(\"Europe/Berlin\"))";
+    assert_eq!(CellValue::parse_like(&own[0], daily[0]), own[0]);
+    assert_eq!(
+        crate::data::convert_value(&s(daily[1]), zoned),
+        CellValue::DateTime(daily[1].into())
+    );
+    // Text that names an offset is no clock reading: the next value would lose it.
+    let text = [s(daily[0]), CellValue::Null];
+    assert_eq!(values(&g, &text, 2), Err(FillError::BadStart));
+}
+
+/// The first value is the start cell itself, so what is left out here is lost.
+#[test]
+fn a_series_keeps_the_fraction_of_its_start() {
+    let own = [CellValue::DateTime("2024-03-01 08:30:00.250".into())];
+    assert_eq!(
+        values(&guess(&own), &own, 2).unwrap(),
+        ["2024-03-01 08:30:00.250", "2024-03-02 08:30:00.250"]
+    );
+}
+
 #[test]
 fn other_text_repeats_its_pattern() {
     let own = [
@@ -244,4 +278,28 @@ fn a_counter_past_the_signed_range_still_counts() {
         ..spec
     };
     assert_eq!(values(&huge, &[], 4), Err(FillError::TooFar));
+}
+
+/// A 17-digit number is more than a float holds.
+#[test]
+fn long_numbers_keep_every_digit() {
+    let run = |start: &str, step: &str| {
+        let spec = FillSpec {
+            kind: FillKind::Numbers,
+            start: start.into(),
+            step: step.into(),
+            ..FillSpec::default()
+        };
+        values(&spec, &[], 3)
+    };
+    assert_eq!(
+        run("9007199254740993", "1").unwrap(),
+        ["9007199254740993", "9007199254740994", "9007199254740995"]
+    );
+    assert_eq!(
+        run("12345678901234567.89", "0.01").unwrap()[1],
+        "12345678901234567.90"
+    );
+    assert!(run("nan", "1").is_err());
+    assert!(run("1", "inf").is_err());
 }

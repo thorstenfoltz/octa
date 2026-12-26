@@ -324,7 +324,7 @@ text" and Windows PowerShell's output are UTF-16, with or without the marker
 at the start) and shows its letters correctly, in the table and in the Raw
 view. An XML or HTML file that names its character set is read in that one.
 A UTF-8 file with a few damaged bytes opens as UTF-8, with only those bytes
-shown as a question mark in a diamond. UTF-32 is not read: save such a file
+shown as a question mark in a diamond, and a banner says so. UTF-32 is not read: save such a file
 as UTF-8 or UTF-16 first. JSON, YAML, TOML, Markdown, notebook and GeoJSON
 files are saved as UTF-8, and so is a table saved as XML or HTML. XML or HTML
 edited in the Raw view is saved in the character
@@ -449,7 +449,7 @@ zoom you last used; the size it scales is **Font size** under **Settings > Appea
 Widths and heights are per tab and session-only.
 
 Fitting a row means showing its whole value, so any of the fit gestures
-switches **Settings > Table > cell line breaks** on if it was off; long
+switches **Settings > Table View > Cell line breaks** on if it was off; long
 values then wrap inside the cell. The status bar says so. A row is measured
 when it first comes into view and counts as one line until then, so on a long
 table the scrollbar settles as you scroll. Dragging a row taller by hand does not
@@ -683,7 +683,7 @@ changed. Both the trimming and the banner are under
 With **Settings > Opening files > Detect dates on load** on, a text
 column that holds nothing but dates becomes a date column when the file
 opens, so it sorts and filters as dates. It is **off by default**, and
-then nothing looks for dates on its own, not even **Use as header**.
+then nothing looks for dates on its own, not even **Use as header row**.
 Workbooks (Excel, ODS) are left alone either way: their cells say whether
 they hold dates, and a date written as text stays text, as Excel keeps it.
 
@@ -752,7 +752,7 @@ pub const EDIT_AUDIT_TRAIL: &str = r#"# Edit Audit Trail
 
 A docked panel listing every pending (unsaved) cell edit in the active
 table: which row and column, the value before and the value after. Open
-it via **View > Edit audit trail**.
+it via **Edit > Edit audit trail**.
 
 Pending cell edits only - structural changes (rows or columns added or
 removed) are not listed, since the trail follows the same overlay of
@@ -783,7 +783,7 @@ the first column's original value and are named after the file: the
 panel says so above the button, and the result is a starting point to
 edit, not a script to run as-is.
 
-**Settings > Table > Edit audit trail position** picks which edge of
+**Settings > Panels > Edit audit trail position** picks which edge of
 the window the panel docks to.
 "#;
 
@@ -795,13 +795,25 @@ Cells support simple Excel-like formulas starting with **=**.
   the column letter appears in each header).
 - **Operators**: `+`, `-`, `*`, `/`.
 - **Parentheses**: `(A1 + B1) * 2`.
-- **Numeric literals**: `=A1 * 1.5`.
+- **Signs**: `-A1`, `2*-(A1+B1)`.
+- **Numeric literals**: `=A1 * 1.5`, `=A1 * 1e6`.
 
 When inserting a column via **Columns > Insert column**, you can type a formula
 into the **Formula** field. The formula is treated as a row-1 template and
-applied to every row (e.g. `=A1+B1` becomes `=A3+B3` on row 3).
+applied to every row (e.g. `=A1+B1` becomes `=A3+B3` on row 3). The `=` is
+optional there. The column letters are the ones you see while you type, also
+when the new column goes in front of them.
 
-Division by zero leaves the cell empty.
+A formula is read as a whole or not at all. In the dialog, one that Octa cannot
+read is named in red and **Add** stays greyed. In a cell, the text you typed
+stays as it is.
+
+Formulas calculate with the digits you see: `0.1 + 0.2` is 0.3, and long
+numbers keep every digit. A division that never ends, such as `1 / 3`, is
+rounded to about 16 digits.
+
+Rows that divide by zero stay empty in the new column, and a banner above the
+table says how many. In a cell the typed formula stays as text.
 "#;
 
 pub const SORTING: &str = r#"# Sorting
@@ -812,7 +824,7 @@ filtered view, so search first and then sort.
 
 ## Sort text: letter by letter or natural
 
-**Settings > Table > Sort text** decides how text sorts. The default,
+**Settings > Table View > Sort text** decides how text sorts. The default,
 **Letter by letter**, compares character by character, so file10 comes
 before file2. **Natural** counts the numbers inside text as numbers: file2
 comes before file10, and v1.9 before v1.10. Numbers and dates sort the same
@@ -899,6 +911,12 @@ For multi-table databases (SQLite, DuckDB), a picker dialog lists tables and
 their row counts before any data loads. Click a table to see its columns.
 **Open table** or a double-click on its name opens that one; tick several (or
 press **All**) and **Open ticked tables** opens each in its own tab.
+
+Views come after the tables and carry a dimmed **view** behind their name,
+without a row count, since counting would run their query. A view opens
+read-only, because its rows come from a saved query and an edit would have
+nowhere to go. To change them, use **File > Save as** with a format such as
+CSV and leave the tab on the new file.
 
 ## Files opened from outside Octa
 
@@ -1033,6 +1051,54 @@ drops what it had found so far. The matches appear as a list under the box,
 each with where it lives. Click a table or file to open it; click a folder to
 open the tree down to it. Only expanded connections are searched, because
 opening a connection is what connects to it and may ask you to sign in.
+"#;
+
+pub const MY_ADDRESS: &str = r#"# My IP address
+
+A database server or a bucket often lets in only the addresses on its
+firewall list. To get onto that list you need the address the server sees
+you at. **Help > My IP address...** shows it, and so does the **My IP
+address...** button beside **Test connection** in the database and cloud
+connection forms.
+
+The window has four rows:
+
+- **Internet IPv4** and **Internet IPv6**: the addresses servers on the
+  internet see this computer at. This is the one a firewall rule needs.
+- **This computer IPv4** and **This computer IPv6**: the addresses this
+  computer has on its own network, the one it uses on its way out. A server
+  in the same office or the same cloud network sees this one instead.
+
+Each row has a **Copy** button. A row reads **None** when there is no such
+address, for example when your network has no IPv6. It reads **Could not
+ask** when you have such a connection but no server answered. The reason is
+below the rows, and **Ask again** tries once more.
+
+## Where the internet address comes from
+
+A router between you and the internet hides the internet address from this
+computer, so Octa has to ask a server out there. It asks the service
+ipify.org, over IPv4 and over IPv6, when the window opens and when you click
+**Ask again**, never otherwise. `api64.ipify.org` is asked first. If it does not
+answer, `api.ipify.org` (IPv4) or `api6.ipify.org` (IPv6) is next, then the
+first one again, 5 seconds each at most. The request carries Octa's version and
+nothing else. This computer's own addresses are read locally, and nothing is
+sent for them.
+
+## When the address is not the one the server sees
+
+- **VPN or proxy.** Behind a VPN or a proxy the server sees the VPN's or the
+  proxy's address. With the VPN on, the window shows that address, which is
+  usually what you want. Switch the VPN off and the address changes.
+- **SSH jump host.** A connection that goes through an SSH jump host reaches
+  the database from the jump host, so the firewall has to let in the jump
+  host's address, not yours.
+- **IPv6 addresses change.** Many computers pick a new IPv6 address about
+  once a day for privacy. A firewall rule for IPv6 therefore often names the
+  network (for example the first 64 bits, written `/64`) rather than one
+  address.
+- **Home and mobile connections.** Many providers hand out a new IPv4
+  address now and then, for example when the router restarts.
 "#;
 
 pub const TILES_AND_GROUPS: &str = r#"# Tiles and Tab Groups
@@ -1630,10 +1696,10 @@ collation, Octa by plain character order), case-sensitive equality or contains
 rules (Excel's own are always case-insensitive), and every rule after the first
 painted one (a live Excel rule always beats a cell's own fill regardless of
 order, so painting the remainder is what keeps the file agreeing with the
-screen). One accepted difference: an equality rule whose value looks like a
-number exports as a numeric comparison, while Octa compares equality as text,
-so a cell holding 42.0 against a rule value of 42 can colour in Excel but not
-in Octa.
+screen). Excel takes an empty cell for 0, so where that would colour other
+cells, as with less than 100, the rule is written as a formula that leaves
+empty cells out. One accepted difference: a number stored as text equals the
+number in Octa, but not in Excel.
 
 **Auto-save.** Turn on **Settings > Saving files > Auto-save** and set an interval in
 minutes (minimum 1). Every interval, Octa writes each open tab that has unsaved

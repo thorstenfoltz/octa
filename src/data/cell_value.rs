@@ -7,6 +7,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::data::decimal::decimal_parts;
+use crate::data::sort_key::SortKey;
 
 /// Convert a wildcard pattern to a regex string.
 /// `*` matches any sequence of characters, `?` matches a single character.
@@ -52,6 +53,17 @@ pub enum CellValue {
     Binary(Vec<u8>),
     /// For semi-structured nested data (JSON objects, arrays, etc.)
     Nested(String),
+}
+
+impl CellValue {
+    /// The text [`Display`](fmt::Display) writes, not copied where the cell
+    /// holds it.
+    pub fn shown(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::String(s) | Self::Date(s) | Self::DateTime(s) | Self::Nested(s) => s.into(),
+            other => other.to_string().into(),
+        }
+    }
 }
 
 impl fmt::Display for CellValue {
@@ -367,10 +379,17 @@ pub fn is_numeric_data_type(s: &str) -> bool {
 /// that type, so such a column is shown and never written. A quoted field name
 /// (`STRUCT("VARIANT" INTEGER)`) does not count.
 pub fn is_variant_type(ty: &str) -> bool {
+    names_duckdb_type(ty, "VARIANT")
+}
+
+/// Whether DuckDB's type `ty` is `name` or holds it: whole words, outside a quoted
+/// field name.
+pub fn names_duckdb_type(ty: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
     ty.split('"').step_by(2).any(|unquoted| {
-        unquoted
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .any(|word| word == "VARIANT")
+        unquoted.match_indices(name).any(|(at, _)| {
+            !unquoted[..at].ends_with(word) && !unquoted[at + name.len()..].starts_with(word)
+        })
     })
 }
 
@@ -554,6 +573,19 @@ pub fn compare_text(cell: &CellValue, numbers: bool) -> String {
         .unwrap_or_else(|| value_text(cell))
 }
 
+/// Whether [`compare_text`] of the two is the same, told without writing it for
+/// the cells that settle it by themselves.
+pub fn same_value(a: &CellValue, b: &CellValue, numbers: bool) -> bool {
+    match (a, b) {
+        (CellValue::Int(a), CellValue::Int(b)) => a == b,
+        (CellValue::Bool(a), CellValue::Bool(b)) => a == b,
+        (CellValue::String(a), CellValue::String(b)) if a == b || !numbers => a == b,
+        (CellValue::DateTime(a), CellValue::DateTime(b)) if a == b => true,
+        (CellValue::Float(a), CellValue::Float(b)) if a.to_bits() == b.to_bits() => true,
+        _ => compare_text(a, numbers) == compare_text(b, numbers),
+    }
+}
+
 /// Whether all the columns compared with each other hold numbers. Beside a text
 /// column a number stays the text it shows, or `10.0` there and here would differ.
 pub fn all_numbers<'a>(columns: impl IntoIterator<Item = &'a crate::data::ColumnInfo>) -> bool {
@@ -566,7 +598,8 @@ pub fn all_numbers<'a>(columns: impl IntoIterator<Item = &'a crate::data::Column
 fn clock_of_datetime(s: &str) -> Option<i64> {
     use chrono::Timelike;
     let t = s.trim();
-    let dt = crate::data::test_data::parse_datetime(t.strip_suffix('Z').unwrap_or(t))?;
+    let dt = crate::data::test_data::parse_datetime(t.strip_suffix('Z').unwrap_or(t))
+        .or_else(|| crate::data::date_infer::own_clock(t))?;
     Some(
         i64::from(dt.num_seconds_from_midnight()) * crate::data::times::NANOS_PER_SEC
             + i64::from(dt.nanosecond() % 1_000_000_000),
@@ -683,58 +716,49 @@ impl TextOrder {
     }
 }
 
-/// Compare two CellValues for sorting, text letter by letter.
-/// Ordering: Null < Bool < Int/Float (numeric) < String/Date/DateTime < Binary < Nested
+/// Compare two CellValues, text letter by letter.
+/// Ordering: Null < Bool < Int/Float (numeric) < Time < Duration <
+/// String/Date/DateTime < Binary < Nested
 pub fn cmp_cell_values(a: &CellValue, b: &CellValue) -> std::cmp::Ordering {
     cmp_cell_values_in(a, b, TextOrder::Letters)
 }
 
-/// [`cmp_cell_values`] with the text order chosen.
+/// [`cmp_cell_values`] with the text order chosen. For two cells on their own;
+/// a sort needs [`super::sort_key::sort_keys`], which settles for the whole
+/// column how dates with and without an offset compare.
 pub fn cmp_cell_values_in(a: &CellValue, b: &CellValue, order: TextOrder) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-
-    match (a, b) {
-        (CellValue::Null, CellValue::Null) => Ordering::Equal,
-        (CellValue::Null, _) => Ordering::Less,
-        (_, CellValue::Null) => Ordering::Greater,
-
-        (CellValue::Bool(a), CellValue::Bool(b)) => a.cmp(b),
-
-        (CellValue::Int(a), CellValue::Int(b)) => a.cmp(b),
-        (CellValue::Float(a), CellValue::Float(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
-        (CellValue::Int(a), CellValue::Float(b)) => {
-            (*a as f64).partial_cmp(b).unwrap_or(Ordering::Equal)
-        }
-        (CellValue::Float(a), CellValue::Int(b)) => {
-            a.partial_cmp(&(*b as f64)).unwrap_or(Ordering::Equal)
-        }
-
-        (CellValue::String(a), CellValue::String(b)) => cmp_text(a, b, order),
-        (CellValue::Date(a), CellValue::Date(b)) => a.cmp(b),
+    if let (CellValue::DateTime(a), CellValue::DateTime(b)) = (a, b) {
         // Two that name their offset go by the moment: the two 02:30s of an
         // autumn night, or a CSV's `+02:00` beside its `+00:00`.
-        (CellValue::DateTime(a), CellValue::DateTime(b)) => {
-            match (
-                crate::data::date_infer::zoned_moment(a),
-                crate::data::date_infer::zoned_moment(b),
-            ) {
-                (Some((x, _)), Some((y, _))) => x.cmp(&y).then_with(|| a.cmp(b)),
-                _ => a.cmp(b),
-            }
-        }
-        (CellValue::Time(a), CellValue::Time(b)) => a.cmp(b),
-        (CellValue::Duration(a), CellValue::Duration(b)) => a.cmp(b),
+        let moment = |s| crate::data::date_infer::zoned_moment(s).map(|m| m.0);
+        return match (moment(a), moment(b)) {
+            (Some(x), Some(y)) => x.cmp(&y).then_with(|| a.cmp(b)),
+            _ => a.cmp(b),
+        };
+    }
+    SortKey::of(a, false).cmp(&SortKey::of(b, false), order)
+}
 
-        // Fallback: compare display strings
-        _ => cmp_text(&a.to_string(), &b.to_string(), order),
+pub(crate) fn cmp_text(a: &str, b: &str, order: TextOrder) -> std::cmp::Ordering {
+    match order {
+        TextOrder::Letters => cmp_lowercase(a, b),
+        TextOrder::Natural => crate::data::natural_sort::cmp_natural(a, b),
     }
 }
 
-fn cmp_text(a: &str, b: &str, order: TextOrder) -> std::cmp::Ordering {
-    match order {
-        TextOrder::Letters => a.to_lowercase().cmp(&b.to_lowercase()),
-        TextOrder::Natural => crate::data::natural_sort::cmp_natural(a, b),
+/// `a.to_lowercase().cmp(&b.to_lowercase())`, without the two copies as long as
+/// plain letters decide.
+fn cmp_lowercase(a: &str, b: &str) -> std::cmp::Ordering {
+    for (x, y) in a.bytes().zip(b.bytes()) {
+        if !x.is_ascii() || !y.is_ascii() {
+            return a.to_lowercase().cmp(&b.to_lowercase());
+        }
+        let by_letter = x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+        if by_letter.is_ne() {
+            return by_letter;
+        }
     }
+    a.len().cmp(&b.len())
 }
 
 /// Decode an even-length ASCII hex string into bytes. Returns `None` on any

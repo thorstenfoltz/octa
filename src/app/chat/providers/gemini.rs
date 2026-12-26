@@ -1,10 +1,11 @@
 //! Google Gemini `generateContent` adapter (SSE via `?alt=sse`).
 //!
-//! Gemini has no tool-call ids: a `functionCall` carries a name + args, and
-//! the matching `functionResponse` is keyed by that name. So the adapter uses
-//! the function name as the neutral tool-call id, and the agent's tool result
-//! round-trips back under the same name.
+//! Gemini 3 and later give every `functionCall` an id and the first one of a
+//! round a `thoughtSignature`, and refuse the next round without the
+//! signature. It travels as a `ProviderData` block in front of its call.
+//! Gemini 2.5 names no id, so there the function name stands in for it.
 
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 
 use serde_json::{Map, Value, json};
@@ -35,80 +36,95 @@ impl ChatProvider for Gemini {
         let headers = [("x-goog-api-key", cfg.api_key.clone())];
         let body = build_body(cfg, system, messages, tools);
 
-        let mut stop_reason = StopReason::EndTurn;
-        let mut saw_tool = false;
-        let mut done = false;
-
+        let mut stream = Stream::default();
         stream_sse(&endpoint, &headers, &body, cancel, |data| {
-            let v: Value = match serde_json::from_str(data) {
-                Ok(v) => v,
-                Err(_) => return Ok(false),
-            };
-            if let Some(err) = v.get("error") {
-                let msg = err["message"]
-                    .as_str()
-                    .unwrap_or("unknown error")
-                    .to_string();
-                sink(ChatEvent::Error(msg));
-                return Ok(true);
-            }
-            if let Some(um) = v.get("usageMetadata") {
-                sink(ChatEvent::Usage {
-                    input_tokens: um["promptTokenCount"].as_u64().unwrap_or(0) as u32,
-                    output_tokens: um["candidatesTokenCount"].as_u64().unwrap_or(0) as u32,
-                });
-            }
-            let Some(cand) = v["candidates"].get(0) else {
-                return Ok(false);
-            };
-            if let Some(parts) = cand["content"]["parts"].as_array() {
-                for part in parts {
-                    if let Some(text) = part["text"].as_str() {
-                        if !text.is_empty() {
-                            sink(ChatEvent::TextDelta(text.to_string()));
-                        }
-                    } else if let Some(fc) = part.get("functionCall") {
-                        let name = fc["name"].as_str().unwrap_or_default().to_string();
-                        let input = fc.get("args").cloned().unwrap_or_else(|| json!({}));
-                        saw_tool = true;
-                        sink(ChatEvent::ToolCall {
-                            id: name.clone(),
-                            name,
-                            input,
-                        });
-                    }
-                }
-            }
-            if let Some(fr) = cand["finishReason"].as_str() {
-                stop_reason = match fr {
-                    "STOP" => StopReason::EndTurn,
-                    "MAX_TOKENS" => StopReason::MaxTokens,
-                    other => StopReason::Other(other.to_string()),
-                };
-                sink(ChatEvent::Done {
-                    stop_reason: if saw_tool {
-                        StopReason::ToolUse
-                    } else {
-                        stop_reason.clone()
-                    },
-                });
-                done = true;
-                return Ok(true);
-            }
-            Ok(false)
+            Ok(stream.event(data, sink))
         })?;
+        stream.end(sink);
+        Ok(())
+    }
+}
 
-        // Gemini may end the stream without an explicit finishReason chunk.
-        if !done {
-            sink(ChatEvent::Done {
-                stop_reason: if saw_tool {
-                    StopReason::ToolUse
-                } else {
-                    stop_reason
-                },
+/// One answer while it streams in.
+#[derive(Default)]
+struct Stream {
+    saw_tool: bool,
+    stop: Option<StopReason>,
+    /// The latest counts. Every chunk repeats the totals so far, so they are
+    /// passed on once, at the end.
+    usage: Option<(u32, u32)>,
+    failed: bool,
+}
+
+impl Stream {
+    /// Take one chunk. True when there is nothing left to read.
+    fn event(&mut self, data: &str, sink: &mut dyn FnMut(ChatEvent)) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            return false;
+        };
+        if let Some(err) = v.get("error") {
+            let msg = err["message"].as_str().unwrap_or("unknown error");
+            self.failed = true;
+            sink(ChatEvent::Error(msg.to_string()));
+            return true;
+        }
+        if let Some(um) = v.get("usageMetadata") {
+            let count = |k: &str| um[k].as_u64().unwrap_or(0) as u32;
+            // Thinking is output too, and is counted beside the answer.
+            self.usage = Some((
+                count("promptTokenCount"),
+                count("candidatesTokenCount").saturating_add(count("thoughtsTokenCount")),
+            ));
+        }
+        let cand = &v["candidates"][0];
+        for part in cand["content"]["parts"].as_array().into_iter().flatten() {
+            if let Some(text) = part["text"].as_str() {
+                if !text.is_empty() {
+                    sink(ChatEvent::TextDelta(text.to_string()));
+                }
+            } else if let Some(fc) = part.get("functionCall") {
+                self.saw_tool = true;
+                if let Some(signature) = part.get("thoughtSignature") {
+                    sink(ChatEvent::ProviderData(
+                        json!({ "thoughtSignature": signature }),
+                    ));
+                }
+                let name = fc["name"].as_str().unwrap_or_default().to_string();
+                sink(ChatEvent::ToolCall {
+                    id: fc["id"].as_str().unwrap_or(&name).to_string(),
+                    name,
+                    input: fc.get("args").cloned().unwrap_or_else(|| json!({})),
+                });
+            }
+        }
+        if let Some(reason) = cand["finishReason"].as_str() {
+            self.stop = Some(match reason {
+                "STOP" => StopReason::EndTurn,
+                "MAX_TOKENS" => StopReason::MaxTokens,
+                other => StopReason::Other(other.to_string()),
             });
         }
-        Ok(())
+        self.stop.is_some()
+    }
+
+    /// Gemini may end the stream without naming a reason.
+    fn end(self, sink: &mut dyn FnMut(ChatEvent)) {
+        if self.failed {
+            return;
+        }
+        if let Some((input_tokens, output_tokens)) = self.usage {
+            sink(ChatEvent::Usage {
+                input_tokens,
+                output_tokens,
+            });
+        }
+        sink(ChatEvent::Done {
+            stop_reason: if self.saw_tool {
+                StopReason::ToolUse
+            } else {
+                self.stop.unwrap_or(StopReason::EndTurn)
+            },
+        });
     }
 }
 
@@ -118,7 +134,19 @@ fn build_body(
     messages: &[Message],
     tools: &[ToolDef],
 ) -> Value {
-    let contents: Vec<Value> = messages.iter().map(message_to_wire).collect();
+    // A result names the call it answers by id, Gemini wants the function too.
+    let names: HashMap<&str, &str> = messages
+        .iter()
+        .flat_map(|m| &m.blocks)
+        .filter_map(|b| match b {
+            ContentBlock::ToolUse { id, name, .. } => Some((id.as_str(), name.as_str())),
+            _ => None,
+        })
+        .collect();
+    let contents: Vec<Value> = messages
+        .iter()
+        .map(|m| message_to_wire(m, &names))
+        .collect();
 
     let function_declarations: Vec<Value> = tools
         .iter()
@@ -295,39 +323,50 @@ fn clean_schema(v: Value, defs: &Value) -> Value {
     Value::Object(out)
 }
 
-fn message_to_wire(m: &Message) -> Value {
+fn message_to_wire(m: &Message, names: &HashMap<&str, &str>) -> Value {
     let role = match m.role {
         Role::Assistant => "model",
         _ => "user",
     };
-    let parts: Vec<Value> = m
-        .blocks
-        .iter()
-        .map(block_to_wire)
-        .filter(|v| !v.is_null())
-        .collect();
-    json!({ "role": role, "parts": parts })
-}
-
-fn block_to_wire(b: &ContentBlock) -> Value {
-    match b {
-        // Another provider's opaque payload (e.g. OpenAI reasoning items);
-        // filtered out of the wire message above.
-        ContentBlock::ProviderData { .. } => Value::Null,
-        ContentBlock::Text { text } => json!({ "text": text }),
-        ContentBlock::ToolUse { name, input, .. } => {
-            json!({ "functionCall": { "name": name, "args": input } })
-        }
-        ContentBlock::ToolResult { id, content, .. } => {
-            // `id` is the function name for Gemini. The response must be a
-            // JSON object; wrap a non-object payload under `result`.
-            let response = serde_json::from_str::<Value>(content)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({ "result": content }));
-            json!({ "functionResponse": { "name": id, "response": response } })
+    let mut parts: Vec<Value> = Vec::new();
+    let mut signature: Option<&Value> = None;
+    for b in &m.blocks {
+        match b {
+            // Only what Gemini said itself; it belongs to the call after it.
+            ContentBlock::ProviderData { provider, data } => {
+                if provider == "gemini" {
+                    signature = data.get("thoughtSignature");
+                }
+            }
+            ContentBlock::Text { text } => parts.push(json!({ "text": text })),
+            ContentBlock::ToolUse { id, name, input } => {
+                let mut part = json!({ "functionCall": { "name": name, "args": input } });
+                if id != name {
+                    part["functionCall"]["id"] = json!(id);
+                }
+                if let Some(signature) = signature.take() {
+                    part["thoughtSignature"] = signature.clone();
+                }
+                parts.push(part);
+            }
+            ContentBlock::ToolResult { id, content, .. } => {
+                let name = names.get(id.as_str()).copied().unwrap_or(id);
+                // The response must be a JSON object; wrap a non-object
+                // payload under `result`.
+                let response = serde_json::from_str::<Value>(content)
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({ "result": content }));
+                let mut part =
+                    json!({ "functionResponse": { "name": name, "response": response } });
+                if id != name {
+                    part["functionResponse"]["id"] = json!(id);
+                }
+                parts.push(part);
+            }
         }
     }
+    json!({ "role": role, "parts": parts })
 }
 
 #[cfg(test)]

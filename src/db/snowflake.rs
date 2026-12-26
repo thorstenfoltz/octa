@@ -127,7 +127,11 @@ impl SnowflakeConnector {
     /// same statement with `?partition=N`. Without this walk a large table
     /// opened with however many rows happened to fit in the first partition
     /// and said nothing about the rest, which is worse than an error.
-    fn read_partitions(&self, first: &Value, table: &mut DataTable, cap: usize) -> Result<()> {
+    fn read_partitions(
+        &self,
+        first: &Value,
+        table: &mut super::batches::Batches<'_>,
+    ) -> Result<()> {
         let count = sf_partition_count(first);
         if count < 2 {
             return Ok(());
@@ -137,7 +141,7 @@ impl SnowflakeConnector {
         };
         let columns = table.columns.clone();
         for n in 1..count {
-            if table.rows.len() >= cap {
+            if table.done() {
                 return Ok(());
             }
             if self.cancel.is_cancelled() {
@@ -150,8 +154,30 @@ impl SnowflakeConnector {
                     format!("fetching result partition {n} on '{}'", self.conn_label)
                 })?;
             append_sf_rows(&v["data"], &columns, &mut table.rows);
+            table.settle()?;
         }
         Ok(())
+    }
+
+    /// Run `sql` once and hand its rows to `sink` in batches of `size`, up
+    /// to `cap` rows, partition by partition. A run per page kept the
+    /// warehouse busy, and billed, once per page.
+    fn read(
+        &self,
+        sql: &str,
+        cap: usize,
+        size: usize,
+        sink: super::batches::Sink<'_>,
+    ) -> Result<()> {
+        self.cancel.reset();
+        let v = self.submit(sql)?;
+        let first = parse_sf_result(&v)?;
+        let mut out = super::batches::Batches::new(cap, size, sink);
+        out.columns = first.columns;
+        out.rows = first.rows;
+        out.settle()?;
+        self.read_partitions(&v, &mut out)?;
+        out.finish()
     }
 }
 
@@ -187,27 +213,53 @@ impl DbConnector for SnowflakeConnector {
     }
 
     fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(super::overview::names_only(
+            self.list_tables_with_kind(catalog, schema)?,
+        ))
+    }
+
+    /// SHOW TABLES leaves views out, so SHOW VIEWS (materialised ones too)
+    /// adds them. Both read metadata only: no warehouse runs.
+    fn list_tables_with_kind(
+        &mut self,
+        catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, super::overview::TableKind)>> {
+        use super::overview::TableKind;
         let sch = schema.replace('"', "\"\"");
-        let sql = match catalog {
-            Some(c) => format!(
-                "SHOW TABLES IN SCHEMA \"{}\".\"{sch}\"",
-                c.replace('"', "\"\"")
-            ),
-            None => format!("SHOW TABLES IN SCHEMA \"{sch}\""),
+        let place = match catalog {
+            Some(c) => format!("\"{}\".\"{sch}\"", c.replace('"', "\"\"")),
+            None => format!("\"{sch}\""),
         };
-        self.show_names(&sql)
+        let mut out: Vec<(String, TableKind)> = self
+            .show_names(&format!("SHOW TABLES IN SCHEMA {place}"))?
+            .into_iter()
+            .map(|n| (n, TableKind::Table))
+            .collect();
+        // A role that may list tables but not views keeps the tables it had
+        // before views were listed at all.
+        match self.show_names(&format!("SHOW VIEWS IN SCHEMA {place}")) {
+            Ok(views) => out.extend(views.into_iter().map(|n| (n, TableKind::View))),
+            Err(e) => tracing::warn!("the views of {place} could not be listed: {e:#}"),
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {
-        self.cancel.reset();
         let cap = crate::formats::initial_load_rows();
-        let v = self.submit(sql)?;
-        let mut t = parse_sf_result(&v)?;
-        self.read_partitions(&v, &mut t, cap)?;
-        if t.rows.len() > cap {
-            t.rows.truncate(cap);
-        }
-        Ok(t)
+        super::batches::one_table(cap, |cap, size, sink| self.read(sql, cap, size, sink))
+    }
+
+    fn fetch_batches(
+        &mut self,
+        sql: &str,
+        batch_rows: usize,
+        sink: &mut dyn FnMut(DataTable) -> Result<()>,
+    ) -> Result<()> {
+        super::batches::every_batch(batch_rows, sink, |cap, size, sink| {
+            self.read(sql, cap, size, sink)
+        })
     }
 
     fn execute(&mut self, sql: &str) -> Result<u64> {
@@ -215,12 +267,7 @@ impl DbConnector for SnowflakeConnector {
         // The SQL API auto-commits each call, so a BEGIN/COMMIT/ROLLBACK from
         // the shared writer can't form one transaction; swallow them (writes
         // are therefore non-atomic).
-        let head = sql.trim_start();
-        let upper = head[..head.len().min(9)].to_ascii_uppercase();
-        if upper.starts_with("BEGIN")
-            || upper.starts_with("COMMIT")
-            || upper.starts_with("ROLLBACK")
-        {
+        if super::is_transaction_control(sql) {
             return Ok(0);
         }
         let v = self.submit(sql)?;

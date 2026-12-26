@@ -83,6 +83,7 @@ fn tree_ctx<'a>(b: &'a Bucket, q: &'a Quiet) -> super::TreeCtx<'a> {
         selected: &q.selected,
         search: &q.search,
         can_upload: false,
+        can_load: false,
     }
 }
 

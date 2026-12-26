@@ -63,8 +63,8 @@ pub struct ProviderConfig {
     /// that have no such control.
     pub verbosity: Option<String>,
     /// Ask OpenAI for `reasoning.mode: "pro"`, which runs the model's slower,
-    /// more thorough path at the same per-token price. GPT-5.6 only; other
-    /// models answer 400, which is why it is off unless the profile asks.
+    /// more thorough path at the same per-token price. A model without it
+    /// answers 400, which is why it is off unless the profile asks.
     pub pro_mode: bool,
 }
 

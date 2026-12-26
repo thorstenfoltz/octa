@@ -31,6 +31,7 @@ use outlook_pst::{AnsiPstFile, UnicodePstFile};
 use super::mapi::{self, Guid, Props, Value, tag};
 use super::{Attachment, Kind, MailBook, with_format};
 use crate::data::DataTable;
+use crate::formats::damage::Damage;
 use crate::formats::{FormatReader, TableInfo};
 
 pub struct PstReader;
@@ -343,6 +344,7 @@ fn read_kind(path: &Path, kind: Kind) -> Result<MailBook> {
         ..MailBook::default()
     };
     let mut taken = 0;
+    let mut unreadable = 0;
     'walk: for (folder_path, folder) in folders(&store)? {
         for (id, item_kind, _) in items(&store, folder.as_ref()) {
             if item_kind != want {
@@ -353,6 +355,7 @@ fn read_kind(path: &Path, kind: Kind) -> Result<MailBook> {
             }
             taken += 1;
             let Ok(msg) = store.open_message(&id, None) else {
+                unreadable += 1;
                 continue;
             };
             let props = props_of(msg.as_ref(), &names);
@@ -363,6 +366,9 @@ fn read_kind(path: &Path, kind: Kind) -> Result<MailBook> {
             };
             props.push_into(&mut book, &folder_path, atts);
         }
+    }
+    if unreadable > 0 {
+        book.damage.push(Damage::LeftOut(unreadable));
     }
     Ok(book)
 }

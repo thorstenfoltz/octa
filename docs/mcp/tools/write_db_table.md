@@ -98,5 +98,5 @@ Some engines differ:
 - [`copy_db_table`](copy_db_table.md) — server to server, no file in the middle.
 - [`sync_sql`](sync_sql.md) — get the SQL for review instead of writing.
 - [Database Connections](../../usage/database-connections.md).
-- In the app: [Working with Databases](../../usage/working-with-databases.md)
+- In the app: [Working with Databases](../../usage/working-with-databases.md), [Load a file into a database](../../usage/cloud-storage.md#load-a-file-into-a-database)
 - Command line: [`--db-write-table`](../../cli/databases.md#writing-a-file-into-a-table)

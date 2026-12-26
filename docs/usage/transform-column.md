@@ -81,6 +81,8 @@ Else     "low"
   The condition holds when the cell matches **any** of the values, so
   `region equals west / east` catches both. For *does not equal* and
   *does not contain* it holds when the cell matches **none** of them.
+- An empty cell is neither less nor greater than anything, as in SQL. A row
+  without an amount does not match `amount < 100`; use *is empty* for it.
 - Rules are checked **top to bottom**; the **first** one that matches wins
   (that is the "else if" behaviour). Reorder them with the up/down arrows.
 - If no rule matches, the **Else** value is used.

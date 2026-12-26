@@ -210,6 +210,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     ("easter_eggs.rs", "\\u{2744} Let it snow!", "easter egg"),
     (
+        "command_search.rs",
+        "Correct. Now find the question.",
+        "easter egg",
+    ),
+    (
         "status_bar.rs",
         "\\u{1f419} The kraken stirs from the depths...",
         "easter egg",

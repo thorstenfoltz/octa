@@ -1,32 +1,38 @@
 # zh-hans: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet、CSV、XLSX、SQLite 等约三十种数据格式即刻以表格呈现。排序、筛选、搜索、编辑与 SQL 查询均在本机完成。"
+short = "查看、编辑和分析表格数据的桌面软件，支持 CSV、XLSX、Parquet、JSON、SQLite 等 50 多种格式。免费开源，无需注册账号，也不依赖云端。"
 
 long = """
-Octa 可直接以表格形式打开 Parquet、CSV、XLSX、SQLite、DuckDB、JSON 文件以及约三十种其他数据格式，无需导入、配置或项目文件。
+Octa 是一款用来查看、编辑和分析表格数据的桌面软件。除了 CSV 和 XLSX，它还能打开 Parquet、JSON、SQLite、SAS、SPSS 等文件，支持的格式超过 50 种，连 PDF 文档里的表格也能读取。
 
-表格支持排序、筛选和搜索；单元格、列和行均可编辑，所有修改都可撤销。每个打开的文件都会作为 SQL 表提供给 DuckDB，多个文件可在同一条查询中联接。此外还提供图表、列统计、重复值与离群值检测、数据透视表以及两个文件的对比。数百万行的 Parquet 文件在后台加载。
+表格支持排序、筛选和搜索，数值可以直接在单元格里修改。整理数据时，Octa 能找出重复行、异常值、缺失值，以及包含个人信息的列。图表、数据透视表、相关性分析和预测都已内置，还可以对比两个文件。
 
-存放在 Amazon S3、Azure Blob Storage、Google Cloud Storage 中的数据，以及 PostgreSQL、MySQL、SQL Server、Snowflake、BigQuery 等数据库，均可直接打开；写入权限默认关闭。可选的 AI 助手使用自有 API 密钥或通过 Ollama 运行的本地模型，以自然语言回答关于数据的问题，在完成配置前不会启用。
+已打开的文件可以直接用 SQL 查询，也可以把多个文件放在一起查，比如一份 CSV 导出文件和一个 SQLite 数据库。遇到几百万行的大文件，开头的内容会立即显示，其余部分在后台继续加载。
 
-除所用功能需要外部 API 的情况外，全部处理均在本机完成。界面提供 35 种语言。Octa 是 MIT 许可证下的自由软件：https://github.com/thorstenfoltz/octa
+Octa 可以连接 22 种数据库，包括 PostgreSQL、MySQL、SQL Server、Oracle、Snowflake、Databricks 和 BigQuery，也能打开存放在 Amazon S3、Azure Blob Storage 和 Google Cloud Storage 上的文件。
+
+软件里还有一个 AI 助手，用不用都可以。它能回答与当前表格有关的问题，只有在填写 API 密钥或配置本地模型之后才会启用。其他功能全都不需要 AI。
+
+Octa 在本机运行，不用注册账号，不依赖云端，也不收集使用数据。只有用到外部服务的功能才会让数据离开电脑，例如云数据库或在线 AI 模型。
+
+Octa 是采用 MIT 许可证的免费开源软件，界面支持简体中文等 35 种语言。源代码托管在 GitHub：https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "约三十种格式：Parquet、CSV、XLSX、SQLite、DuckDB、JSON、Arrow、Avro、ORC、SAS、SPSS、Stata 等",
-  "对任意已打开的文件直接运行 DuckDB SQL，无需导入",
-  "支持纯文本、通配符或正则表达式的排序、筛选与搜索",
-  "编辑单元格、列和行，全部可撤销；写入数据库的只有变更部分",
-  "图表位于独立标签页，可导出为 PNG、SVG 或 PDF",
-  "逐行或逐条记录对比两个文件",
-  "列统计、重复值与离群值检测、数据透视表",
-  "数百万行的 Parquet 文件在后台加载",
-  "直接访问 Amazon S3、Azure Blob Storage 和 Google Cloud Storage",
-  "连接 PostgreSQL、MySQL、SQL Server、Snowflake、BigQuery 等数据库",
-  "可选的 AI 助手，使用自有 API 密钥或本地模型",
-  "同时提供命令行工具和 Model Context Protocol 服务器",
-  "界面支持 35 种语言",
-  "自由开源软件，MIT 许可证",
+  "支持 50 多种格式，包括 CSV、XLSX、ODS、JSON、XML、Parquet、SQLite、DuckDB、SAS、SPSS 和 Stata",
+  "几百万行的大文件也能应对",
+  "排序、筛选和搜索，需要时可用通配符或正则表达式",
+  "直接在表格中编辑单元格、行和列",
+  "按原格式保存，或另存为其他格式，例如把 CSV 存成 Parquet",
+  "用 SQL 查询已打开的文件，也支持跨文件查询",
+  "查找重复行、异常值、缺失值和个人信息",
+  "制作图表，并保存为 PNG、SVG 或 PDF",
+  "数据透视表、列统计、相关性分析和预测",
+  "对比两个文件，逐行显示差异",
+  "连接 22 种数据库，包括 PostgreSQL、MySQL、SQL Server、Oracle、Snowflake、Databricks 和 BigQuery",
+  "访问 Amazon S3、Azure Blob Storage、Google Cloud Storage、SFTP 和 WebDAV",
+  "AI 助手按需启用，可用自己的 API 密钥，也可通过 Ollama 使用本地模型",
+  "免费开源，无需账号，不依赖云端，没有遥测",
 ]
 
 [fields]

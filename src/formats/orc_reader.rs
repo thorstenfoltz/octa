@@ -22,45 +22,7 @@ impl FormatReader for OrcReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        use orc_rust::ArrowReaderBuilder;
-
-        let file = std::fs::File::open(path)?;
-        let builder = ArrowReaderBuilder::try_new(file)?;
-        let schema = builder.schema();
-
-        let columns: Vec<ColumnInfo> = schema
-            .fields()
-            .iter()
-            .map(|f| ColumnInfo {
-                name: f.name().clone(),
-                data_type: arrow_type_to_string(f.data_type()),
-            })
-            .collect();
-
-        let reader = builder.build();
-        let mut rows = Vec::new();
-
-        for batch_result in reader {
-            let batch = batch_result?;
-            let num_rows = batch.num_rows();
-            let num_cols = batch.num_columns();
-            for row_idx in 0..num_rows {
-                let mut row = Vec::with_capacity(num_cols);
-                for col_idx in 0..num_cols {
-                    let array = batch.column(col_idx);
-                    row.push(arrow_value_to_cell(array.as_ref(), row_idx));
-                }
-                rows.push(row);
-            }
-        }
-
-        Ok(DataTable {
-            columns,
-            rows,
-            source_path: Some(path.to_string_lossy().to_string()),
-            format_name: Some("ORC".to_string()),
-            ..DataTable::empty()
-        })
+        crate::formats::guarded("ORC", || read(path))
     }
 
     fn supports_write(&self) -> bool {
@@ -95,6 +57,91 @@ impl FormatReader for OrcReader {
             Ok(())
         })
     }
+}
+
+/// The footer's list of columns, when it can be read without unpacking it.
+fn plain_footer(file: &mut std::fs::File) -> Option<orc_rust::proto::Footer> {
+    use orc_rust::proto::{CompressionKind, Footer, PostScript};
+    use prost::Message;
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut last = |from_end: u64, len: u64| -> Option<Vec<u8>> {
+        file.seek(SeekFrom::End(-i64::try_from(from_end).ok()?))
+            .ok()?;
+        let mut bytes = Vec::new();
+        file.take(len).read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    };
+    let script_len = u64::from(*last(1, 1)?.first()?);
+    let script = PostScript::decode(&*last(1 + script_len, script_len)?).ok()?;
+    if script.compression() != CompressionKind::None {
+        return None;
+    }
+    let len = script.footer_length();
+    Footer::decode(&*last(len.checked_add(1 + script_len)?, len)?).ok()
+}
+
+/// A column's parts stand after it in the footer. orc-rust follows one that
+/// points back until the stack runs out, which ends the program.
+///
+/// ponytail: a compressed footer is not looked at. A damaged one no longer
+/// unpacks, so only a file made to do harm gets that far.
+fn check_column_tree(file: &mut std::fs::File) -> Result<()> {
+    let types = plain_footer(file).map(|f| f.types).unwrap_or_default();
+    let points_back = |(at, ty): (usize, &orc_rust::proto::Type)| {
+        ty.subtypes.iter().any(|&part| part as usize <= at)
+    };
+    if types.iter().enumerate().any(points_back) {
+        anyhow::bail!("the ORC file is damaged (a column is listed as part of itself)");
+    }
+    Ok(())
+}
+
+fn read(path: &Path) -> Result<DataTable> {
+    use orc_rust::ArrowReaderBuilder;
+
+    let mut file = std::fs::File::open(path)?;
+    check_column_tree(&mut file)?;
+    let builder = ArrowReaderBuilder::try_new(file)?;
+    let schema = builder.schema();
+    let stated = builder.file_metadata().number_of_rows();
+
+    let columns: Vec<ColumnInfo> = schema
+        .fields()
+        .iter()
+        .map(|f| ColumnInfo {
+            name: f.name().clone(),
+            data_type: arrow_type_to_string(f.data_type()),
+        })
+        .collect();
+
+    let reader = builder.build();
+    let mut rows = Vec::new();
+
+    for batch_result in reader {
+        let batch = batch_result?;
+        let num_rows = batch.num_rows();
+        let num_cols = batch.num_columns();
+        for row_idx in 0..num_rows {
+            let mut row = Vec::with_capacity(num_cols);
+            for col_idx in 0..num_cols {
+                let array = batch.column(col_idx);
+                row.push(arrow_value_to_cell(array.as_ref(), row_idx));
+            }
+            rows.push(row);
+        }
+    }
+
+    Ok(DataTable {
+        columns,
+        damage: crate::formats::damage::rows(stated, rows.len())
+            .into_iter()
+            .collect(),
+        rows,
+        source_path: Some(path.to_string_lossy().to_string()),
+        format_name: Some("ORC".to_string()),
+        ..DataTable::empty()
+    })
 }
 
 fn arrow_type_to_string(dt: &DataType) -> String {

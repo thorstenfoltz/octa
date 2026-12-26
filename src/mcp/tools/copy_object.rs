@@ -17,7 +17,8 @@ shape under `to`. Source and destination may be different buckets, different acc
 different providers (S3 -> GCS works); a copy inside one bucket is done server-side (an SFTP \
 server has no copy of its own and streams), a copy across buckets is streamed in blocks so \
 object size does not drive memory. The source is never \
-modified. Refuses to copy a folder into itself, and refuses more than 10,000 objects in one call. \
+modified. Refuses to copy a folder into itself. A folder copy leaves out objects already at the \
+destination unchanged and counts them in `skipped`. \
 Pass `version` (an id from `list_objects` with `versions: true`) to copy that stored version of one \
 file instead of the current one; with `to` equal to `from` this restores it, and the bucket keeps \
 what the file held until now as a version.";
@@ -35,14 +36,13 @@ pub struct Params {
     pub version: Option<String>,
 }
 
-/// `ops::copy` or `ops::move_`: source, its key, destination, its key, same
-/// store, objects at once.
+/// `ops::copy` or `ops::move_`: source, its key, destination, its key,
+/// objects at once.
 type TransferOp = fn(
     &dyn octa::cloud::CloudProvider,
     &str,
     &dyn octa::cloud::CloudProvider,
     &str,
-    bool,
     usize,
 ) -> anyhow::Result<octa::cloud::TransferReport>;
 
@@ -59,16 +59,12 @@ pub(super) fn transfer(
     // The source only needs read access; the destination is what gets written.
     let (src, src_loc) = ctx.cloud_provider_for(from)?;
     let (dst, dst_loc) = ctx.cloud_provider_for_write(to)?;
-    // "Same store" decides between a server-side copy and a streamed transfer.
-    // Same scheme + same bucket is the honest test we can make from here.
-    let same_store = src_loc.kind == dst_loc.kind && src_loc.bucket == dst_loc.bucket;
-
+    // `ops` decides between a server-side copy and a streamed transfer.
     let report = op(
         src.as_ref(),
         &src_loc.key,
         dst.as_ref(),
         &dst_loc.key,
-        same_store,
         ctx.cloud_parallel(&[from, to]),
     )?;
     Ok(json!({
@@ -77,6 +73,7 @@ pub(super) fn transfer(
         "objects": report.objects,
         "bytes": report.bytes,
         "server_side": report.server_side,
+        "skipped": report.skipped,
     }))
 }
 

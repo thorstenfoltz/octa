@@ -39,10 +39,9 @@ pub fn connect(
         accept_new: target.accept_new_host_key,
         problem: Arc::clone(&problem),
     };
-    let config = Arc::new(client::Config {
-        nodelay: true,
-        ..Default::default()
-    });
+    let mut config = client::Config::default();
+    config.nodelay = true;
+    let config = Arc::new(config);
     let addr = format!("{host}:{}", target.port);
     let session = rt
         .block_on(client::connect(config, addr.clone(), handler))

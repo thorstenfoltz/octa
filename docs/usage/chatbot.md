@@ -333,7 +333,7 @@ into either, and the expression of a computed column.
 
 Before the assistant (or a schema-changing database save) overwrites an
 existing file, Octa first copies it to a timestamped `.bak-*` sidecar next to
-it (controlled by **Back up before modifying**, on by default, under
+it (controlled by **Back up files before modifying**, on by default, under
 **Settings > Chat / Assistant**). Routine manual saves are not backed up.
 
 ## Text, code, and Markdown files

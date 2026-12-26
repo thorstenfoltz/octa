@@ -703,17 +703,16 @@ impl SettingsDialog {
                 });
         }
         if self.db_form_engine == DbEngine::BigQuery {
-            // An engine field, like Athena's: where the query jobs run, which
-            // need not be the project the sidebar browses.
+            // An engine field, like Athena's: projects the tree lists besides
+            // the user's own, which Google's project list leaves out.
             crate::ui::control_row::wrapping_grid(ui, "db_conn_form_bigquery")
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
-                    let hint = t("db.bq_billing_project_hint");
-                    ui.label(t("db.bq_billing_project"))
-                        .on_hover_text(hint.clone());
+                    let hint = t("db.bq_also_show_hint");
+                    ui.label(t("db.bq_also_show")).on_hover_text(hint.clone());
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.db_form_bq_billing)
+                        egui::TextEdit::singleline(&mut self.db_form_bq_also_show)
                             .desired_width(260.0),
                     )
                     .on_hover_text(hint);
@@ -785,6 +784,13 @@ impl SettingsDialog {
             if testing {
                 ui.spinner();
                 ui.label(t("db.test_running"));
+            }
+            if ui
+                .button(t("my_address.menu"))
+                .on_hover_text(t("my_address.menu_hint"))
+                .clicked()
+            {
+                self.my_address_request = true;
             }
             if ui
                 .add_enabled(editing, egui::Button::new(t("cloud.cancel_edit")))
@@ -1051,9 +1057,11 @@ impl SettingsDialog {
             athena_workgroup: trim_opt(&self.db_form_athena_workgroup),
             athena_output_location: trim_opt(&self.db_form_athena_output),
             datetimeoffset_as_timestamp: self.db_form_dto_as_timestamp,
-            billing_project: (self.db_form_engine == DbEngine::BigQuery)
-                .then(|| trim_opt(&self.db_form_bq_billing))
-                .flatten(),
+            also_show: if self.db_form_engine == DbEngine::BigQuery {
+                crate::db::bigquery::split_projects(&self.db_form_bq_also_show)
+            } else {
+                Vec::new()
+            },
             srv: self.db_form_srv,
             auth_database: (!self.db_form_auth_database.trim().is_empty())
                 .then(|| self.db_form_auth_database.trim().to_string()),
@@ -1189,7 +1197,7 @@ impl SettingsDialog {
         self.db_form_athena_output = conn.athena_output_location.clone().unwrap_or_default();
         self.db_form_dto_as_timestamp = conn.datetimeoffset_as_timestamp;
         self.db_form_password_over_http = conn.tls.password_over_http;
-        self.db_form_bq_billing = conn.billing_project.clone().unwrap_or_default();
+        self.db_form_bq_also_show = conn.also_show.join(", ");
         self.db_form_srv = conn.srv;
         self.db_form_auth_database = conn.auth_database.clone().unwrap_or_default();
         self.db_form_ssl_mode = conn.tls.mode;
@@ -1316,7 +1324,7 @@ impl SettingsDialog {
         self.db_form_athena_output.clear();
         self.db_form_dto_as_timestamp = false;
         self.db_form_password_over_http = false;
-        self.db_form_bq_billing.clear();
+        self.db_form_bq_also_show.clear();
         self.db_form_srv = false;
         self.db_form_auth_database.clear();
         self.db_form_ssl_mode = TlsMode::default();
@@ -1468,6 +1476,7 @@ fn database_hint(engine: DbEngine) -> String {
             DbEngine::DynamoDb => Some("db.database_hint_dynamodb"),
             DbEngine::CosmosDb => Some("db.database_hint_cosmos"),
             DbEngine::Firestore => Some("db.database_hint_firestore"),
+            DbEngine::BigQuery => Some("db.database_hint_bigquery"),
             _ => None,
         },
     )

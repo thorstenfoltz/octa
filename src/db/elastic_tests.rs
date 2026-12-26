@@ -275,6 +275,7 @@ fn a_bare_host_is_https_unless_the_way_is_already_encrypted() {
         address(&es("http://10.0.0.5:9200", 9200, "")),
         "http://10.0.0.5:9200"
     );
+    assert_eq!(address(&es("fe80::1", 9200, "")), "https://[fe80::1]:9200");
     let mut tunnelled = es("search.internal", 9200, "");
     tunnelled.tunnel_port = Some(40123);
     assert_eq!(address(&tunnelled), "http://127.0.0.1:40123");

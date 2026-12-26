@@ -1,32 +1,38 @@
 # ja: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet、CSV、XLSX、SQLite をはじめ約30種類のデータ形式を即座に表として表示。並べ替え、絞り込み、検索、編集、SQL クエリをローカルのパソコン上で実行します。"
+short = "CSV、XLSX、Parquet、JSON、SQLiteなど50種類以上の形式に対応した、表データの閲覧・編集・分析ソフト。無料のオープンソースソフトで、アカウントもクラウドも不要。"
 
 long = """
-Octa は Parquet、CSV、XLSX、SQLite、DuckDB、JSON の各ファイルと、約30種類のデータ形式をそのまま表として開きます。取り込み、初期設定、プロジェクトファイルは必要ありません。
+「Octa」は、表形式のデータを閲覧・編集・分析できるデスクトップソフト。CSVやXLSXはもちろん、Parquet、JSON、SQLite、SAS、SPSSなど50種類以上の形式に対応する。PDF文書に含まれる表の読み込みも可能。
 
-表は並べ替え、絞り込み、検索が可能で、セル・列・行を編集でき、すべての変更は元に戻せます。開いているファイルは DuckDB の SQL テーブルとして扱え、複数のファイルを 1 つのクエリで結合できます。さらに、グラフ、列ごとの統計、重複行と外れ値の検出、ピボットテーブル、2 つのファイルの比較も備えています。数百万行の Parquet ファイルはバックグラウンドで読み込まれます。
+並べ替え、絞り込み、検索のほか、セルの値をその場で書き換えられる。データの整理に役立つ機能も多く、重複行、外れ値、欠損値、個人情報を含む列を見つけ出せる。グラフ、ピボットテーブル、相関、予測の各機能を内蔵し、2つのファイルの比較にも対応する。
 
-Amazon S3、Azure Blob Storage、Google Cloud Storage 上のデータや、PostgreSQL、MySQL、SQL Server、Snowflake、BigQuery などのデータベースも直接開けます。書き込みは既定で無効です。任意で使える AI アシスタントは、自分の API キーまたは Ollama 経由のローカルモデルで、データに関する質問に自然な言葉で答えます。設定するまでは動作しません。
+開いているファイルに対してSQLを実行でき、CSVファイルとSQLiteデータベースのように複数のファイルをまとめて扱うこともできる。数百万行のファイルでも先頭の行がすぐに表示され、残りはバックグラウンドで読み込まれる。
 
-処理は、使用する機能が外部 API を必要とする場合を除き、ローカルのパソコン上で行われます。インターフェースは 35 言語に対応。Octa は MIT ライセンスの自由ソフトウェアです: https://github.com/thorstenfoltz/octa
+PostgreSQL、MySQL、SQL Server、Oracle、Snowflake、Databricks、BigQueryなど22種類のデータベースに接続できるほか、Amazon S3、Azure Blob Storage、Google Cloud Storage上のファイルも開ける。
+
+AIアシスタントも搭載するが、使わなくても問題ない。開いている表についての質問に答える機能で、APIキーまたはローカルモデルを設定するまでは動作しない。そのほかの機能はすべてAIなしで利用できる。
+
+処理はパソコン上で行われ、アカウントもクラウドも必要ない。利用状況のデータは収集しない。データが外部に送られるのは、クラウド上のデータベースやオンラインのAIモデルなど、外部サービスを必要とする機能を使った場合に限られる。
+
+MITライセンスのオープンソースソフトで、無料で利用できる。画面表示は日本語を含む35言語に対応。ソースコードはGitHubで公開されている。https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "約30種類の形式: Parquet、CSV、XLSX、SQLite、DuckDB、JSON、Arrow、Avro、ORC、SAS、SPSS、Stata など",
-  "開いているファイルに対して取り込みなしで DuckDB SQL を実行",
-  "プレーンテキスト、ワイルドカード、正規表現による並べ替え、絞り込み、検索",
-  "セル・列・行の編集はすべて元に戻せる。データベースには変更分だけを書き込む",
-  "専用タブのグラフを PNG、SVG、PDF に書き出し",
-  "2 つのファイルを行単位またはレコード単位で比較",
-  "列ごとの統計、重複行と外れ値の検出、ピボットテーブル",
-  "数百万行の Parquet ファイルをバックグラウンドで読み込み",
-  "Amazon S3、Azure Blob Storage、Google Cloud Storage に直接アクセス",
-  "PostgreSQL、MySQL、SQL Server、Snowflake、BigQuery などに接続",
-  "任意の AI アシスタント。自分の API キーまたはローカルモデルで利用",
-  "コマンドラインツールと Model Context Protocol サーバーも同梱",
-  "35 言語のインターフェース",
-  "MIT ライセンスの自由でオープンソースなソフトウェア",
+  "CSV、XLSX、ODS、JSON、XML、Parquet、SQLite、DuckDB、SAS、SPSS、Stataなど50種類以上の形式に対応",
+  "数百万行のファイルにも対応",
+  "並べ替え、絞り込み、検索（ワイルドカードや正規表現も使用可能）",
+  "セル、行、列を表の上で直接編集",
+  "元の形式のほか、CSVからParquetなど別の形式でも保存可能",
+  "開いているファイルへのSQLクエリ（複数ファイルの横断も可能）",
+  "重複行、外れ値、欠損値、個人情報の検出",
+  "グラフの作成とPNG、SVG、PDF形式での保存",
+  "ピボットテーブル、列の統計、相関、予測",
+  "2つのファイルを比較し、違いを行ごとに表示",
+  "PostgreSQL、MySQL、SQL Server、Oracle、Snowflake、Databricks、BigQueryなど22種類のデータベースに接続",
+  "Amazon S3、Azure Blob Storage、Google Cloud Storage、SFTP、WebDAVに対応",
+  "必要な場合だけ使えるAIアシスタント（自分のAPIキー、またはOllamaのローカルモデルを使用）",
+  "無料のオープンソースソフト。アカウント、クラウド、テレメトリは一切なし",
 ]
 
 [fields]

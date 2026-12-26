@@ -1,32 +1,38 @@
 # id: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite, dan sekitar tiga puluh format data lain langsung tampil sebagai tabel. Urutkan, saring, cari, edit, dan jalankan kueri SQL secara lokal di komputer sendiri."
+short = "Aplikasi untuk melihat, mengedit, dan menganalisis tabel dalam lebih dari 50 format, seperti CSV, XLSX, Parquet, JSON, dan SQLite. Gratis dan open source, tanpa akun dan tanpa cloud."
 
 long = """
-Octa membuka berkas Parquet, CSV, XLSX, SQLite, DuckDB, dan JSON, serta sekitar tiga puluh format data lain, langsung sebagai tabel. Tidak perlu impor, penyiapan, atau berkas proyek.
+Octa adalah aplikasi desktop untuk melihat, mengedit, dan menganalisis tabel. Selain CSV dan XLSX, Octa juga membuka file Parquet, JSON, SQLite, SAS, dan SPSS, dengan total lebih dari 50 format. Tabel di dalam dokumen PDF pun bisa dibaca.
 
-Tabel dapat diurutkan, disaring, dan dicari; sel, kolom, dan baris dapat diedit, dan setiap perubahan dapat dibatalkan. Setiap berkas yang terbuka tersedia di DuckDB sebagai tabel SQL, dan beberapa berkas dapat digabungkan dalam satu kueri. Tersedia pula grafik, statistik per kolom, deteksi duplikat dan pencilan, tabel pivot, serta perbandingan dua berkas. Berkas Parquet dengan jutaan baris dimuat di latar belakang.
+Baris bisa diurutkan, difilter, dan dicari, sedangkan nilai bisa diubah langsung di selnya. Saat data perlu dirapikan, Octa menemukan baris duplikat, outlier, nilai yang kosong, dan kolom yang berisi data pribadi. Grafik, tabel pivot, korelasi, dan prakiraan sudah tersedia, begitu juga fitur untuk membandingkan dua file.
 
-Data di Amazon S3, Azure Blob Storage, dan Google Cloud Storage, atau di PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery, dan basis data lain, dapat dibuka langsung; akses tulis dimatikan secara bawaan. Asisten AI opsional menjawab pertanyaan tentang data dalam bahasa sehari-hari, dengan kunci API sendiri atau model lokal melalui Ollama, dan tetap nonaktif sampai dikonfigurasi.
+File yang sedang dibuka bisa diolah dengan kueri SQL, bahkan beberapa sekaligus, misalnya hasil ekspor CSV bersama database SQLite. Pada file dengan jutaan baris, baris pertama langsung tampil, sementara sisanya dimuat di latar belakang.
 
-Pemrosesan berlangsung secara lokal di komputer sendiri, kecuali bila fitur yang digunakan memerlukan API eksternal. Antarmuka tersedia dalam 35 bahasa. Octa adalah perangkat lunak bebas berlisensi MIT: https://github.com/thorstenfoltz/octa
+Octa terhubung ke 22 sistem database, di antaranya PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks, dan BigQuery. File yang tersimpan di Amazon S3, Azure Blob Storage, dan Google Cloud Storage juga bisa dibuka.
+
+Ada juga asisten AI, tetapi tidak wajib dipakai. Asisten ini menjawab pertanyaan tentang tabel yang sedang dibuka dan baru aktif setelah kunci API atau model lokal diatur. Semua fitur lain tetap berjalan tanpa AI.
+
+Octa berjalan di komputer sendiri, tidak memerlukan akun maupun cloud, dan tidak mengumpulkan data penggunaan. Data hanya keluar dari komputer pada fitur yang membutuhkan layanan luar, seperti database cloud atau model AI di internet.
+
+Octa adalah perangkat lunak gratis dan open source dengan lisensi MIT. Antarmukanya tersedia dalam bahasa Indonesia dan 34 bahasa lain. Kode sumbernya ada di GitHub: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Sekitar tiga puluh format: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata, dan lainnya",
-  "SQL DuckDB langsung pada berkas apa pun yang terbuka, tanpa impor",
-  "Urutkan, saring, dan cari dengan teks biasa, wildcard, atau ekspresi reguler",
-  "Edit sel, kolom, dan baris, sepenuhnya dapat dibatalkan; hanya perubahan yang ditulis ke basis data",
-  "Grafik di tab tersendiri, ekspor ke PNG, SVG, atau PDF",
-  "Bandingkan dua berkas baris demi baris atau rekaman demi rekaman",
-  "Statistik per kolom, deteksi duplikat dan pencilan, tabel pivot",
-  "Berkas Parquet dengan jutaan baris dimuat di latar belakang",
-  "Akses langsung ke Amazon S3, Azure Blob Storage, dan Google Cloud Storage",
-  "Koneksi ke PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery, dan lainnya",
-  "Asisten AI opsional dengan kunci API sendiri atau model lokal",
-  "Juga alat baris perintah dan server Model Context Protocol",
-  "Antarmuka dalam 35 bahasa",
-  "Perangkat lunak bebas dan sumber terbuka, lisensi MIT",
+  "Lebih dari 50 format, termasuk CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS, dan Stata",
+  "Cocok untuk file dengan jutaan baris",
+  "Pengurutan, filter, dan pencarian, bila perlu dengan wildcard atau regex",
+  "Pengeditan sel, baris, dan kolom langsung di tabel",
+  "Penyimpanan dalam format asli atau format lain, misalnya CSV menjadi Parquet",
+  "Kueri SQL pada file yang dibuka, juga pada beberapa file sekaligus",
+  "Pencarian baris duplikat, outlier, nilai kosong, dan data pribadi",
+  "Pembuatan grafik yang bisa disimpan sebagai PNG, SVG, atau PDF",
+  "Tabel pivot, statistik kolom, korelasi, dan prakiraan",
+  "Perbandingan dua file dengan perbedaan baris demi baris",
+  "Koneksi ke 22 database, termasuk PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks, dan BigQuery",
+  "Akses ke Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP, dan WebDAV",
+  "Asisten AI hanya jika diinginkan, dengan kunci API sendiri atau model lokal lewat Ollama",
+  "Perangkat lunak gratis dan open source, tanpa akun, tanpa cloud, tanpa telemetri",
 ]
 
 [fields]

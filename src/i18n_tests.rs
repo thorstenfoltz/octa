@@ -117,6 +117,12 @@ fn every_language_covers_every_english_key() {
             missing.is_empty(),
             "locale {code} is missing keys: {missing:?}"
         );
+        // The other way round too: a key English lost shows its raw name.
+        let extra: Vec<&String> = map.keys().filter(|k| !en.contains_key(*k)).collect();
+        assert!(
+            extra.is_empty(),
+            "locale {code} has keys English lacks: {extra:?}"
+        );
     }
 }
 
@@ -357,6 +363,7 @@ const OPENS_SOMETHING: &[&str] = &[
     "file_menu.save_cloud",        // dialog
     "cloud.save_here",             // dialog
     "cloud.versions",              // dialog
+    "cloud.load_into_db",          // the Load into a database dialog
     "binview.menu",                // binary viewer window
     "context_menu.cell_file_tab",  // the cell's file in a new tab
     "header.delete_columns",       // Columns menu: column picker dialog
@@ -438,6 +445,7 @@ const OPENS_SOMETHING: &[&str] = &[
     "help_menu.check_updates",      // window
     "help_menu.store_updates",      // the Store app's window
     "ai_report.menu",               // window
+    "my_address.menu",              // window
     "analyse_menu.row_compare",
     "file_menu.export_pdf",
     "context_menu.export_pdf",

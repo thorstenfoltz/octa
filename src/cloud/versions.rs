@@ -72,6 +72,9 @@ pub(crate) enum Versioning {
         /// with the bucket in the path when addressed path-style.
         base: String,
         region: String,
+        /// For a copy over 5 GiB ([`super::s3_copy`]), whose source header
+        /// names the bucket.
+        bucket: String,
     },
     Azure {
         store: Option<Arc<MicrosoftAzure>>,
@@ -154,7 +157,7 @@ fn newest_first(mut v: Vec<ObjectVersion>) -> Vec<ObjectVersion> {
     v
 }
 
-fn agent() -> ureq::Agent {
+pub(super) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .build()
@@ -185,7 +188,7 @@ const QUERY: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'~');
 
-fn enc(s: &str) -> String {
+pub(super) fn enc(s: &str) -> String {
     utf8_percent_encode(s, QUERY).to_string()
 }
 
@@ -206,6 +209,7 @@ impl Versioning {
                 store,
                 base,
                 region,
+                ..
             } => list_s3(store.as_deref(), base, region, key),
             Versioning::Azure {
                 store,
@@ -221,25 +225,25 @@ impl Versioning {
 
 // ---- S3 ------------------------------------------------------------------
 
+/// The keys `store` signs with, for a request of our own.
+pub(crate) fn s3_credentials(store: &AmazonS3) -> Result<crate::db::sigv4::Credentials> {
+    let c = runtime()
+        .block_on(store.credentials().get_credential())
+        .context("getting the S3 credentials")?;
+    Ok(crate::db::sigv4::Credentials {
+        access_key_id: c.key_id.clone(),
+        secret_access_key: c.secret_key.clone(),
+        session_token: c.token.clone().unwrap_or_default(),
+    })
+}
+
 fn list_s3(
     store: Option<&AmazonS3>,
     base: &str,
     region: &str,
     key: &str,
 ) -> Result<Vec<ObjectVersion>> {
-    let creds = match store {
-        Some(store) => {
-            let c = runtime()
-                .block_on(store.credentials().get_credential())
-                .context("getting the S3 credentials")?;
-            Some(crate::db::sigv4::Credentials {
-                access_key_id: c.key_id.clone(),
-                secret_access_key: c.secret_key.clone(),
-                session_token: c.token.clone().unwrap_or_default(),
-            })
-        }
-        None => None,
-    };
+    let creds = store.map(s3_credentials).transpose()?;
     let url = url::Url::parse(base).with_context(|| format!("reading the address {base}"))?;
     let host = match url.port() {
         Some(p) => format!("{}:{p}", url.host_str().unwrap_or_default()),
@@ -353,7 +357,7 @@ pub(crate) fn parse_s3_versions(
 // ---- Azure ---------------------------------------------------------------
 
 /// The REST version the listing speaks; versions need 2019-12-12 or later.
-const AZURE_VERSION: &str = "2021-08-06";
+pub(super) const AZURE_VERSION: &str = "2021-08-06";
 
 fn list_azure(
     store: Option<&MicrosoftAzure>,
@@ -438,7 +442,6 @@ pub(crate) fn azure_shared_key(
     pairs: &[(&str, String)],
     date: &str,
 ) -> Result<String> {
-    use hmac::{Hmac, KeyInit, Mac};
     let mut params: Vec<(String, String)> = pairs
         .iter()
         .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
@@ -451,6 +454,12 @@ pub(crate) fn azure_shared_key(
     let to_sign = format!(
         "GET\n\n\n\n\n\n\n\n\n\n\n\nx-ms-date:{date}\nx-ms-version:{AZURE_VERSION}\n{resource}"
     );
+    sign_azure(key_b64, &to_sign)
+}
+
+/// HMAC-SHA256 of `to_sign` with the account key, as SharedKey wants it.
+pub(super) fn sign_azure(key_b64: &str, to_sign: &str) -> Result<String> {
+    use hmac::{Hmac, KeyInit, Mac};
     let key = base64::engine::general_purpose::STANDARD
         .decode(key_b64.trim())
         .context("the Azure account key is not base64")?;

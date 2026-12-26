@@ -29,7 +29,14 @@ The dialog holds a list of rules. Each rule has four parts:
 - `is empty` / `is not empty`
 
 The comparison is **numeric** when both the cell and the value look
-like numbers, so `greater than 100` orders `9` before `100` correctly.
+like numbers, so `greater than 100` orders `9` before `100` correctly and
+`equals 1000` finds `1000.0`. A number with a zero in front is a code:
+`equals 7` does not find `007`.
+
+An **empty cell** is neither less nor greater than anything, as in SQL, so
+`less than 100` leaves cells without a value alone. `does not equal` and
+`does not contain` do match an empty cell. The same goes for filters and for
+[conditional columns](transform-column.md).
 Otherwise it compares as text. Tick **Aa** on a rule to make its text
 comparison case-sensitive (off by default).
 

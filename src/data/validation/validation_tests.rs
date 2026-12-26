@@ -330,3 +330,41 @@ fn range_reads_times_and_durations_as_seconds() {
     let bad = violations(&t, &rules);
     assert_eq!(bad, [(1, 0), (1, 1)].into_iter().collect());
 }
+
+/// It is neither above nor below anything, which is not the same as inside.
+#[test]
+fn a_range_does_not_let_nan_pass() {
+    let t = table(
+        &["v"],
+        vec![
+            vec![CellValue::Float(f64::NAN)],
+            vec![s("NaN")],
+            vec![CellValue::Float(5.0)],
+        ],
+    );
+    let range = |min, max| {
+        let kind = ValidationKind::Range { min, max };
+        let rule = ValidationRule {
+            column: Some(0),
+            kind,
+        };
+        violations(&t, &[rule])
+    };
+    let nan = HashSet::from([(0, 0), (1, 0)]);
+    assert_eq!(range(Some(0.0), Some(10.0)), nan);
+    assert_eq!(range(Some(0.0), None), nan);
+}
+
+/// As floats these two are equal.
+#[test]
+fn compare_column_reads_every_digit_of_a_long_number() {
+    let t = table(
+        &["a", "b"],
+        vec![vec![
+            CellValue::Int(9007199254740993),
+            CellValue::Int(9007199254740992),
+        ]],
+    );
+    assert_eq!(violations(&t, &compare_rule(CondOp::Eq)).len(), 1);
+    assert!(violations(&t, &compare_rule(CondOp::Gt)).is_empty());
+}

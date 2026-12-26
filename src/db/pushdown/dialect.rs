@@ -246,7 +246,9 @@ pub fn pearson_read(t: &DataTable, start: usize, width: usize) -> Option<f64> {
         }
         let vx = n * sxx - sx * sx;
         let vy = n * syy - sy * sy;
-        if vx <= 0.0 || vy <= 0.0 {
+        // Of equal values, what is left is the last digits of the two sums,
+        // seldom an exact 0.
+        if vx <= n * sxx * 1e-13 || vy <= n * syy * 1e-13 {
             return None;
         }
         (n * sxy - sx * sy) / (vx.sqrt() * vy.sqrt())

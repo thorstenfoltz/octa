@@ -1,32 +1,38 @@
 # ro: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite și circa treizeci de alte formate de date, afișate imediat ca tabel. Sortare, filtrare, căutare, editare și interogări SQL, local, pe propriul calculator."
+short = "Vizualizarea, editarea și analiza tabelelor din peste 50 de formate, printre care CSV, XLSX, Parquet, JSON și SQLite. Program gratuit, open source, fără cont și fără cloud."
 
 long = """
-Octa deschide fișiere Parquet, CSV, XLSX, SQLite, DuckDB și JSON, precum și circa treizeci de alte formate de date, direct ca tabel. Nu sunt necesare import, configurare sau fișier de proiect.
+Octa este un program pentru vizualizarea, editarea și analiza tabelelor. Deschide fișiere CSV și XLSX, dar și Parquet, JSON, SQLite, SAS sau SPSS, în total peste 50 de formate. Poate prelua și tabelele din documente PDF.
 
-Tabelul poate fi sortat, filtrat și căutat; celulele, coloanele și rândurile sunt editabile, iar orice modificare poate fi anulată. Fiecare fișier deschis este disponibil în DuckDB ca tabel SQL, iar mai multe fișiere pot fi combinate într-o singură interogare. Se adaugă grafice, statistici pe coloane, detectarea duplicatelor și a valorilor aberante, tabele pivot și compararea a două fișiere. Fișierele Parquet cu milioane de rânduri se încarcă în fundal.
+Rândurile pot fi sortate și filtrate, căutarea cuprinde tot tabelul, iar valorile se modifică direct în celulă. La curățarea datelor, Octa găsește rândurile duplicate, valorile aberante, valorile lipsă și coloanele cu date personale. Graficele, tabelele pivot, corelațiile și prognozele sunt incluse, la fel și compararea a două fișiere.
 
-Datele din Amazon S3, Azure Blob Storage și Google Cloud Storage sau din PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery și alte baze de date se deschid direct; accesul la scriere este dezactivat implicit. Un asistent AI opțional răspunde în limbaj natural la întrebări despre date, cu o cheie API proprie sau un model local prin Ollama, și rămâne inactiv până la configurare.
+Fișierele deschise pot fi interogate și cu SQL, inclusiv mai multe deodată, de exemplu un export CSV împreună cu o bază de date SQLite. La fișierele cu milioane de rânduri, primele apar imediat, iar restul se încarcă în fundal.
 
-Prelucrarea are loc local, pe propriul calculator, cu excepția funcțiilor care necesită un API extern. Interfața este disponibilă în 35 de limbi. Octa este software liber sub licența MIT: https://github.com/thorstenfoltz/octa
+Octa se conectează la 22 de sisteme de baze de date, printre care PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks și BigQuery, și deschide fișiere din Amazon S3, Azure Blob Storage și Google Cloud Storage.
+
+Există și un asistent AI, dar folosirea lui nu este obligatorie. Răspunde la întrebări despre tabelul deschis și devine activ abia după ce a fost configurată o cheie API sau un model local. Toate celelalte funcții merg fără AI.
+
+Octa rulează pe propriul PC, nu are nevoie nici de cont, nici de cloud și nu colectează date de utilizare. Datele părăsesc calculatorul doar la funcțiile care depind de un serviciu extern, cum ar fi o bază de date din cloud sau un model AI de pe internet.
+
+Octa este un program gratuit și open source, cu licență MIT. Interfața este disponibilă în română și în alte 34 de limbi. Codul sursă se găsește pe GitHub: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Circa treizeci de formate: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata și altele",
-  "SQL DuckDB direct pe orice fișier deschis, fără import",
-  "Sortare, filtrare și căutare cu text simplu, metacaractere sau expresii regulate",
-  "Editarea celulelor, coloanelor și rândurilor, complet reversibilă; în baza de date ajung doar modificările",
-  "Grafice într-o filă proprie, export în PNG, SVG sau PDF",
-  "Compararea a două fișiere linie cu linie sau înregistrare cu înregistrare",
-  "Statistici pe coloane, detectarea duplicatelor și a valorilor aberante, tabele pivot",
-  "Fișierele Parquet cu milioane de rânduri se încarcă în fundal",
-  "Acces direct la Amazon S3, Azure Blob Storage și Google Cloud Storage",
-  "Conectare la PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery și altele",
-  "Asistent AI opțional, cu cheie API proprie sau model local",
-  "De asemenea instrument în linie de comandă și server Model Context Protocol",
-  "Interfață în 35 de limbi",
-  "Software liber și open source, licență MIT",
+  "Peste 50 de formate, printre care CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS și Stata",
+  "Potrivit și pentru fișiere cu mai multe milioane de rânduri",
+  "Sortare, filtrare și căutare, la nevoie cu metacaractere sau expresii regulate",
+  "Editarea celulelor, rândurilor și coloanelor direct în tabel",
+  "Salvare în formatul original sau în altul, de exemplu din CSV în Parquet",
+  "Interogări SQL pe fișierele deschise, inclusiv pe mai multe deodată",
+  "Găsirea rândurilor duplicate, a valorilor aberante sau lipsă și a datelor personale",
+  "Crearea de grafice și salvarea lor ca PNG, SVG sau PDF",
+  "Tabele pivot, statistici pe coloane, corelații și prognoze",
+  "Compararea a două fișiere, cu diferențele afișate rând cu rând",
+  "Conectare la 22 de baze de date, printre care PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks și BigQuery",
+  "Acces la Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP și WebDAV",
+  "Asistent AI doar la cerere, cu cheie API proprie sau cu un model local prin Ollama",
+  "Program gratuit și open source, fără cont, fără cloud și fără telemetrie",
 ]
 
 [fields]

@@ -6,10 +6,12 @@
 //! pattern is the average of what is left at each position of the season,
 //! and the rest is what neither explains. The season length is read from the
 //! spacing of the x values exactly as the forecast reads it (24 for hourly,
-//! 7 for daily, 52 for weekly, 12 for monthly, 4 for quarterly).
+//! 7 for daily, 52 for weekly, 12 for monthly, 4 for quarterly), and a
+//! point's place in it from its time ([`crate::data::even_series`]).
 //! Pure; the chart, `--seasonality` and the `seasonality` MCP tool share it.
 
 use crate::data::chart::XAxisKind;
+use crate::data::even_series::{centred_average, even_series, pattern};
 use crate::data::forecast::{ForecastError, spacing, x_column};
 use crate::data::{CellValue, ColumnInfo, DataTable};
 
@@ -68,8 +70,9 @@ pub struct Decomposition {
     /// Season length in points.
     pub season: usize,
     /// How much of the movement around the trend the pattern explains,
-    /// 0 (none) to 1 (all of it).
-    pub strength: f64,
+    /// 0 (none) to 1 (all of it). `None` with fewer than three seasons, too
+    /// little to tell a pattern from chance.
+    pub strength: Option<f64>,
 }
 
 pub fn decompose(
@@ -80,72 +83,25 @@ pub fn decompose(
     let mut points = points.to_vec();
     points.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let xs: Vec<f64> = points.iter().map(|p| p[0]).collect();
-    let y: Vec<f64> = points.iter().map(|p| p[1]).collect();
-    let m = season_override.unwrap_or(spacing(&xs, kind)?.season);
+    let sp = spacing(&xs, kind)?;
+    let m = season_override.unwrap_or(sp.season);
     if m < 2 {
         return Err(SeasonalityError::NoSeason);
     }
-    let n = y.len();
-    if n < 2 * m {
+    let even = even_series(&points, kind, &sp, m).ok_or(SeasonalityError::Uneven)?;
+    if even.y.len() < 2 * m {
         return Err(SeasonalityError::TooFewSeasons(m));
     }
+    let on_grid = centred_average(&even.y, m);
+    let pattern = pattern(&even.y, &on_grid, &even.seen, m);
 
-    // Centred moving average over one season. An even season has no middle
-    // point, so its two end points count half each.
-    let half = m / 2;
-    let trend: Vec<Option<f64>> = (0..n)
-        .map(|i| {
-            if i < half || i + half >= n {
-                return None;
-            }
-            let window = &y[i - half..=i + half];
-            Some(if m % 2 == 1 {
-                window.iter().sum::<f64>() / m as f64
-            } else {
-                let ends = (window[0] + window[m]) / 2.0;
-                (window[1..m].iter().sum::<f64>() + ends) / m as f64
-            })
-        })
+    // Back from the grid to the points there are.
+    let trend: Vec<Option<f64>> = even.places.iter().map(|&at| on_grid[at]).collect();
+    let seasonal: Vec<f64> = even.places.iter().map(|&at| pattern[at % m]).collect();
+    let rest: Vec<Option<f64>> = (0..points.len())
+        .map(|i| trend[i].map(|t| points[i][1] - t - seasonal[i]))
         .collect();
-
-    // The pattern: what is left of each position of the season, on average,
-    // shifted so one season sums to zero.
-    let mut sums = vec![0.0; m];
-    let mut counts = vec![0usize; m];
-    for (i, t) in trend.iter().enumerate() {
-        if let Some(t) = t {
-            sums[i % m] += y[i] - t;
-            counts[i % m] += 1;
-        }
-    }
-    let mut pattern: Vec<f64> = sums
-        .iter()
-        .zip(&counts)
-        .map(|(s, c)| if *c > 0 { s / *c as f64 } else { 0.0 })
-        .collect();
-    let mean = pattern.iter().sum::<f64>() / m as f64;
-    pattern.iter_mut().for_each(|p| *p -= mean);
-
-    let seasonal: Vec<f64> = (0..n).map(|i| pattern[i % m]).collect();
-    let rest: Vec<Option<f64>> = (0..n)
-        .map(|i| trend[i].map(|t| y[i] - t - seasonal[i]))
-        .collect();
-
-    // 1 - Var(rest) / Var(pattern + rest), not below zero.
-    let variance = |values: &[f64]| {
-        let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
-        values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len().max(1) as f64
-    };
-    let left: Vec<f64> = rest.iter().flatten().copied().collect();
-    let detrended: Vec<f64> = (0..n)
-        .filter_map(|i| rest[i].map(|r| r + seasonal[i]))
-        .collect();
-    let around = variance(&detrended);
-    let strength = if around > 0.0 {
-        (1.0 - variance(&left) / around).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let strength = strength(&rest, &seasonal, m);
 
     Ok(Decomposition {
         points,
@@ -154,6 +110,32 @@ pub fn decompose(
         rest,
         season: m,
         strength,
+    })
+}
+
+/// The share of the movement around the trend that the pattern explains, each
+/// side counted per free value: the pattern spends one value per place of the
+/// season, and without that pure noise got 0.5 to 0.8 from two and a half
+/// seasons, and 1.0 from two. `None` until every place was seen twice, which
+/// takes three seasons.
+fn strength(rest: &[Option<f64>], seasonal: &[f64], m: usize) -> Option<f64> {
+    let left: Vec<f64> = rest.iter().flatten().copied().collect();
+    let n = left.len();
+    if n < 2 * m {
+        return None;
+    }
+    let around: Vec<f64> = rest
+        .iter()
+        .zip(seasonal)
+        .filter_map(|(r, s)| r.map(|r| r + s))
+        .collect();
+    let mean = around.iter().sum::<f64>() / n as f64;
+    let all = around.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+    let unexplained = left.iter().map(|v| v * v).sum::<f64>() / (n - m) as f64;
+    Some(if all > 0.0 {
+        (1.0 - unexplained / all).clamp(0.0, 1.0)
+    } else {
+        0.0
     })
 }
 

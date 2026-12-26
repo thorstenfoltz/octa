@@ -10,12 +10,13 @@
 //! converts its **first table only**. Handling every sheet needs an
 //! output-naming scheme, which is a separate decision from this one.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::emptied::{self, Emptied};
+use crate::formats::partial_reads;
 use crate::formats::{FormatRegistry, compression, read_table_auto};
 
 /// Why an item will not be converted.
@@ -46,6 +47,8 @@ pub struct BatchItem {
     pub zones_lost: Vec<String>,
     /// Values the written file is empty for, as they do not fit their column.
     pub emptied: Vec<Emptied>,
+    /// What was wrong with the input, `None` for a whole file.
+    pub damage: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,7 +90,7 @@ pub fn plan_batch(
                 .unwrap_or(false)
     };
 
-    let mut used: HashMap<String, usize> = HashMap::new();
+    let mut used = HashSet::new();
     inputs
         .iter()
         .map(|input| {
@@ -95,13 +98,7 @@ pub fn plan_batch(
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| "output".to_string());
-            let count = used.entry(stem.clone()).or_insert(0);
-            *count += 1;
-            let name = if *count == 1 {
-                format!("{stem}.{ext}")
-            } else {
-                format!("{stem}_{count}.{ext}")
-            };
+            let name = crate::data::unique_file_name(&stem, &format!(".{ext}"), &mut used);
             let output = out_dir.join(name);
             let output = if protect {
                 crate::formats::encrypt::zip_path_for(&output)
@@ -124,6 +121,7 @@ pub fn plan_batch(
                 partial: false,
                 zones_lost: Vec::new(),
                 emptied: Vec::new(),
+                damage: None,
             }
         })
         .collect()
@@ -153,11 +151,14 @@ pub fn run_batch(
             Ok(done) => {
                 item.partial = done.partial;
                 item.zones_lost = done.zones_lost;
+                item.damage = done.damage;
                 item.emptied = emptied::take();
                 BatchStatus::Done { rows: done.rows }
             }
             Err(e) => BatchStatus::Failed(format!("{e:#}")),
         };
+        // Said by the item.
+        partial_reads::take_damage();
         progress(done + 1, total);
     }
 
@@ -186,6 +187,7 @@ struct Converted {
     rows: usize,
     partial: bool,
     zones_lost: Vec<String>,
+    damage: Option<String>,
 }
 
 fn convert_one(
@@ -228,6 +230,7 @@ fn convert_one(
     Ok(Converted {
         rows: table.row_count(),
         partial: table.is_partial(),
+        damage: crate::formats::damage::note(&table),
         zones_lost,
     })
 }
@@ -269,6 +272,7 @@ pub fn report_table(report: &BatchReport) -> DataTable {
             if !i.zones_lost.is_empty() {
                 notes.push(format!("time zone not kept: {}", i.zones_lost.join(", ")));
             }
+            notes.extend(i.damage.clone());
             if !i.emptied.is_empty() {
                 let columns: Vec<&str> = i.emptied.iter().map(|e| e.column.as_str()).collect();
                 notes.push(format!("values left empty: {}", columns.join(", ")));

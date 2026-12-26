@@ -12,7 +12,17 @@ between servers and export them to files. The same actions from a script are on
 
 **File > Databases** toggles a sidebar tree of your connections.
 Expand a connection to list its schemas, expand a schema to list its
-tables, and click a table to open its first rows in a tab.
+tables, and click a table to open its first rows in a tab. A schema lists
+every one of its tables, also on servers that hand the list out a page at a
+time (Athena sends 50 at once, Cosmos DB and BigQuery page theirs too).
+
+Views are listed with the tables and carry a dimmed **view** after their
+name (materialised views too). A plain name is a table. A view opens like
+a table, and the server builds its rows from the view's query when you
+open it. Every engine that has views lists them, SQL Server, Snowflake and
+Exasol included, and MongoDB and Cassandra mark their views the same way. So
+does the [table picker](tabs-and-sidebar.md#multi-table-databases-table-picker)
+for a database file.
 
 The search box under the header narrows the tree to matching names as you
 type, and **Search all** (or <kbd>Enter</kbd>) looks through every schema of
@@ -56,10 +66,10 @@ Snowflake database, a Databricks catalog, or a BigQuery project). Each
 level loads when you expand it. Browsing every BigQuery project needs
 the `resourcemanager.projects.list` permission; the connection's token
 uses the cloud-platform scope, which covers it. A public project such as
-`bigquery-public-data` is in nobody's project list: put it in the connection's
-Database field and your own project in **Billing project** (see
-[Google BigQuery](database-connections.md#google-bigquery)), and the tree
-lists it too. The other engines stay
+`bigquery-public-data` is in nobody's project list: keep your own project in
+the connection's Database field and name the public one under **Also show
+projects** (see [Google BigQuery](database-connections.md#google-bigquery)),
+and the tree lists it too. The other engines stay
 two-level: MySQL/MariaDB, ClickHouse and Exasol are genuinely
 two-level, a PostgreSQL / Redshift / CockroachDB / YugabyteDB / SQL Server /
 Oracle / SAP HANA connection browses the one database it is connected to (for
@@ -244,12 +254,57 @@ There are two lanes, chosen automatically:
 - **Universal lane** - any other pair (a warehouse, ClickHouse, Exasol,
   Oracle, SQL Server, CockroachDB, SAP HANA, or a document store such as
   MongoDB, Cassandra, Elasticsearch, DynamoDB, Cosmos DB or Firestore on
-  either side). Octa pulls the source in batches and writes each batch to the
-  target. It is slower because the data passes through Octa, but it works
+  either side). Octa runs the source query once and writes its rows to the
+  target in batches of 50,000 as they arrive, so a warehouse (BigQuery,
+  Athena, Snowflake, Databricks) bills one query, not one per batch. DuckDB
+  and SQLite files are still read a batch at a time, a query each.
+  It is slower because the data passes through Octa, but it works
   for every engine combination, and **Update matching rows** always takes it.
   A Cassandra target takes **Append** and **Update matching rows**, into a
   table that exists (Create new and Replace are greyed with the reason), a MongoDB or Firestore target is a collection, an Elasticsearch
   or OpenSearch target an index, and a Cosmos DB target a container.
+
+**Append** matches the columns by name on both lanes, not by their order, and
+capitals do not matter. A source column the target does not have is refused.
+
+A copy of a table onto itself is refused on both lanes, also when source and
+target are two connections to the same database.
+
+An empty table can be copied too: **Create new** and **Replace** make the
+target table with its columns and no rows. An empty collection or index of a
+document store has no columns, so there the copy says so instead.
+
+### Before it starts, and while it runs
+
+Before a copy starts, Octa asks the source how many rows the table has and looks
+whether the target table exists. It starts at once when there is nothing to
+warn about. Otherwise the window shows what it found and waits for **Start
+now**. That happens when:
+
+- the table has more rows than **Ask before database copies over (rows)**
+  ([Settings > Performance](../reference/settings.md#performance), 10,000,000 by
+  default)
+- the server does not say how many rows there are. Octa takes the number from
+  the server's own statistics and never counts a table on a server, since that
+  reads all of it and may cost money. DuckDB and SQLite files are counted.
+- **Replace** would delete a table that exists
+
+The summary also says when the source's provider charges for reading.
+
+The window names the setting and its current number below the summary. The limit
+stops no copy, it only decides when the summary comes first. `0` shows it every
+time.
+
+While it runs, the window shows the time and, on the universal lane, the rows
+written so far. The fast lane hands everything to one statement and reports no
+rows on the way. **Stop** ends the copy and says what is in the target. On the
+universal lane the batches already written stay. On the fast lane the rows are
+taken back, so a new table is there but empty. A stopped **Replace** has
+already deleted the old table, and the message says so. A stopped copy cannot
+go on where it stopped: use **Replace** to start over, or **Update matching
+rows**. Closing the window or quitting Octa stops the copy in the same way.
+All three ask first once it has run for more than a minute. To keep it running
+out of the way, minimise the window.
 
 Either way, the target connection needs **Allow writes**. Agents can do
 the same via the `copy_db_table` MCP / Assistant tool.
@@ -265,7 +320,13 @@ In the dialog:
 
 - **Tables**: every table of the schema, all ticked to start with. **All** and
   **None** tick or untick them, and the find field narrows a long list.
-- **Folder**: where the files go. It is created if it does not exist.
+- **Where**: **This computer**, or one of your saved cloud or SFTP
+  connections that has **Allow writes** on (the others are greyed with the
+  reason).
+- **Folder**: on this computer, the folder the files go into, created if it
+  does not exist. In a cloud connection, the folder inside it, typed as the
+  cloud tree spells it (empty is its top folder); the full address is shown
+  under the field.
 - **Format**: Parquet (small, and it keeps the column types), CSV, TSV or JSON
   Lines. CSV takes its separator, quoting, decimal mark and character set
   from **Settings > Saving files > Write options**.
@@ -273,14 +334,25 @@ In the dialog:
   file is already in the folder is skipped rather than overwritten.
 
 **Export** shows which table it is on and how many rows it has written. Each
-table is read from the server page by page and written as the pages arrive, so
-a table with tens of millions of rows never has to fit in memory. A file only
+table is read from the server with one query and written as its rows arrive,
+so a table with tens of millions of rows never has to fit in memory. A file only
 appears under its real name once it is complete, and one table that fails (no
 permission, a dropped connection) does not stop the others: the summary names
 each failure and why. **Stop**, or closing the dialog, ends the run after the
-current page; the table being written is left out and the finished files stay.
+current batch of rows; the table being written is left out and the finished
+files stay.
 
-The export only reads, so the connection needs no **Allow writes**. With a
+Into a cloud folder, each table is written to a temporary file on this
+computer first, as above, and uploaded the moment it is complete, then the
+temporary file is deleted. So the computer holds one table's file at a time,
+and the cloud folder only ever sees whole files. A file already in the cloud
+folder is skipped unless **Replace files that are already there** is on; when
+Octa cannot find out whether one is there, that table fails instead. The
+command line and the `export_db_tables` tool take a cloud folder the same way:
+`--out-dir s3://bucket/exports/`.
+
+The export only reads, so the database connection needs no **Allow writes**
+(a cloud folder needs it on its cloud connection). With a
 database table open, the **Export database tables...** shortcut (unbound by
 default, see [Shortcuts](../reference/shortcuts.md)) opens the dialog for that
 table's schema.

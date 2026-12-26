@@ -34,14 +34,14 @@ columns from the sibling `.dbf`, so they plot exactly like GeoJSON.
 `.kml` and `.kmz` files (Google Earth, Google My Maps) open in the Map view
 too: one row per placemark, with lines and polygons drawn whole. A `.gpx`
 file (GPS tracks) opens in the Table view with one row per point, and
-**View -> Map** plots those points. See
+**View -> Map view** plots those points. See
 [Supported formats](../../getting-started/supported-formats.md#kml-and-kmz).
 
 ## Plotting any table with coordinates
 
 You don't need GeoJSON to use the map. Open **any** tabular file
 (CSV, Parquet, Excel, ...) that has a **latitude** and a
-**longitude** column and the **View -> Map** entry lights up. Octa
+**longitude** column and the **View -> Map view** entry lights up. Octa
 recognises columns named `lat` / `latitude` and
 `lon` / `lng` / `long` / `longitude` (any case) as long as their
 values are numbers in the valid coordinate ranges, and draws one
@@ -55,7 +55,7 @@ non-numeric coordinate are simply skipped.
 ## Colouring countries from a table
 
 A table with a column of countries and no latitude/longitude pair lights
-up **View -> Map** too and opens in **Countries** mode: every country is painted by the rows that name
+up **View -> Map view** too and opens in **Countries** mode: every country is painted by the rows that name
 it, like a choropleth. When a table has both kinds of column, the
 **Points** / **Countries** radios in the toolbar switch between the two.
 
@@ -200,7 +200,7 @@ asks.
 
 ## Table view fallback
 
-Switch to **View → Table** to see the features as a flat table:
+Switch to **View → Table view** to see the features as a flat table:
 
 - The leading `__geometry` column holds the geometry as **WKT**,
   e.g. `POINT(13.405 52.52)`, `POLYGON((-5 -5, 5 -5, 0 5, -5 -5))`.

@@ -200,7 +200,7 @@ fn long_names_in_the_connection_lists_wrap() {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
-        billing_project: None,
+        also_show: Vec::new(),
         srv: false,
         auth_database: None,
         ssh: None,

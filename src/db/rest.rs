@@ -137,6 +137,15 @@ impl RestClient {
 /// callers cannot drift apart on the arithmetic.
 pub const POLL_DELAY: Duration = Duration::from_millis(500);
 
+/// A host as a web address or `host:port` needs it: an IPv6 address typed bare
+/// goes in brackets, or its last group would read as the port.
+pub(crate) fn url_host(host: &str) -> std::borrow::Cow<'_, str> {
+    match host.parse::<std::net::Ipv6Addr>() {
+        Ok(_) => format!("[{host}]").into(),
+        Err(_) => host.into(),
+    }
+}
+
 /// The address an engine that speaks HTTP (a search engine, an emulator)
 /// sends to. A Host typed with `http://` or `https://` is taken as it is; a
 /// bare host name speaks HTTPS on 443 and 9243 (Elastic Cloud's), plain HTTP
@@ -157,6 +166,7 @@ pub(crate) fn base_url(conn: &super::DbConnection) -> String {
         "http"
     };
     let (dial_host, dial_port) = conn.dial_target();
+    let dial_host = url_host(dial_host.trim());
     match (scheme, dial_port) {
         ("https", 443) | ("http", 80) => format!("{scheme}://{dial_host}"),
         _ => format!("{scheme}://{dial_host}:{dial_port}"),
@@ -469,6 +479,31 @@ where
     Err(anyhow!(
         "statement did not finish within {budget:.0}s; raise the connection's \
          query timeout in Settings -> Databases if it needs longer"
+    ))
+}
+
+/// Every item of a listing the service hands out a page at a time:
+/// `page(token)` asks for one page (`None` = the first) and answers its items
+/// and the token of the next, `None` or empty at the end. Athena lists 50
+/// tables a page and Cosmos DB pages its containers too, so reading one page
+/// left the rest of a bigger schema out of the tree. Bounded, so a service that keeps
+/// handing out tokens cannot hold the worker for ever.
+pub(crate) fn every_page<T>(
+    mut page: impl FnMut(Option<&str>) -> Result<(Vec<T>, Option<String>)>,
+) -> Result<Vec<T>> {
+    const MAX_PAGES: usize = 10_000;
+    let mut out = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..MAX_PAGES {
+        let (items, next) = page(token.as_deref())?;
+        out.extend(items);
+        match next.filter(|t| !t.is_empty()) {
+            Some(t) => token = Some(t),
+            None => return Ok(out),
+        }
+    }
+    Err(anyhow!(
+        "the listing had not ended after {MAX_PAGES} pages, so Octa stopped reading it"
     ))
 }
 

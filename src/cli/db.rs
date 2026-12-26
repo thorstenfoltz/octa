@@ -133,30 +133,34 @@ pub fn run_tables(conn_name: String, catalog: Option<String>, format: OutputForm
         name: "schema".to_string(),
         data_type: "Utf8".to_string(),
     });
-    columns.push(ColumnInfo {
-        name: "table".to_string(),
-        data_type: "Utf8".to_string(),
-    });
+    // Last, so a script that takes the columns by their place still works.
+    for name in ["table", "kind"] {
+        columns.push(ColumnInfo {
+            name: name.to_string(),
+            data_type: "Utf8".to_string(),
+        });
+    }
     out.columns = columns;
 
     let cat = catalog.as_deref();
     for schema in c.list_schemas(cat)? {
         // One schema the server will not list (BigQuery refuses an unlinked
         // dataset of bigquery-public-data) leaves the rest listable.
-        let tables = match c.list_tables(cat, &schema) {
+        let tables = match c.list_tables_with_kind(cat, &schema) {
             Ok(tables) => tables,
             Err(e) => {
                 eprintln!("warning: the tables of {schema} could not be listed: {e:#}");
                 continue;
             }
         };
-        for table in tables {
+        for (table, kind) in tables {
             let mut row = Vec::new();
             if let Some(cat) = cat {
                 row.push(CellValue::String(cat.to_string()));
             }
             row.push(CellValue::String(schema.clone()));
             row.push(CellValue::String(table));
+            row.push(CellValue::String(kind.word().to_string()));
             out.rows.push(row);
         }
     }
@@ -263,7 +267,10 @@ pub fn run_copy(
         },
         tgt_secret.as_deref(),
         mode,
-        &|rows| bar.borrow_mut().rows(rows, "rows copied"),
+        db::copy::Steer {
+            progress: &|rows| bar.borrow_mut().rows(rows, "rows copied"),
+            ..db::copy::Steer::NONE
+        },
     );
     bar.borrow_mut().finish();
     let report = report?;
@@ -298,17 +305,31 @@ pub fn run_export(
         }
     }
     let bar = std::cell::RefCell::new(super::progress::Progress::start(None));
-    let outcomes = db::export::export_tables(
-        c.as_mut(),
-        &request,
-        &|p| {
-            bar.borrow_mut().rows(
-                p.rows,
-                &format!("rows of {} ({}/{})", p.table, p.index + 1, p.count),
-            )
-        },
-        &std::sync::atomic::AtomicBool::new(false),
-    );
+    let progress = |p: db::export::Progress| {
+        bar.borrow_mut().rows(
+            p.rows,
+            &format!("rows of {} ({}/{})", p.table, p.index + 1, p.count),
+        )
+    };
+    let never = std::sync::atomic::AtomicBool::new(false);
+    // `--out-dir` takes a cloud folder as every FILE takes a cloud object.
+    let dir = request.dir.to_string_lossy().into_owned();
+    let outcomes = if octa::cloud::parse_cloud_url(&dir).is_some() {
+        let url = format!("{}/", dir.trim_end_matches('/'));
+        let (provider, loc) = octa::cloud::provider_for_url(&url, &settings)?;
+        let dest = db::export::CloudFolder {
+            parallel: octa::cloud::parallel_for_urls(&[&url], &settings),
+            provider: provider.as_ref(),
+            prefix: match loc.key.trim_end_matches('/') {
+                "" => String::new(),
+                key => format!("{key}/"),
+            },
+            url,
+        };
+        db::export::export_tables_to_cloud(c.as_mut(), &request, &dest, &progress, &never)
+    } else {
+        db::export::export_tables(c.as_mut(), &request, &progress, &never)
+    };
     bar.borrow_mut().finish();
     let mut failed = false;
     for outcome in outcomes? {

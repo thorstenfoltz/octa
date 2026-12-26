@@ -13,9 +13,9 @@ use super::ToolContext;
 pub const DESCRIPTION: &str = "Move a cloud object, or every object under a prefix, to another \
 location: a copy followed by deleting the source. `from` and `to` are cloud URLs; a `from` ending \
 in `/` moves the whole folder recursively. Works across buckets, accounts and providers. Object \
-stores have no rename, so this is genuinely copy-then-delete: the delete only runs after every \
-copy succeeded, so an interrupted move leaves the source intact. Refuses more than 10,000 objects \
-in one call. Use `copy_object` when the source should survive.";
+stores have no rename, so this is genuinely copy-then-delete: each object is deleted at \
+the source only once it has arrived, so after an interrupted move every object is whole in one of \
+the two places, and called again it moves the rest. Use `copy_object` when the source should survive.";
 
 /// Same shape as `copy_object`, so a caller can switch between them by name.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

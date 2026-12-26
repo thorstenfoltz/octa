@@ -11,6 +11,7 @@ use anyhow::Context;
 use calamine::{Reader, SheetVisible, Sheets, open_workbook_auto};
 use quick_xml::{Reader as XmlReader, events::Event};
 
+use super::damage::Damage;
 use super::xlsx_patch::{attr, local, locate};
 
 /// Where a sheet's cells sit and what Excel hides on it. Positions are 0-based sheet (row, col).
@@ -22,6 +23,17 @@ pub struct SheetLayout {
     pub hidden_cols: Vec<u32>,
     /// (top-left, bottom-right), inclusive.
     pub merges: Vec<((u32, u32), (u32, u32))>,
+    /// The sheet's part does not match the checksum the file keeps of it.
+    pub damaged: bool,
+}
+
+impl SheetLayout {
+    pub(crate) fn damage(&self) -> Vec<Damage> {
+        self.damaged
+            .then_some(Damage::Checksum)
+            .into_iter()
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +128,20 @@ pub fn xlsx_layout(path: &Path, sheet: &str) -> anyhow::Result<SheetLayout> {
         .by_name(&part)
         .with_context(|| format!("reading {part}"))?;
     let mut reader = XmlReader::from_reader(std::io::BufReader::new(entry));
+    let read = read_layout(&mut reader);
+    // The checksum is compared once a part is read to its end, where neither
+    // this reader nor calamine gets: both stop at the last tag.
+    let mut rest = reader.into_inner().into_inner();
+    match std::io::copy(&mut rest, &mut std::io::sink()) {
+        Ok(_) => read,
+        Err(_) => Ok(SheetLayout {
+            damaged: true,
+            ..read.unwrap_or_default()
+        }),
+    }
+}
+
+fn read_layout(reader: &mut XmlReader<impl std::io::BufRead>) -> anyhow::Result<SheetLayout> {
     let mut out = SheetLayout::default();
     let mut buf = Vec::new();
     loop {

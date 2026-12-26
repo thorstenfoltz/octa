@@ -14,6 +14,7 @@ use std::path::Path;
 use anyhow::Context;
 use octa::data::zone_save::{self, ZoneSave};
 use octa::data::{CompareMode, DataTable, ViewMode};
+use octa::formats::damage::{self, Damage};
 use octa::formats::{FormatReader, FormatRegistry, write_options::WriteOptions};
 use octa::i18n::t;
 use octa::ui::table_view::TableViewState;
@@ -150,6 +151,15 @@ impl TabState {
         // file on disk, not from this text.
         if table.is_partial() {
             return Err(t("viewsync.partial"));
+        }
+        // A tag or quote nobody closed is a slip of the edit, unless the file
+        // came like that.
+        if table.damage.contains(&Damage::CutShort)
+            && !self.table.damage.contains(&Damage::CutShort)
+        {
+            return Err(t("viewsync.unparsed")
+                .replace("{format}", self.format_label())
+                .replace("{error}", &damage::note(&table).unwrap_or_default()));
         }
         self.take_table(table);
         self.text_sync_hash = Some(hash);
@@ -357,6 +367,7 @@ impl TabState {
         self.duplicate_filter_cache = None;
         self.timeline.forget_built();
         self.chart_overlay_cache = None;
+        self.chart_cache = None;
         self.filter_dirty = true;
     }
 }

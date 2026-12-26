@@ -7,6 +7,7 @@ use crate::i18n::t;
 /// column names; they and every row above them go. Positional on purpose:
 /// next month's export has a title block of the same height.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UseHeaderRows {
     pub first: usize,
     pub last: usize,

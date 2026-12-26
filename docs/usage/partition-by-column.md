@@ -95,7 +95,7 @@ The **Layout** option offers four shapes. Taking `city` with values
 into every file whichever you pick. The choice is only about the names - but
 the names are not merely cosmetic:
 
-- **Flat** is the only lossy one. The value goes through the same tidy-up a
+- **Flat** is the lossy one. The value goes through the same tidy-up a
   SQL identifier gets: capitals fold to lower case and anything that is not a
   letter or digit becomes an underscore. So `New York`, `new-york` and
   `NEW_YORK` all arrive as `new_york`, and the second and third become
@@ -103,14 +103,23 @@ the names are not merely cosmetic:
   longer tells you which value is inside. Letters of every alphabet count as
   letters, so `Köln` and `Москва` become `köln.csv` and `москва.csv`. An empty
   value becomes `table.csv` and one starting with a digit gains a `t_` prefix.
-- **The three folder layouts keep the value intact**, replacing only
-  characters that cannot appear in a path at all.
+- **Folder per value** keeps the value, and turns characters that cannot appear
+  in a path into `_`. When two values end up with the same folder that way
+  (`a/b` and `a_b`), or differ only in capitals, the folder holds a file for
+  each: `data.csv` and `data_2.csv`. An empty text goes into `__empty__`. Dots
+  and spaces at the end of a value are left out of the folder name, because
+  Windows cannot open such a folder.
 - **Hive** (`column=value`) is what Spark, Athena, DuckDB and pandas expect
   from a partitioned dataset. Choose it when the files are going into another
-  tool.
+  tool. Special characters are written as those tools write them, `a/b` as
+  `a%2Fb`, so they read the value back exactly. A missing value goes into
+  `__HIVE_DEFAULT_PARTITION__`, which they read as empty.
 - **The numbered variants** name the file `part-0001` instead of after the
   value or `data`, matching what those tools write themselves. Some pipelines
   expect that shape.
+
+A very long value is cut in the name, in every layout, because a file system
+takes 255 bytes at most. The value inside the file stays whole.
 
 You do not have to work any of this out from the descriptions: the dialog
 shows a **live preview** of the first few paths, built from your own column's

@@ -646,3 +646,127 @@ fn nanoseconds_go_into_a_duckdb_file_and_out_again() {
     let back = octa::formats::read_table_auto(&copy, None, u64::MAX).unwrap();
     assert_eq!(back.rows[0][0].to_string(), "2024-07-01 09:00:00.123456789");
 }
+
+/// The driver hands these three over as something else: a `TIMETZ` without its
+/// offset, a `BIT` and a `BIGNUM` as the bytes they are stored in. A cell edited
+/// in Octa then went back as a value the file never held.
+#[test]
+fn a_zoned_time_a_bit_string_and_a_bignum_are_read_as_written() {
+    let dir = TempDir::new().unwrap();
+    let path = fresh_db_path(&dir, "odd.duckdb");
+    let big = "-123456789012345678901234567890123456789012";
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TABLE t (id INTEGER, tz TIMETZ, bits BIT, big BIGNUM, many BIT[],
+                 st STRUCT(\"bit\" INTEGER, clock TIMETZ));
+             INSERT INTO t VALUES
+                 (1, '10:00:00.5+05:30', '00101', {big}, ['11', '0'], {{'bit': 1, 'clock': '08:00:00-03'}}),
+                 (2, NULL, NULL, NULL, NULL, NULL);"
+        ))
+        .unwrap();
+    let mut table = DuckDbReader.read_table(&path, "t").unwrap();
+    let shown: Vec<String> = table.rows[0].iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        [
+            "1",
+            "10:00:00.5+05:30",
+            "00101",
+            big,
+            "[11, 0]",
+            "{'bit': 1, 'clock': '08:00:00-03'}",
+        ]
+    );
+    assert!(table.rows[1][1..].iter().all(|c| *c == CellValue::Null));
+
+    // An edit of each goes into the file as that value, in the column's own type.
+    for (col, text) in [(1, "11:15:00+01"), (2, "1110"), (3, "42"), (4, "[101]")] {
+        table.set(1, col, CellValue::String(text.into()));
+    }
+    table.apply_edits();
+    DuckDbReader
+        .write_file_schema_aware(&path, &table, false, &Default::default())
+        .unwrap();
+    let all = "SELECT tz::VARCHAR, bits::VARCHAR, big::VARCHAR, many::VARCHAR, typeof(tz), \
+               typeof(bits), typeof(big), typeof(many) FROM t ORDER BY id";
+    let types = ["TIME WITH TIME ZONE", "BIT", "BIGNUM", "BIT[]"];
+    assert_eq!(
+        text_rows(&path, all),
+        [
+            [&["10:00:00.5+05:30", "00101", big, "[11, 0]"][..], &types].concat(),
+            [&["11:15:00+01", "1110", "42", "[101]"][..], &types].concat(),
+        ]
+    );
+}
+
+/// As `a_deleted_row_undone_after_a_save_is_added_again` for SQLite.
+#[test]
+fn a_deleted_row_undone_after_a_save_is_added_again() {
+    let dir = TempDir::new().unwrap();
+    let path = fresh_db_path(&dir, "undo_after_save.duckdb");
+    seed_users_db(&path);
+    let mut t = DuckDbReader.read_table(&path, "users").unwrap();
+    let before = t.rows.clone();
+    let save = |t: &mut octa::data::DataTable| {
+        t.apply_edits();
+        let tags = DuckDbReader
+            .write_file_retagged(&path, t, false, &Default::default())
+            .unwrap()
+            .unwrap();
+        t.retag_db_rows(tags);
+    };
+    t.delete_row(1);
+    save(&mut t);
+    assert!(t.undo());
+    save(&mut t);
+    let mut after = DuckDbReader.read_table(&path, "users").unwrap().rows;
+    after.sort_by_key(|r| r[0].to_string());
+    assert_eq!(after, before);
+}
+
+/// A view asked for by name failed with "column rowid not found". A view over
+/// a table Octa saved carries its row number, which stays out of sight.
+#[test]
+fn a_view_is_listed_apart_read_and_never_written() {
+    let dir = TempDir::new().unwrap();
+    let path = fresh_db_path(&dir, "views.duckdb");
+    seed_users_db(&path);
+    let mut users = DuckDbReader.read_table(&path, "users").unwrap();
+    users.set(0, 1, CellValue::String("Ann".into()));
+    users.apply_edits();
+    DuckDbReader.write_file(&path, &users).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE SCHEMA an;
+             CREATE VIEW everyone AS SELECT * FROM users ORDER BY id DESC;
+             CREATE VIEW an.high AS SELECT name, TIMETZ '10:00:00+05' AS t FROM users
+             WHERE score > 9;",
+        )
+        .unwrap();
+    let names = |tables: Vec<octa::formats::TableInfo>| -> Vec<String> {
+        tables.iter().map(|t| t.qualified_name()).collect()
+    };
+    assert_eq!(
+        names(DuckDbReader.list_tables(&path).unwrap().unwrap()),
+        ["users"]
+    );
+    let views = DuckDbReader.list_views(&path).unwrap();
+    assert_eq!(views[1].row_count, None);
+    assert_eq!(names(views), ["everyone", "an.high"]);
+
+    let everyone = DuckDbReader.read_table(&path, "everyone").unwrap();
+    let columns: Vec<&str> = everyone.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["id", "name", "score", "active"]);
+    let ids: Vec<String> = everyone.rows.iter().map(|r| r[0].to_string()).collect();
+    assert_eq!(ids, ["3", "2", "1"], "the order its query gives");
+
+    let mut high = DuckDbReader.read_table(&path, "an.high").unwrap();
+    let row: Vec<String> = high.rows[0].iter().map(CellValue::to_string).collect();
+    assert_eq!(row, ["Ann", "10:00:00+05"]);
+    high.set(0, 0, CellValue::String("x".into()));
+    high.apply_edits();
+    let e = DuckDbReader.write_file(&path, &high).unwrap_err();
+    assert!(e.to_string().contains("'high' is a view"), "{e:#}");
+}

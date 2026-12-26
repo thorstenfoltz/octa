@@ -68,6 +68,12 @@ pub enum Headline {
     /// Different, and the second sample's median sits `percent` away from the
     /// first's. Positive is higher.
     Shifted { percent: f64 },
+    /// Different, with the median moved from near zero, where a percentage of
+    /// it says nothing.
+    Moved { from: f64, to: f64 },
+    /// Different, with the middle where it was: the second sample's middle
+    /// half spans `percent` more than the first's (negative: less).
+    Spread { percent: f64 },
     /// Different, and this category moved the most. Shares are 0.0 to 1.0.
     CategoryMoved { name: String, from: f64, to: f64 },
     /// Different, but no single number tells the story.
@@ -86,6 +92,16 @@ impl Headline {
             Self::Shifted { percent } => {
                 format!("The second sample skews {}% lower.", percent.abs().round())
             }
+            Self::Moved { from, to } => format!(
+                "The middle value of the second sample is {}, the first one's is {}.",
+                short(*to),
+                short(*from)
+            ),
+            Self::Spread { percent } => format!(
+                "The second sample is spread {:.0}% {} around the same middle value.",
+                percent.abs(),
+                if *percent >= 0.0 { "wider" } else { "narrower" }
+            ),
             Self::CategoryMoved { name, from, to } => format!(
                 "The share of '{name}' moved from {:.0}% to {:.0}%.",
                 from * 100.0,
@@ -101,6 +117,10 @@ impl Headline {
             Self::Same => "same",
             Self::Shifted { percent } if *percent >= 0.0 => "higher",
             Self::Shifted { .. } => "lower",
+            Self::Moved { from, to } if to >= from => "higher",
+            Self::Moved { .. } => "lower",
+            Self::Spread { percent } if *percent >= 0.0 => "wider",
+            Self::Spread { .. } => "narrower",
             Self::CategoryMoved { .. } => "category_moved",
             Self::Different => "different",
         }
@@ -144,7 +164,12 @@ pub fn compare(a: &[&CellValue], b: &[&CellValue]) -> Outcome {
     if let (Some((ka, na)), Some((kb, nb))) = (time_values(a), time_values(b))
         && ka == kb
     {
-        return Outcome::Compared(compare_numeric(&na, &nb));
+        let mut c = compare_numeric(&na, &nb);
+        if matches!(c.headline, Headline::Moved { .. }) {
+            // Counted in nanoseconds here, which nobody wants to read.
+            c.headline = Headline::Different;
+        }
+        return Outcome::Compared(c);
     }
     match (numbers(&va), numbers(&vb)) {
         (Some(na), Some(nb)) => Outcome::Compared(compare_numeric(&na, &nb)),
@@ -191,18 +216,54 @@ fn numbers(values: &[String]) -> Option<Vec<f64>> {
         .collect()
 }
 
+/// What differs between two number samples: where the middle is, or how far
+/// the values spread around it. The percentage alone read "0% lower" for a
+/// sample that only spread wider, and "617% higher" for a median next to zero.
+fn numeric_headline(a: &[f64], b: &[f64]) -> Headline {
+    let [(low_a, from, high_a), (low_b, to, high_b)] = [quarters(a), quarters(b)];
+    let (span_a, span_b) = (high_a - low_a, high_b - low_b);
+    let span = span_a.max(span_b);
+    if (to - from).abs() > SMALL_SHARE * span {
+        return if from.abs() > SMALL_SHARE * span {
+            Headline::Shifted {
+                percent: (to - from) / from.abs() * 100.0,
+            }
+        } else {
+            Headline::Moved { from, to }
+        };
+    }
+    let percent = (span_b - span_a) / span_a * 100.0;
+    if percent.is_finite() && percent.abs() > SMALL_SHARE * 100.0 {
+        Headline::Spread { percent }
+    } else {
+        Headline::Different
+    }
+}
+
+/// The part of the span of the middle half under which a move is no news, and
+/// a median counts as next to zero.
+const SMALL_SHARE: f64 = 0.1;
+
+/// First quarter, median and third quarter.
+fn quarters(values: &[f64]) -> (f64, f64, f64) {
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    let half = v.len() / 2;
+    (median(&v[..half]), median(&v), median(&v[v.len() - half..]))
+}
+
+/// `v` with three digits that count, and no zeros behind them.
+fn short(v: f64) -> String {
+    format!("{v:.2e}").parse::<f64>().unwrap_or(v).to_string()
+}
+
 fn compare_numeric(a: &[f64], b: &[f64]) -> Comparison {
     let (d, p) = ks_two_sample(a, b);
     let same = p >= ALPHA;
-    let (ma, mb) = (median(a), median(b));
     let headline = if same {
         Headline::Same
-    } else if ma.abs() > f64::EPSILON {
-        Headline::Shifted {
-            percent: (mb - ma) / ma.abs() * 100.0,
-        }
     } else {
-        Headline::Different
+        numeric_headline(a, b)
     };
     Comparison {
         kind: TestKind::Kolmogorov,

@@ -1,32 +1,38 @@
 # nb: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite og rundt tretti andre dataformater vises umiddelbart som tabell. Sorter, filtrer, søk, rediger og spør med SQL, lokalt på egen maskin."
+short = "Visning, redigering og analyse av tabeller i over 50 filformater, blant annet CSV, XLSX, Parquet, JSON og SQLite. Gratis program med åpen kildekode, uten konto og uten sky."
 
 long = """
-Octa åpner Parquet-, CSV-, XLSX-, SQLite-, DuckDB- og JSON-filer samt rundt tretti andre dataformater direkte som tabell. Det kreves verken import, oppsett eller prosjektfil.
+Octa er et program for visning, redigering og analyse av tabeller. Det åpner CSV og XLSX, og i tillegg Parquet, JSON, SQLite, SAS og SPSS. Til sammen støttes over 50 formater, og tabeller kan også hentes ut av PDF-dokumenter.
 
-Tabellen kan sorteres, filtreres og søkes i; celler, kolonner og rader kan redigeres, og enhver endring kan angres. Hver åpne fil er tilgjengelig i DuckDB som SQL-tabell, og flere filer kan kombineres i én spørring. I tillegg finnes diagrammer, kolonnestatistikk, oppdagelse av duplikater og avvikende verdier, pivottabeller og sammenligning av to filer. Parquet-filer med millioner av rader lastes inn i bakgrunnen.
+Radene kan sorteres, filtreres og søkes i, og verdier endres rett i cellen. Når dataene trenger en opprydding, finner Octa dupliserte rader, avvikende verdier, manglende verdier og kolonner med personopplysninger. Diagrammer, pivottabeller, korrelasjoner og prognoser er innebygd, og det samme er sammenligning av to filer.
 
-Data i Amazon S3, Azure Blob Storage og Google Cloud Storage, eller i PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery og andre databaser, kan åpnes direkte; skrivetilgang er slått av som standard. En valgfri KI-assistent svarer på spørsmål om dataene i vanlig språk, med egen API-nøkkel eller en lokal modell via Ollama, og forblir inaktiv til den er satt opp.
+For dem som kan SQL, er det mulig å kjøre spørringer rett mot åpne filer, også flere samtidig, for eksempel en CSV-eksport og en SQLite-database. Har en fil flere millioner rader, vises de første med en gang, mens resten lastes inn i bakgrunnen.
 
-Behandlingen skjer lokalt på egen maskin, med mindre funksjonen som brukes krever et eksternt API. Grensesnittet finnes på 35 språk. Octa er fri programvare under MIT-lisensen: https://github.com/thorstenfoltz/octa
+Octa kobler seg også til 22 databasesystemer, deriblant PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks og BigQuery, og åpner filer fra Amazon S3, Azure Blob Storage og Google Cloud Storage.
+
+Programmet har en KI-assistent, men ingen er nødt til å bruke den. Den svarer på spørsmål om den åpne tabellen og blir først aktiv når en API-nøkkel eller en lokal modell er lagt inn. Alt annet fungerer uten KI.
+
+Octa kjører på egen PC og trenger verken konto eller sky. Ingen bruksdata samles inn. Data forlater maskinen bare i funksjoner som er avhengige av en ekstern tjeneste, for eksempel en skydatabase eller en KI-modell på nettet.
+
+Octa er gratis og har åpen kildekode med MIT-lisens. Grensesnittet finnes på norsk og 34 andre språk. Kildekoden ligger på GitHub: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Rundt tretti formater: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata med flere",
-  "DuckDB-SQL direkte mot enhver åpen fil, uten import",
-  "Sorter, filtrer og søk med vanlig tekst, jokertegn eller regulære uttrykk",
-  "Rediger celler, kolonner og rader med full angrefunksjon; bare endringene skrives til databasen",
-  "Diagrammer i egen fane, eksport til PNG, SVG eller PDF",
-  "Sammenlign to filer linje for linje eller post for post",
-  "Kolonnestatistikk, oppdagelse av duplikater og avvikende verdier, pivottabeller",
-  "Parquet-filer med millioner av rader lastes inn i bakgrunnen",
-  "Direkte tilgang til Amazon S3, Azure Blob Storage og Google Cloud Storage",
-  "Tilkobling til PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery med flere",
-  "Valgfri KI-assistent med egen API-nøkkel eller lokal modell",
-  "Også kommandolinjeverktøy og Model Context Protocol-server",
-  "Grensesnitt på 35 språk",
-  "Fri programvare med åpen kildekode, MIT-lisens",
+  "Over 50 formater, blant annet CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS og Stata",
+  "Takler filer med flere millioner rader",
+  "Sortering, filtre og søk, ved behov med jokertegn eller regulære uttrykk",
+  "Redigering av celler, rader og kolonner rett i tabellen",
+  "Lagring i det opprinnelige formatet eller et annet, for eksempel CSV som Parquet",
+  "SQL-spørringer mot åpne filer, også på tvers av flere filer",
+  "Finner dupliserte rader, avvikende verdier, manglende verdier og personopplysninger",
+  "Diagrammer som kan lagres som PNG, SVG eller PDF",
+  "Pivottabeller, kolonnestatistikk, korrelasjoner og prognoser",
+  "Sammenligning av to filer med forskjellene rad for rad",
+  "Tilkobling til 22 databasesystemer, blant annet PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks og BigQuery",
+  "Tilgang til Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP og WebDAV",
+  "KI-assistent bare for dem som vil, med egen API-nøkkel eller lokal modell via Ollama",
+  "Gratis program med åpen kildekode, uten konto, uten sky og uten telemetri",
 ]
 
 [fields]

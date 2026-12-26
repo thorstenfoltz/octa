@@ -1,32 +1,38 @@
 # fi: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite ja noin kolmekymmentä muuta tietomuotoa näkyvät heti taulukkona. Lajittelu, suodatus, haku, muokkaus ja SQL-kyselyt paikallisesti omalla koneella."
+short = "Ohjelma taulukoiden katseluun, muokkaamiseen ja analysointiin. Yli 50 tiedostomuotoa, kuten CSV, XLSX, Parquet, JSON ja SQLite. Ilmainen, avointa lähdekoodia, ei tiliä eikä pilveä."
 
 long = """
-Octa avaa Parquet-, CSV-, XLSX-, SQLite-, DuckDB- ja JSON-tiedostot sekä noin kolmekymmentä muuta tietomuotoa suoraan taulukkona. Tuontia, asennusasetuksia tai projektitiedostoa ei tarvita.
+Octa on ohjelma taulukoiden katseluun, muokkaamiseen ja analysointiin. Se avaa CSV- ja XLSX-tiedostojen lisäksi muun muassa Parquet-, JSON-, SQLite-, SAS- ja SPSS-tiedostoja, yhteensä yli 50 tiedostomuotoa. Myös PDF-asiakirjoissa olevat taulukot voi lukea ohjelmaan.
 
-Taulukkoa voi lajitella, suodattaa ja hakea; solut, sarakkeet ja rivit ovat muokattavissa, ja jokaisen muutoksen voi perua. Jokainen avattu tiedosto on DuckDB:ssä käytettävissä SQL-tauluna, ja useita tiedostoja voi yhdistää samassa kyselyssä. Lisäksi ovat kaaviot, saraketilastot, kaksoiskappaleiden ja poikkeavien arvojen tunnistus, pivot-taulukot ja kahden tiedoston vertailu. Miljoonien rivien Parquet-tiedostot ladataan taustalla.
+Rivejä voi lajitella, suodattaa ja hakea, ja arvot muutetaan suoraan solussa. Kun aineisto kaipaa siivousta, Octa löytää kaksoisrivit, poikkeavat arvot, puuttuvat arvot ja henkilötietoja sisältävät sarakkeet. Kaaviot, pivot-taulukot, korrelaatiot ja ennusteet sisältyvät ohjelmaan, samoin kahden tiedoston vertailu.
 
-Amazon S3:ssa, Azure Blob Storagessa ja Google Cloud Storagessa tai PostgreSQL-, MySQL-, SQL Server-, Snowflake-, BigQuery- ja muissa tietokannoissa olevat tiedot avautuvat suoraan; kirjoitusoikeus on oletuksena pois päältä. Valinnainen tekoälyavustaja vastaa tietoja koskeviin kysymyksiin luonnollisella kielellä omalla API-avaimella tai paikallisella mallilla Ollaman kautta, ja pysyy käyttämättömänä, kunnes se on määritetty.
+Avoimiin tiedostoihin voi tehdä SQL-kyselyjä, myös useaan yhtä aikaa, esimerkiksi CSV-tiedostoon ja SQLite-tietokantaan. Miljoonien rivien tiedostoista ensimmäiset rivit näkyvät heti ja loput latautuvat taustalla.
 
-Käsittely tapahtuu paikallisesti omalla koneella, paitsi kun käytetty toiminto tarvitsee ulkoista rajapintaa. Käyttöliittymä on saatavilla 35 kielellä. Octa on vapaa ohjelmisto MIT-lisenssillä: https://github.com/thorstenfoltz/octa
+Octa ottaa yhteyden 22 tietokantajärjestelmään, joita ovat esimerkiksi PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks ja BigQuery. Tiedostoja voi avata myös pilvitallennuksesta (Amazon S3, Azure Blob Storage ja Google Cloud Storage).
+
+Mukana on tekoälyavustaja, mutta sen käyttö on vapaaehtoista. Se vastaa avointa taulukkoa koskeviin kysymyksiin ja käynnistyy vasta, kun API-avain tai paikallinen malli on otettu käyttöön. Kaikki muu toimii ilman tekoälyä.
+
+Octa toimii omalla tietokoneella eikä vaadi tiliä tai pilvipalvelua. Käyttötietoja ei kerätä. Tietoja lähtee koneelta vain sellaisissa toiminnoissa, jotka tarvitsevat ulkoista palvelua, kuten pilvitietokantaa tai verkossa toimivaa tekoälymallia.
+
+Octa on ilmainen avoimen lähdekoodin ohjelma, jolla on MIT-lisenssi. Käyttöliittymä on saatavilla suomeksi ja 34 muulla kielellä. Lähdekoodi on GitHubissa: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Noin kolmekymmentä muotoa: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata ja muita",
-  "DuckDB-SQL suoraan mihin tahansa avattuun tiedostoon, ilman tuontia",
-  "Lajittelu, suodatus ja haku tekstillä, jokerimerkeillä tai säännöllisillä lausekkeilla",
-  "Solujen, sarakkeiden ja rivien muokkaus, täysin peruttavissa; tietokantaan kirjoitetaan vain muutokset",
-  "Kaaviot omassa välilehdessä, vienti PNG-, SVG- tai PDF-muotoon",
-  "Kahden tiedoston vertailu rivi riviltä tai tietue tietueelta",
-  "Saraketilastot, kaksoiskappaleiden ja poikkeavien arvojen tunnistus, pivot-taulukot",
-  "Miljoonien rivien Parquet-tiedostot ladataan taustalla",
-  "Suora pääsy Amazon S3:een, Azure Blob Storageen ja Google Cloud Storageen",
-  "Yhteys PostgreSQL-, MySQL-, SQL Server-, Snowflake-, BigQuery- ja muihin tietokantoihin",
-  "Valinnainen tekoälyavustaja omalla API-avaimella tai paikallisella mallilla",
-  "Myös komentorivityökalu ja Model Context Protocol -palvelin",
-  "Käyttöliittymä 35 kielellä",
-  "Vapaa ja avoimen lähdekoodin ohjelmisto, MIT-lisenssi",
+  "Yli 50 tiedostomuotoa, kuten CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS ja Stata",
+  "Sopii myös miljoonien rivien tiedostoille",
+  "Lajittelu, suodatus ja haku, tarvittaessa jokerimerkeillä tai säännöllisillä lausekkeilla",
+  "Solujen, rivien ja sarakkeiden muokkaus suoraan taulukossa",
+  "Tallennus alkuperäiseen tai toiseen muotoon, esimerkiksi CSV Parquet-muotoon",
+  "SQL-kyselyt avoimiin tiedostoihin, myös useaan yhtä aikaa",
+  "Kaksoisrivien, poikkeavien ja puuttuvien arvojen sekä henkilötietojen etsintä",
+  "Kaavioiden teko ja tallennus PNG-, SVG- tai PDF-muotoon",
+  "Pivot-taulukot, sarakkeiden tilastot, korrelaatiot ja ennusteet",
+  "Kahden tiedoston vertailu, erot rivi riviltä",
+  "Yhteys 22 tietokantaan, kuten PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks ja BigQuery",
+  "Pääsy palveluihin Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP ja WebDAV",
+  "Tekoälyavustaja vain haluttaessa, omalla API-avaimella tai paikallisella mallilla Ollaman kautta",
+  "Ilmainen avoimen lähdekoodin ohjelma, ei tiliä, ei pilveä, ei telemetriaa",
 ]
 
 [fields]

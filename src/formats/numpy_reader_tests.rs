@@ -85,3 +85,15 @@ fn reads_timedelta_as_duration_with_nat_null() {
     assert_eq!(table.get(1, 0), Some(&CellValue::Null));
     assert_eq!(table.get(2, 0), Some(&CellValue::Duration(-5_000_000_000)));
 }
+
+/// The shape is text in the header, so a damaged one must not size the table.
+#[test]
+fn a_shape_the_values_do_not_fill_makes_no_rows() {
+    let read = |shape: &str| {
+        let header = format!("{{'descr': '<f8', 'fortran_order': False, 'shape': {shape}, }}");
+        npy_bytes_to_table(&build_npy(&header, |_| {}))
+    };
+    assert_eq!(read("(5, 0)").unwrap().row_count(), 0);
+    assert_eq!(read("(900000000000000000, 0)").unwrap().row_count(), 0);
+    assert!(read("(3, 4294967296)").is_err());
+}

@@ -179,7 +179,7 @@ fn an_opened_database_library_lists_through_the_sidebar_cache() {
     );
     db.insert(
         ("octa-test-tree".to_string(), "main".to_string()),
-        DbListState::Tables(vec!["items".into()]),
+        DbListState::Tables(vec!["items".into()], Default::default()),
     );
     let (libs, wanted) = rows(&app, &db);
     assert!(wanted.is_empty());

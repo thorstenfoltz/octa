@@ -1,32 +1,38 @@
 # et: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite ja umbes kolmkümmend muud andmevormingut kohe tabelina. Sortimine, filtreerimine, otsing, muutmine ja SQL-päringud kohapeal, oma arvutis."
+short = "Programm tabelite vaatamiseks, muutmiseks ja analüüsimiseks. Üle 50 failivormingu, näiteks CSV, XLSX, Parquet, JSON ja SQLite. Tasuta ja avatud lähtekoodiga, ilma konto ja pilveta."
 
 long = """
-Octa avab Parquet-, CSV-, XLSX-, SQLite-, DuckDB- ja JSON-failid ning umbes kolmkümmend muud andmevormingut otse tabelina. Importi, seadistamist ega projektifaili pole vaja.
+Octa on programm tabelite vaatamiseks, muutmiseks ja analüüsimiseks. Lisaks CSV- ja XLSX-failidele avab see ka Parquet-, JSON-, SQLite-, SAS- ja SPSS-faile, kokku üle 50 vormingu. Lugeda saab ka PDF-dokumentides olevaid tabeleid.
 
-Tabelit saab sortida, filtreerida ja otsida; lahtrid, veerud ja read on muudetavad ning iga muudatuse saab tagasi võtta. Iga avatud fail on DuckDB-s saadaval SQL-tabelina ja mitu faili saab ühendada ühes päringus. Lisaks on diagrammid, veerustatistika, duplikaatide ja erindite tuvastamine, liigendtabelid ning kahe faili võrdlus. Miljonite ridadega Parquet-failid laaditakse taustal.
+Ridu saab sortida, filtreerida ja neist otsida, väärtusi muudetakse otse lahtris. Andmete korrastamisel leiab Octa üles korduvad read, erindid, puuduvad väärtused ja isikuandmetega veerud. Olemas on diagrammid, liigendtabelid, korrelatsioonid ja prognoosid ning kahe faili võrdlemine.
 
-Andmed Amazon S3-s, Azure Blob Storage'is ja Google Cloud Storage'is või PostgreSQL-i, MySQL-i, SQL Serveri, Snowflake'i, BigQuery ja muudes andmebaasides avanevad otse; kirjutamisõigus on vaikimisi välja lülitatud. Valikuline tehisintellekti abiline vastab andmete kohta käivatele küsimustele tavakeeles, oma API-võtme või Ollama kaudu töötava kohaliku mudeliga, ning jääb seadistamiseni passiivseks.
+Avatud failidele saab teha SQL-päringuid, ka mitmele korraga, näiteks CSV-failile ja SQLite'i andmebaasile. Miljonite ridadega failides on esimesed read kohe näha, ülejäänud laaditakse taustal.
 
-Töötlemine toimub kohapeal, oma arvutis, välja arvatud funktsioonide puhul, mis vajavad välist API-t. Kasutajaliides on saadaval 35 keeles. Octa on vaba tarkvara MIT-litsentsi all: https://github.com/thorstenfoltz/octa
+Octa ühendub 22 andmebaasisüsteemiga, mille seas on PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks ja BigQuery. Samuti avab see faile teenustest Amazon S3, Azure Blob Storage ja Google Cloud Storage.
+
+Programmis on ka tehisaru abiline, kuid selle kasutamine pole kohustuslik. Abiline vastab küsimustele avatud tabeli kohta ja hakkab tööle alles siis, kui on lisatud API-võti või seadistatud kohalik mudel. Kõik muu toimib ilma tehisaruta.
+
+Octa töötab kasutaja enda arvutis, ei vaja kontot ega pilve ega kogu kasutusandmeid. Andmed lahkuvad arvutist ainult nende funktsioonide puhul, mis vajavad välist teenust, näiteks pilves asuvat andmebaasi või internetis töötavat tehisaru mudelit.
+
+Octa on tasuta avatud lähtekoodiga tarkvara MIT-litsentsi all. Kasutajaliides on saadaval eesti keeles ja veel 34 keeles. Lähtekood asub GitHubis: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Umbes kolmkümmend vormingut: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata ja teised",
-  "DuckDB SQL otse igal avatud failil, ilma impordita",
-  "Sortimine, filtreerimine ja otsing tavateksti, metamärkide või regulaaravaldistega",
-  "Lahtrite, veergude ja ridade muutmine täieliku tagasivõtmisega; andmebaasi jõuavad ainult muudatused",
-  "Diagrammid eraldi vahekaardil, eksport PNG-, SVG- või PDF-vormingusse",
-  "Kahe faili võrdlus rida-realt või kirje-kirjelt",
-  "Veerustatistika, duplikaatide ja erindite tuvastamine, liigendtabelid",
-  "Miljonite ridadega Parquet-failid laaditakse taustal",
-  "Otsejuurdepääs Amazon S3-le, Azure Blob Storage'ile ja Google Cloud Storage'ile",
-  "Ühendus PostgreSQL-i, MySQL-i, SQL Serveri, Snowflake'i, BigQuery ja muude andmebaasidega",
-  "Valikuline tehisintellekti abiline oma API-võtme või kohaliku mudeliga",
-  "Lisaks käsurea tööriist ja Model Context Protocoli server",
-  "Kasutajaliides 35 keeles",
-  "Vaba ja avatud lähtekoodiga tarkvara, MIT-litsents",
+  "Üle 50 vormingu, näiteks CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS ja Stata",
+  "Sobib ka miljonite ridadega failide jaoks",
+  "Sortimine, filtreerimine ja otsing, vajadusel metamärkide või regulaaravaldistega",
+  "Lahtrite, ridade ja veergude muutmine otse tabelis",
+  "Salvestamine algses või muus vormingus, näiteks CSV Parquetina",
+  "SQL-päringud avatud failidele, ka mitmele korraga",
+  "Korduvate ridade, erindite, puuduvate väärtuste ja isikuandmete leidmine",
+  "Diagrammide koostamine ja salvestamine PNG-, SVG- või PDF-failina",
+  "Liigendtabelid, veergude statistika, korrelatsioonid ja prognoosid",
+  "Kahe faili võrdlemine, erinevused rida-realt",
+  "Ühendus 22 andmebaasiga, näiteks PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks ja BigQuery",
+  "Juurdepääs teenustele Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP ja WebDAV",
+  "Tehisaru abiline ainult soovi korral, oma API-võtme või kohaliku mudeliga Ollama kaudu",
+  "Tasuta avatud lähtekoodiga tarkvara, ilma konto, pilve ja telemeetriata",
 ]
 
 [fields]

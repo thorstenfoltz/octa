@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::data::{CellValue, ColumnInfo, DataTable};
+use crate::data::{CellValue, ColumnInfo, DataTable, on_every_core};
 
 pub const DEFAULT_MIN_CONSISTENCY: f64 = 0.95;
 
@@ -98,14 +98,12 @@ pub fn find_lookups(
     cancel: &AtomicBool,
 ) -> Vec<LookupFinding> {
     let n = table.row_count();
-    let cols: Vec<(Vec<u32>, usize)> = (0..table.col_count()).map(|c| codes(table, c)).collect();
-    let mut findings = Vec::new();
-    for (key, (key_codes, distinct)) in cols.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            return Vec::new();
-        }
-        if *distinct < 2 || distinct * 2 > n {
-            continue;
+    let every: Vec<usize> = (0..table.col_count()).collect();
+    let cols: Vec<(Vec<u32>, usize)> = on_every_core(&every, |&c| codes(table, c));
+    let found = on_every_core(&every, |&key| {
+        let (key_codes, distinct) = &cols[key];
+        if cancel.load(Ordering::Relaxed) || *distinct < 2 || distinct * 2 > n {
+            return None;
         }
         let groups = repeated_groups(key_codes);
         let covered: usize = groups.iter().map(Vec::len).sum();
@@ -115,22 +113,21 @@ pub fn find_lookups(
             if dep == key || *dep_distinct < 2 {
                 continue;
             }
-            if let Some(d) =
-                measure(&groups, dep_codes, budget).and_then(|(breaking, conflicting)| {
-                    dependent_from_counts(dep, covered, breaking, conflicting, min_consistency)
-                })
-            {
-                dependents.push(d);
-            }
+            let measured = measure(&groups, dep_codes, *dep_distinct, budget);
+            dependents.extend(measured.and_then(|(breaking, conflicting)| {
+                dependent_from_counts(dep, covered, breaking, conflicting, min_consistency)
+            }));
         }
-        if !dependents.is_empty() {
-            findings.push(LookupFinding {
-                key,
-                keys: *distinct,
-                dependents,
-            });
-        }
+        (!dependents.is_empty()).then_some(LookupFinding {
+            key,
+            keys: *distinct,
+            dependents,
+        })
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return Vec::new();
     }
+    let mut findings: Vec<LookupFinding> = found.into_iter().flatten().collect();
     finish(&mut findings);
     findings
 }
@@ -149,15 +146,25 @@ fn repeated_groups(key_codes: &[u32]) -> Vec<Vec<u32>> {
 
 /// `(breaking_rows, conflicting_keys)`, or `None` as soon as more rows break
 /// than `budget` allows. Most column pairs are unrelated and stop early.
-fn measure(groups: &[Vec<u32>], dep: &[u32], budget: usize) -> Option<(usize, usize)> {
-    let mut counts: HashMap<u32, usize> = HashMap::new();
+/// `dep` holds codes below `distinct`.
+fn measure(
+    groups: &[Vec<u32>],
+    dep: &[u32],
+    distinct: usize,
+    budget: usize,
+) -> Option<(usize, usize)> {
+    let mut counts = vec![0usize; distinct];
     let (mut breaking, mut conflicting) = (0, 0);
     for g in groups {
-        counts.clear();
+        let mut top = 0;
         for &r in g {
-            *counts.entry(dep[r as usize]).or_default() += 1;
+            let count = &mut counts[dep[r as usize] as usize];
+            *count += 1;
+            top = top.max(*count);
         }
-        let top = counts.values().copied().max().unwrap_or(0);
+        for &r in g {
+            counts[dep[r as usize] as usize] = 0;
+        }
         if top < g.len() {
             breaking += g.len() - top;
             conflicting += 1;

@@ -2,22 +2,25 @@
 //! directly - the subcommands themselves never touch `println!` for table
 //! data, so adding a new output format is a one-place change.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io::{self, Write};
 
 use octa::data::{CellValue, DataTable};
+use serde::ser::{Serialize, SerializeSeq, Serializer};
 
 use super::OutputFormat;
 
 /// Write `table` to stdout in the requested format. Includes the header
 /// row for TSV / CSV; JSON is a single array of `{column: value}` objects.
 pub fn write_table(table: &DataTable, format: OutputFormat) -> anyhow::Result<()> {
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
+    let mut out = io::BufWriter::new(io::stdout().lock());
     match format {
         OutputFormat::Tsv => write_delimited(&mut out, table, b'\t')?,
         OutputFormat::Csv => write_csv(&mut out, table)?,
         OutputFormat::Json => write_json(&mut out, table)?,
     }
+    out.flush()?;
     Ok(())
 }
 
@@ -68,20 +71,43 @@ fn write_csv(w: &mut impl Write, table: &DataTable) -> anyhow::Result<()> {
 /// JSON array of objects, two-space indented for readability. Numeric and
 /// boolean cells are emitted as their native JSON types; everything else
 /// (dates, blobs, nested values) falls back to its string representation
-/// so the output is always a valid JSON document.
-fn write_json(w: &mut impl Write, table: &DataTable) -> anyhow::Result<()> {
-    let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
-    let mut rows: Vec<serde_json::Value> = Vec::with_capacity(table.row_count());
-    for row in 0..table.row_count() {
-        let mut map = serde_json::Map::with_capacity(table.col_count());
-        for (col, &name) in names.iter().enumerate() {
-            map.insert(name.to_string(), cell_to_json(table.get(row, col)));
+/// so the output is always a valid JSON document. Written as it goes: the
+/// whole document in memory took five times the table.
+fn write_json(w: &mut impl Write, table: &DataTable) -> io::Result<()> {
+    // A name that comes twice is one key with the last column's value.
+    let mut keys: Vec<(&str, usize)> = Vec::with_capacity(table.col_count());
+    let mut place = HashMap::<&str, usize>::new();
+    for (col, c) in table.columns.iter().enumerate() {
+        match place.entry(c.name.as_str()) {
+            Entry::Occupied(at) => keys[*at.get()].1 = col,
+            Entry::Vacant(free) => {
+                free.insert(keys.len());
+                keys.push((&c.name, col));
+            }
         }
-        rows.push(serde_json::Value::Object(map));
     }
-    let text = serde_json::to_string_pretty(&rows)?;
-    writeln!(w, "{text}")?;
-    Ok(())
+    let keys = &keys;
+    let mut json = serde_json::Serializer::pretty(&mut *w);
+    let mut rows = json.serialize_seq(Some(table.row_count()))?;
+    for row in 0..table.row_count() {
+        rows.serialize_element(&JsonRow { table, row, keys })?;
+    }
+    rows.end()?;
+    writeln!(w)
+}
+
+/// One row as an object: the names to write and the column behind each.
+struct JsonRow<'a> {
+    table: &'a DataTable,
+    row: usize,
+    keys: &'a [(&'a str, usize)],
+}
+
+impl Serialize for JsonRow<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let cell = |col| cell_to_json(self.table.get(self.row, col));
+        s.collect_map(self.keys.iter().map(|&(name, col)| (name, cell(col))))
+    }
 }
 
 fn cell_to_string(cell: Option<&CellValue>) -> String {

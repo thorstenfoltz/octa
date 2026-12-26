@@ -249,7 +249,7 @@ give one more room.
 ## Multi-table databases (table picker)
 
 When you open a `.sqlite` / `.duckdb` / `.gpkg` file with **more than
-one user table**, Octa shows a modal table picker before the data
+one user table or view**, Octa shows a modal table picker before the data
 loads:
 
 ![Table picker dialog](../assets/screenshots/table-picker.png){ .screenshot-placeholder }
@@ -269,8 +269,14 @@ whenever you want to see more tables at once. The cap lives in
 **[Settings → Opening files → Tables visible in picker](../reference/settings.md#opening-files)**
 (default 10).
 
-Single-table databases auto-load without the picker. Empty databases
-fall through to the standard reader (which returns a clear
+Views come after the tables and carry a dimmed **view** behind their name, as
+in the database tree. They show no row count, since counting would run their
+query. A view opens in a **read-only** tab, because its rows come from a saved
+query and an edit would have nowhere to go. To change them, use **File > Save
+as** with a format such as CSV and leave the tab on the new file.
+
+A database with a single table or view loads it without the picker. Empty
+databases fall through to the standard reader (which returns a clear
 "empty file" error).
 
 To re-show the picker for a database that's already open, close the

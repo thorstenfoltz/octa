@@ -24,3 +24,12 @@ fn skips_empty_and_repeats() {
     assert_eq!(sql_in_list(&v).unwrap(), "('a', 'b')");
     assert_eq!(sql_in_list(&[CellValue::Null]), None);
 }
+
+/// Bare, `NaN` and `inf` are names of columns that do not exist.
+#[test]
+fn a_number_sql_cannot_read_bare_puts_the_list_in_quotes() {
+    let cells = [CellValue::Int(1), CellValue::Float(f64::NAN)];
+    assert_eq!(sql_in_list(&cells).as_deref(), Some("('1', 'NaN')"));
+    let cells = [CellValue::Float(1.5), CellValue::Float(f64::INFINITY)];
+    assert_eq!(sql_in_list(&cells).as_deref(), Some("('1.5', 'inf')"));
+}

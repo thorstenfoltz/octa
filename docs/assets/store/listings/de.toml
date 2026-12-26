@@ -1,32 +1,38 @@
 # de: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite und rund 30 weitere Datenformate sofort als Tabelle. Sortieren, filtern, suchen, bearbeiten und mit SQL abfragen, lokal auf dem eigenen Rechner."
+short = "Tabellen ansehen, bearbeiten und auswerten: Octa öffnet über 50 Formate, darunter CSV, XLSX, Parquet, JSON und SQLite. Kostenlose Open-Source-Software, ohne Konto und ohne Cloud."
 
 long = """
-Octa öffnet Parquet-, CSV-, XLSX-, SQLite-, DuckDB- und JSON-Dateien sowie rund 30 weitere Datenformate direkt als Tabelle. Ein Import, eine Einrichtung oder eine Projektdatei sind nicht nötig.
+Octa ist ein Programm zum Ansehen, Bearbeiten und Auswerten von Tabellen. Es öffnet CSV und XLSX ebenso wie Parquet, JSON, SQLite, SAS oder SPSS, insgesamt über 50 Formate. Auch Tabellen aus PDF-Dokumenten lassen sich einlesen.
 
-Die Tabelle lässt sich sortieren, filtern und durchsuchen; Zellen, Spalten und Zeilen sind bearbeitbar, jede Änderung ist rückgängig machbar. Jede geöffnete Datei steht in DuckDB als SQL-Tabelle bereit, mehrere Dateien lassen sich in einer Abfrage verbinden. Dazu kommen Diagramme, Spaltenstatistiken, Dubletten- und Ausreißererkennung, Pivot-Tabellen und der Vergleich zweier Dateien. Parquet-Dateien mit Millionen Zeilen werden im Hintergrund nachgeladen.
+Die Zeilen lassen sich sortieren, filtern und durchsuchen, Werte direkt in der Zelle ändern. Beim Aufräumen hilft Octa mit: Es findet doppelte Zeilen, Ausreißer, fehlende Werte und Spalten mit personenbezogenen Daten. Diagramme, Pivot-Tabellen, Korrelationen und Prognosen sind eingebaut, ebenso der Vergleich zweier Dateien.
 
-Daten in Amazon S3, Azure Blob Storage und Google Cloud Storage sowie in PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery und weiteren Datenbanken lassen sich direkt öffnen; Schreibzugriff ist standardmäßig deaktiviert. Ein optionaler KI-Assistent beantwortet Fragen zu den Daten in natürlicher Sprache, mit einem eigenen API-Key oder einem lokalen Modell über Ollama, und bleibt inaktiv, solange er nicht eingerichtet ist.
+Wer SQL kann, fragt geöffnete Dateien direkt damit ab, auch mehrere zusammen, zum Beispiel einen CSV-Export und eine SQLite-Datenbank. Bei Dateien mit mehreren Millionen Zeilen erscheinen die ersten Zeilen sofort, der Rest wird im Hintergrund geladen.
 
-Die Verarbeitung findet lokal auf dem eigenen Rechner statt, sofern die genutzte Funktion keine externe Schnittstelle benötigt. Die Oberfläche ist in 35 Sprachen verfügbar. Octa ist freie Software unter der MIT-Lizenz: https://github.com/thorstenfoltz/octa
+Octa verbindet sich außerdem mit 22 Datenbanksystemen, darunter PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks und BigQuery, und öffnet Dateien aus Amazon S3, Azure Blob Storage und Google Cloud Storage.
+
+Ein KI-Assistent ist ebenfalls dabei, aber kein Muss. Er beantwortet Fragen zur geöffneten Tabelle und wird erst aktiv, wenn ein API-Key hinterlegt oder ein lokales Modell eingerichtet ist. Alle anderen Funktionen kommen ohne KI aus.
+
+Octa läuft auf dem eigenen PC und braucht weder ein Konto noch eine Cloud. Nutzungsdaten werden nicht erhoben. Daten verlassen den Rechner nur bei Funktionen, die einen externen Dienst benötigen, etwa bei einer Cloud-Datenbank oder einem KI-Modell im Internet.
+
+Octa ist kostenlose Open-Source-Software unter der MIT-Lizenz. Die Oberfläche gibt es auf Deutsch und in 34 weiteren Sprachen. Der Quellcode liegt auf GitHub: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Rund 30 Formate: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata und weitere",
-  "DuckDB-SQL direkt auf jeder geöffneten Datei, ohne Import",
-  "Sortieren, filtern und suchen mit Klartext, Platzhaltern oder regulären Ausdrücken",
-  "Zellen, Spalten und Zeilen bearbeiten, vollständig rückgängig machbar; Datenbanken erhalten nur die Änderungen",
-  "Diagramme in einem eigenen Tab, Export als PNG, SVG oder PDF",
-  "Zwei Dateien zeilenweise oder datensatzweise vergleichen",
-  "Spaltenstatistiken, Dubletten- und Ausreißererkennung, Pivot-Tabellen",
-  "Parquet-Dateien mit Millionen Zeilen werden im Hintergrund nachgeladen",
-  "Direkter Zugriff auf Amazon S3, Azure Blob Storage und Google Cloud Storage",
-  "Verbindung zu PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery und weiteren",
-  "Optionaler KI-Assistent mit eigenem API-Key oder lokalem Modell",
-  "Zusätzlich Kommandozeilenwerkzeug und Model-Context-Protocol-Server",
-  "Oberfläche in 35 Sprachen",
-  "Freie Software, quelloffen unter MIT-Lizenz",
+  "Über 50 Formate, darunter CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS und Stata",
+  "Auch für Dateien mit mehreren Millionen Zeilen geeignet",
+  "Sortieren, Filtern und Suchen, auf Wunsch mit Platzhaltern oder regulären Ausdrücken",
+  "Zellen, Zeilen und Spalten direkt in der Tabelle bearbeiten",
+  "Speichern im ursprünglichen oder in einem anderen Format, zum Beispiel CSV als Parquet",
+  "SQL-Abfragen auf geöffnete Dateien, auch über mehrere Dateien hinweg",
+  "Doppelte Zeilen, Ausreißer, fehlende Werte und personenbezogene Daten finden",
+  "Diagramme erstellen und als PNG, SVG oder PDF speichern",
+  "Pivot-Tabellen, Spaltenstatistiken, Korrelationen und Prognosen",
+  "Zwei Dateien vergleichen und Unterschiede Zeile für Zeile anzeigen",
+  "Verbindung zu 22 Datenbanksystemen, darunter PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks und BigQuery",
+  "Zugriff auf Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP und WebDAV",
+  "KI-Assistent nur auf Wunsch, mit eigenem API-Key oder lokalem Modell über Ollama",
+  "Kostenlose Open-Source-Software, kein Konto, keine Cloud, keine Telemetrie",
 ]
 
 [fields]

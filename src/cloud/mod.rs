@@ -40,9 +40,11 @@ pub use provider::{
 /// re-exported flat: a bare `delete` next to a dozen other `delete`s would be a
 /// coin toss at every call site.
 pub mod ops;
-pub use ops::{MAX_BULK_OBJECTS, TransferReport, is_prefix, map_key};
+pub use ops::{TransferReport, is_prefix, map_key};
 
 mod s3;
+mod s3_copy;
+mod server_copy;
 pub use s3::build_s3_provider;
 
 mod gcs;
@@ -73,8 +75,8 @@ pub(crate) mod testing;
 
 mod fetch;
 pub use fetch::{
-    FetchOutcome, UrlTrust, conn_for_url, fetch_http_to_temp, fetch_url_to_temp, is_http_url,
-    parallel_for_urls, provider_for_url,
+    FetchOutcome, UrlTrust, conn_for_url, download_to_temp, download_until, fetch_http_to_temp,
+    fetch_url_to_temp, is_http_url, parallel_for_urls, provider_for_url,
 };
 
 mod buckets;

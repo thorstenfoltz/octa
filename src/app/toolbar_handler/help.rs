@@ -31,6 +31,9 @@ impl OctaApp {
         if action.show_ai_report {
             self.show_ai_report_dialog = true;
         }
+        if action.show_my_address {
+            self.open_my_address(ctx);
+        }
         if action.check_for_updates {
             self.show_update_dialog = true;
             self.check_for_updates(ctx);

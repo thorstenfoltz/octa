@@ -1,32 +1,38 @@
 # sk: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite a približne tridsať ďalších dátových formátov ihneď ako tabuľka. Triedenie, filtrovanie, hľadanie, úpravy a dopyty SQL, lokálne na vlastnom počítači."
+short = "Program na prezeranie, úpravu a analýzu tabuliek. Pozná vyše 50 formátov vrátane CSV, XLSX, Parquet, JSON a SQLite. Bezplatný open source softvér, bez účtu a bez cloudu."
 
 long = """
-Octa otvára súbory Parquet, CSV, XLSX, SQLite, DuckDB a JSON a približne tridsať ďalších dátových formátov priamo ako tabuľku. Nie je potrebný import, nastavenie ani súbor projektu.
+Octa slúži na prezeranie, úpravu a analýzu tabuliek. Poradí si so súbormi CSV a XLSX, no rovnako aj s formátmi Parquet, JSON, SQLite, SAS či SPSS. Spolu ich je vyše 50 a načítať sa dajú aj tabuľky z dokumentov PDF.
 
-Tabuľku možno triediť, filtrovať a prehľadávať; bunky, stĺpce a riadky sú upraviteľné a každú zmenu možno vrátiť späť. Každý otvorený súbor je v DuckDB k dispozícii ako tabuľka SQL a viac súborov možno spojiť v jednom dopyte. K tomu grafy, štatistiky stĺpcov, detekcia duplicít a odľahlých hodnôt, kontingenčné tabuľky a porovnanie dvoch súborov. Súbory Parquet s miliónmi riadkov sa načítavajú na pozadí.
+Tabuľku možno zoradiť, filtrovať a prehľadávať a hodnoty meniť priamo v bunke. Keď treba dáta vyčistiť, Octa vyhľadá duplicitné riadky, odľahlé hodnoty, chýbajúce hodnoty a stĺpce s osobnými údajmi. Nechýbajú grafy, kontingenčné tabuľky, korelácie, predpovede ani porovnanie dvoch súborov.
 
-Dáta v Amazon S3, Azure Blob Storage a Google Cloud Storage alebo v databázach PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery a ďalších sa otvárajú priamo; zápis je predvolene vypnutý. Voliteľný asistent s umelou inteligenciou odpovedá na otázky o dátach bežným jazykom, s vlastným kľúčom API alebo lokálnym modelom cez Ollama, a zostáva neaktívny, kým nie je nastavený.
+Kto ovláda SQL, môže sa dopytovať priamo na otvorené súbory, aj na viaceré naraz, napríklad na export CSV spolu s databázou SQLite. Pri súboroch s miliónmi riadkov sú prvé riadky viditeľné okamžite, ostatné sa dočítajú na pozadí.
 
-Spracovanie prebieha lokálne na vlastnom počítači, s výnimkou funkcií, ktoré vyžadujú externé API. Rozhranie je dostupné v 35 jazykoch. Octa je slobodný softvér pod licenciou MIT: https://github.com/thorstenfoltz/octa
+Octa sa vie pripojiť k 22 databázovým systémom, okrem iného k PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks a BigQuery, a otvára aj súbory z Amazon S3, Azure Blob Storage a Google Cloud Storage.
+
+Vo výbave je aj asistent s umelou inteligenciou, jeho používanie je však dobrovoľné. Odpovedá na otázky o otvorenej tabuľke a aktivuje sa až po zadaní API kľúča alebo nastavení lokálneho modelu. Všetky ostatné funkcie sa zaobídu bez AI.
+
+Octa beží na vlastnom počítači, nevyžaduje účet ani cloud a nezbiera údaje o používaní. Dáta opustia počítač iba pri funkciách, ktoré potrebujú externú službu, napríklad pri cloudovej databáze alebo AI modeli na internete.
+
+Octa je bezplatný open source softvér s licenciou MIT. Rozhranie je dostupné v slovenčine a ďalších 34 jazykoch. Zdrojový kód je na GitHube: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Približne tridsať formátov: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata a ďalšie",
-  "SQL DuckDB priamo nad každým otvoreným súborom, bez importu",
-  "Triedenie, filtrovanie a hľadanie prostým textom, zástupnými znakmi alebo regulárnymi výrazmi",
-  "Úpravy buniek, stĺpcov a riadkov s úplným vrátením späť; do databázy sa zapisujú len zmeny",
-  "Grafy vo vlastnej karte, export do PNG, SVG alebo PDF",
-  "Porovnanie dvoch súborov riadok po riadku alebo záznam po zázname",
-  "Štatistiky stĺpcov, detekcia duplicít a odľahlých hodnôt, kontingenčné tabuľky",
-  "Súbory Parquet s miliónmi riadkov sa načítavajú na pozadí",
-  "Priamy prístup k Amazon S3, Azure Blob Storage a Google Cloud Storage",
-  "Pripojenie k PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery a ďalším",
-  "Voliteľný asistent s umelou inteligenciou, s vlastným kľúčom API alebo lokálnym modelom",
-  "Aj nástroj príkazového riadka a server Model Context Protocol",
-  "Rozhranie v 35 jazykoch",
-  "Slobodný softvér s otvoreným kódom, licencia MIT",
+  "Vyše 50 formátov vrátane CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS a Stata",
+  "Vhodný aj na súbory s miliónmi riadkov",
+  "Zoraďovanie, filtrovanie a vyhľadávanie, v prípade potreby so zástupnými znakmi či regulárnymi výrazmi",
+  "Úprava buniek, riadkov a stĺpcov priamo v tabuľke",
+  "Uloženie v pôvodnom alebo inom formáte, napríklad CSV ako Parquet",
+  "SQL dopyty na otvorené súbory, aj na viaceré naraz",
+  "Vyhľadanie duplicitných riadkov, odľahlých a chýbajúcich hodnôt a osobných údajov",
+  "Tvorba grafov s uložením do PNG, SVG alebo PDF",
+  "Kontingenčné tabuľky, štatistiky stĺpcov, korelácie a predpovede",
+  "Porovnanie dvoch súborov s rozdielmi po riadkoch",
+  "Pripojenie k 22 databázam vrátane PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks a BigQuery",
+  "Prístup k úložiskám Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP a WebDAV",
+  "Asistent s AI iba pre záujemcov, s vlastným API kľúčom alebo lokálnym modelom cez Ollama",
+  "Bezplatný open source softvér, bez účtu, bez cloudu a bez telemetrie",
 ]
 
 [fields]

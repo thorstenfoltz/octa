@@ -109,3 +109,18 @@ fn token_response_error_surfaces_message() {
     let err = parse_token_response(json).unwrap_err().to_string();
     assert!(err.contains("bad client id"));
 }
+
+#[test]
+fn a_broken_escape_beside_any_letter_passes_through() {
+    for (raw, want) in [
+        ("a%20b", "a b"),
+        ("%C3%A9", "\u{e9}"),
+        ("%41", "A"),
+        ("%a\u{e9}", "%a\u{e9}"),
+        ("%\u{20ac}", "%\u{20ac}"),
+        ("100%", "100%"),
+        ("%4", "%4"),
+    ] {
+        assert_eq!(percent_decode(raw), want, "{raw}");
+    }
+}

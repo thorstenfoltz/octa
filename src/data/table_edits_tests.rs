@@ -170,3 +170,34 @@ fn an_added_column_keeps_leading_zeros() {
     );
     assert_eq!(ty, "Utf8");
 }
+
+fn ids(t: &DataTable) -> Vec<String> {
+    (0..t.row_count())
+        .map(|r| t.get(r, 0).unwrap().to_string())
+        .collect()
+}
+
+/// A block of rows goes in as it was given. Each row used to be put in front
+/// of the one before it.
+#[test]
+fn rows_inserted_at_one_place_keep_their_order() {
+    let rows = |ids: [i64; 3]| {
+        ids.iter()
+            .map(|i| vec![CellValue::Int(*i), CellValue::Null])
+            .collect::<Vec<_>>()
+    };
+    for (at, want) in [
+        (Some(0), ["10", "11", "12", "1", "2", "3"]),
+        (Some(1), ["1", "10", "11", "12", "2", "3"]),
+        (Some(99), ["1", "2", "3", "10", "11", "12"]),
+        (None, ["1", "2", "3", "10", "11", "12"]),
+    ] {
+        let mut t = sample();
+        let ops = [EditOp::InsertRows {
+            at,
+            rows: rows([10, 11, 12]),
+        }];
+        assert_eq!(apply_edit_ops(&mut t, &ops).unwrap().rows_inserted, 3);
+        assert_eq!(ids(&t), want, "at {at:?}");
+    }
+}

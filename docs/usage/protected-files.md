@@ -30,7 +30,8 @@ that open it: 7-Zip (Windows) or Keka (Mac). The zip tools built into Windows
 and Mac cannot open AES-256 zips, so a double-click will not work.
 
 Tick **Remember** to store the passphrase in this computer's keychain, so
-Octa opens the zip without asking. Otherwise it is kept nowhere. If
+Octa opens the zip without asking (without a keychain it goes into
+`settings.toml` as plain text). Otherwise it is kept nowhere. If
 `report.csv.zip` already exists, the dialog warns that it will be replaced.
 
 The command line (`--password-env VAR` on `--convert` and `--batch-convert`,
@@ -62,8 +63,9 @@ keyring (Keychain on macOS, the Secret Service on Linux, Credential Manager
 on Windows), keyed by the file's full path. Two files with the same name in
 different folders are different secrets.
 
-It is **never** written to `settings.toml`, and a stored passphrase that no
-longer works, because the file was re-protected, falls through to the prompt
+On a computer without a keyring it is written to `settings.toml` as plain
+text instead, so leave the box unticked there if others can read that file. A
+stored passphrase that no longer works, because the file was re-protected, falls through to the prompt
 rather than failing the open with a message about a secret you had forgotten
 existed.
 

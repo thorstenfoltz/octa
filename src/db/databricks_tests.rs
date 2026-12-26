@@ -222,3 +222,109 @@ fn interval_literal_forms() {
     assert_eq!(dbx_interval("INTERVAL '1-2' YEAR TO MONTH"), None);
     assert_eq!(dbx_interval("plain"), None);
 }
+
+#[test]
+fn a_script_is_sent_and_a_lone_begin_is_not() {
+    let (address, seen) = crate::db::test_server::refusing();
+    let mut c = DatabricksConnector {
+        client: RestClient::new(address),
+        bearer: "token".into(),
+        warehouse_id: "w".into(),
+        conn_label: "dbx".into(),
+        timeout_secs: 5,
+        cancel: CancelFlag::new(),
+        in_flight: InFlight::default(),
+    };
+    crate::db::test_server::only_scripts_are_sent(&mut c, &seen);
+}
+
+/// What a warehouse answers: `columns`, then the rows.
+fn answer(columns: &[&str], rows: &[&[&str]]) -> String {
+    let columns: Vec<Value> = columns
+        .iter()
+        .map(|c| serde_json::json!({"name": c, "type_name": "STRING"}))
+        .collect();
+    serde_json::json!({
+        "status": {"state": "SUCCEEDED"},
+        "manifest": {"schema": {"columns": columns}},
+        "result": {"data_array": rows}
+    })
+    .to_string()
+}
+
+fn kinds_listed(
+    answers: impl Fn(&str) -> Option<String> + Send + 'static,
+) -> Vec<(String, crate::db::overview::TableKind)> {
+    let (address, _) = crate::db::test_server::answering(answers);
+    let mut c = DatabricksConnector {
+        client: RestClient::new(address),
+        bearer: "token".into(),
+        warehouse_id: "warehouse".into(),
+        conn_label: "dbx".into(),
+        timeout_secs: 5,
+        cancel: CancelFlag::new(),
+        in_flight: InFlight::default(),
+    };
+    c.list_tables_with_kind(Some("main"), "sales").unwrap()
+}
+
+const SHOWN: &[&[&str]] = &[
+    &["sales", "daily", "false"],
+    &["sales", "margin", "false"],
+    &["sales", "orders", "false"],
+    &["sales", "recent", "false"],
+];
+
+/// SHOW VIEWS is documented for plain views only, the information schema for
+/// every kind.
+#[test]
+fn every_kind_of_view_is_told_from_a_table() {
+    use crate::db::overview::TableKind::{Table, View};
+    let listed = kinds_listed(|body| {
+        if body.contains("SHOW TABLES") {
+            Some(answer(&["database", "tableName", "isTemporary"], SHOWN))
+        } else if body.contains("`main`.information_schema.tables") {
+            Some(answer(
+                &["table_name", "table_type"],
+                &[
+                    &["daily", "MATERIALIZED_VIEW"],
+                    &["margin", "METRIC_VIEW"],
+                    &["orders", "MANAGED"],
+                    &["recent", "VIEW"],
+                ],
+            ))
+        } else {
+            None
+        }
+    });
+    let kinds: Vec<_> = listed.iter().map(|(n, k)| (n.as_str(), *k)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("daily", View),
+            ("margin", View),
+            ("orders", Table),
+            ("recent", View)
+        ]
+    );
+}
+
+/// A `hive_metastore` has no information schema.
+#[test]
+fn without_an_information_schema_show_views_names_them() {
+    use crate::db::overview::TableKind::{Table, View};
+    let listed = kinds_listed(|body| {
+        if body.contains("SHOW TABLES") {
+            Some(answer(&["database", "tableName", "isTemporary"], SHOWN))
+        } else if body.contains("SHOW VIEWS") {
+            Some(answer(
+                &["namespace", "viewName", "isTemporary"],
+                &[&["sales", "recent", "false"]],
+            ))
+        } else {
+            None
+        }
+    });
+    let kinds: Vec<_> = listed.iter().map(|(_, k)| *k).collect();
+    assert_eq!(kinds, [Table, Table, Table, View]);
+}

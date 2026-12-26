@@ -26,6 +26,20 @@ pub struct UnionPlan {
     pub ignore_case: bool,
 }
 
+/// Why these columns cannot be told apart once capitals are ignored: one output
+/// column has room for only one of the two.
+pub(crate) fn twins<'a>(mut columns: impl Iterator<Item = &'a ColumnInfo>) -> Option<String> {
+    let mut seen = std::collections::HashMap::new();
+    columns.find_map(|c| {
+        seen.insert(fold_name(&c.name, true), &c.name).map(|first| {
+            format!(
+                "columns {first} and {} are the same when capitals are ignored",
+                c.name
+            )
+        })
+    })
+}
+
 /// Fold a column name for comparison, per the plan's matching rule.
 fn fold_name(name: &str, ignore_case: bool) -> String {
     if ignore_case {
@@ -243,6 +257,15 @@ pub fn union_tables(tables: &[&DataTable], plan: &UnionPlan) -> anyhow::Result<D
         })
         .collect();
     for table in tables {
+        let used = |c: &&ColumnInfo| {
+            kept.iter()
+                .any(|k| fold_name(&k.name, true) == fold_name(&c.name, true))
+        };
+        if plan.ignore_case
+            && let Some(why) = twins(table.columns.iter().filter(used))
+        {
+            anyhow::bail!(why);
+        }
         let src_idx: Vec<Option<usize>> = kept
             .iter()
             .map(|c| {

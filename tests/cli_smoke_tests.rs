@@ -1805,6 +1805,23 @@ fn check_exits_zero_when_clean() {
     run.ok("--check on clean data");
 }
 
+/// Rules nothing can fail passed: a broken pattern, a misspelt key, no rules.
+#[test]
+fn check_exits_one_on_a_rule_that_cannot_run() {
+    let fx = Fx::new();
+    std::fs::write(fx.path("d.csv"), "id\n1\n").unwrap();
+    for rules in [
+        "[[rule]]\ncolumn = \"id\"\nkind = \"regex\"\npattern = \"[0-9\"\n",
+        "[[rule]]\ncolumn = \"id\"\nkind = \"regex\"\npattrn = \"[a-z]\"\n",
+        "[[rules]]\ncolumn = \"id\"\nkind = \"unique\"\n",
+        "",
+    ] {
+        std::fs::write(fx.path("q.toml"), rules).unwrap();
+        let run = fx.run(&["--check", &fx.path("d.csv"), "--rules", &fx.path("q.toml")]);
+        assert_eq!(run.code, Some(1), "{rules}\nstdout:\n{}", run.stdout);
+    }
+}
+
 #[test]
 fn check_exits_one_on_an_unknown_column() {
     let fx = Fx::new();
@@ -2741,6 +2758,23 @@ fn overlaps_gates_on_overlapping_spans_per_lane() {
     );
     fx.run(&["--overlaps", &fx.path("apart.csv")])
         .ok("touching spans do not overlap");
+
+    // A row that could not be checked is not a clean run.
+    write(
+        fx.dir.path(),
+        "tbd.csv",
+        "start,end\n2026-01-01 09:00,2026-01-01 10:00\n2026-01-02 09:00,tbd\n",
+    );
+    let tbd = fx.run(&[
+        "--overlaps",
+        &fx.path("tbd.csv"),
+        "--overlaps-start",
+        "start",
+        "--overlaps-end",
+        "end",
+    ]);
+    assert_eq!(tbd.code, Some(1), "{}", tbd.stderr);
+    assert!(tbd.stderr.contains("no date"), "{}", tbd.stderr);
 }
 
 /// `--shapes`: one row per shape, most common first, header first.
@@ -2896,6 +2930,12 @@ fn seasonality_prints_one_row_per_point() {
     assert_eq!(june[0], "2024-06-01");
     assert!(june[3].parse::<f64>().unwrap() > 5.0, "{}", out.stdout);
     assert!(out.stderr.contains("season length: 12"), "{}", out.stderr);
+    // Two seasons always match their own average, so no percentage.
+    assert!(
+        out.stderr.contains("fewer than three seasons"),
+        "{}",
+        out.stderr
+    );
 
     // Eleven months are not two seasons.
     let short: String = csv.lines().take(12).collect::<Vec<_>>().join("\n");
@@ -3376,7 +3416,8 @@ fn a_saved_duckdb_file_connection_answers_db_query() {
         .unwrap()
         .execute_batch(
             "CREATE TABLE items (id INTEGER PRIMARY KEY, name VARCHAR);
-             INSERT INTO items VALUES (1, 'pen'), (2, 'ink');",
+             INSERT INTO items VALUES (1, 'pen'), (2, 'ink');
+             CREATE VIEW first AS SELECT * FROM items WHERE id = 1;",
         )
         .unwrap();
     let spec = format!("kind=duckdb,name=shop,file={}", db.display());
@@ -3393,7 +3434,14 @@ fn a_saved_duckdb_file_connection_answers_db_query() {
 
     let listed = fx.run(&["--db", "shop", "--db-tables"]);
     listed.ok("--db-tables on a DuckDB file");
-    assert!(listed.stdout.contains("items"), "{}", listed.stdout);
+    assert_eq!(
+        listed.stdout.lines().collect::<Vec<_>>(),
+        [
+            "schema\ttable\tkind",
+            "main\tfirst\tview",
+            "main\titems\ttable"
+        ]
+    );
 }
 
 #[test]
@@ -3495,6 +3543,36 @@ fn cohort_prints_one_row_per_cohort() {
     out.ok("--cohort");
     assert_eq!(out.first_line(), "cohort\tsize\tmonth_0\tmonth_1");
     assert_eq!(out.stdout.lines().count(), 2, "{}", out.stdout);
+}
+
+/// `--cohort` by day over ten years with one made-up date: hundreds of GB, so
+/// it is refused with both dates before anything is made.
+#[test]
+fn cohort_refuses_a_table_no_memory_holds() {
+    let fx = Fx::new();
+    let first = chrono::NaiveDate::from_ymd_opt(2015, 1, 1).unwrap();
+    let rows: String = (0..3650)
+        .map(|i| format!("p{i},{}\n", first + chrono::Duration::days(i)))
+        .collect();
+    write(
+        fx.dir.path(),
+        "visits.csv",
+        &format!("who,when\n{rows}p0,9999-12-31\n"),
+    );
+    let file = fx.path("visits.csv");
+    let args = [
+        "--cohort",
+        &file,
+        "--cohort-who",
+        "who",
+        "--cohort-when",
+        "when",
+    ];
+    let out = fx.run(&[&args[..], &["--cohort-period", "day"]].concat());
+    assert_eq!(out.code, Some(1));
+    for part in ["2015-01-01", "9999-12-31", "2,916,"] {
+        assert!(out.stderr.contains(part), "{part} in {}", out.stderr);
+    }
 }
 
 /// `--funnel`: one row per step, in the order asked for.

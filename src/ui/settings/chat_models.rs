@@ -147,18 +147,20 @@ fn write_config(cfg: &ChatModelsConfig) {
     if let Some(dir) = crate::config_paths::root() {
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(text) = toml::to_string_pretty(cfg) {
-            let _ = std::fs::write(models_toml_path(), text);
+            let _ = crate::formats::write_atomically(&models_toml_path(), |tmp| {
+                Ok(std::fs::write(tmp, text)?)
+            });
         }
     }
 }
 
 /// Read `models.toml`, writing a seeded default when it is absent. A parsed
 /// file gets new built-in presets merged in (and is rewritten only when that
-/// added something). A malformed file is left untouched (we never clobber the
-/// user's edits) and the built-in seed is used for that session.
+/// added something). A file that cannot be read is left untouched (we never
+/// clobber the user's edits) and the built-in seed is used for that session.
 fn load_or_create() -> ChatModelsConfig {
     let path = models_toml_path();
-    match std::fs::read_to_string(&path) {
+    match crate::data::encoding::read_to_string_detected(&path) {
         Ok(text) => match toml::from_str::<ChatModelsConfig>(&text) {
             Ok(mut cfg) => {
                 if merge_and_order_presets(&mut cfg) {
@@ -168,9 +170,11 @@ fn load_or_create() -> ChatModelsConfig {
             }
             Err(_) => seed(),
         },
-        Err(_) => {
+        Err(e) => {
             let cfg = seed();
-            write_config(&cfg);
+            if e.kind() == std::io::ErrorKind::NotFound {
+                write_config(&cfg);
+            }
             cfg
         }
     }

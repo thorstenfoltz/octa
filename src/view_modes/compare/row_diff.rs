@@ -12,7 +12,7 @@
 //! output - a CSV row and a Parquet row with the same logical content
 //! produce identical digests.
 
-use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{RichText, ScrollArea};
@@ -20,7 +20,9 @@ use egui::{RichText, ScrollArea};
 use octa::data::date_infer::on_one_clock;
 use octa::data::{CellValue, DataTable};
 
+use super::CompareCache;
 use super::hash::{hash_row, short_hex};
+use super::key_diff::{Generation, generation};
 use crate::app::state::TabState;
 use crate::ui;
 use ui::theme::ThemeMode;
@@ -33,11 +35,7 @@ const BUCKET_DISPLAY_CAP: usize = 200;
 /// Build a TSV string for one side of a bucket list (single-side: left-only or
 /// right-only). Rows are capped at BUCKET_DISPLAY_CAP buckets x 50 per bucket,
 /// matching what is shown in the UI.
-fn bucket_to_tsv(
-    table: &DataTable,
-    buckets: &[(&[u8; 32], &Vec<usize>)],
-    cols: &[usize],
-) -> String {
+fn bucket_to_tsv(table: &DataTable, buckets: &[Bucket], cols: &[usize]) -> String {
     let display_cols = effective_columns(table, cols);
     let mut lines: Vec<String> = Vec::new();
     // Header
@@ -107,44 +105,50 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode) {
     });
     ui.separator();
 
-    // Build hash -> row-index buckets per side. Storing indices (not just
-    // counts) lets the result panes show the underlying row content.
-    // The columns are hashed in this order, so this is also how they pair up.
-    let hashed = |table: &DataTable, picked: &[usize]| match picked {
-        [] => (0..table.col_count()).collect(),
-        picked => picked.to_vec(),
+    // Worked out once per pick and table, not per frame, and a slice of
+    // rows per frame: on two 20 MB Parquet files hashing every row each
+    // frame froze the window, and hashing them once still held it a second.
+    let key = RowDiffKey {
+        left_cols: tab.compare_columns_left.clone(),
+        right_cols: tab.compare_columns_right.clone(),
+        left: generation(left),
+        right: generation(right),
     };
-    let (pairs, numbers): (Vec<_>, Vec<bool>) = hashed(left, &tab.compare_columns_left)
-        .into_iter()
-        .zip(hashed(right, &tab.compare_columns_right))
-        .map(|(l, r)| {
-            let sides = left.columns.get(l).zip(right.columns.get(r));
-            let numbers = sides.is_some_and(|(l, r)| octa::data::all_numbers([l, r]));
-            (vec![(0, l), (1, r)], numbers)
-        })
-        .unzip();
-    let on_one = on_one_clock(&[left, right], &pairs);
-    let left_hashes = collect_hash_rows(&on_one[0], &tab.compare_columns_left, &numbers);
-    let right_hashes = collect_hash_rows(&on_one[1], &tab.compare_columns_right, &numbers);
-
-    let mut left_only: Vec<(&[u8; 32], &Vec<usize>)> = Vec::new();
-    let mut right_only: Vec<(&[u8; 32], &Vec<usize>)> = Vec::new();
-    let mut both: Vec<(&[u8; 32], &Vec<usize>, &Vec<usize>)> = Vec::new();
-
-    for (h, lrows) in &left_hashes {
-        match right_hashes.get(h) {
-            Some(rrows) => both.push((h, lrows, rrows)),
-            None => left_only.push((h, lrows)),
+    let pass = ui.ctx().cumulative_pass_nr();
+    // Only if used on the previous pass, as `key_diff::reusable` says why.
+    let current = |k: &RowDiffKey, p: u64| *k == key && pass <= p.saturating_add(1);
+    match &tab.compare_cache {
+        Some(CompareCache::Rows(c)) if current(&c.key, c.pass) => {}
+        Some(CompareCache::RowsHashing(j)) if current(&j.key, j.pass) => {}
+        _ => {
+            tab.compare_cache = Some(CompareCache::RowsHashing(Box::new(RowDiffJob::new(
+                left, right, key,
+            ))));
         }
     }
-    for (h, rrows) in &right_hashes {
-        if !left_hashes.contains_key(h) {
-            right_only.push((h, rrows));
+    if let Some(CompareCache::RowsHashing(job)) = &mut tab.compare_cache {
+        job.pass = pass;
+        if !job.step(left, right, FRAME_BUDGET) {
+            ui.label(RichText::new(octa::i18n::t("datadrift.running")).color(colors.text_muted));
+            ui.add(egui::ProgressBar::new(job.done()).desired_width(240.0));
+            ui.ctx().request_repaint();
+            return;
+        }
+        if let Some(CompareCache::RowsHashing(job)) = tab.compare_cache.take() {
+            tab.compare_cache = Some(CompareCache::Rows(Box::new(job.finish(left, right))));
         }
     }
-    left_only.sort_by_key(|a| short_hex(a.0));
-    right_only.sort_by_key(|a| short_hex(a.0));
-    both.sort_by_key(|a| short_hex(a.0));
+    let Some(CompareCache::Rows(cache)) = tab.compare_cache.as_mut() else {
+        return;
+    };
+    cache.pass = pass;
+    let RowDiffCache {
+        left_only,
+        right_only,
+        both,
+        copy_text,
+        ..
+    } = &**cache;
 
     // Summary line - totals upfront so the user knows the scale before
     // scrolling.
@@ -164,26 +168,6 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode) {
     });
     ui.add_space(6.0);
 
-    // Build copy payload upfront (header + all visible rows from both sides).
-    let copy_text = {
-        let mut sections: Vec<String> = Vec::new();
-        if !left_only.is_empty() {
-            sections.push(format!(
-                "# {}\n{}",
-                octa::i18n::t("views.left_only"),
-                bucket_to_tsv(left, &left_only, &tab.compare_columns_left)
-            ));
-        }
-        if !right_only.is_empty() {
-            sections.push(format!(
-                "# {}\n{}",
-                octa::i18n::t("views.right_only"),
-                bucket_to_tsv(right, &right_only, &tab.compare_columns_right)
-            ));
-        }
-        sections.join("\n\n")
-    };
-
     let scroll = ScrollArea::vertical()
         .id_salt("compare_row_diff_scroll")
         .auto_shrink([false, false])
@@ -193,7 +177,7 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode) {
                 &octa::i18n::t("views.left_only"),
                 colors.warning,
                 left,
-                &left_only,
+                left_only,
                 &tab.compare_columns_left,
                 &colors,
             );
@@ -203,7 +187,7 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode) {
                 &octa::i18n::t("views.right_only"),
                 colors.accent,
                 right,
-                &right_only,
+                right_only,
                 &tab.compare_columns_right,
                 &colors,
             );
@@ -212,7 +196,7 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode) {
                 ui,
                 left,
                 right,
-                &both,
+                both,
                 &tab.compare_columns_left,
                 &tab.compare_columns_right,
                 &colors,
@@ -231,23 +215,226 @@ pub fn render(ui: &mut egui::Ui, tab: &mut TabState, theme_mode: ThemeMode) {
         }
     });
     if area_resp.hovered() && octa::ui::text_selection::copy_pressed(ui.ctx()) {
-        ui.ctx().copy_text(copy_text);
+        ui.ctx().copy_text(copy_text.clone());
     }
 }
 
-/// One hash -> all row indices that produced it. Duplicates in one file
-/// collapse to the same hash and accumulate into the same Vec.
-fn collect_hash_rows(
-    table: &DataTable,
-    cols: &[usize],
-    numbers: &[bool],
-) -> HashMap<[u8; 32], Vec<usize>> {
-    let mut out: HashMap<[u8; 32], Vec<usize>> = HashMap::with_capacity(table.row_count());
-    for row_idx in 0..table.row_count() {
-        let h = hash_row(table, row_idx, cols, numbers);
-        out.entry(h).or_default().push(row_idx);
+/// One digest and the rows of one side that produced it.
+type Bucket = ([u8; 32], Vec<usize>);
+/// A digest found on both sides, with the rows of each.
+type Shared = ([u8; 32], Vec<usize>, Vec<usize>);
+
+/// What the last row diff was worked out from: the picks and both tables.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowDiffKey {
+    left_cols: Vec<usize>,
+    right_cols: Vec<usize>,
+    left: Generation,
+    right: Generation,
+}
+
+/// A finished row diff, buckets sorted by digest.
+pub struct RowDiffCache {
+    key: RowDiffKey,
+    /// egui pass that last used this cache (see `key_diff::reusable`).
+    pass: u64,
+    left_only: Vec<Bucket>,
+    right_only: Vec<Bucket>,
+    both: Vec<Shared>,
+    /// The right-click / Ctrl+C payload, built with the buckets.
+    copy_text: String,
+}
+
+/// How long hashing may hold one frame.
+const FRAME_BUDGET: Duration = Duration::from_millis(12);
+
+/// Cells one thread hashes per slice: a few milliseconds in a release build,
+/// whatever the column count.
+const CELLS_PER_THREAD: usize = 32_768;
+
+/// A row diff being worked out, a slice of rows per frame. It reads the
+/// tab's tables as they are each frame (the key changing starts it again),
+/// so nothing is copied unless the two sides keep their clocks in different
+/// zones.
+pub struct RowDiffJob {
+    key: RowDiffKey,
+    pass: u64,
+    /// In the order hashed, which columns are number columns on both sides.
+    numbers: Vec<bool>,
+    /// A side moved to UTC by `on_one_clock`, `None` where the tab's own
+    /// table is hashed as it is.
+    moved: [Option<DataTable>; 2],
+    /// Each side's digests so far, one per row from the first.
+    hashes: [Vec<[u8; 32]>; 2],
+    /// Rows hashed per slice, all cores together.
+    slice: usize,
+    /// Rows of both sides together, for the progress bar.
+    total: usize,
+}
+
+impl RowDiffJob {
+    fn new(left: &DataTable, right: &DataTable, key: RowDiffKey) -> Self {
+        // The columns are hashed in this order, so this is also how they pair up.
+        let hashed = |table: &DataTable, picked: &[usize]| match picked {
+            [] => (0..table.col_count()).collect(),
+            picked => picked.to_vec(),
+        };
+        let (pairs, numbers): (Vec<_>, Vec<bool>) = hashed(left, &key.left_cols)
+            .into_iter()
+            .zip(hashed(right, &key.right_cols))
+            .map(|(l, r)| {
+                let sides = left.columns.get(l).zip(right.columns.get(r));
+                let numbers = sides.is_some_and(|(l, r)| octa::data::all_numbers([l, r]));
+                (vec![(0, l), (1, r)], numbers)
+            })
+            .unzip();
+        let mut moved = on_one_clock(&[left, right], &pairs)
+            .into_iter()
+            .map(|side| match side {
+                std::borrow::Cow::Owned(t) => Some(t),
+                std::borrow::Cow::Borrowed(_) => None,
+            });
+        let moved = [moved.next().flatten(), moved.next().flatten()];
+        let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
+        let cols = numbers.len().max(1);
+        Self {
+            key,
+            pass: 0,
+            numbers,
+            moved,
+            hashes: [Vec::new(), Vec::new()],
+            slice: (CELLS_PER_THREAD / cols).max(1) * threads,
+            total: left.row_count() + right.row_count(),
+        }
+    }
+
+    fn side<'a>(&'a self, side: usize, tab: [&'a DataTable; 2]) -> &'a DataTable {
+        self.moved[side].as_ref().unwrap_or(tab[side])
+    }
+
+    /// Hash slices of rows until `budget` is spent (one slice at least);
+    /// true once every row of both sides is hashed.
+    fn step(&mut self, left: &DataTable, right: &DataTable, budget: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            let Some(side) =
+                (0..2).find(|&s| self.hashes[s].len() < self.side(s, [left, right]).row_count())
+            else {
+                return true;
+            };
+            let table = self.side(side, [left, right]);
+            let cols = if side == 0 {
+                &self.key.left_cols
+            } else {
+                &self.key.right_cols
+            };
+            let from = self.hashes[side].len();
+            let to = (from + self.slice).min(table.row_count());
+            let digests = hash_rows(table, from..to, cols, &self.numbers);
+            self.hashes[side].extend(digests);
+            if start.elapsed() >= budget {
+                return false;
+            }
+        }
+    }
+
+    /// How far it got, 0 to 1.
+    fn done(&self) -> f32 {
+        let hashed = self.hashes[0].len() + self.hashes[1].len();
+        hashed as f32 / self.total.max(1) as f32
+    }
+
+    /// Sort the digests into the three buckets.
+    fn finish(self, left: &DataTable, right: &DataTable) -> RowDiffCache {
+        let [l, r] = self.hashes;
+        let (lb, rb) = std::thread::scope(|s| {
+            let right = s.spawn(move || buckets(r));
+            (buckets(l), right.join().expect("a sorting thread panicked"))
+        });
+        let key = self.key;
+        // Both lists are in digest order, so one walk splits them.
+        let (mut left_only, mut right_only, mut both) = (Vec::new(), Vec::new(), Vec::new());
+        let mut rb = rb.into_iter().peekable();
+        for (h, lrows) in lb {
+            while let Some(bucket) = rb.next_if(|(rh, _)| *rh < h) {
+                right_only.push(bucket);
+            }
+            match rb.next_if(|(rh, _)| *rh == h) {
+                Some((_, rrows)) => both.push((h, lrows, rrows)),
+                None => left_only.push((h, lrows)),
+            }
+        }
+        right_only.extend(rb);
+
+        let mut sections: Vec<String> = Vec::new();
+        if !left_only.is_empty() {
+            sections.push(format!(
+                "# {}\n{}",
+                octa::i18n::t("views.left_only"),
+                bucket_to_tsv(left, &left_only, &key.left_cols)
+            ));
+        }
+        if !right_only.is_empty() {
+            sections.push(format!(
+                "# {}\n{}",
+                octa::i18n::t("views.right_only"),
+                bucket_to_tsv(right, &right_only, &key.right_cols)
+            ));
+        }
+        RowDiffCache {
+            key,
+            pass: self.pass,
+            left_only,
+            right_only,
+            both,
+            copy_text: sections.join("\n\n"),
+        }
+    }
+}
+
+/// Each digest once, in digest order, with the rows that produced it in row
+/// order: duplicates in one file collapse into one bucket. Sorted, not
+/// hashed: a map of 350,000 entries a side took 200 ms.
+fn buckets(hashes: Vec<[u8; 32]>) -> Vec<Bucket> {
+    let mut rows: Vec<([u8; 32], usize)> = hashes.into_iter().zip(0..).collect();
+    rows.sort_unstable();
+    let mut out: Vec<Bucket> = Vec::with_capacity(rows.len());
+    for (h, row) in rows {
+        match out.last_mut() {
+            Some((last, rows)) if *last == h => rows.push(row),
+            _ => out.push((h, vec![row])),
+        }
     }
     out
+}
+
+/// The digests of `rows`, in order, the rows shared out over every core.
+fn hash_rows(
+    table: &DataTable,
+    rows: std::ops::Range<usize>,
+    cols: &[usize],
+    numbers: &[bool],
+) -> Vec<[u8; 32]> {
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
+    let chunk = rows.len().div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        let parts: Vec<_> = rows
+            .clone()
+            .step_by(chunk)
+            .map(|from| {
+                let to = (from + chunk).min(rows.end);
+                s.spawn(move || {
+                    (from..to)
+                        .map(|row| hash_row(table, row, cols, numbers))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|p| p.join().expect("a hashing thread panicked"))
+            .collect()
+    })
 }
 
 fn draw_column_picker(
@@ -291,7 +478,7 @@ fn draw_single_side_bucket(
     title: &str,
     title_color: egui::Color32,
     table: &DataTable,
-    buckets: &[(&[u8; 32], &Vec<usize>)],
+    buckets: &[Bucket],
     selected_cols: &[usize],
     colors: &ui::theme::ThemeColors,
 ) {
@@ -352,7 +539,7 @@ fn draw_shared_bucket(
     ui: &mut egui::Ui,
     left: &DataTable,
     right: &DataTable,
-    buckets: &[(&[u8; 32], &Vec<usize>, &Vec<usize>)],
+    buckets: &[Shared],
     left_cols: &[usize],
     right_cols: &[usize],
     colors: &ui::theme::ThemeColors,
@@ -515,3 +702,7 @@ fn draw_rows_inline(
         }
     });
 }
+
+#[cfg(test)]
+#[path = "row_diff_tests.rs"]
+mod tests;

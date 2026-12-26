@@ -1,5 +1,6 @@
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
+use crate::formats::damage::{self, Damage};
 use anyhow::Result;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader as XmlFileReader;
@@ -18,8 +19,8 @@ impl FormatReader for XmlFormatReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = crate::data::encoding::read_to_string_detected(path)?;
-        parse_xml_to_table(&content, path)
+        let (content, bad) = damage::read_text(path)?;
+        damage::marked(parse_xml_to_table(&content, path), bad)
     }
 
     fn supports_write(&self) -> bool {
@@ -109,13 +110,19 @@ pub(crate) struct XmlElement {
 
 fn parse_xml_to_table(content: &str, path: &Path) -> Result<DataTable> {
     // A cell keeps the spaces at its edges, as a CSV cell does.
-    let elements = parse_tree_with(content, true)?;
+    let (elements, cut) = parse_tree_with(content, true)?;
+    damage::marked(
+        tree_to_table(&elements, path),
+        cut.then_some(Damage::CutShort),
+    )
+}
 
+fn tree_to_table(elements: &[XmlElement], path: &Path) -> Result<DataTable> {
     // Find repeating elements
     let root = if elements.len() == 1 {
         &elements[0]
     } else {
-        return xml_elements_to_table(&elements, path);
+        return xml_elements_to_table(elements, path);
     };
 
     if root.children.is_empty() {
@@ -174,11 +181,16 @@ fn finish(
 /// The document as a tree of elements: the top-level ones, each with its
 /// attributes, text (trimmed) and children.
 pub(crate) fn parse_tree(content: &str) -> Result<Vec<XmlElement>> {
-    parse_tree_with(content, false)
+    match parse_tree_with(content, false)? {
+        (_, true) => anyhow::bail!("the XML is cut short"),
+        (elements, false) => Ok(elements),
+    }
 }
 
-/// [`parse_tree`], a leaf's text kept as written with `keep_edges`.
-fn parse_tree_with(content: &str, keep_edges: bool) -> Result<Vec<XmlElement>> {
+/// [`parse_tree`], a leaf's text kept as written with `keep_edges`, and
+/// whether the document stops before all its elements are closed. Those are
+/// closed where it stops, so what is there can still be shown.
+fn parse_tree_with(content: &str, keep_edges: bool) -> Result<(Vec<XmlElement>, bool)> {
     let mut reader = XmlFileReader::from_str(content);
 
     let mut elements: Vec<XmlElement> = Vec::new();
@@ -236,12 +248,18 @@ fn parse_tree_with(content: &str, keep_edges: bool) -> Result<Vec<XmlElement>> {
                 finish(elem, keep_edges, &mut stack, &mut elements);
             }
             Ok(Event::Eof) => break,
+            // The file stops inside a tag, a comment or CDATA.
+            Err(quick_xml::Error::Syntax(_)) if !stack.is_empty() => break,
             Err(e) => return Err(anyhow::anyhow!("XML parse error: {}", e)),
             _ => {}
         }
         buf.clear();
     }
-    Ok(elements)
+    let cut = !stack.is_empty();
+    while let Some(elem) = stack.pop() {
+        finish(elem, keep_edges, &mut stack, &mut elements);
+    }
+    Ok((elements, cut))
 }
 
 fn xml_elements_to_table(elements: &[XmlElement], path: &Path) -> Result<DataTable> {

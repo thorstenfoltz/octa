@@ -293,8 +293,6 @@ impl OctaApp {
     }
 
     fn focus_cell_in_active_tab(&mut self, row: usize, col: usize) {
-        let row_height =
-            (self.settings.font_size * self.zoom_percent as f32 / 100.0 * 2.0).max(26.0);
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
         };
@@ -302,14 +300,7 @@ impl OctaApp {
             return;
         }
         tab.view_mode = data::ViewMode::Table;
-        tab.table_state.selected_cell = Some((row, col));
-        tab.table_state.selected_rows.clear();
-        tab.table_state.selected_cols.clear();
-        tab.table_state.set_scroll_y(row as f32 * row_height);
-        if col < tab.table_state.col_widths.len() {
-            let col_left: f32 = tab.table_state.col_widths[..col].iter().sum();
-            tab.table_state.set_scroll_x(col_left);
-        }
+        tab.table_state.show_cell(row, col);
     }
 
     fn find_tab_by_path(&self, path: &Path) -> Option<usize> {

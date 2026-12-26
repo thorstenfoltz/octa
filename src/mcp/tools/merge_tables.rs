@@ -21,9 +21,9 @@ or an `open_tab`), per row and per cell. With an `original` (the table they were
 a change made in one version is taken and only different changes to one cell, or a row deleted in \
 one version and edited in another, conflict. Without it, every cell where the versions differ \
 conflicts and rows from any version are kept. Rows are matched by `keys`, or by position when \
-empty (`suggest_join_keys` finds one). `prefer` (1-based version number) settles every conflict. \
-Returns `{merged, conflicts, conflict_count, status_counts}`; `merged` is present only once no \
-conflict is open.";
+empty (`suggest_join_keys` finds one). `prefer` (1-based version number) settles the conflicts, \
+except one about a row or column that version does not have. Returns `{merged, conflicts, \
+conflict_count, status_counts}`; `merged` is present only once no conflict is open.";
 
 /// One version: a file (may be a cloud URL) or an open GUI tab.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -46,7 +46,8 @@ pub struct Params {
     /// row position.
     #[serde(default)]
     pub keys: Vec<String>,
-    /// Settle every conflict in favour of this version (1 = the first).
+    /// Settle the conflicts in favour of this version (1 = the first). One
+    /// about a row or column it does not have stays open.
     #[serde(default)]
     pub prefer: Option<usize>,
     /// Maximum merged rows to return. Pass 0 for unlimited.

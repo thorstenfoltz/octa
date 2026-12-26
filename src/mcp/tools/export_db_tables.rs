@@ -38,7 +38,8 @@ pub struct Params {
     /// Tables to export. Default: every table of the schema.
     #[serde(default)]
     pub tables: Vec<String>,
-    /// Folder the files go into. Created if absent.
+    /// Folder the files go into, created if absent, or a cloud folder
+    /// (`s3://bucket/exports/`) the files are uploaded into.
     pub out_dir: PathBuf,
     /// `parquet` (default) | `csv` | `tsv` | `jsonl`.
     #[serde(default)]
@@ -60,8 +61,20 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     };
     let conn = ctx.find_db_connection(&p.connection)?;
     octa::db::reject_catalog(conn.engine, p.catalog.as_deref())?;
-    // Sandbox rules are the same as every other write tool's.
-    let dir = ctx.resolve_write_path(&p.out_dir)?;
+    // A cloud folder (`s3://bucket/exports/`) goes through the same gate as
+    // every other cloud write; a folder here through the sandbox rules.
+    let out_dir = p.out_dir.to_string_lossy();
+    let cloud = match octa::cloud::parse_cloud_url(&out_dir) {
+        Some(_) => {
+            let url = format!("{}/", out_dir.trim_end_matches('/'));
+            Some((ctx.cloud_provider_for_write(&url)?, url))
+        }
+        None => None,
+    };
+    let dir = match cloud {
+        Some(_) => std::path::PathBuf::new(),
+        None => ctx.resolve_write_path(&p.out_dir)?,
+    };
 
     let mut c = ctx.db_connect(&conn)?;
     let tables = if p.tables.is_empty() {
@@ -81,13 +94,30 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         overwrite: p.overwrite,
         options: octa::ui::settings::AppSettings::load().write_options,
     };
-    let outcomes = octa::db::export::export_tables(
-        c.as_mut(),
-        &request,
-        // No terminal to report into: the answer carries the counts.
-        &|_| {},
-        &AtomicBool::new(false),
-    )?;
+    // No terminal to report into: the answer carries the counts.
+    let outcomes = match &cloud {
+        Some(((provider, loc), url)) => {
+            let dest = octa::db::export::CloudFolder {
+                parallel: ctx.cloud_parallel(&[url.as_str()]),
+                provider: provider.as_ref(),
+                prefix: match loc.key.trim_end_matches('/') {
+                    "" => String::new(),
+                    key => format!("{key}/"),
+                },
+                url: url.clone(),
+            };
+            octa::db::export::export_tables_to_cloud(
+                c.as_mut(),
+                &request,
+                &dest,
+                &|_| {},
+                &AtomicBool::new(false),
+            )?
+        }
+        None => {
+            octa::db::export::export_tables(c.as_mut(), &request, &|_| {}, &AtomicBool::new(false))?
+        }
+    };
     Ok(summary(&outcomes))
 }
 

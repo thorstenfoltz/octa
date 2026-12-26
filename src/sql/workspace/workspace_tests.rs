@@ -112,7 +112,7 @@ fn duckdb_attach_sql_builds_each_dialect() {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
-        billing_project: None,
+        also_show: Vec::new(),
         srv: false,
         auth_database: None,
         ssh: None,
@@ -155,7 +155,7 @@ fn duckdb_attach_sql_carries_the_ssl_mode_or_refuses() {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
-        billing_project: None,
+        also_show: Vec::new(),
         srv: false,
         auth_database: None,
         ssh: None,
@@ -234,7 +234,7 @@ fn duckdb_attach_sql_escapes_awkward_values() {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
-        billing_project: None,
+        also_show: Vec::new(),
         srv: false,
         auth_database: None,
         ssh: None,
@@ -513,7 +513,7 @@ fn a_job_copies_data_then_runs_the_query_off_the_window_connection() {
         page_rows: 2,
         slot: 9,
     };
-    let (job, _) = ws.run_job(Some(feed), None, Some(query)).unwrap();
+    let (job, _) = ws.run_job(Some(feed), None, Some(query));
     let done = std::thread::spawn(job).join().unwrap();
     assert_eq!(done.copied, Some(Ok(3)));
     let paged = done.query.unwrap().unwrap();
@@ -538,7 +538,7 @@ fn a_job_copies_data_then_runs_the_query_off_the_window_connection() {
         columns: t.columns.clone(),
         rows: rx,
     };
-    let (job, _) = ws.run_job(Some(feed), None, None).unwrap();
+    let (job, _) = ws.run_job(Some(feed), None, None);
     let done = std::thread::spawn(job).join().unwrap();
     assert!(matches!(done.copied, Some(Err(_))));
     assert!(done.query.is_none());
@@ -572,11 +572,11 @@ fn an_attach_on_the_runner_is_seen_by_the_window_connection() {
     assert_eq!(out.table.get(0, 0).unwrap().to_string(), "42");
 }
 
-/// Other open tabs are copied by a worker on the runner, one table per
+/// Other open tabs are copied by a worker, one table per
 /// feed; a feed that is dropped (its tab changed) fails alone and leaves
 /// nothing behind, the rest still land.
 #[test]
-fn other_tabs_copy_on_the_runner_and_one_failure_stays_alone() {
+fn other_tabs_copy_on_a_worker_and_one_failure_stays_alone() {
     let mut ws = SqlWorkspace::new().unwrap();
     let cols = vec![ColumnInfo {
         name: "v".into(),
@@ -614,6 +614,93 @@ fn other_tabs_copy_on_the_runner_and_one_failure_stays_alone() {
     assert_eq!(out.table.get(0, 0).unwrap().to_string(), "15");
     assert!(ws.execute("SELECT * FROM gone").is_err());
     assert!(ws.execute("SELECT * FROM __octa_next_gone").is_err());
+}
+
+/// A one-column feed the test holds the sending end of.
+fn open_feed() -> (std::sync::mpsc::SyncSender<Option<DataTable>>, DataFeed) {
+    let columns = vec![ColumnInfo {
+        name: "v".into(),
+        data_type: "Int64".into(),
+    }];
+    let (tx, rows) = std::sync::mpsc::sync_channel(4);
+    let mut slice = DataTable::empty();
+    slice.columns = columns.clone();
+    slice.rows = vec![vec![CellValue::Int(7)]];
+    tx.send(Some(slice)).unwrap();
+    (tx, DataFeed { columns, rows })
+}
+
+/// Everything the window does while another tab's copy waits for rows only
+/// the window can send: none of it may wait for that copy. Opening the SQL
+/// panel beside three tabs froze Octa for good (0.23.0 and 0.23.1).
+#[test]
+fn the_window_never_waits_for_a_copy_that_waits_for_it() {
+    let (said, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut ws = SqlWorkspace::new().unwrap();
+        let (tx, feed) = open_feed();
+        let copy = std::thread::spawn(ws.copy_tables_job(vec![("sales".into(), feed)]));
+        // Its first rows are in, so it is waiting for the next.
+        while tx.try_send(None).is_err() {}
+        let (tx, feed) = open_feed();
+        let copy2 = std::thread::spawn(ws.copy_tables_job(vec![("costs".into(), feed)]));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        ws.drop_pushed(&[]);
+        ws.drop_pushed(&["__octa_push_1".to_string()]);
+        ws.set_by_moment(true).unwrap();
+        let query = |sql: &str| {
+            Some(JobQuery {
+                sql: sql.to_string(),
+                page_rows: 10,
+                slot: 1,
+            })
+        };
+        // A query of its own runs beside the copy.
+        let (job, _) = ws.run_job(None, None, query("SELECT 1"));
+        assert!(job().query.unwrap().is_ok());
+        // One that names the table waits for it, on its worker.
+        let (job, _) = ws.run_job(None, None, query("SELECT sum(v) FROM Costs"));
+        let run = std::thread::spawn(job);
+        // And one that is cancelled meanwhile stops waiting.
+        let (job, stop) = ws.run_job(None, None, query("SELECT v FROM costs"));
+        stop.interrupt();
+        drop(job);
+        tx.send(None).unwrap();
+        let answer = run.join().unwrap().query.unwrap().unwrap();
+        assert_eq!(answer.outcome.table.get(0, 0).unwrap().to_string(), "7");
+        assert_eq!(copy.join().unwrap()[0].1, Ok(1));
+        assert_eq!(copy2.join().unwrap()[0].1, Ok(1));
+        said.send(()).unwrap();
+    });
+    heard
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the window waited for the copy, or an assertion above failed");
+}
+
+/// Cancel reaches a query that is still waiting for another tab's copy, and
+/// a copy that never ran keeps nobody waiting.
+#[test]
+fn a_waiting_query_can_be_stopped_and_a_dropped_copy_holds_none() {
+    let mut ws = SqlWorkspace::new().unwrap();
+    let query = || {
+        Some(JobQuery {
+            sql: "SELECT v FROM costs".to_string(),
+            page_rows: 10,
+            slot: 1,
+        })
+    };
+    let (_tx, feed) = open_feed();
+    let copy = ws.copy_tables_job(vec![("costs".into(), feed)]);
+    let (job, stop) = ws.run_job(None, None, query());
+    let run = std::thread::spawn(job);
+    stop.interrupt();
+    let said = run.join().unwrap().query.unwrap().err().unwrap();
+    assert!(said.contains("Interrupted"), "{said}");
+    let (job, _) = ws.run_job(None, None, query());
+    let run = std::thread::spawn(job);
+    drop(copy);
+    let said = run.join().unwrap().query.unwrap().err().unwrap();
+    assert!(said.contains("costs"), "{said}");
 }
 
 /// One row past the cap tells a result that was cut from one that only just fits.
@@ -954,7 +1041,7 @@ fn both_connections_follow_the_setting() {
             page_rows: 0,
             slot: 1,
         };
-        let (job, _) = ws.run_job(None, None, Some(query)).unwrap();
+        let (job, _) = ws.run_job(None, None, Some(query));
         let runner = job().query.unwrap().unwrap().outcome.table;
         let own = execute_query(&ws.conn, "SELECT current_setting('TimeZone')").unwrap();
         [runner, own].map(|t| t.rows[0][0].to_string())
@@ -977,7 +1064,7 @@ fn both_connections_follow_the_setting() {
         page_rows: 10,
         slot: 2,
     };
-    let (job, _) = ws.run_job(Some(feed), None, Some(query)).unwrap();
+    let (job, _) = ws.run_job(Some(feed), None, Some(query));
     let out = job().query.unwrap().unwrap().outcome.table;
     assert_eq!(out.rows[0][0].to_string(), "2024-07-01 07:00:00");
 

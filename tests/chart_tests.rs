@@ -814,3 +814,101 @@ fn format_seconds_as_datetime_roundtrips_unix_epoch() {
     assert_eq!(format_seconds_as_datetime(0.0), "1970-01-01 00:00:00");
     assert_eq!(format_seconds_as_datetime(60.0), "1970-01-01 00:01:00");
 }
+
+// --- NaN and infinity ---
+
+fn float_table(values: &[f64]) -> DataTable {
+    let mut t = DataTable::empty();
+    t.columns = ["x", "v"]
+        .map(|n| ColumnInfo {
+            name: n.into(),
+            data_type: "Float64".into(),
+        })
+        .to_vec();
+    t.rows = values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| vec![CellValue::Float(i as f64), CellValue::Float(*v)])
+        .collect();
+    t
+}
+
+/// NaN was counted in the first bar, as if it were the smallest value, and one
+/// infinity put every row into one bar.
+#[test]
+fn a_histogram_leaves_out_what_is_no_number() {
+    let cfg = ChartConfig {
+        kind: ChartKind::Histogram,
+        x_col: Some(1),
+        ..Default::default()
+    };
+    let bins = |values: &[f64]| {
+        let t = float_table(values);
+        let rows: Vec<usize> = (0..t.row_count()).collect();
+        match build_chart(&t, &rows, &cfg, limits()).unwrap().data {
+            ChartData::Histogram { bins, .. } => bins,
+            other => panic!("{other:?}"),
+        }
+    };
+    let clean = bins(&[1.0, 2.0, 3.0]);
+    assert_eq!(clean.iter().map(|b| b.1).sum::<f64>(), 3.0);
+    for odd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(bins(&[1.0, 2.0, odd, 3.0]), clean, "{odd}");
+    }
+}
+
+/// Every kind of chart, with every value a column can hold: the picture never
+/// carries a coordinate that is no number. New kinds are covered by `ALL`.
+#[test]
+fn no_chart_draws_at_a_place_that_is_no_number() {
+    let t = float_table(&[
+        1.0,
+        f64::NAN,
+        -3.5,
+        f64::INFINITY,
+        2.0,
+        f64::NEG_INFINITY,
+        f64::MAX,
+        f64::MIN,
+        5e-324,
+        0.0,
+    ]);
+    let rows: Vec<usize> = (0..t.row_count()).collect();
+    let mut drawn = 0;
+    for &kind in ChartKind::ALL {
+        for &agg in Aggregation::ALL {
+            for (x, y) in [(0, 1), (1, 0), (1, 1)] {
+                let cfg = ChartConfig {
+                    kind,
+                    agg,
+                    x_col: Some(x),
+                    y_cols: vec![y],
+                    // The heatmap's rows: the other column, whose names are plain.
+                    row_col: Some(0),
+                    ..Default::default()
+                };
+                let Ok(prep) = build_chart(&t, &rows, &cfg, limits()) else {
+                    continue;
+                };
+                let opts = octa::data::chart_export::ExportOptions::from_prep(
+                    &prep,
+                    "",
+                    "",
+                    "",
+                    octa::data::chart::LegendPosition::Off,
+                    |_| Default::default(),
+                );
+                let svg = octa::data::chart_export::to_svg(&prep, &opts);
+                // Attributes only: a category may be called "NaN" on the axis.
+                for part in svg.split('"').skip(1).step_by(2) {
+                    assert!(
+                        !part.contains("NaN") && !part.contains("inf"),
+                        "{kind:?} {agg:?} x={x} y={y}: {part}"
+                    );
+                }
+                drawn += 1;
+            }
+        }
+    }
+    assert!(drawn > 20, "only {drawn} charts were drawn");
+}

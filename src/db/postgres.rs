@@ -7,6 +7,7 @@ use tokio_postgres::types::Type;
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
 
+use super::overview::{TableKind, names_only};
 use super::{DbConnection, DbConnector, DbWriteMode, DbWriteReport, auth, runtime};
 
 /// Which Postgres-wire flavour a connector speaks. Redshift is wire-compatible
@@ -53,17 +54,25 @@ fn list_schemas_sql(d: PgDialect) -> &'static str {
     }
 }
 
-/// Table-listing SQL for the dialect (schema literal single-quote escaped).
+/// Table-listing SQL for the dialect (schema literal single-quote escaped):
+/// each name and its type word. information_schema leaves materialised
+/// views out on Postgres and YugabyteDB, so `pg_matviews` adds them.
 fn list_tables_sql(d: PgDialect, schema: &str) -> String {
     let s = schema.replace('\'', "''");
     match d {
         PgDialect::Redshift => format!(
-            "SELECT table_name FROM svv_redshift_tables \
+            "SELECT table_name, table_type FROM svv_redshift_tables \
              WHERE schema_name = '{s}' ORDER BY table_name"
         ),
-        PgDialect::Postgres | PgDialect::Cockroach | PgDialect::Yugabyte => format!(
-            "SELECT table_name FROM information_schema.tables \
+        PgDialect::Cockroach => format!(
+            "SELECT table_name, table_type FROM information_schema.tables \
              WHERE table_schema = '{s}' ORDER BY table_name"
+        ),
+        PgDialect::Postgres | PgDialect::Yugabyte => format!(
+            "SELECT table_name::text, table_type::text FROM information_schema.tables \
+             WHERE table_schema = '{s}' \
+             UNION ALL SELECT matviewname::text, 'MATERIALIZED VIEW' FROM pg_catalog.pg_matviews \
+             WHERE schemaname = '{s}' ORDER BY 1"
         ),
     }
 }
@@ -90,6 +99,92 @@ pub struct PostgresConnector {
 const READ_ONLY_SQL: &str = "SET default_transaction_read_only TO on";
 
 impl PostgresConnector {
+    /// Run `sql` once and hand its rows to `sink` in batches of `size`, up
+    /// to `cap` rows. Describe the statement for its column names and types
+    /// (nothing runs), then run it over the text protocol, so every value
+    /// arrives as Postgres prints it (see `text_to_cell`). The rows stream:
+    /// each batch is read in its own `block_on` and handed on outside it,
+    /// since the sink may write to another server through the same runtime.
+    /// Stopping at the cap drops the stream, which discards the remainder.
+    fn read(
+        &mut self,
+        sql: &str,
+        cap: usize,
+        size: usize,
+        sink: super::batches::Sink<'_>,
+    ) -> Result<()> {
+        use futures_util::TryStreamExt;
+        use tokio_postgres::SimpleQueryMessage;
+        let label = || format!("querying '{}'", self.conn_label);
+        let (statement, stream) = runtime()
+            .block_on(async {
+                let statement = if self.read_only {
+                    // Both go out before either answer comes back (the
+                    // client queues them in this order), so this costs no
+                    // extra round trip.
+                    let (_, statement) = tokio::try_join!(
+                        self.client.batch_execute(READ_ONLY_SQL),
+                        self.client.prepare(sql)
+                    )?;
+                    statement
+                } else {
+                    self.client.prepare(sql).await?
+                };
+                let stream = self.client.simple_query_raw(sql).await?;
+                Ok::<_, tokio_postgres::Error>((statement, stream))
+            })
+            .with_context(label)?;
+        let mut stream = Box::pin(stream);
+        let mut sink = |mut batch: DataTable| {
+            crate::data::times::settle_interval_columns(&mut batch);
+            sink(batch)
+        };
+        let mut out = super::batches::Batches::new(cap, size, &mut sink);
+        out.columns = statement
+            .columns()
+            .iter()
+            .map(|c| ColumnInfo {
+                name: c.name().to_string(),
+                data_type: pg_type_to_arrow(c.type_()).to_string(),
+            })
+            .collect();
+        let types: Vec<Type> = statement
+            .columns()
+            .iter()
+            .map(|c| c.type_().clone())
+            .collect();
+        loop {
+            let want = out.room().min(size);
+            let (rows, ended) = runtime()
+                .block_on(async {
+                    let mut rows = Vec::new();
+                    while rows.len() < want {
+                        let Some(message) = stream.try_next().await? else {
+                            return Ok::<_, tokio_postgres::Error>((rows, true));
+                        };
+                        let SimpleQueryMessage::Row(row) = message else {
+                            continue;
+                        };
+                        rows.push(
+                            types
+                                .iter()
+                                .enumerate()
+                                .map(|(i, t)| text_to_cell(t, row.try_get(i).ok().flatten()))
+                                .collect::<Vec<CellValue>>(),
+                        );
+                    }
+                    Ok((rows, false))
+                })
+                .with_context(label)?;
+            out.rows.extend(rows);
+            out.settle()?;
+            if ended || out.done() {
+                break;
+            }
+        }
+        out.finish()
+    }
+
     /// Connect as plain PostgreSQL, encrypted as the connection's SSL mode
     /// says. `stored` is the keyring secret (password auth); IAM auth mints a
     /// token via the aws CLI instead.
@@ -276,70 +371,47 @@ impl DbConnector for PostgresConnector {
         Ok(rows.iter().map(|r| r.get::<_, String>(0)).collect())
     }
 
-    fn list_tables(&mut self, _catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+    fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(names_only(self.list_tables_with_kind(catalog, schema)?))
+    }
+
+    fn list_tables_with_kind(
+        &mut self,
+        _catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, TableKind)>> {
         let rows = runtime()
             .block_on(
                 self.client
                     .query(&list_tables_sql(self.dialect, schema), &[]),
             )
             .with_context(|| format!("listing tables of schema {schema}"))?;
-        Ok(rows.iter().map(|r| r.get::<_, String>(0)).collect())
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let kind: Option<String> = r.get(1);
+                (
+                    r.get::<_, String>(0),
+                    TableKind::of_type(kind.as_deref().unwrap_or("")),
+                )
+            })
+            .collect())
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {
-        // Describe the statement for its column names and types (nothing
-        // runs), then run it over the text protocol, so every value arrives
-        // as Postgres prints it (see `text_to_cell`). Stream the rows and
-        // stop at the initial-load row cap so an unbounded SELECT cannot
-        // exhaust memory; dropping the stream discards the remainder.
         let cap = crate::formats::initial_load_rows();
-        runtime()
-            .block_on(async {
-                use futures_util::TryStreamExt;
-                use tokio_postgres::SimpleQueryMessage;
-                let statement = if self.read_only {
-                    // Both go out before either answer comes back (the
-                    // client queues them in this order), so this costs no
-                    // extra round trip.
-                    let (_, statement) = tokio::try_join!(
-                        self.client.batch_execute(READ_ONLY_SQL),
-                        self.client.prepare(sql)
-                    )?;
-                    statement
-                } else {
-                    self.client.prepare(sql).await?
-                };
-                let mut table = DataTable::empty();
-                table.columns = statement
-                    .columns()
-                    .iter()
-                    .map(|c| ColumnInfo {
-                        name: c.name().to_string(),
-                        data_type: pg_type_to_arrow(c.type_()).to_string(),
-                    })
-                    .collect();
-                let stream = self.client.simple_query_raw(sql).await?;
-                tokio::pin!(stream);
-                while let Some(message) = stream.try_next().await? {
-                    let SimpleQueryMessage::Row(row) = message else {
-                        continue;
-                    };
-                    table.rows.push(
-                        statement
-                            .columns()
-                            .iter()
-                            .enumerate()
-                            .map(|(i, c)| text_to_cell(c.type_(), row.try_get(i).ok().flatten()))
-                            .collect(),
-                    );
-                    if table.rows.len() >= cap {
-                        break;
-                    }
-                }
-                crate::data::times::settle_interval_columns(&mut table);
-                Ok::<_, tokio_postgres::Error>(table)
-            })
-            .with_context(|| format!("querying '{}'", self.conn_label))
+        super::batches::one_table(cap, |cap, size, sink| self.read(sql, cap, size, sink))
+    }
+
+    fn fetch_batches(
+        &mut self,
+        sql: &str,
+        batch_rows: usize,
+        sink: &mut dyn FnMut(DataTable) -> Result<()>,
+    ) -> Result<()> {
+        super::batches::every_batch(batch_rows, sink, |cap, size, sink| {
+            self.read(sql, cap, size, sink)
+        })
     }
 
     fn execute(&mut self, sql: &str) -> Result<u64> {

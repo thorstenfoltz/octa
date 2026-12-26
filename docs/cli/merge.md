@@ -16,14 +16,14 @@ versions differ conflicts, and rows from any version are kept.
 
 ## Flags
 
-| Flag               | Required? | Description                                                                                                |
-|--------------------|-----------|------------------------------------------------------------------------------------------------------------|
-| `--merge`          | yes       | The versions, two or more (or one plus `--merge-original`).                                                |
-| `--merge-original` | no        | The table every version was edited from.                                                                   |
-| `--merge-key`      | no        | Key column(s) that identify a row, comma-separated or repeated. Without one, rows are matched by position. |
-| `--merge-prefer`   | no        | Settle every conflict in favour of version N (1 = the first file given to `--merge`).                      |
-| `--merge-out`      | no        | Write the merged table to this file. Without it the merge goes to stdout in the `-f` format.               |
-| `--merge-format`   | no        | Format of all the files, for files without an extension. An extension (`csv`) or a file name (git's `%P`). |
+| Flag               | Required? | Description                                                                                                                                           |
+|--------------------|-----------|-------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `--merge`          | yes       | The versions, two or more (or one plus `--merge-original`).                                                                                           |
+| `--merge-original` | no        | The table every version was edited from.                                                                                                              |
+| `--merge-key`      | no        | Key column(s) that identify a row, comma-separated or repeated. Without one, rows are matched by position.                                            |
+| `--merge-prefer`   | no        | Settle the conflicts in favour of version N (1 = the first file given to `--merge`). One about a row or column that version does not have stays open. |
+| `--merge-out`      | no        | Write the merged table to this file. Without it the merge goes to stdout in the `-f` format.                                                          |
+| `--merge-format`   | no        | Format of all the files, for files without an extension. An extension (`csv`) or a file name (git's `%P`).                                            |
 
 `10` and `10.0` are the same in a column that holds numbers in every version.
 

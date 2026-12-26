@@ -261,3 +261,55 @@ fn the_private_connection_never_loads_stored_secrets() {
         .unwrap();
     assert_eq!(on, "false");
 }
+
+/// The copy of plain Parquet keeps the types a download has: DuckDB writes
+/// it, not Octa's own table.
+#[test]
+fn a_parquet_copy_keeps_lists_structs_and_nanoseconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("a.parquet"), dir.path().join("b.parquet"));
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(&format!(
+        "COPY (SELECT 1 AS id, [1, 2] AS tags, {{'a': 1, 'b': 'x'}} AS s, \
+         TIMESTAMP_NS '2026-01-01 00:00:00.123456789' AS seen, 1.50::DECIMAL(9,2) AS price, \
+         uuid() AS u, 7 AS unused) TO {} (FORMAT parquet)",
+        lit(&from.to_string_lossy())
+    ))
+    .unwrap();
+    let source = format!("read_parquet({})", lit(&from.to_string_lossy()));
+    let c = LakeConnector::open_parquet(&[], &[], |_| Ok(source.clone())).unwrap();
+    assert_eq!(c.columns().unwrap().len(), 7);
+    let go = AtomicBool::new(false);
+    c.copy_to(
+        "SELECT id, tags, s, seen, price, u FROM main.lake",
+        &to,
+        &go,
+    )
+    .unwrap();
+    let types = |sql: String| -> Vec<(String, String)> {
+        let mut st = conn.prepare(&sql).unwrap();
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    let there = types(format!("DESCRIBE SELECT * EXCLUDE (unused) FROM {source}"));
+    let here = types(format!(
+        "DESCRIBE SELECT * FROM read_parquet({})",
+        lit(&to.to_string_lossy())
+    ));
+    assert_eq!(there, here);
+}
+
+#[test]
+fn a_stopped_parquet_copy_ends_early() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = LakeConnector::open_parquet(&[], &[], |_| Ok("range(100000000000)".into())).unwrap();
+    let stop = AtomicBool::new(true);
+    assert!(
+        c.copy_to(
+            "SELECT * FROM main.lake",
+            &dir.path().join("x.parquet"),
+            &stop
+        )
+        .is_err()
+    );
+}

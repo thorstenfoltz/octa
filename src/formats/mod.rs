@@ -6,6 +6,7 @@ pub mod bson_reader;
 pub mod charset;
 pub mod compression;
 pub mod csv_reader;
+pub mod damage;
 pub mod dbf_reader;
 pub mod decrypt;
 pub(crate) mod doc_tables;
@@ -322,6 +323,16 @@ pub fn read_table_unpacked(
     table: Option<&str>,
     max_decompressed: u64,
 ) -> anyhow::Result<DataTable> {
+    let table = read_unpacked(path, table, max_decompressed).map_err(damage::explained)?;
+    partial_reads::note_damage(path, &table);
+    Ok(table)
+}
+
+fn read_unpacked(
+    path: &Path,
+    table: Option<&str>,
+    max_decompressed: u64,
+) -> anyhow::Result<DataTable> {
     // Each reader says this in its own words, some misleading: Parquet blamed
     // the row groups, DuckDB made an empty database. Say it once, by name.
     if !path.exists() {
@@ -391,6 +402,14 @@ pub fn read_table_unpacked(
     // Point provenance at the file the user named, not the temp.
     t.source_path = Some(path.to_string_lossy().to_string());
     Ok(t)
+}
+
+/// Run a reader whose library goes by the places and lengths the file states and
+/// panics on a damaged one (seen in `tests/malformed_files_tests.rs`): that must
+/// be an error, not a closed window.
+pub fn guarded<T>(format: &str, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    crate::diagnostics::crash::caught(read)
+        .unwrap_or_else(|e| Err(anyhow::anyhow!("the {format} file is damaged ({e})")))
 }
 
 /// Initial-load row cap shared by the streaming readers (Parquet, CSV, TSV).
@@ -634,6 +653,13 @@ pub trait FormatReader: Send + Sync {
     /// to show a picker dialog.
     fn list_tables(&self, _path: &Path) -> Result<Option<Vec<TableInfo>>> {
         Ok(None)
+    }
+
+    /// The views of a database file, which [`Self::list_tables`] leaves out:
+    /// what goes through every table of a file would run each one's query.
+    /// [`Self::read_table`] reads them by name.
+    fn list_views(&self, _path: &Path) -> Result<Vec<TableInfo>> {
+        Ok(Vec::new())
     }
 
     /// Read a specific named table from a multi-table source. Default

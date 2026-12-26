@@ -116,3 +116,60 @@ fn a_reason_that_git_did_not_start_is_told_apart_from_no_repository() {
         assert!(why.contains("installed"), "{why}");
     }
 }
+
+/// A repository whose `data.csv` is kept in Git LFS: Git itself only holds a
+/// pointer, the content is in the LFS storage beside it. Built by hand, so the
+/// test needs no `git lfs`.
+fn lfs_repo(stored: bool) -> Option<(tempfile::TempDir, PathBuf)> {
+    let (dir, file) = temp_repo()?;
+    let oid = "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393";
+    fs::write(
+        &file,
+        format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 12\n"),
+    )
+    .ok()?;
+    let run = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(args)
+            .output()
+    };
+    run(&["commit", "-qam", "to lfs"]).ok()?;
+    fs::write(&file, "a,b\n1,2\n5,6\n").ok()?;
+    if stored {
+        let store = dir.path().join(".git/lfs/objects/4d/7a");
+        fs::create_dir_all(&store).ok()?;
+        fs::write(store.join(oid), "a,b\n1,2\n5,6\n").ok()?;
+    }
+    Some((dir, file))
+}
+
+/// An old version of a file in Git LFS is its content, not the pointer Git
+/// holds for it. Reading the pointer said "Corrupt footer".
+#[test]
+fn a_file_in_git_lfs_is_read_by_its_content() {
+    let Some((dir, file)) = lfs_repo(true) else {
+        return;
+    };
+    let bytes = show_at(dir.path(), "HEAD", "data.csv").unwrap();
+    assert_eq!(String::from_utf8_lossy(&bytes), "a,b\n1,2\n5,6\n");
+    assert!(
+        !history::working_copy_differs(dir.path(), "data.csv", &file),
+        "the file on disk is the committed one"
+    );
+    let old = history::read_table_at(dir.path(), "HEAD", "data.csv", u64::MAX).unwrap();
+    assert_eq!(old.row_count(), 2);
+}
+
+#[test]
+fn a_git_lfs_file_that_was_never_downloaded_says_so() {
+    let Some((dir, _file)) = lfs_repo(false) else {
+        return;
+    };
+    let err = format!("{:#}", show_at(dir.path(), "HEAD", "data.csv").unwrap_err());
+    assert!(
+        err.contains("Git LFS") && err.contains("git lfs fetch"),
+        "{err}"
+    );
+}

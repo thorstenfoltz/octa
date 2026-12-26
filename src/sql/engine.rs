@@ -1,14 +1,12 @@
 //! Internal helpers shared by `run_query` and [`SqlWorkspace`].
 //!
 //! Everything here is `pub(super)` so the two surfaces can compose freely
-//! without the helpers leaking out of the `octa::sql` module. The easter-egg
-//! tables (`octopuses`, `stars`, `h2o`) live here too because both the
-//! one-shot path and the workspace path need to short-circuit them before
-//! handing the query to DuckDB.
+//! without the helpers leaking out of the `octa::sql` module.
 
 use anyhow::{Context, Result, anyhow};
 use duckdb::Connection;
 use duckdb::core::{LogicalTypeHandle, LogicalTypeId};
+use duckdb::types::{ToSqlOutput, Value};
 
 use crate::data::decimal::{SERVER_DECIMAL, decimal_parts, settle_server_decimals};
 use crate::data::{CellValue, ColumnInfo, DataTable};
@@ -271,21 +269,29 @@ pub(super) fn append_rows(
         .appender(name)
         .with_context(|| format!("opening DuckDB appender for `{name}`"))?;
     for row_idx in 0..table.row_count() {
-        let row: Vec<duckdb::types::Value> = (0..table.col_count())
+        let row: Vec<ToSqlOutput<'_>> = (0..table.col_count())
             .map(
                 |c| match table.get(row_idx, c).unwrap_or(&CellValue::Null) {
                     CellValue::Float(f) if decimal.get(c) == Some(&true) && f.is_finite() => {
-                        duckdb::types::Value::Text(f.to_string())
+                        ToSqlOutput::Owned(Value::Text(f.to_string()))
                     }
                     CellValue::DateTime(clock) if moments.get(c) == Some(&true) => {
-                        utc_spelled(clock, &columns[c].data_type)
+                        ToSqlOutput::Owned(utc_spelled(clock, &columns[c].data_type))
                     }
-                    cell => clocks
-                        .get(c)
-                        .copied()
-                        .flatten()
-                        .and_then(|zone| own_moment(cell, zone))
-                        .unwrap_or_else(|| cell_to_value(cell)),
+                    cell => {
+                        let zone = clocks.get(c).copied().flatten();
+                        match (zone.and_then(|zone| own_moment(cell, zone)), cell) {
+                            (Some(moment), _) => ToSqlOutput::Owned(moment),
+                            (
+                                None,
+                                CellValue::String(s)
+                                | CellValue::Date(s)
+                                | CellValue::DateTime(s)
+                                | CellValue::Nested(s),
+                            ) => ToSqlOutput::from(s.as_str()),
+                            _ => ToSqlOutput::Owned(cell_to_value(cell)),
+                        }
+                    }
                 },
             )
             .collect();
@@ -322,6 +328,15 @@ pub(super) fn returns_variant(conn: &Connection, query: &str) -> bool {
     conn.prepare(query).is_ok_and(|stmt| {
         (0..stmt.column_count()).any(|i| holds_variant(&stmt.column_logical_type(i)))
     })
+}
+
+/// Whether the driver hands a value of this type over as something else, see
+/// [`crate::formats::duckdb_reader::reads_as_text`].
+fn misread(ty: &LogicalTypeHandle) -> bool {
+    matches!(
+        ty.id(),
+        LogicalTypeId::TimeTZ | LogicalTypeId::Bit | LogicalTypeId::Bignum
+    ) || (0..ty.num_children()).any(|i| misread(&ty.child(i)))
 }
 
 /// The first result column whose values the driver cannot hand over, if any. It
@@ -408,6 +423,9 @@ fn query_table_cut(conn: &Connection, query: &str, typed: bool) -> Result<(DataT
                 first + 1
             )
         })?;
+    } else if (0..stmt.column_count()).any(|i| misread(&stmt.column_logical_type(i))) {
+        // One that cannot be wrapped (`RETURNING`) keeps the driver's reading.
+        stmt = columns_as_text(conn, trimmed).unwrap_or(stmt);
     }
     let mut q = stmt.query([])?;
 
@@ -532,21 +550,19 @@ fn timestamp_to_micros(arrow_ty: &str) -> bool {
 /// 09:35 compared equal.
 /// ponytail: the two 02:30s of an autumn night are one clock here, and a
 /// mutation folds both back as the first; `sql_by_moment` keeps them apart.
-fn own_moment(cell: &CellValue, zone: &str) -> Option<duckdb::types::Value> {
+fn own_moment(cell: &CellValue, zone: &str) -> Option<Value> {
     let CellValue::DateTime(s) = cell else {
         return None;
     };
     let (utc, _) = crate::data::date_infer::zoned_moment(s)?;
     let clock = crate::data::date_infer::clock_in(utc, zone);
-    Some(duckdb::types::Value::Text(
-        crate::data::date_infer::format_moment(clock),
-    ))
+    Some(Value::Text(crate::data::date_infer::format_moment(clock)))
 }
 
 /// A clock of a zoned column as its moment in UTC, the offset written out. A
 /// nanosecond column stays text in SQL, so two of them have to spell one
 /// moment alike.
-fn utc_spelled(clock: &str, data_type: &str) -> duckdb::types::Value {
+fn utc_spelled(clock: &str, data_type: &str) -> Value {
     use crate::data::date_infer::{format_moment, read_iso, utc_cell};
     let cell = CellValue::DateTime(clock.to_string());
     let utc = match utc_cell(&cell, data_type) {
@@ -554,11 +570,10 @@ fn utc_spelled(clock: &str, data_type: &str) -> duckdb::types::Value {
         _ => clock.to_string(),
     };
     let utc = read_iso(&utc).map_or(utc, |r| format_moment(r.moment));
-    duckdb::types::Value::Text(format!("{utc}+00"))
+    Value::Text(format!("{utc}+00"))
 }
 
-pub(crate) fn cell_to_value(v: &CellValue) -> duckdb::types::Value {
-    use duckdb::types::Value;
+pub(crate) fn cell_to_value(v: &CellValue) -> Value {
     match v {
         CellValue::Null => Value::Null,
         CellValue::Bool(b) => Value::Boolean(*b),
@@ -584,313 +599,4 @@ pub(crate) fn cell_to_value(v: &CellValue) -> duckdb::types::Value {
 pub fn quote_ident(name: &str) -> String {
     let escaped = name.replace('"', "\"\"");
     format!("\"{escaped}\"")
-}
-
-/// Easter egg: `SELECT * FROM octopuses` (case-insensitive, optional trailing
-/// semicolon) returns a hand-crafted little aquarium. Anything more elaborate
-/// (extra clauses, joins, projections) falls through to DuckDB unchanged.
-pub(super) fn octopuses_easter_egg(query: &str) -> Option<DataTable> {
-    let normalized = query
-        .trim_end_matches(';')
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase();
-    if normalized != "select * from octopuses" {
-        return None;
-    }
-    let columns = vec![
-        ColumnInfo {
-            name: "id".into(),
-            data_type: "Int64".into(),
-        },
-        ColumnInfo {
-            name: "name".into(),
-            data_type: "Utf8".into(),
-        },
-        ColumnInfo {
-            name: "species".into(),
-            data_type: "Utf8".into(),
-        },
-        ColumnInfo {
-            name: "tentacles".into(),
-            data_type: "Int64".into(),
-        },
-        ColumnInfo {
-            name: "favorite_snack".into(),
-            data_type: "Utf8".into(),
-        },
-        ColumnInfo {
-            name: "iq".into(),
-            data_type: "Int64".into(),
-        },
-    ];
-    let rows = vec![
-        vec![
-            CellValue::Int(1),
-            CellValue::String("Inky".into()),
-            CellValue::String("Common octopus".into()),
-            CellValue::Int(8),
-            CellValue::String("Crab".into()),
-            CellValue::Int(140),
-        ],
-        vec![
-            CellValue::Int(2),
-            CellValue::String("Otto".into()),
-            CellValue::String("Giant Pacific octopus".into()),
-            CellValue::Int(8),
-            CellValue::String("Lego brick".into()),
-            CellValue::Int(155),
-        ],
-        vec![
-            CellValue::Int(3),
-            CellValue::String("Paul".into()),
-            CellValue::String("Common octopus".into()),
-            CellValue::Int(8),
-            CellValue::String("Mussel (predicted)".into()),
-            CellValue::Int(200),
-        ],
-        vec![
-            CellValue::Int(4),
-            CellValue::String("Mimi".into()),
-            CellValue::String("Mimic octopus".into()),
-            CellValue::Int(8),
-            CellValue::String("Whatever the neighbors brought".into()),
-            CellValue::Int(160),
-        ],
-        vec![
-            CellValue::Int(5),
-            CellValue::String("Blue".into()),
-            CellValue::String("Blue-ringed octopus".into()),
-            CellValue::Int(8),
-            CellValue::String("Tiny shrimp (do not pet)".into()),
-            CellValue::Int(120),
-        ],
-    ];
-    Some(DataTable {
-        columns,
-        rows,
-        format_name: Some("\u{1f419} Octopuses".to_string()),
-        ..DataTable::empty()
-    })
-}
-
-/// Easter egg: `SELECT * FROM stars` returns ten of the brightest known stars.
-pub(super) fn stars_easter_egg(query: &str) -> Option<DataTable> {
-    let normalized = query
-        .trim_end_matches(';')
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase();
-    if normalized != "select * from stars" {
-        return None;
-    }
-    let columns = vec![
-        ColumnInfo {
-            name: "id".into(),
-            data_type: "Int64".into(),
-        },
-        ColumnInfo {
-            name: "name".into(),
-            data_type: "Utf8".into(),
-        },
-        ColumnInfo {
-            name: "constellation".into(),
-            data_type: "Utf8".into(),
-        },
-        ColumnInfo {
-            name: "apparent_magnitude".into(),
-            data_type: "Float64".into(),
-        },
-        ColumnInfo {
-            name: "distance_ly".into(),
-            data_type: "Float64".into(),
-        },
-    ];
-    let entries: &[(i64, &str, &str, f64, f64)] = &[
-        (1, "Sirius", "Canis Major", -1.46, 8.6),
-        (2, "Canopus", "Carina", -0.74, 310.0),
-        (3, "Arcturus", "Boötes", -0.05, 36.7),
-        (4, "Vega", "Lyra", 0.03, 25.0),
-        (5, "Rigel", "Orion", 0.13, 860.0),
-        (6, "Procyon", "Canis Minor", 0.34, 11.46),
-        (7, "Betelgeuse", "Orion", 0.50, 642.5),
-        (8, "Altair", "Aquila", 0.77, 16.73),
-        (9, "Aldebaran", "Taurus", 0.85, 65.3),
-        (10, "Antares", "Scorpius", 1.06, 555.0),
-    ];
-    let rows = entries
-        .iter()
-        .map(|(id, name, con, mag, ly)| {
-            vec![
-                CellValue::Int(*id),
-                CellValue::String((*name).to_string()),
-                CellValue::String((*con).to_string()),
-                CellValue::Float(*mag),
-                CellValue::Float(*ly),
-            ]
-        })
-        .collect();
-    Some(DataTable {
-        columns,
-        rows,
-        format_name: Some("\u{2728} Stars".to_string()),
-        ..DataTable::empty()
-    })
-}
-
-/// Easter egg: `SELECT * FROM h2o` returns a hand-crafted table of ocean zones.
-pub(super) fn h2o_easter_egg(query: &str) -> Option<DataTable> {
-    let normalized = query
-        .trim_end_matches(';')
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase();
-    if normalized != "select * from h2o" {
-        return None;
-    }
-    let columns = vec![
-        ColumnInfo {
-            name: "id".into(),
-            data_type: "Int64".into(),
-        },
-        ColumnInfo {
-            name: "zone".into(),
-            data_type: "Utf8".into(),
-        },
-        ColumnInfo {
-            name: "depth_m".into(),
-            data_type: "Int64".into(),
-        },
-        ColumnInfo {
-            name: "temperature_c".into(),
-            data_type: "Float64".into(),
-        },
-        ColumnInfo {
-            name: "salinity_psu".into(),
-            data_type: "Float64".into(),
-        },
-        ColumnInfo {
-            name: "pressure_atm".into(),
-            data_type: "Float64".into(),
-        },
-        ColumnInfo {
-            name: "fact".into(),
-            data_type: "Utf8".into(),
-        },
-    ];
-    let entries: &[(i64, &str, i64, f64, f64, f64, &str)] = &[
-        (
-            1,
-            "Sunlight (Epipelagic)",
-            100,
-            20.0,
-            35.0,
-            10.0,
-            "Where photosynthesis happens; most marine life lives here.",
-        ),
-        (
-            2,
-            "Twilight (Mesopelagic)",
-            500,
-            10.0,
-            34.9,
-            50.0,
-            "Bioluminescence becomes the primary light source.",
-        ),
-        (
-            3,
-            "Midnight (Bathypelagic)",
-            2000,
-            4.0,
-            34.8,
-            200.0,
-            "Pitch dark, near-freezing, home of the giant squid.",
-        ),
-        (
-            4,
-            "Abyss (Abyssopelagic)",
-            5000,
-            2.5,
-            34.7,
-            500.0,
-            "Vast plains of fine sediment; pressure crushes most submarines.",
-        ),
-        (
-            5,
-            "Hadal (Hadalpelagic)",
-            10000,
-            1.5,
-            34.7,
-            1000.0,
-            "Ocean trenches: Mariana, Tonga, Kermadec.",
-        ),
-        (
-            6,
-            "Surface mixed layer",
-            20,
-            22.0,
-            35.2,
-            3.0,
-            "Wind and waves keep this layer thoroughly stirred.",
-        ),
-        (
-            7,
-            "Thermocline",
-            300,
-            14.0,
-            35.1,
-            30.0,
-            "Sharp temperature drop; sound waves bend through it.",
-        ),
-        (
-            8,
-            "Halocline",
-            150,
-            16.0,
-            36.5,
-            15.0,
-            "Salinity gradient: freshwater plumes float on saltwater.",
-        ),
-        (
-            9,
-            "Hydrothermal vent",
-            2500,
-            350.0,
-            34.6,
-            250.0,
-            "Superheated water hosts entire chemosynthetic ecosystems.",
-        ),
-        (
-            10,
-            "Polar ice cap base",
-            5,
-            -1.8,
-            32.0,
-            1.5,
-            "Saltwater stays liquid below the freshwater freezing point.",
-        ),
-    ];
-    let rows = entries
-        .iter()
-        .map(|(id, zone, depth, temp, sal, pres, fact)| {
-            vec![
-                CellValue::Int(*id),
-                CellValue::String((*zone).to_string()),
-                CellValue::Int(*depth),
-                CellValue::Float(*temp),
-                CellValue::Float(*sal),
-                CellValue::Float(*pres),
-                CellValue::String((*fact).to_string()),
-            ]
-        })
-        .collect();
-    Some(DataTable {
-        columns,
-        rows,
-        format_name: Some("\u{1f30a} H2O".to_string()),
-        ..DataTable::empty()
-    })
 }

@@ -10,6 +10,7 @@ use crate::i18n::t;
 /// `rules` take the first filled value; `newest_by` is the column the
 /// `newest` rule reads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MergeDuplicates {
     #[serde(default)]
     pub columns: Vec<String>,

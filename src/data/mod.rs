@@ -27,6 +27,7 @@ pub mod drift;
 pub mod duplicates;
 pub mod edit_audit;
 pub mod encoding;
+pub mod even_series;
 pub mod file_internals;
 pub mod fill_series;
 pub mod folder_compare;
@@ -90,6 +91,7 @@ pub mod seasonality;
 pub mod sepa;
 pub mod shapes;
 pub mod sheet_origin;
+pub(crate) mod sort_key;
 pub mod source_search;
 pub mod sources;
 pub mod spatial_join;
@@ -114,7 +116,7 @@ pub mod value_frequency;
 pub mod zone_save;
 
 pub use formulas::{
-    FormulaBadCell, FormulaOutcome, evaluate_formula, evaluate_formula_with_diagnostics,
+    Formula, FormulaBadCell, FormulaOutcome, evaluate_formula, evaluate_formula_with_diagnostics,
 };
 pub use sheet_origin::SheetOrigin;
 pub use table_edits::{EditColRef, EditOp, apply_edit_ops, compute_column_values};
@@ -130,15 +132,72 @@ pub use cell_value::{
     BinaryDisplayMode, CellValue, TextOrder, all_numbers, can_convert_value, canonical_datetime,
     cmp_cell_values, cmp_cell_values_in, column_type_from_cells, compare_text, convert_value,
     counts_nanoseconds, f32_number, float_holds, hex_decode, is_numeric_data_type,
-    is_right_aligned_type, is_variant_type, timestamp_timezone, type_label, value_text,
-    whole_cells, whole_numbers, wildcard_to_regex,
+    is_right_aligned_type, is_variant_type, names_duckdb_type, same_value, timestamp_timezone,
+    type_label, value_text, whole_cells, whole_numbers, wildcard_to_regex,
 };
 pub use custom_order::SortSpec;
 pub use marks::{MarkColor, MarkKey};
-pub use undo::UndoAction;
+pub use undo::{DeletedRow, UndoAction};
 pub use view_enums::{
     CompareMode, MapMode, MarkdownLayout, SearchMode, SearchResultMode, ViewMode,
 };
+
+/// `work` for each of `jobs` on every core, the answers in the order of the
+/// jobs.
+pub(crate) fn on_every_core<T: Sync, R: Send>(jobs: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if let [job] = jobs {
+        return vec![work(job)];
+    }
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    crate::cloud::run_in_parallel(jobs, cores, work)
+        .into_iter()
+        .map(|done| done.expect("a worker panicked"))
+        .collect()
+}
+
+/// The rows `keep` says yes to, in order, asked on every core.
+pub fn rows_where(rows: usize, keep: impl Fn(usize) -> bool + Sync) -> Vec<usize> {
+    const PART: usize = 16_384;
+    let parts: Vec<usize> = (0..rows).step_by(PART).collect();
+    on_every_core(&parts, |&from| {
+        (from..(from + PART).min(rows))
+            .filter(|&r| keep(r))
+            .collect::<Vec<_>>()
+    })
+    .concat()
+}
+
+/// Put `items` into `list` at the places they name, lowest first.
+fn put_in<T>(list: &mut Vec<T>, mut items: Vec<(usize, T)>) {
+    if items.len() == 1 {
+        let (at, item) = items.remove(0);
+        return list.insert(at.min(list.len()), item);
+    }
+    let first = items.first().map_or(0, |i| i.0).min(list.len());
+    let mut rest = list.split_off(first).into_iter();
+    for (at, item) in items {
+        list.extend(rest.by_ref().take(at.saturating_sub(list.len())));
+        list.push(item);
+    }
+    list.extend(rest);
+}
+
+/// Take the items at `gone`, lowest first, out of `list`.
+fn take_out<T>(list: &mut Vec<T>, gone: &[usize]) {
+    if let [at] = *gone {
+        if at < list.len() {
+            list.remove(at);
+        }
+        return;
+    }
+    let mut gone = gone.iter().peekable();
+    let mut at = 0;
+    list.retain(|_| {
+        let goes = gone.next_if(|&&g| g == at).is_some();
+        at += 1;
+        !goes
+    });
+}
 
 /// Where item `i` is once the one at `gone` was taken out; `None` for that one.
 fn without(gone: usize, i: usize) -> Option<usize> {
@@ -155,6 +214,28 @@ pub fn unique_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
         .map(|n| format!("{base}_{n}"))
         .find(|c| !taken(c))
         .expect("an unbounded range always finds a free name")
+}
+
+/// `{stem}{ending}`, else `{stem}_2{ending}`, ...: a file name no earlier call
+/// with the same `used` gave out. Names count as one when Windows or macOS
+/// would open the same file for both: capitals, and dots or spaces at the end
+/// of a folder's name, make no difference there. `stem` may hold folders.
+pub fn unique_file_name(
+    stem: &str,
+    ending: &str,
+    used: &mut std::collections::HashSet<String>,
+) -> String {
+    let key = |stem: &str| {
+        let path = format!("{stem}{ending}").to_lowercase();
+        let parts: Vec<&str> = path
+            .split('/')
+            .map(|p| p.trim_end_matches(['.', ' ']))
+            .collect();
+        parts.join("/")
+    };
+    let stem = unique_name(stem, |s| used.contains(&key(s)));
+    used.insert(key(&stem));
+    format!("{stem}{ending}")
 }
 
 /// Column metadata
@@ -187,6 +268,22 @@ pub struct DbRowMeta {
     /// Original column names at load time. Save fails if columns no longer
     /// match - schema-altering edits aren't supported on DB-backed tables.
     pub original_columns: Vec<String>,
+    /// The rows are a view's: its query makes them, so there is nothing to
+    /// write a change back to.
+    pub is_view: bool,
+}
+
+impl DbRowMeta {
+    /// Asked by the writers before they touch the file.
+    pub fn refuse_view(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.is_view,
+            "'{}' is a view. Its rows come from a saved query, so they cannot be changed here. \
+             Nothing was saved. Save it in another format, such as CSV, to keep a copy.",
+            self.table_name
+        );
+        Ok(())
+    }
 }
 
 /// The core data model: an unbounded table of cells.
@@ -241,6 +338,9 @@ pub struct DataTable {
     /// writes only the changed cells back (`sheet_origin.rs`). Set by the
     /// Excel reader, `None` for every other source.
     pub sheet_origin: Option<SheetOrigin>,
+    /// What the reader noticed was wrong with the file, for the surface that
+    /// opens it to say (`formats/damage.rs`). Empty for a whole file.
+    pub damage: Vec<crate::formats::damage::Damage>,
 }
 
 /// The parts of a delimited text file its values do not show, kept so that
@@ -290,6 +390,7 @@ impl DataTable {
             db_meta: None,
             formulas: std::collections::HashMap::new(),
             sheet_origin: None,
+            damage: Vec::new(),
         }
     }
 
@@ -351,6 +452,11 @@ impl DataTable {
             );
         }
         Ok(())
+    }
+
+    /// Whether these are the rows of a view in a database file.
+    pub fn is_view(&self) -> bool {
+        self.db_meta.as_ref().is_some_and(|m| m.is_view)
     }
 
     /// Whether column `col` belongs to the database table behind these rows and
@@ -575,35 +681,96 @@ impl DataTable {
         self.formulas.clear();
     }
 
-    /// Put a row in at `index` with everything that belongs to it, recording
-    /// nothing.
-    pub(super) fn row_in(&mut self, index: usize, cells: Vec<CellValue>, tag: Option<i64>) {
-        let idx = index.min(self.rows.len());
-        self.rows.insert(idx, cells);
-        self.hidden_rows_after_insert(idx);
-        if let Some(tags) = self.row_tags_mut() {
-            tags.insert(idx.min(tags.len()), tag);
-        }
-        self.move_overlays(|r| Some(if r < idx { r } else { r + 1 }), Some);
-    }
-
-    /// Take row `index` out with everything that belongs to it, recording
-    /// nothing.
-    pub(super) fn row_out(&mut self, index: usize) {
-        if index >= self.rows.len() {
+    /// Put rows in at the places they name, lowest first, with everything that
+    /// belongs to them, recording nothing.
+    pub(super) fn rows_in(&mut self, rows: Vec<DeletedRow>) {
+        let Some(first) = rows.first().map(|r| r.index) else {
             return;
+        };
+        // Behind the last row nothing has to move, however many follow.
+        if first < self.rows.len() {
+            // How many rows of the table stand above each one that comes in.
+            let above: Vec<usize> = (rows.iter().enumerate())
+                .map(|(before, r)| r.index - before)
+                .collect();
+            let moved = |r: usize| Some(r + above.partition_point(|&a| a <= r));
+            self.remap_hidden_rows(moved);
+            self.move_overlays(moved, Some);
+        } else {
+            self.formulas.clear();
         }
-        self.rows.remove(index);
-        self.hidden_rows_after_remove(index);
-        if let Some(tags) = self.row_tags_mut()
-            && index < tags.len()
-        {
-            tags.remove(index);
+        let (mut cells, mut tags) = (Vec::new(), Vec::new());
+        for row in rows {
+            cells.push((row.index, row.data));
+            tags.push((row.index, row.db_tag));
+            self.marks.extend(row.marks);
         }
-        self.move_overlays(|r| without(index, r), Some);
+        put_in(&mut self.rows, cells);
+        if let Some(own) = self.row_tags_mut() {
+            put_in(own, tags);
+        }
     }
 
-    /// [`Self::row_in`] for a column; a row `data` has no cell for gets an
+    /// Take rows out, given lowest first, with everything that belongs to
+    /// them, recording nothing.
+    pub(super) fn rows_out(&mut self, gone: &[usize]) {
+        let count = self.rows.len();
+        take_out(&mut self.rows, gone);
+        if let Some(tags) = self.row_tags_mut() {
+            take_out(tags, gone);
+        }
+        let moved = |r: usize| match gone.binary_search(&r) {
+            Ok(_) => None,
+            Err(above) => Some(r - above),
+        };
+        self.remap_hidden_rows(moved);
+        // The last row alone, as when a paste of many is undone row by row.
+        if let [last] = *gone
+            && last + 1 == count
+        {
+            self.marks.remove(&MarkKey::Row(last));
+            for c in 0..self.columns.len() {
+                self.edits.remove(&(last, c));
+                self.marks.remove(&MarkKey::Cell(last, c));
+            }
+            self.formulas.clear();
+        } else {
+            self.move_overlays(moved, Some);
+        }
+    }
+
+    /// [`Self::rows_out`], handing back what [`Self::rows_in`] puts in again.
+    pub(super) fn take_rows(&mut self, gone: &[usize]) -> Vec<DeletedRow> {
+        let mut marks: HashMap<usize, Vec<(MarkKey, MarkColor)>> = HashMap::new();
+        for (key, color) in &self.marks {
+            if let MarkKey::Row(r) | MarkKey::Cell(r, _) = key
+                && gone.binary_search(r).is_ok()
+            {
+                marks.entry(*r).or_default().push((key.clone(), *color));
+            }
+        }
+        let tags: Vec<Option<i64>> = match self.row_tags_mut() {
+            Some(tags) => (gone.iter())
+                .map(|&r| tags.get(r).copied().flatten())
+                .collect(),
+            None => vec![None; gone.len()],
+        };
+        let taken = (gone.iter().zip(tags))
+            .map(|(&index, db_tag)| DeletedRow {
+                index,
+                // With the edits applied.
+                data: (0..self.columns.len())
+                    .map(|c| self.get(index, c).cloned().unwrap_or(CellValue::Null))
+                    .collect(),
+                db_tag,
+                marks: marks.remove(&index).unwrap_or_default(),
+            })
+            .collect();
+        self.rows_out(gone);
+        taken
+    }
+
+    /// [`Self::rows_in`] for a column; a row `data` has no cell for gets an
     /// empty one.
     pub(super) fn column_in(
         &mut self,
@@ -622,7 +789,7 @@ impl DataTable {
         self.move_overlays(Some, |c| Some(if c < idx { c } else { c + 1 }));
     }
 
-    /// [`Self::row_out`] for a column; hands back its sheet column.
+    /// [`Self::rows_out`] for a column; hands back its sheet column.
     pub(super) fn column_out(&mut self, index: usize) -> Option<u32> {
         if index >= self.columns.len() {
             return None;
@@ -651,33 +818,39 @@ impl DataTable {
         let index = index.min(self.rows.len());
         self.undo_stack.push(UndoAction::InsertRow { index });
         self.redo_stack.clear();
-        self.row_in(index, vec![CellValue::Null; self.columns.len()], None);
+        self.empty_row_in(index);
+    }
+
+    /// Put an empty row in at `index`, recording nothing.
+    pub(super) fn empty_row_in(&mut self, index: usize) {
+        self.rows_in(vec![DeletedRow {
+            index,
+            data: vec![CellValue::Null; self.columns.len()],
+            db_tag: None,
+            marks: Vec::new(),
+        }]);
     }
 
     /// Delete a row by index.
     pub fn delete_row(&mut self, index: usize) {
-        self.structural_changes = true;
-        if index < self.rows.len() {
-            // Build the full row data (with edits applied) for undo
-            let data: Vec<CellValue> = (0..self.columns.len())
-                .map(|c| self.get(index, c).cloned().unwrap_or(CellValue::Null))
-                .collect();
-            let db_tag = self
-                .row_tags_mut()
-                .and_then(|tags| tags.get(index).copied())
-                .flatten();
-            let marks = self.marks_of(
-                |key| matches!(key, MarkKey::Row(r) | MarkKey::Cell(r, _) if *r == index),
-            );
-            self.undo_stack.push(UndoAction::DeleteRow {
-                index,
-                data,
-                db_tag,
-                marks,
-            });
-            self.redo_stack.clear();
-            self.row_out(index);
+        self.delete_rows(&[index]);
+    }
+
+    /// Delete these rows, given in any order, as one undo step. Every other
+    /// row moves once, so this is the way to delete many: row by row, each
+    /// moved all that follow it. Places past the end are ignored.
+    pub fn delete_rows(&mut self, rows: &[usize]) {
+        let mut gone = rows.to_vec();
+        gone.retain(|&r| r < self.rows.len());
+        gone.sort_unstable();
+        gone.dedup();
+        if gone.is_empty() {
+            return;
         }
+        self.structural_changes = true;
+        let taken = self.take_rows(&gone);
+        self.undo_stack.push(UndoAction::DeleteRows(taken));
+        self.redo_stack.clear();
     }
 
     /// Insert a text column already holding `values`. They go straight into the
@@ -911,28 +1084,29 @@ impl DataTable {
         self.apply_edits();
         self.structural_changes = true;
 
-        // A decimal's cells can be text, and text order puts 10.00 before 9.00.
-        let is_decimal: Vec<bool> = valid
+        let keys: Vec<Vec<sort_key::SortKey>> = valid
             .iter()
-            .map(|k| decimal::decimal_parts(&self.columns[k.col].data_type).is_some())
+            .map(|k| {
+                let cells: Vec<&CellValue> = (self.rows.iter())
+                    .map(|row| row.get(k.col).unwrap_or(&CellValue::Null))
+                    .collect();
+                // A decimal's cells can be text, and text order puts 10.00
+                // before 9.00.
+                sort_key::sort_keys(&cells, is_numeric_data_type(&self.columns[k.col].data_type))
+            })
             .collect();
         let ranks: Vec<Option<Vec<Option<usize>>>> = valid
             .iter()
             .map(|k| (!k.order.is_empty()).then(|| custom_order::ranks(self, k.col, &k.order)))
             .collect();
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
-        order.sort_by(|&a, &b| {
-            for ((k, &is_decimal), ranks) in valid.iter().zip(&is_decimal).zip(&ranks) {
+        sort_key::sort_rows(&mut order, |a, b| {
+            for ((k, keys), ranks) in valid.iter().zip(&keys).zip(&ranks) {
                 let listed = ranks
                     .as_ref()
                     .and_then(|r| custom_order::cmp_ranks(r[a], r[b], k.ascending));
                 let cmp = listed.unwrap_or_else(|| {
-                    let va = self.rows[a].get(k.col).unwrap_or(&CellValue::Null);
-                    let vb = self.rows[b].get(k.col).unwrap_or(&CellValue::Null);
-                    let cmp = is_decimal
-                        .then(|| decimal::cmp_decimal(va, vb))
-                        .flatten()
-                        .unwrap_or_else(|| cmp_cell_values_in(va, vb, text_order));
+                    let cmp = keys[a].cmp(&keys[b], text_order);
                     if k.ascending { cmp } else { cmp.reverse() }
                 });
                 if cmp != std::cmp::Ordering::Equal {
@@ -941,6 +1115,7 @@ impl DataTable {
             }
             std::cmp::Ordering::Equal
         });
+        drop(keys);
         self.record_row_order(&order);
         self.apply_row_order(&order);
     }
@@ -1168,6 +1343,7 @@ impl DataTable {
             .collect();
         meta.row_tags = tags;
         meta.original_columns = self.columns.iter().map(|c| c.name.clone()).collect();
+        self.forget_deleted_places();
     }
 
     /// Reset the modification tracking (call after saving).

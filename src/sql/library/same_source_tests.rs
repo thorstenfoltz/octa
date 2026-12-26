@@ -21,6 +21,7 @@ fn env(libraries: Vec<Library>) -> LibraryEnv {
         row_cap: usize::MAX,
         reuse_minutes: 0,
         list_cap: usize::MAX,
+        direct_from: u64::MAX,
         parquet: Default::default(),
         gui: false,
         connect: None,

@@ -57,7 +57,7 @@ pub fn row_passes(filters: &[PredicateFilter], table: &DataTable, row: usize) ->
     filters.iter().all(|f| {
         table
             .get(row, f.col)
-            .map(|cell| matches(f, &cell.to_string()))
+            .map(|cell| matches(f, &cell.shown()))
             .unwrap_or(false)
     })
 }

@@ -34,7 +34,7 @@ pub fn inspect(path: &Path) -> anyhow::Result<FileInternals> {
         .unwrap_or_default();
 
     let mut out = match ext.as_str() {
-        "parquet" => inspect_parquet(path)?,
+        "parquet" => crate::formats::guarded("Parquet", || inspect_parquet(path))?,
         other => FileInternals {
             facts: vec![(
                 "format".to_string(),

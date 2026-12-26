@@ -31,7 +31,7 @@ pub(crate) struct SqlJob {
     /// once it landed. `None` when `data` was current already.
     feed: Option<(SliceFeed, DataStamp)>,
     task: ServerTask<RunDone>,
-    interrupt: Arc<duckdb::InterruptHandle>,
+    interrupt: Arc<octa::sql::JobStop>,
     /// Explain this query in that editor once the copy landed: Explain
     /// found `data` out of date.
     pub(super) then_explain: Option<(u64, String)>,
@@ -221,41 +221,34 @@ impl OctaApp {
         let handles = prepare
             .as_ref()
             .map(|p| (p.stop.clone(), p.progress.clone()));
-        match ws.run_job(data_feed, prepare, job_query) {
-            Ok((work, interrupt)) => {
-                if copy {
-                    tab.sql_data_stamp = None;
-                }
-                let task = spawn_local_task(work);
-                // The status bar's Cancel stops the fetches and the query,
-                // as the result area's does.
-                if let (Some((stop, _)), Ok(mut slot)) = (&handles, task.load.cancel.lock()) {
-                    let stop = stop.clone();
-                    let interrupt = interrupt.clone();
-                    *slot = Some(Box::new(move || {
-                        stop.store(true, Ordering::Relaxed);
-                        interrupt.interrupt();
-                    }));
-                }
-                let pane_id = tab.sql.id;
-                tab.sql_job = Some(SqlJob {
-                    pane_id: query.is_some().then_some(tab.sql.id),
-                    query,
-                    started: std::time::Instant::now(),
-                    readonly,
-                    feed,
-                    task,
-                    interrupt,
-                    then_explain: explain.map(|q| (pane_id, q)),
-                    table_gone: false,
-                    prepare: handles,
-                });
-            }
-            Err(e) => {
-                tab.sql.running_since = None;
-                tab.sql.error = Some(format!("{e:#}"));
-            }
+        let (work, interrupt) = ws.run_job(data_feed, prepare, job_query);
+        if copy {
+            tab.sql_data_stamp = None;
         }
+        let task = spawn_local_task(work);
+        // The status bar's Cancel stops the fetches and the query, as the
+        // result area's does.
+        if let (Some((stop, _)), Ok(mut slot)) = (&handles, task.load.cancel.lock()) {
+            let stop = stop.clone();
+            let interrupt = interrupt.clone();
+            *slot = Some(Box::new(move || {
+                stop.store(true, Ordering::Relaxed);
+                interrupt.interrupt();
+            }));
+        }
+        let pane_id = tab.sql.id;
+        tab.sql_job = Some(SqlJob {
+            pane_id: query.is_some().then_some(tab.sql.id),
+            query,
+            started: std::time::Instant::now(),
+            readonly,
+            feed,
+            task,
+            interrupt,
+            then_explain: explain.map(|q| (pane_id, q)),
+            table_gone: false,
+            prepare: handles,
+        });
     }
 
     /// Tab `idx` took over a closed tab's editors, and with them a workspace
@@ -476,6 +469,8 @@ impl OctaApp {
         tab.sql.last_duration_ms = Some(job.started.elapsed().as_millis() as u64);
         let refuse_write = if job.table_gone {
             Some(octa::i18n::t("sql.write_table_gone"))
+        } else if tab.table.is_view() {
+            Some(octa::i18n::t("db.tab_view_note"))
         } else {
             job.readonly.then(|| octa::i18n::t("db.tab_readonly_note"))
         };

@@ -284,3 +284,97 @@ fn a_cancelled_select_leaves_nothing_behind() {
     assert!(done.is_err());
     assert!(!path.exists());
 }
+
+/// Into a cloud folder: each file is uploaded once complete, named by its
+/// address, nothing stays behind on this computer, and a file already in the
+/// folder is skipped unless overwriting.
+#[test]
+fn tables_go_into_a_cloud_folder_and_one_already_there_is_skipped() {
+    use crate::cloud::{CloudProvider, ObjectStoreProvider};
+    let store =
+        ObjectStoreProvider::new(std::sync::Arc::new(object_store::memory::InMemory::new()));
+    let dest = CloudFolder {
+        provider: &store,
+        prefix: "exports/".into(),
+        url: "s3://bucket/exports/".into(),
+        parallel: 2,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = request(dir.path(), ExportFormat::Csv, &["orders"]);
+    let mut c = fake();
+    let out =
+        export_tables_to_cloud(&mut c, &req, &dest, &|_| {}, &AtomicBool::new(false)).unwrap();
+    match &out[0] {
+        TableOutcome::Written { path, rows, .. } => {
+            assert_eq!(path.to_string_lossy(), "s3://bucket/exports/orders.csv");
+            assert_eq!(*rows, 5);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        String::from_utf8(store.get("exports/orders.csv").unwrap())
+            .unwrap()
+            .contains('5')
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "nothing left here"
+    );
+    let again =
+        export_tables_to_cloud(&mut c, &req, &dest, &|_| {}, &AtomicBool::new(false)).unwrap();
+    assert!(
+        matches!(&again[0], TableOutcome::Skipped { path, .. } if path.to_string_lossy() == "s3://bucket/exports/orders.csv")
+    );
+    req.overwrite = true;
+    let replaced =
+        export_tables_to_cloud(&mut c, &req, &dest, &|_| {}, &AtomicBool::new(false)).unwrap();
+    assert!(matches!(&replaced[0], TableOutcome::Written { .. }));
+}
+
+/// Whether a file is there cannot be told (no permission, no network): the
+/// table fails instead of writing over what may be there.
+#[test]
+fn a_cloud_folder_that_cannot_be_checked_is_not_written_over() {
+    use crate::cloud::{CloudProvider, CloudUpload, ObjectEntry, ObjectStoreProvider};
+    struct NoLook(ObjectStoreProvider);
+    impl CloudProvider for NoLook {
+        fn list(&self, _: &str) -> anyhow::Result<Vec<ObjectEntry>> {
+            bail!("access denied")
+        }
+        fn get(&self, key: &str) -> anyhow::Result<Vec<u8>> {
+            self.0.get(key)
+        }
+        fn put(&self, key: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
+            self.0.put(key, bytes)
+        }
+        fn delete(&self, key: &str) -> anyhow::Result<()> {
+            self.0.delete(key)
+        }
+        fn copy(&self, from: &str, to: &str) -> anyhow::Result<()> {
+            self.0.copy(from, to)
+        }
+        fn put_streaming(&self, key: &str) -> anyhow::Result<Box<dyn CloudUpload + '_>> {
+            self.0.put_streaming(key)
+        }
+    }
+    let store = NoLook(ObjectStoreProvider::new(std::sync::Arc::new(
+        object_store::memory::InMemory::new(),
+    )));
+    store.put("exports/orders.csv", b"mine".to_vec()).unwrap();
+    let dest = CloudFolder {
+        provider: &store,
+        prefix: "exports/".into(),
+        url: "s3://bucket/exports/".into(),
+        parallel: 1,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let req = request(dir.path(), ExportFormat::Csv, &["orders"]);
+    let out =
+        export_tables_to_cloud(&mut fake(), &req, &dest, &|_| {}, &AtomicBool::new(false)).unwrap();
+    assert!(
+        matches!(&out[0], TableOutcome::Failed { error, .. } if error.contains("access denied")),
+        "{out:?}"
+    );
+    assert_eq!(store.get("exports/orders.csv").unwrap(), b"mine");
+}

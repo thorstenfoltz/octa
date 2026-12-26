@@ -411,7 +411,7 @@ fn read_only_query_db_refuses_a_second_mysql_statement_before_connecting() {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
-        billing_project: None,
+        also_show: Vec::new(),
         srv: false,
         auth_database: None,
         ssh: None,

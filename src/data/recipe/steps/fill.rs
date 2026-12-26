@@ -7,6 +7,7 @@ use crate::i18n::t;
 
 /// Fill empty cells from the value above (`down`) or below (`up`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Fill {
     pub column: String,
     pub direction: String,

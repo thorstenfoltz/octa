@@ -32,7 +32,7 @@ None.
 ```
 
 Credentials are never returned. The `auth` field says only *how* the endpoint
-authenticates; the secret itself stays in the OS keyring.
+authenticates; the secret itself stays where Octa stored it.
 
 ## Notes
 

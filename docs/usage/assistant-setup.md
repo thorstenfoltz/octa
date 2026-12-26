@@ -24,22 +24,22 @@ Switching model is then one click, with no re-editing of settings.
 
 Octa speaks to these kinds of backend:
 
-| Provider                                                                                                    | Notes                                                                                                                                                                                                                                                                                                                                                                       |
-|-------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| **Ollama (local)**                                                                                          | Runs entirely on your machine. No API key. Octa can start the server and lists the models you have installed. See [Using Ollama](#using-ollama).                                                                                                                                                                                                                            |
-| **Anthropic (Claude)**                                                                                      | Claude models via the Anthropic Messages API.                                                                                                                                                                                                                                                                                                                               |
-| **OpenAI**                                                                                                  | GPT models via the Responses API (reasoning + tools together).                                                                                                                                                                                                                                                                                                              |
-| **OpenAI-compatible**                                                                                       | Any other endpoint that speaks the OpenAI dialect: LM Studio, vLLM, a company gateway. Set a Base URL. This is how you reach the open-weight models (DeepSeek, GLM, Kimi, Qwen, Nemotron, MiniMax, Muse, gpt-oss, Gemma); the model dropdown lists current ones. See [When an OpenAI-compatible endpoint does not work](#when-an-openai-compatible-endpoint-does-not-work). |
-| **Google Gemini**                                                                                           | Gemini models via the `generateContent` API.                                                                                                                                                                                                                                                                                                                                |
-| **xAI (Grok)**, **Mistral**, **DeepSeek**, **OpenRouter**, **Groq**, **Moonshot AI (Kimi)**, **Z.ai (GLM)** | Each with an entry of its own: the address is filled in, so a key is all it takes. Leave **Temperature** empty for Kimi, whose current models refuse any value. The reasoning these models send along is handed back to them where they want it.                                                                                                                            |
-| **Anthropic (subscription)**                                                                                | Your own Claude Code CLI, on your Claude plan. No API key. See [Using a subscription instead of an API key](#using-a-subscription-instead-of-an-api-key).                                                                                                                                                                                                                   |
-| **GitHub Copilot (subscription)**                                                                           | Your own Copilot CLI, on your Copilot plan. No API key. Same section.                                                                                                                                                                                                                                                                                                       |
-| **ChatGPT via Codex (subscription)**                                                                        | Your own Codex CLI, on your ChatGPT plan. No API key. Same section.                                                                                                                                                                                                                                                                                                         |
+| Provider                                                                                                    | Notes                                                                                                                                                                                                                                                                                                                                                                                |
+|-------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Ollama (local)**                                                                                          | Runs entirely on your machine. No API key. Octa can start the server and lists the models you have installed. See [Using Ollama](#using-ollama).                                                                                                                                                                                                                                     |
+| **Anthropic (Claude)**                                                                                      | Claude models via the Anthropic Messages API.                                                                                                                                                                                                                                                                                                                                        |
+| **OpenAI**                                                                                                  | GPT models via the Responses API (reasoning + tools together).                                                                                                                                                                                                                                                                                                                       |
+| **OpenAI-compatible**                                                                                       | Any other endpoint that speaks the OpenAI dialect: LM Studio, vLLM, a company gateway. Set a Base URL. This is how you reach the open-weight models (DeepSeek, GLM, Kimi, Qwen, Mistral, Nemotron, MiniMax, Muse, gpt-oss, Gemma); the model dropdown lists current ones. See [When an OpenAI-compatible endpoint does not work](#when-an-openai-compatible-endpoint-does-not-work). |
+| **Google Gemini**                                                                                           | Gemini models via the `generateContent` API.                                                                                                                                                                                                                                                                                                                                         |
+| **xAI (Grok)**, **Mistral**, **DeepSeek**, **OpenRouter**, **Groq**, **Moonshot AI (Kimi)**, **Z.ai (GLM)** | Each with an entry of its own: the address is filled in, so a key is all it takes. Leave **Temperature** empty for Kimi, whose current models refuse any value. The reasoning these models send along is handed back to them where they want it.                                                                                                                                     |
+| **Anthropic (subscription)**                                                                                | Your own Claude Code CLI, on your Claude plan. No API key. See [Using a subscription instead of an API key](#using-a-subscription-instead-of-an-api-key).                                                                                                                                                                                                                            |
+| **GitHub Copilot (subscription)**                                                                           | Your own Copilot CLI, on your Copilot plan. No API key. Same section.                                                                                                                                                                                                                                                                                                                |
+| **ChatGPT via Codex (subscription)**                                                                        | Your own Codex CLI, on your ChatGPT plan. No API key. Same section.                                                                                                                                                                                                                                                                                                                  |
 
 ### Creating a profile
 
 In **Settings → Chat / Assistant**, under **Model profiles**, fill in the form
-and click **Save profile**. The **Profiles...** button in the panel header
+and click **Save profile**. The **Settings** button in the panel header
 jumps straight there. Each profile has:
 
 - **Name**: how it appears in the dropdown ("Opus, deep").
@@ -240,7 +240,7 @@ the value's *shape* decides which knob Octa sends.
 |--------------------------------|----------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------|
 | **OpenAI**                     | `reasoning.effort` — `none` `minimal` `low` `medium` `high` `xhigh` `max`        | Nothing OpenAI accepts; Octa says so before sending.                                                 |
 | **Anthropic**                  | `output_config.effort` — `low` `medium` `high` `xhigh` `max` (default per model) | A thinking-token budget, minimum 1024. Only some older models still take one; the others answer 400. |
-| **Gemini**                     | `thinkingConfig.thinkingLevel` — `minimal` `low` `medium` `high`                 | `thinkingConfig.thinkingBudget` on some older models: `0` off, `-1` let the model decide.            |
+| **Gemini**                     | `thinkingConfig.thinkingLevel` — `minimal` `low` `medium` `high` `xhigh`         | `thinkingConfig.thinkingBudget` on some older models: `0` off, `-1` let the model decide.            |
 | **OpenAI-compatible / Ollama** | `reasoning_effort`                                                               | Sent as-is; some gateways accept a number here.                                                      |
 
 Which of those levels a given model actually takes is the model's own business:
@@ -272,7 +272,7 @@ you.
 
 OpenAI requests go through the **Responses API** (`/v1/responses`), which is
 the endpoint where reasoning and tools work together on current models
-(gpt-5.x refuses `reasoning_effort` with tools on the older Chat Completions
+(they refuse `reasoning_effort` with tools on the older Chat Completions
 endpoint). OpenAI-compatible providers stay on Chat Completions. Ollama uses
 its own native `/api/chat`, which is the only one of the three that lets Octa
 ask for a context window (see [Context window](#context-window)).
@@ -413,8 +413,8 @@ Two things keep it from being much worse.
 
 #### Tools are loaded when they are needed
 
-Describing all 93 tools costs about 57,700 tokens, on every request, whether or
-not any of them is used. So Octa sends the **core** group in full, about 7,600
+Describing all 93 tools costs about 58,500 tokens, on every request, whether or
+not any of them is used. So Octa sends the **core** group in full, about 7,700
 tokens: reading, schemas, counting, search, profiling and SQL, which is what
 most questions need. The other tools are listed for the assistant by name only,
 grouped, and it loads a group when a job calls for one.
@@ -445,8 +445,8 @@ reports every token that went out, cached or not.
 **Settings > Chat / Assistant > Assistant tools** lists every tool, grouped, with
 what its description costs per request and a running total at the top:
 
-> About 6,884 tokens with every message, 50,776 more, sent only when the
-> assistant asks for them, 57,660 in total.
+> About 6,886 tokens with every message, 51,586 more, sent only when the
+> assistant asks for them, 58,472 in total.
 
 Hovering a tool shows what it does and when you would want it on. Switching one
 off removes it completely: it is not sent, it is not named in the group listing
@@ -485,6 +485,8 @@ sets its own value uses that instead.
   within a single message before it has to stop. It is a safety guard against
   runaway loops, not a limit you normally need to touch (default 3). Loading a
   group of tools does not spend a round, since nothing was done with the data.
+  When a reply runs out of rounds before it is done, the panel says so: ask it to
+  continue, or raise the number.
 - **Max response tokens**: a cap on the length of each reply, with an
   **Unlimited** checkbox for every model at once; the **Unlimited** tick of a profile
   does the same for that model alone. Either way the model itself is the limit:

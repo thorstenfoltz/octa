@@ -236,8 +236,12 @@ fn dimensions_too_large_to_hold_are_refused_fast() {
             &[b.el(5, &b.u32(8)), b.el(1, b"a\0\0\0\0\0\0\0")].concat(),
         ),
         b.matrix(6, &[huge, huge, huge], "cube", &b.doubles(&[1.0])),
+        b.matrix(4, &[huge, 0], "text", &b.el(4, &[])),
+        b.matrix(4, &[1, huge], "wide", &b.el(4, b"h\0i\0")),
     ]);
-    for name in ["cells", "structs", "cube"] {
+    for name in ["cells", "structs", "cube", "text"] {
         assert!(MatReader.read_table(f.path(), name).is_err(), "{name}");
     }
+    let wide = MatReader.read_table(f.path(), "wide").unwrap();
+    assert_eq!(wide.rows, vec![vec![CellValue::String("hi".into())]]);
 }

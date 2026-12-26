@@ -112,11 +112,20 @@ impl OctaApp {
         self.rehome_sql_workspace(host);
     }
 
+    /// Would closing Octa right now lose something? Then the window's own X
+    /// goes through `request_exit` too.
+    pub(crate) fn exit_has_work(&self) -> bool {
+        self.tabs.iter().any(|t| t.is_modified())
+            || !self.cloud_browser.uploads.is_empty()
+            || self.copies_run()
+    }
+
     /// Quit, after the unsaved-changes prompt for every modified tab, the one
     /// on screen first. No tab closes on the way, so Reopen last session still
     /// sees them all.
     pub(crate) fn request_exit(&mut self, ctx: &egui::Context) {
         self.pending_close_tab = None;
+        self.stop_ask = None;
         self.close_queue.clear();
         let active = self.tabs[self.active_tab].id;
         let mut queue: Vec<_> = self
@@ -131,11 +140,12 @@ impl OctaApp {
     }
 
     /// A tab of a quit was dealt with: show the next modified one with the
-    /// prompt, or close Octa when none is left and no upload is running. Does
+    /// prompt, or close Octa when none is left and no upload or copy is running. Does
     /// nothing once the quit was cancelled, so a save landing afterwards
     /// cannot finish it.
     pub(crate) fn next_exit_tab(&mut self, ctx: &egui::Context) {
         self.exit_after_uploads = false;
+        self.exit_after_copies = None;
         let Some(queue) = self.exit_queue.as_mut() else {
             return;
         };
@@ -148,9 +158,19 @@ impl OctaApp {
                 return;
             }
         }
+        // A copy that has run for long is stopped only after a yes, which
+        // comes back here.
+        if self.long_copies() != (None, None) {
+            self.stop_ask = Some(crate::app::dialogs::big_copy::StopAsk::Quit);
+            return;
+        }
         // Closing would cut them short. `upload_over` comes back here.
         self.exit_after_uploads = !self.cloud_browser.uploads.is_empty();
-        if !self.exit_after_uploads {
+        // Copies are stopped, not waited for; `poll_cancelled_copies` comes
+        // back here once they have ended cleanly.
+        if self.stop_copies() {
+            self.exit_after_copies = Some(std::time::Instant::now());
+        } else if !self.exit_after_uploads {
             self.finish_exit(ctx);
         }
     }
@@ -158,6 +178,7 @@ impl OctaApp {
     pub(crate) fn finish_exit(&mut self, ctx: &egui::Context) {
         self.exit_queue = None;
         self.exit_after_uploads = false;
+        self.exit_after_copies = None;
         self.confirmed_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
@@ -171,6 +192,7 @@ impl OctaApp {
         self.close_queue.clear();
         self.exit_queue = None;
         self.exit_after_uploads = false;
+        self.exit_after_copies = None;
         for tab in &mut self.tabs {
             tab.close_after_upload = false;
         }

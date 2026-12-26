@@ -161,3 +161,23 @@ fn an_output_with_a_leading_zero_stays_text() {
     assert_eq!(col[0], CellValue::String("007".into()));
     assert_eq!(col[1], CellValue::Int(0));
 }
+
+/// Nothing is known about an empty amount, so it is not a small one.
+#[test]
+fn an_empty_cell_is_not_less_than_a_limit() {
+    let mut t = table();
+    t.rows[1][0] = CellValue::Null;
+    let spec = CaseSpec {
+        rules: vec![rule(
+            vec![CaseCond::on(0, CondOp::Lt, &["100"])],
+            true,
+            "low",
+        )],
+        else_output: "other".into(),
+    };
+    let text = |s: &str| CellValue::String(s.into());
+    assert_eq!(
+        build_case_column(&t, &spec),
+        [text("other"), text("other"), text("low")]
+    );
+}

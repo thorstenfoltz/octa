@@ -1290,6 +1290,7 @@ fn db_backed_table() -> DataTable {
         row_tags: vec![Some(1), Some(2), Some(3)],
         original,
         original_columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+        is_view: false,
     });
     t
 }
@@ -1410,4 +1411,70 @@ fn natural_order_sorts_numbers_inside_text_by_value() {
     let mut natural = make();
     natural.sort_rows_by_columns(&[(0, true)], TextOrder::Natural);
     assert_eq!(names(&natural), ["File1", "file2", "file10"]);
+}
+
+/// Deleting row by row moved every edit and row below each one: a merge of
+/// 100,000 rows with duplicates did not come back. As one step it takes no
+/// time to speak of, and one undo brings all of them back in their places.
+#[test]
+fn deleting_many_rows_is_one_step() {
+    let rows = 60_000;
+    let mut t = DataTable::empty();
+    t.columns = vec![ColumnInfo {
+        name: "n".into(),
+        data_type: "Int64".into(),
+    }];
+    t.rows = (0..rows).map(|r| vec![CellValue::Int(r)]).collect();
+    for r in 0..rows as usize {
+        t.set(r, 0, CellValue::Int(-(r as i64)));
+    }
+    let shown = |t: &DataTable| -> Vec<CellValue> {
+        (0..t.row_count())
+            .map(|r| t.get(r, 0).unwrap().clone())
+            .collect()
+    };
+    let before = shown(&t);
+    let steps = t.undo_stack.len();
+    // Any order, one of them twice, one past the end.
+    let mut gone: Vec<usize> = (0..rows as usize).filter(|r| r % 2 == 1).rev().collect();
+    gone.extend([1, 1_000_000]);
+    t.delete_rows(&gone);
+    let after: Vec<CellValue> = before.iter().step_by(2).cloned().collect();
+    assert_eq!(shown(&t), after);
+    assert_eq!(t.undo_stack.len(), steps + 1);
+    assert!(t.undo());
+    assert_eq!(shown(&t), before);
+    assert!(t.redo());
+    assert_eq!(shown(&t), after);
+
+    let steps = t.undo_stack.len();
+    t.delete_rows(&[1_000_000]);
+    assert_eq!(
+        t.undo_stack.len(),
+        steps,
+        "nothing deleted, nothing to undo"
+    );
+}
+
+/// Rows put in below the last one, as a long paste does, and taken out again.
+#[test]
+fn rows_added_at_the_end_leave_the_edits_above_alone() {
+    let mut t = sample_table();
+    let rows = t.row_count();
+    t.set(0, 0, CellValue::Int(7));
+    for r in rows..rows + 30_000 {
+        t.insert_row(r);
+        t.set(r, 0, CellValue::Int(r as i64));
+    }
+    assert_eq!(t.get(0, 0), Some(&CellValue::Int(7)));
+    assert_eq!(
+        t.get(rows + 29_999, 0),
+        Some(&CellValue::Int(rows as i64 + 29_999))
+    );
+    for _ in 0..60_000 {
+        assert!(t.undo());
+    }
+    assert_eq!(t.row_count(), rows);
+    assert_eq!(t.get(0, 0), Some(&CellValue::Int(7)));
+    assert_eq!(t.edits.len(), 1);
 }

@@ -90,6 +90,7 @@ pub fn take_left_out() -> Vec<LeftOut> {
 thread_local! {
     static PAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static LAYOUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static DAMAGE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 fn push_note(notes: &'static std::thread::LocalKey<RefCell<Vec<String>>>, path: &Path, note: &str) {
@@ -122,6 +123,18 @@ pub fn note_layout(path: &Path, note: &str) {
 /// The notes about what Excel hides since the last call.
 pub fn take_layout() -> Vec<String> {
     LAYOUT.take()
+}
+
+/// Remember what the read of `table` from `path` noticed was wrong with the file.
+pub fn note_damage(path: &Path, table: &DataTable) {
+    if let Some(note) = super::damage::note(table) {
+        push_note(&DAMAGE, path, &note);
+    }
+}
+
+/// The notes about damaged files since the last call.
+pub fn take_damage() -> Vec<String> {
+    DAMAGE.take()
 }
 
 #[cfg(test)]

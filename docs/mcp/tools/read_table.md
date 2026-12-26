@@ -30,6 +30,10 @@ A CSV or TSV row with more values than the header has names keeps them in
 columns added after the file's own (`column_3`, ...), as Excel does, and
 `layout_note` says how many rows held more and names those columns.
 
+When the file is damaged or cut short but still opens, `damage_note` says what
+is wrong with it. Every tool that reads a file does the same. See
+[Damaged files](../../usage/damaged-files.md).
+
 ## Input schema
 
 | Parameter   | Type   | Required? | Default               | Description                                                                                                    |

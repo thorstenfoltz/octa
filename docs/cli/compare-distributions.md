@@ -50,6 +50,12 @@ second_rows   3980
 p = 0.003` tells almost nobody anything, so the sentence comes first. `verdict`
 is `same` or `different` at p = 0.05.
 
+The sentence says which way the middle value moved and by how much. When the
+middle stayed and only the spread changed, it says that instead: "The second
+sample is spread 40% wider around the same middle value." Where the first middle
+value is next to zero, a percentage of it would mean nothing, so both middle
+values are named.
+
 For categories the headline names the category that moved most, and the output
 carries a `degrees_of_freedom` row as well.
 

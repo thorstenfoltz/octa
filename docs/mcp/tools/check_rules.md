@@ -36,15 +36,17 @@ entry in `samples` names both values, for example
   "violations": [
     { "rule": "unique", "column": "order_id", "failures": 4, "samples": ["17", "17", "42"] }
   ],
-  "unknown": ["region"]
+  "unknown": ["no column 'region'"]
 }
 ```
 
-`unknown` lists rules that could not run, because they name a column the
-table does not have. **`passed` is false whenever `unknown` is
+`unknown` says for each rule that could not run why: it names a column the
+table does not have, its kind is unknown, its pattern cannot be read, a setting
+it needs is missing, or it carries one its kind does not use. **`passed` is false whenever `unknown` is
 non-empty**, even with no violations: a rules file whose columns have
 been renamed would otherwise look like a clean run over checks that were
-silently skipped.
+silently skipped. A file without any rule, or with a word Octa does not know, is
+refused with an error that names it.
 
 See [Data Validation](../../usage/data-validation.md).
 

@@ -14,7 +14,7 @@ pub const DESCRIPTION: &str = "Delete a cloud object, or every object under a pr
 cloud URL (`s3://bucket/key`, `az://container/key`, `gs://bucket/key`); ending it in `/` deletes \
 the whole folder recursively, which is why that form additionally requires `recursive: true`. \
 **This cannot be undone** unless the bucket has versioning on. Deleting a key that does not exist \
-is not an error. Refuses more than 10,000 objects in one call. Prefer `move_object` to an archive \
+is not an error. Prefer `move_object` to an archive \
 prefix when the data might still be wanted.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

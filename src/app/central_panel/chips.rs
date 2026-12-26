@@ -162,6 +162,7 @@ pub(crate) fn column_filter_chip_labels(
             let values = filters.get(&col)?;
             let label = match values.len() {
                 0 => return None,
+                1 if values.contains("") => format!("{name}: {}", octa::i18n::t("dialog.cf_empty")),
                 1 => format!("{name}: {}", values.iter().next()?),
                 n => format!(
                     "{name}: {}",

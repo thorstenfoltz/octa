@@ -50,6 +50,8 @@ filter it, save it, send it to whoever booked the room twice.
 - A row that **ends before it starts** is not drawn. The line above the
   timeline counts these; hover the note for their row numbers. They are
   usually typing mistakes worth fixing.
+- A row whose start or end is **not a date** (`tbd`, `31.02.2026`) is not drawn
+  either, and is counted the same way. An empty end is fine: that row is a point.
 - A row with **no start** is left out and counted.
 
 ## Moving around
@@ -81,7 +83,8 @@ octa --overlaps bookings.csv --overlaps-lane room --overlaps-label title
 ```
 
 prints the same overlaps table and **exits 1 when any overlap is found**,
-so a nightly check can catch a double booking. See
+so a nightly check can catch a double booking. It also exits 1 when a start or
+end cannot be read, since that row was not checked. See
 [`--overlaps`](../../cli/overlaps.md). The assistant's `find_overlaps`
 tool does the same; see
 [`find_overlaps`](../../mcp/tools/find_overlaps.md).

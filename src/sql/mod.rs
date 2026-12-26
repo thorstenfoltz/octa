@@ -56,10 +56,22 @@ pub use engine::{
 pub(crate) use engine::{cell_to_value, query_table};
 pub use workspace::{
     AttachKind, AttachedTable, Attachment, ColumnInspection, DataFeed, FileAttached, ImportSink,
-    ImportedTable, JobQuery, LibrariesUsed, LibraryUse, PagedResult, RegisteredTable, RunDone,
-    SqlWorkspace, TableInspection, TableOrigin, WriteMode, WriteReport, WriteTarget, attach_live,
-    dedupe_sql_name, duckdb_attach, library_notes, library_pushed, sanitize_sql_name,
+    ImportedTable, JobQuery, JobStop, LibrariesUsed, LibraryUse, PagedResult, RegisteredTable,
+    RunDone, SqlWorkspace, TableInspection, TableOrigin, WriteMode, WriteReport, WriteTarget,
+    attach_live, dedupe_sql_name, duckdb_attach, library_notes, library_pushed, sanitize_sql_name,
 };
+
+/// Keep the persistent DuckDB secrets of this computer
+/// (`~/.duckdb/stored_secrets`, made with the DuckDB command line) out of a
+/// session that runs SQL Octa did not write, or Octa's own private reads: an
+/// agent's SQL would reach those buckets with the user's keys, past every
+/// saved connection's Allow writes and Ask before the Assistant uses it.
+/// Must run before anything in the session touches a secret; DuckDB refuses
+/// the setting after that.
+pub fn forbid_stored_secrets(conn: &duckdb::Connection) -> Result<()> {
+    conn.execute_batch("SET allow_persistent_secrets = false")
+        .map_err(|e| anyhow::anyhow!("keeping DuckDB's stored secrets out: {e}"))
+}
 
 /// Execute `query` against `table`, returning a classified outcome.
 /// The table is exposed in SQL as `data`. Identifiers in the schema are
@@ -74,18 +86,6 @@ pub use workspace::{
 /// Every analysis Octa builds its own SQL for runs here (pivot, time series,
 /// Summary, cohorts), so a float column whose values fit a decimal is summed as
 /// that decimal: by the digits it shows, never with float noise.
-/// Keep the persistent DuckDB secrets of this computer
-/// (`~/.duckdb/stored_secrets`, made with the DuckDB command line) out of a
-/// session that runs SQL Octa did not write, or Octa's own private reads: an
-/// agent's SQL would reach those buckets with the user's keys, past every
-/// saved connection's Allow writes and Ask before the Assistant uses it.
-/// Must run before anything in the session touches a secret; DuckDB refuses
-/// the setting after that.
-pub fn forbid_stored_secrets(conn: &duckdb::Connection) -> Result<()> {
-    conn.execute_batch("SET allow_persistent_secrets = false")
-        .map_err(|e| anyhow::anyhow!("keeping DuckDB's stored secrets out: {e}"))
-}
-
 pub fn run_query(table: &DataTable, query: &str) -> Result<QueryOutcome> {
     let mut ws = SqlWorkspace::new()?;
     ws.set_active_table_summing(table)?;
@@ -107,6 +107,7 @@ pub fn run_query(table: &DataTable, query: &str) -> Result<QueryOutcome> {
                 row_tags: vec![None; row_count],
                 original: meta.original.clone(),
                 original_columns: meta.original_columns.clone(),
+                is_view: meta.is_view,
             });
         }
     }

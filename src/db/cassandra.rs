@@ -30,6 +30,7 @@ use scylla::value::{CqlValue, Row};
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
 
+use super::overview::{TableKind, names_only};
 use super::{
     DbConnection, DbConnector, DbEngine, DbWriteMode, DbWriteReport, Refusal, ServerError, auth,
     runtime,
@@ -202,7 +203,7 @@ fn contact_points(conn: &DbConnection) -> Vec<String> {
             .is_some_and(|v| !v.trim().is_empty())
     {
         let (host, port) = conn.dial_target();
-        return vec![format!("{host}:{port}")];
+        return vec![format!("{}:{port}", super::rest::url_host(host.trim()))];
     }
     conn.host
         .split(',')
@@ -212,7 +213,7 @@ fn contact_points(conn: &DbConnection) -> Vec<String> {
             if h.contains(':') && !h.starts_with('[') && h.matches(':').count() == 1 {
                 h.to_string()
             } else {
-                format!("{h}:{}", conn.port)
+                format!("{}:{}", super::rest::url_host(h), conn.port)
             }
         })
         .collect()
@@ -640,22 +641,29 @@ impl DbConnector for CassandraConnector {
         Ok(names)
     }
 
-    fn list_tables(&mut self, _catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+    fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(names_only(self.list_tables_with_kind(catalog, schema)?))
+    }
+
+    fn list_tables_with_kind(
+        &mut self,
+        _catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, TableKind)>> {
         let ks = schema.replace('\'', "''");
-        let mut names = Vec::new();
-        for cql in [
-            format!("SELECT table_name FROM system_schema.tables WHERE keyspace_name = '{ks}'"),
-            format!("SELECT view_name FROM system_schema.views WHERE keyspace_name = '{ks}'"),
+        let mut listed = Vec::new();
+        for (kind, name, place) in [
+            (TableKind::Table, "table_name", "tables"),
+            (TableKind::View, "view_name", "views"),
         ] {
+            let cql =
+                format!("SELECT {name} FROM system_schema.{place} WHERE keyspace_name = '{ks}'");
             let t = self.read(&cql, 0, usize::MAX)?;
-            names.extend(
-                t.rows
-                    .iter()
-                    .filter_map(|r| r.first().map(|c| c.to_string())),
-            );
+            let names = t.rows.iter().filter_map(|r| r.first());
+            listed.extend(names.map(|c| (c.to_string(), kind)));
         }
-        names.sort();
-        Ok(names)
+        listed.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(listed)
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {

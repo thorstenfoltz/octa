@@ -56,7 +56,7 @@ pub use attach::{
 };
 pub use libraries::{LibrariesUsed, LibraryUse, notes as library_notes, pushed as library_pushed};
 use session::Session;
-pub use session::{DataFeed, JobQuery, PagedResult, RunDone};
+pub use session::{DataFeed, JobQuery, JobStop, PagedResult, RunDone};
 pub use write::{WriteMode, WriteReport, WriteTarget};
 
 /// Origin of a registered workspace table. Recorded so the panel and the
@@ -145,8 +145,15 @@ pub struct SqlWorkspace {
     /// A second connection to the same database, for [`Self::run_job`]: a
     /// worker holds it while a query runs or `data` is copied, and the
     /// window keeps `conn`. Kept rather than cloned per run, so a `SET` or a
-    /// macro from one run is still there for the next.
+    /// macro from one run is still there for the next. **The window thread
+    /// never waits for this lock**: its holder can itself be waiting for rows
+    /// only the window hands over, and both then stand still for good.
     runner: Arc<Mutex<Connection>>,
+    /// Interrupts what `runner` is running, taken once so that asking for it
+    /// needs no lock.
+    runner_interrupt: Arc<duckdb::InterruptHandle>,
+    /// The other tabs a [`Self::copy_tables_job`] has still to land.
+    copying: Arc<session::Copying>,
     /// The libraries this workspace's queries used (see `libraries.rs`).
     libraries: BTreeMap<String, LibraryUse>,
     /// Tables holding servers' answers the last [`Self::use_libraries`]
@@ -190,7 +197,9 @@ impl SqlWorkspace {
             attachments: BTreeMap::new(),
             attached_tables_cache: std::cell::RefCell::new(BTreeMap::new()),
             sqlite_extension: None,
+            runner_interrupt: runner.interrupt_handle(),
             runner: Arc::new(Mutex::new(runner)),
+            copying: Arc::default(),
             libraries: BTreeMap::new(),
             pushed: Vec::new(),
             scan_copies: BTreeMap::new(),
@@ -206,7 +215,8 @@ impl SqlWorkspace {
     /// somebody wrote (it follows [`crate::sql::by_moment`]): Octa's own
     /// queries move their columns to one clock themselves. Returns whether
     /// anything changed, and then the tables registered before are to be
-    /// registered again.
+    /// registered again. While a worker holds the runner nothing changes: ask
+    /// again.
     pub fn set_by_moment(&mut self, on: bool) -> Result<bool> {
         if self.by_moment == on {
             return Ok(false);
@@ -216,11 +226,14 @@ impl SqlWorkspace {
         } else {
             "RESET TimeZone"
         };
+        let runner = match self.runner.try_lock() {
+            Ok(runner) => runner,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+            Err(_) => return Err(anyhow!("the SQL worker stopped")),
+        };
         self.conn.execute_batch(zone)?;
-        self.runner
-            .lock()
-            .map_err(|_| anyhow!("the SQL worker stopped"))?
-            .execute_batch(zone)?;
+        runner.execute_batch(zone)?;
+        drop(runner);
         self.by_moment = on;
         Ok(true)
     }
@@ -265,16 +278,6 @@ impl SqlWorkspace {
             Ok(_) => Ok(()),
             Err(e) => Err(e.to_string()),
         }
-    }
-
-    /// A handle that interrupts whatever the runner connection is running,
-    /// for a job's Cancel.
-    pub fn runner_interrupt(&self) -> Result<Arc<duckdb::InterruptHandle>> {
-        Ok(self
-            .runner
-            .lock()
-            .map_err(|_| anyhow!("the SQL worker stopped"))?
-            .interrupt_handle())
     }
 
     /// List `data` as the active tab's, `rows` long, after a
@@ -427,9 +430,11 @@ impl SqlWorkspace {
             .reader_for_path(path)
             .ok_or_else(|| anyhow!("no reader for {}", path.display()))?;
         let table = match inner_table {
-            Some(t) => reader.read_table(path, t)?,
-            None => reader.read_file(path)?,
-        };
+            Some(t) => reader.read_table(path, t),
+            None => reader.read_file(path),
+        }
+        .map_err(crate::formats::damage::explained)?;
+        crate::formats::partial_reads::note_damage(path, &table);
         let origin = TableOrigin::File {
             path: path.to_path_buf(),
             inner_table: inner_table.map(|s| s.to_string()),

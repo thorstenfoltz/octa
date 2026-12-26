@@ -5,6 +5,7 @@ use crate::i18n::t;
 
 /// One hand-typed value: which row (by its key), which column, what value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CellEdit {
     /// The row's values in the key columns, in `SetCells::key` order.
     pub row: Vec<String>,
@@ -18,6 +19,7 @@ pub struct CellEdit {
 /// each edit names its row by the values of the key column(s), usually an
 /// ID: "price = 9.99 in the row where id = 1042".
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetCells {
     /// The column(s) that identify a row.
     pub key: Vec<String>,

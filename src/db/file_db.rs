@@ -79,7 +79,8 @@ pub(crate) trait FileDb: 'static {
     fn interrupter(conn: &Self::Conn) -> Box<dyn Fn() + Send>;
     fn query(conn: &Self::Conn, sql: &str) -> Result<DataTable>;
     fn execute(conn: &Self::Conn, sql: &str) -> Result<u64>;
-    /// The tables and views of `schema`, one per row in the first column.
+    /// The tables and views of `schema`, one per row: the name, then the
+    /// type word (`VIEW` for a view).
     fn tables_sql(schema: &str) -> String;
 }
 
@@ -185,8 +186,20 @@ impl<E: FileDb> DbConnector for FileConnector<E> {
     }
 
     fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(super::overview::names_only(
+            self.list_tables_with_kind(catalog, schema)?,
+        ))
+    }
+
+    fn list_tables_with_kind(
+        &mut self,
+        catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, super::overview::TableKind)>> {
         super::reject_catalog(E::ENGINE, catalog)?;
-        Ok(first_column(&self.query(&E::tables_sql(schema))?))
+        Ok(super::overview::named_kinds(
+            &self.query(&E::tables_sql(schema))?,
+        ))
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {

@@ -224,18 +224,20 @@ pub fn render_timeline_view(
                 open = true;
             }
         }
-        if !tl.bad_rows.is_empty() {
-            let rows: Vec<String> = tl
-                .bad_rows
+        for (left_out, key) in [
+            (&tl.bad_rows, "timeline.bad"),
+            (&tl.unreadable, "timeline.unreadable"),
+        ] {
+            if left_out.is_empty() {
+                continue;
+            }
+            let rows: Vec<String> = left_out
                 .iter()
                 .take(20)
                 .map(|r| (r + 1).to_string())
                 .collect();
-            ui.label(
-                RichText::new(t("timeline.bad").replace("{n}", &tl.bad_rows.len().to_string()))
-                    .color(warn),
-            )
-            .on_hover_text(format!("{}\n{}", t("timeline.bad_hint"), rows.join(", ")));
+            ui.label(RichText::new(t(key).replace("{n}", &left_out.len().to_string())).color(warn))
+                .on_hover_text(format!("{}\n{}", t("timeline.bad_hint"), rows.join(", ")));
         }
         if tl.skipped > 0 {
             ui.label(

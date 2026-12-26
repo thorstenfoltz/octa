@@ -83,6 +83,7 @@ impl FormatReader for DuckDbReader {
             .db_meta
             .as_ref()
             .ok_or_else(|| anyhow!("DuckDB write requires a table loaded from a database"))?;
+        meta.refuse_view()?;
         table.refuse_variant_changes(&[])?;
 
         let mut conn = Connection::open(path)
@@ -233,6 +234,27 @@ impl FormatReader for DuckDbReader {
         Ok(Some(list_user_tables(path)?))
     }
 
+    fn list_views(&self, path: &Path) -> Result<Vec<TableInfo>> {
+        let conn = open_existing(path)?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT schema_name, view_name FROM {USER_VIEWS} \
+             ORDER BY (schema_name = 'main') DESC, schema_name, view_name"
+        ))?;
+        let names: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(names
+            .into_iter()
+            .map(|(schema, name)| TableInfo {
+                columns: read_table_columns(&conn, &schema, &name).unwrap_or_default(),
+                name,
+                schema: Some(schema),
+                // Counting would run the view's query.
+                row_count: None,
+            })
+            .collect())
+    }
+
     fn read_table(&self, path: &Path, table: &str) -> Result<DataTable> {
         // Accept either a bare table name (defaults to `main`) or the
         // `schema.table` of `TableInfo::qualified_name`. Either part may hold
@@ -272,6 +294,11 @@ impl FormatReader for DuckDbReader {
         // file-unchanged-between-load-and-save assumption diff-saves already
         // make). Files that were saved before keep using their id column.
         let has_row_id = has_row_id_column(&conn, schema_str, &table_name)?;
+        let is_view: bool = conn.query_row(
+            &format!("SELECT count(*) > 0 FROM {USER_VIEWS} AND schema_name = ? AND view_name = ?"),
+            [schema_str, &table_name],
+            |r| r.get(0),
+        )?;
 
         let mut columns = read_table_columns(&conn, schema_str, &table_name)?;
         let table_q = qualified_quote(schema_str, &table_name);
@@ -298,7 +325,12 @@ impl FormatReader for DuckDbReader {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let tag_col = if has_row_id {
+        // A view has no rows of its own: its tags count them, in the order its
+        // query gives.
+        let order = if is_view { "" } else { " ORDER BY 1" };
+        let tag_col = if is_view {
+            "0".to_string()
+        } else if has_row_id {
             format!(
                 "COALESCE({ROW_ID_COL}, {})",
                 missing_id_sql(&conn, &table_q)?
@@ -306,7 +338,7 @@ impl FormatReader for DuckDbReader {
         } else {
             "rowid".to_string()
         };
-        let sql = format!("SELECT {tag_col}, {select_cols} FROM {from} ORDER BY 1");
+        let sql = format!("SELECT {tag_col}, {select_cols} FROM {from}{order}");
         let mut stmt = conn.prepare(&sql)?;
         let col_count = columns.len();
 
@@ -317,7 +349,11 @@ impl FormatReader for DuckDbReader {
         let zones = column_zones(&columns);
         let mut q = stmt.query([])?;
         while let Some(r) = q.next()? {
-            let tag: i64 = r.get(0)?;
+            let tag: i64 = if is_view {
+                rows.len() as i64
+            } else {
+                r.get(0)?
+            };
             let mut row: Vec<CellValue> = Vec::with_capacity(col_count);
             for (i, tz) in zones.iter().enumerate() {
                 let v = duckdb_value_to_cell_tz(r.get_ref(i + 1)?, tz.as_deref());
@@ -353,11 +389,15 @@ impl FormatReader for DuckDbReader {
                 row_tags,
                 original,
                 original_columns,
+                is_view,
             }),
             ..DataTable::empty()
         })
     }
 }
+
+/// The views the user made, as the start of a query on them.
+const USER_VIEWS: &str = "duckdb_views() WHERE NOT internal AND database_name = current_database()";
 
 /// The database at `path`, which must exist: `Connection::open` creates a
 /// missing file, so a read of a mistyped name left an empty database behind.
@@ -420,10 +460,16 @@ fn raw_types(conn: &Connection, schema: &str, table: &str) -> Result<HashMap<Str
     Ok(types)
 }
 
-/// Whether the driver cannot hand over a value of DuckDB's type `ty`: it panics on
-/// a nanosecond time and refuses a `VARIANT`. Both are read as DuckDB's own text.
+/// Whether the driver cannot hand over a value of DuckDB's type `ty` as what it is:
+/// it panics on a nanosecond time, refuses a `VARIANT`, drops the offset of a
+/// `TIMETZ` and gives the stored bytes of a `BIT` or a `BIGNUM`, also inside a list
+/// or struct. All are read as DuckDB's own text.
 pub(crate) fn reads_as_text(ty: &str) -> bool {
-    ty.eq_ignore_ascii_case("TIME_NS") || is_variant_type(ty)
+    ty.eq_ignore_ascii_case("TIME_NS")
+        || is_variant_type(ty)
+        || ["BIT", "BIGNUM", "TIME WITH TIME ZONE"]
+            .iter()
+            .any(|name| crate::data::names_duckdb_type(ty, name))
 }
 
 /// Column `name` of DuckDB's type `ty` as a `SELECT` lists it, see [`reads_as_text`].

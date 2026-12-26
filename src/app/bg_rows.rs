@@ -40,11 +40,15 @@ impl OctaApp {
             // A CSV row further down may hold more fields than the first part
             // did: columns are added for it, and a banner showing the count
             // (or none yet) says so.
-            let said = octa::formats::csv_reader::longer_rows_note(&tab.table);
+            let note = |table: &octa::data::DataTable| {
+                let longer = octa::formats::csv_reader::longer_rows_note(table);
+                octa::formats::damage::note_before(table, longer)
+            };
+            let said = note(&tab.table);
             let widened =
                 octa::formats::csv_reader::widen_for_longer_rows(&mut tab.table, &mut buf);
             if widened || (said.is_some() && tab.parse_error_banner == said) {
-                tab.parse_error_banner = octa::formats::csv_reader::longer_rows_note(&tab.table);
+                tab.parse_error_banner = note(&tab.table);
             }
             cast_chunk(
                 &mut buf,

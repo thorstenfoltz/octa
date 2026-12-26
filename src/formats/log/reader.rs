@@ -36,7 +36,7 @@ impl FormatReader for LogReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = crate::data::encoding::read_to_string_detected(path)?;
+        let (content, bad) = crate::formats::damage::read_text(path)?;
         let lines: Vec<&str> = content.lines().collect();
         let ctx = ParseCtx {
             year: file_year(path),
@@ -55,6 +55,7 @@ impl FormatReader for LogReader {
         );
         table.source_path = Some(path.to_string_lossy().to_string());
         table.format_name = Some(LOG_READER.to_string());
+        table.damage.extend(bad);
         Ok(table)
     }
 }

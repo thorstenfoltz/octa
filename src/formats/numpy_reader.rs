@@ -115,7 +115,7 @@ fn npz_entry_bytes(path: &Path, array: &str) -> Result<Vec<u8>> {
     let mut entry = archive
         .by_name(&entry_name)
         .with_context(|| format!("no array '{array}' in .npz archive"))?;
-    let mut out = Vec::with_capacity(entry.size() as usize);
+    let mut out = Vec::new();
     entry.read_to_end(&mut out).context("reading .npz entry")?;
     Ok(out)
 }
@@ -130,10 +130,21 @@ fn npy_bytes_to_table(bytes: &[u8]) -> Result<DataTable> {
     let (rows, cols) = match shape.as_slice() {
         [] => (1, 1),            // 0-D scalar -> single cell
         [n] => (*n as usize, 1), // 1-D -> column vector
-        [r, rest @ ..] => (*r as usize, rest.iter().product::<u64>() as usize),
+        [r, rest @ ..] => {
+            let cols = rest.iter().try_fold(1u64, |a, d| a.checked_mul(*d));
+            (
+                *r as usize,
+                cols.context("its shape is too large")? as usize,
+            )
+        }
     };
 
     let flat = read_cells(npy, &dtype)?;
+    // An array without columns states rows that nothing in the file backs.
+    let rows = if cols == 0 { 0 } else { rows };
+    if rows.checked_mul(cols) != Some(flat.len()) {
+        bail!("its shape does not fit the {} values it holds", flat.len());
+    }
     // A row-major (C-order) array fills column-by-column within each row.
     let mut data_rows: Vec<Vec<CellValue>> = Vec::with_capacity(rows);
     for r in 0..rows {

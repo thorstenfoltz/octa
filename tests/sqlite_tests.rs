@@ -455,3 +455,64 @@ fn a_text_column_of_numbers_does_not_stop_an_edit_beside_it() {
     );
     assert_eq!(t.rows[0][2], CellValue::Int(99));
 }
+
+/// The save took the row out of the file. Undo brings it back into the tab, and
+/// the next save has to add it: it used to look for the row under its old
+/// number, find none and refuse, on every try.
+#[test]
+fn a_deleted_row_undone_after_a_save_is_added_again() {
+    let f = NamedTempFile::with_suffix(".sqlite").unwrap();
+    seed_users_db(f.path());
+    let all = "SELECT id || ' ' || name || ' ' || score FROM users ORDER BY id";
+    let before = literals(f.path(), all);
+    let mut t = SqliteReader.read_table(f.path(), "users").unwrap();
+    t.delete_row(1);
+    save_again(f.path(), &mut t);
+    assert_eq!(literals(f.path(), all).len(), 2);
+    assert!(t.undo());
+    save_again(f.path(), &mut t);
+    assert_eq!(literals(f.path(), all), before);
+}
+
+/// A view asked for by name failed with "no such column: rowid".
+#[test]
+fn a_view_is_listed_apart_read_and_never_written() {
+    let f = NamedTempFile::with_suffix(".sqlite").unwrap();
+    seed(
+        f.path(),
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, price REAL);
+         INSERT INTO items VALUES (1, 'pen', 2.5), (2, 'desk', 90), (3, 'ink', 4);
+         CREATE VIEW totals AS SELECT name, price * 2 AS twice, id + 1 AS next, NULL AS none
+         FROM items WHERE price < 10 ORDER BY id DESC;",
+    );
+    let names = |tables: Vec<octa::formats::TableInfo>| -> Vec<String> {
+        tables.into_iter().map(|t| t.name).collect()
+    };
+    assert_eq!(
+        names(SqliteReader.list_tables(f.path()).unwrap().unwrap()),
+        ["items"]
+    );
+    let views = SqliteReader.list_views(f.path()).unwrap();
+    assert_eq!((views[0].columns.len(), views[0].row_count), (4, None));
+    assert_eq!(names(views), ["totals"]);
+
+    let mut t = SqliteReader.read_table(f.path(), "totals").unwrap();
+    // In the order its query gives, each expression typed by its values.
+    assert_eq!(
+        t.rows[0][..3],
+        [
+            CellValue::String("ink".into()),
+            CellValue::Float(8.0),
+            CellValue::Int(4)
+        ]
+    );
+    let types: Vec<&str> = t.columns.iter().map(|c| c.data_type.as_str()).collect();
+    assert_eq!(types, ["Utf8", "Float64", "Int64", "Utf8"]);
+
+    let before = std::fs::read(f.path()).unwrap();
+    t.set(0, 0, CellValue::String("x".into()));
+    t.apply_edits();
+    let e = SqliteReader.write_file(f.path(), &t).unwrap_err();
+    assert!(e.to_string().contains("'totals' is a view"), "{e:#}");
+    assert_eq!(std::fs::read(f.path()).unwrap(), before);
+}

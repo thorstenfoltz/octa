@@ -1,32 +1,38 @@
 # vi: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite và khoảng ba mươi định dạng dữ liệu khác hiển thị ngay dưới dạng bảng. Sắp xếp, lọc, tìm kiếm, chỉnh sửa và truy vấn SQL ngay trên máy tính cục bộ."
+short = "Phần mềm xem, chỉnh sửa và phân tích bảng dữ liệu với hơn 50 định dạng như CSV, XLSX, Parquet, JSON và SQLite. Miễn phí, mã nguồn mở, không cần tài khoản hay đám mây."
 
 long = """
-Octa mở các tệp Parquet, CSV, XLSX, SQLite, DuckDB và JSON cùng khoảng ba mươi định dạng dữ liệu khác trực tiếp dưới dạng bảng. Không cần nhập dữ liệu, thiết lập hay tệp dự án.
+Octa là phần mềm xem, chỉnh sửa và phân tích bảng dữ liệu trên máy tính. Ngoài CSV và XLSX, Octa còn mở được Parquet, JSON, SQLite, SAS và SPSS, tổng cộng hơn 50 định dạng. Phần mềm cũng đọc được các bảng nằm trong tài liệu PDF.
 
-Bảng có thể được sắp xếp, lọc và tìm kiếm; ô, cột và hàng đều chỉnh sửa được, mọi thay đổi đều có thể hoàn tác. Mỗi tệp đang mở đều sẵn có trong DuckDB dưới dạng bảng SQL, và nhiều tệp có thể được nối trong cùng một truy vấn. Ngoài ra còn có biểu đồ, thống kê theo cột, phát hiện trùng lặp và giá trị ngoại lai, bảng tổng hợp và so sánh hai tệp. Tệp Parquet với hàng triệu dòng được tải ở chế độ nền.
+Bảng có thể được sắp xếp, lọc, tìm kiếm, còn giá trị thì sửa ngay trong ô. Khi cần làm sạch dữ liệu, Octa tìm ra các hàng trùng lặp, giá trị ngoại lai, giá trị bị thiếu và những cột chứa dữ liệu cá nhân. Biểu đồ, bảng tổng hợp (pivot), tương quan và dự báo đều có sẵn, kèm theo tính năng so sánh hai tệp.
 
-Dữ liệu trên Amazon S3, Azure Blob Storage và Google Cloud Storage, hoặc trong PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery và các cơ sở dữ liệu khác, mở được trực tiếp; quyền ghi mặc định bị tắt. Trợ lý AI tùy chọn trả lời các câu hỏi về dữ liệu bằng ngôn ngữ thông thường, với khóa API riêng hoặc mô hình cục bộ qua Ollama, và không hoạt động cho đến khi được cấu hình.
+Các tệp đang mở có thể được truy vấn bằng SQL, kể cả nhiều tệp cùng lúc, chẳng hạn một tệp CSV và một cơ sở dữ liệu SQLite. Với tệp có hàng triệu dòng, những dòng đầu tiên hiện ra ngay, phần còn lại được tải trong nền.
 
-Việc xử lý diễn ra cục bộ trên máy tính của người dùng, trừ khi tính năng được dùng cần đến API bên ngoài. Giao diện có 35 ngôn ngữ. Octa là phần mềm tự do theo giấy phép MIT: https://github.com/thorstenfoltz/octa
+Octa kết nối với 22 hệ quản trị cơ sở dữ liệu, trong đó có PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks và BigQuery. Tệp lưu trên Amazon S3, Azure Blob Storage và Google Cloud Storage cũng mở được trực tiếp.
+
+Octa có trợ lý AI, nhưng không bắt buộc phải dùng. Trợ lý trả lời câu hỏi về bảng đang mở và chỉ hoạt động sau khi đã thiết lập khóa API hoặc mô hình chạy trên máy. Mọi tính năng khác đều chạy bình thường mà không cần AI.
+
+Octa chạy ngay trên máy tính cá nhân, không cần tài khoản, không cần đám mây và không thu thập dữ liệu sử dụng. Dữ liệu chỉ rời khỏi máy khi dùng các tính năng cần dịch vụ bên ngoài, ví dụ cơ sở dữ liệu trên đám mây hoặc mô hình AI trực tuyến.
+
+Octa là phần mềm miễn phí, mã nguồn mở theo giấy phép MIT. Giao diện có tiếng Việt và 34 ngôn ngữ khác. Mã nguồn được đăng trên GitHub: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Khoảng ba mươi định dạng: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata và hơn nữa",
-  "SQL DuckDB trực tiếp trên bất kỳ tệp nào đang mở, không cần nhập",
-  "Sắp xếp, lọc và tìm kiếm bằng văn bản thường, ký tự đại diện hoặc biểu thức chính quy",
-  "Chỉnh sửa ô, cột và hàng, hoàn tác đầy đủ; chỉ các thay đổi được ghi vào cơ sở dữ liệu",
-  "Biểu đồ trong tab riêng, xuất ra PNG, SVG hoặc PDF",
-  "So sánh hai tệp theo từng dòng hoặc từng bản ghi",
-  "Thống kê theo cột, phát hiện trùng lặp và giá trị ngoại lai, bảng tổng hợp",
-  "Tệp Parquet với hàng triệu dòng được tải ở chế độ nền",
-  "Truy cập trực tiếp Amazon S3, Azure Blob Storage và Google Cloud Storage",
-  "Kết nối với PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery và các hệ khác",
-  "Trợ lý AI tùy chọn với khóa API riêng hoặc mô hình cục bộ",
-  "Kèm công cụ dòng lệnh và máy chủ Model Context Protocol",
-  "Giao diện 35 ngôn ngữ",
-  "Phần mềm tự do, mã nguồn mở, giấy phép MIT",
+  "Hơn 50 định dạng, gồm CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS và Stata",
+  "Phù hợp với các tệp có hàng triệu dòng",
+  "Sắp xếp, lọc và tìm kiếm, khi cần có thể dùng ký tự đại diện hoặc biểu thức chính quy",
+  "Chỉnh sửa ô, hàng và cột ngay trong bảng",
+  "Lưu theo định dạng gốc hoặc định dạng khác, ví dụ từ CSV sang Parquet",
+  "Truy vấn SQL trên các tệp đang mở, kể cả nhiều tệp cùng lúc",
+  "Tìm hàng trùng lặp, giá trị ngoại lai, giá trị bị thiếu và dữ liệu cá nhân",
+  "Tạo biểu đồ và lưu thành PNG, SVG hoặc PDF",
+  "Bảng tổng hợp (pivot), thống kê cột, tương quan và dự báo",
+  "So sánh hai tệp và hiển thị khác biệt theo từng hàng",
+  "Kết nối 22 cơ sở dữ liệu, gồm PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks và BigQuery",
+  "Truy cập Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP và WebDAV",
+  "Trợ lý AI chỉ khi muốn dùng, với khóa API riêng hoặc mô hình chạy trên máy qua Ollama",
+  "Phần mềm miễn phí, mã nguồn mở, không tài khoản, không đám mây, không thu thập dữ liệu",
 ]
 
 [fields]

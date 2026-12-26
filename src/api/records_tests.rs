@@ -62,3 +62,24 @@ fn extend_folds_arrays_and_single_objects_alike() {
     extend(&mut acc, Value::Null);
     assert_eq!(acc.len(), 3);
 }
+
+#[test]
+fn rows_are_found_where_a_file_has_them_and_deeper_in_pages() {
+    let top = json!({"meta": {"n": 1}, "links": [], "results": [{"id": 1}]});
+    let deep = json!({"id": 1, "address": {"phones": [{"no": 1}]}});
+    let both = json!({"a": {"b": [{"x": 1}]}, "rows": [{"id": 1}]});
+    let none = json!({"id": 1, "tags": ["a"]});
+    let plain = json!([{"id": 1}]);
+    let empty = json!({"meta": {"n": 1}, "results": []});
+    for (body, record, in_pages) in [
+        (&top, Some("/results"), Some("/results")),
+        (&deep, None, Some("/address/phones")),
+        (&both, Some("/rows"), Some("/rows")),
+        (&none, None, None),
+        (&plain, None, None),
+        (&empty, None, Some("/results")),
+    ] {
+        assert_eq!(find_rows(body, false).as_deref(), record, "{body}");
+        assert_eq!(find_rows(body, true).as_deref(), in_pages, "{body}");
+    }
+}

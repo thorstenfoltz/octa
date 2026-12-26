@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::bail;
+use anyhow::{Context, bail};
 
 use super::{DbConnector, paged_sql};
 use crate::data::{ColumnInfo, DataTable};
@@ -147,19 +147,108 @@ pub fn export_tables(
     cancel: &AtomicBool,
 ) -> anyhow::Result<Vec<TableOutcome>> {
     std::fs::create_dir_all(&req.dir)?;
+    export_each(
+        conn,
+        req,
+        &req.dir,
+        &|path| Ok(path.exists().then(|| path.to_path_buf())),
+        &|path| Ok(path.to_path_buf()),
+        progress,
+        cancel,
+    )
+}
+
+/// A cloud folder as an export's destination: `prefix` inside `provider`
+/// (ending in `/`, or empty for the top), and `url` the same folder as an
+/// address, which the outcomes name.
+pub struct CloudFolder<'a> {
+    pub provider: &'a dyn crate::cloud::CloudProvider,
+    pub prefix: String,
+    pub url: String,
+    /// Blocks of one file uploaded at once.
+    pub parallel: usize,
+}
+
+/// [`export_tables`] into a cloud folder (`req.dir` is not used). Each table
+/// is written to a temp folder first, as into a folder on this computer, and
+/// uploaded as soon as it is complete, then deleted here: the computer holds
+/// one table at a time, and the folder in the cloud only ever sees complete
+/// files.
+pub fn export_tables_to_cloud(
+    conn: &mut dyn DbConnector,
+    req: &ExportRequest,
+    dest: &CloudFolder<'_>,
+    progress: &dyn Fn(Progress),
+    cancel: &AtomicBool,
+) -> anyhow::Result<Vec<TableOutcome>> {
+    let temp = tempfile::tempdir()?;
+    let key = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        (
+            format!("{}{name}", dest.prefix),
+            format!("{}{name}", dest.url),
+        )
+    };
+    export_each(
+        conn,
+        req,
+        temp.path(),
+        &|path| {
+            let (key, url) = key(path);
+            let there = dest
+                .provider
+                .exists(&key)
+                .with_context(|| format!("checking whether {url} is already there"))?;
+            Ok(there.then(|| PathBuf::from(url)))
+        },
+        &|path| {
+            let (key, url) = key(path);
+            let sent = crate::cloud::upload_file(dest.provider, path, &key, dest.parallel);
+            let _ = std::fs::remove_file(path);
+            sent.with_context(|| format!("uploading to {url}"))?;
+            Ok(PathBuf::from(url))
+        },
+        progress,
+        cancel,
+    )
+}
+
+/// The loop of both: each table into `dir`, then `place`d where it belongs,
+/// which names it for the outcome. `there` names the file of that name
+/// already where it would go; when it cannot tell, the table fails, since
+/// writing on might replace a file the user wanted kept.
+fn export_each(
+    conn: &mut dyn DbConnector,
+    req: &ExportRequest,
+    dir: &Path,
+    there: &dyn Fn(&Path) -> anyhow::Result<Option<PathBuf>>,
+    place: &dyn Fn(&Path) -> anyhow::Result<PathBuf>,
+    progress: &dyn Fn(Progress),
+    cancel: &AtomicBool,
+) -> anyhow::Result<Vec<TableOutcome>> {
     let mut used = HashSet::new();
     let mut out = Vec::with_capacity(req.tables.len());
     for (index, table) in req.tables.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let path = req.dir.join(file_name(table, req.format, &mut used));
-        if path.exists() && !req.overwrite {
-            out.push(TableOutcome::Skipped {
-                table: table.clone(),
-                path,
-            });
-            continue;
+        let path = dir.join(file_name(table, req.format, &mut used));
+        if !req.overwrite {
+            let kept = match there(&path) {
+                Ok(None) => None,
+                Ok(Some(path)) => Some(TableOutcome::Skipped {
+                    table: table.clone(),
+                    path,
+                }),
+                Err(e) => Some(TableOutcome::Failed {
+                    table: table.clone(),
+                    error: format!("{e:#}"),
+                }),
+            };
+            if let Some(outcome) = kept {
+                out.push(outcome);
+                continue;
+            }
         }
         let report = |rows| {
             progress(Progress {
@@ -170,17 +259,21 @@ pub fn export_tables(
             })
         };
         report(0);
-        out.push(match export_one(conn, req, table, &path, &report, cancel) {
-            Ok(rows) => TableOutcome::Written {
-                table: table.clone(),
-                path,
-                rows,
+        out.push(
+            match export_one(conn, req, table, &path, &report, cancel)
+                .and_then(|rows| Ok((rows, place(&path)?)))
+            {
+                Ok((rows, path)) => TableOutcome::Written {
+                    table: table.clone(),
+                    path,
+                    rows,
+                },
+                Err(e) => TableOutcome::Failed {
+                    table: table.clone(),
+                    error: format!("{e:#}"),
+                },
             },
-            Err(e) => TableOutcome::Failed {
-                table: table.clone(),
-                error: format!("{e:#}"),
-            },
-        });
+        );
     }
     Ok(out)
 }

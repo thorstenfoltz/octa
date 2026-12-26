@@ -14,6 +14,7 @@
 //! wildcard `.` does not.
 
 use crate::data::conditional_format::CondOp;
+use crate::data::decimal::Exact;
 use crate::data::is_numeric_data_type;
 use crate::db::DbEngine;
 
@@ -44,6 +45,8 @@ pub enum ViewFilter {
         op: CondOp,
         value: String,
         case_sensitive: bool,
+        /// Whether the column holds numbers.
+        numbers: bool,
     },
     /// The search box in Plain mode: any of `columns` contains `needle`.
     Contains {
@@ -229,8 +232,8 @@ impl ViewFilter {
         case_sensitive: bool,
     ) -> Option<Self> {
         let ordering = matches!(op, CondOp::Gt | CondOp::Lt | CondOp::Ge | CondOp::Le);
-        let numeric = is_numeric_data_type(data_type)
-            && value.trim().parse::<f64>().is_ok_and(f64::is_finite);
+        let numbers = is_numeric_data_type(data_type);
+        let numeric = numbers && value.trim().parse::<f64>().is_ok_and(f64::is_finite);
         if ordering && !numeric {
             return None;
         }
@@ -239,6 +242,7 @@ impl ViewFilter {
             op,
             value: value.to_string(),
             case_sensitive,
+            numbers,
         })
     }
 
@@ -250,7 +254,15 @@ impl ViewFilter {
                 op,
                 value,
                 case_sensitive,
-            } => compare_sql(e, &e.quote_ident(column), *op, value, *case_sensitive),
+                numbers,
+            } => compare_sql(
+                e,
+                &e.quote_ident(column),
+                *op,
+                value,
+                *case_sensitive,
+                *numbers,
+            ),
             ViewFilter::Contains {
                 columns,
                 needle,
@@ -341,23 +353,30 @@ fn values_sql(e: DbEngine, q: &str, values: &[String]) -> String {
 /// `rule_matches` on the cell's text. A missing cell reads as `""`, which is
 /// not a number, so in memory it compares as text: `"" < "1000"` holds and
 /// `"" > "1000"` does not. Hence `IS NULL OR` on the `<` side only.
-fn compare_sql(e: DbEngine, q: &str, op: CondOp, value: &str, cs: bool) -> String {
+///
+/// Equal is the same text or, in a column of `numbers`, the same number.
+// ponytail: a text column on the server is compared as text only, so `42.0`
+// written as text is not 42 there. No column of numbers looks like that.
+fn compare_sql(e: DbEngine, q: &str, op: CondOp, value: &str, cs: bool, numbers: bool) -> String {
     let number = || float_lit(value.trim().parse::<f64>().unwrap_or(0.0));
+    let equal = || {
+        let text = format!("{} = {}", folded(e, q, cs), folded_lit(e, value, cs));
+        match Exact::parse(value.trim()).filter(|_| numbers) {
+            Some(n) => format!("({text} OR {q} = {})", n.text()),
+            None => text,
+        }
+    };
     match op {
         CondOp::Empty => blank(e, q),
         CondOp::NotEmpty => present(e, q),
         CondOp::Gt => format!("{q} > {}", number()),
         CondOp::Ge => format!("{q} >= {}", number()),
-        CondOp::Lt => format!("{q} IS NULL OR {q} < {}", number()),
-        CondOp::Le => format!("{q} IS NULL OR {q} <= {}", number()),
+        CondOp::Lt => format!("{q} < {}", number()),
+        CondOp::Le => format!("{q} <= {}", number()),
         CondOp::Eq if value.is_empty() => blank(e, q),
         CondOp::Ne if value.is_empty() => present(e, q),
-        CondOp::Eq => format!("{} = {}", folded(e, q, cs), folded_lit(e, value, cs)),
-        CondOp::Ne => format!(
-            "{q} IS NULL OR {} <> {}",
-            folded(e, q, cs),
-            folded_lit(e, value, cs)
-        ),
+        CondOp::Eq => equal(),
+        CondOp::Ne => format!("{q} IS NULL OR NOT ({})", equal()),
         CondOp::Contains if value.is_empty() => "1 = 1".to_string(),
         CondOp::NotContains if value.is_empty() => "1 = 0".to_string(),
         CondOp::Contains => contains_sql(e, q, value, cs),

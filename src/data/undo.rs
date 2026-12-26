@@ -6,6 +6,21 @@
 
 use super::{CellValue, ColumnInfo, DataTable, MarkColor, MarkKey};
 
+/// A row that was taken out, with everything its undo puts back.
+#[derive(Debug, Clone)]
+pub struct DeletedRow {
+    /// Where it stood in the table before any row was taken out.
+    pub index: usize,
+    pub data: Vec<CellValue>,
+    /// Source-row identity if this row came from a DB-backed table or a sheet.
+    /// Restored alongside the row data on undo so subsequent saves don't
+    /// mistake the resurrected row for a fresh INSERT, until a save takes the
+    /// row out of the file ([`DataTable::forget_deleted_places`]).
+    pub db_tag: Option<i64>,
+    /// The row's own marks and those of its cells, put back by the undo.
+    pub marks: Vec<(MarkKey, MarkColor)>,
+}
+
 /// An undoable action on the data table.
 #[derive(Debug, Clone)]
 pub enum UndoAction {
@@ -22,16 +37,8 @@ pub enum UndoAction {
     InsertRow {
         index: usize,
     },
-    DeleteRow {
-        index: usize,
-        data: Vec<CellValue>,
-        /// Source-row identity if this row came from a DB-backed table.
-        /// Restored alongside the row data on undo so subsequent saves don't
-        /// mistake the resurrected row for a fresh INSERT.
-        db_tag: Option<i64>,
-        /// The row's own marks and those of its cells, put back by the undo.
-        marks: Vec<(MarkKey, MarkColor)>,
-    },
+    /// One row or many, lowest first.
+    DeleteRows(Vec<DeletedRow>),
     InsertColumn {
         index: usize,
         name: String,
@@ -137,16 +144,8 @@ impl DataTable {
                         column.data_type = data_type;
                     }
                 }
-                UndoAction::InsertRow { index } => self.row_out(index),
-                UndoAction::DeleteRow {
-                    index,
-                    data,
-                    db_tag,
-                    marks,
-                } => {
-                    self.row_in(index, data, db_tag);
-                    self.marks.extend(marks);
-                }
+                UndoAction::InsertRow { index } => self.rows_out(&[index]),
+                UndoAction::DeleteRows(rows) => self.rows_in(rows),
                 UndoAction::InsertColumn { index, .. } => {
                     self.column_out(index);
                 }
@@ -248,7 +247,7 @@ impl DataTable {
             self.undo_stack.push(UndoAction::Batch(undone));
             return true;
         }
-        if let Some(action) = self.redo_stack.pop() {
+        if let Some(mut action) = self.redo_stack.pop() {
             self.structural_changes |= action.changes_structure();
             match action.clone() {
                 UndoAction::CellEdit {
@@ -264,16 +263,23 @@ impl DataTable {
                     self.edits.insert((row, col), new_value);
                 }
                 UndoAction::InsertRow { index } => {
-                    self.row_in(index, vec![CellValue::Null; self.columns.len()], None);
+                    self.empty_row_in(index);
                 }
-                UndoAction::DeleteRow { index, .. } => self.row_out(index),
+                UndoAction::DeleteRows(rows) => {
+                    // Taken afresh: a save since the undo gave them new places.
+                    let places: Vec<usize> = rows.iter().map(|r| r.index).collect();
+                    action = UndoAction::DeleteRows(self.take_rows(&places));
+                }
                 UndoAction::InsertColumn {
                     index,
                     name,
                     data_type,
                 } => self.column_in(index, ColumnInfo { name, data_type }, Vec::new(), None),
                 UndoAction::DeleteColumn { index, .. } => {
-                    self.column_out(index);
+                    let place = self.column_out(index);
+                    if let UndoAction::DeleteColumn { col_tag, .. } = &mut action {
+                        *col_tag = place;
+                    }
                 }
                 UndoAction::MoveRow { from, to } => {
                     self.move_row_raw(from, to);
@@ -336,6 +342,24 @@ impl DataTable {
         } else {
             false
         }
+    }
+
+    /// Call when a save gave the rows and columns their places in the file
+    /// afresh. What the history took out is not in the file any more, so an
+    /// undo brings it back as new: under its old place it would be written
+    /// over the row or column that has that place now.
+    pub fn forget_deleted_places(&mut self) {
+        fn forget(actions: &mut [UndoAction]) {
+            for action in actions {
+                match action {
+                    UndoAction::DeleteRows(rows) => rows.iter_mut().for_each(|r| r.db_tag = None),
+                    UndoAction::DeleteColumn { col_tag, .. } => *col_tag = None,
+                    UndoAction::Batch(inner) => forget(inner),
+                    _ => {}
+                }
+            }
+        }
+        forget(&mut self.undo_stack);
     }
 
     /// Fold every undo action pushed since `start_len` into a single

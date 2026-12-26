@@ -358,13 +358,14 @@ fn a_feature_inside_a_dialog_is_listed_under_its_own_name() {
         ("hide", SA::ToggleDbBrowser),
         ("hide", SA::ToggleCloudBrowser),
         ("hide", SA::ToggleSqlPanel),
-        ("billing project", SA::OpenSettings),
+        ("also show projects", SA::OpenSettings),
         ("password over plain http", SA::OpenSettings),
+        ("view", SA::ToggleDbBrowser),
     ] {
         let rows = app.command_rows(query);
         let row = rows
             .iter()
-            .find(|r| r.action == action)
+            .find(|r| r.run == Run::Command(action))
             .unwrap_or_else(|| panic!("{query} finds nothing"));
         assert_eq!(row.place, action.display_name(), "{query}");
     }
@@ -380,7 +381,7 @@ fn every_database_engine_is_found_by_name() {
         let rows = app.command_rows(engine.label());
         let row = rows
             .iter()
-            .find(|r| r.action == SA::OpenSettings && r.name == engine.label())
+            .find(|r| r.run == Run::Command(SA::OpenSettings) && r.name == engine.label())
             .unwrap_or_else(|| panic!("{} finds nothing", engine.label()));
         assert_eq!(row.place, SA::OpenSettings.display_name());
     }
@@ -399,7 +400,7 @@ fn every_database_engine_is_found_by_name() {
         assert!(
             app.command_rows(query)
                 .iter()
-                .any(|r| r.action == SA::OpenSettings),
+                .any(|r| r.run == Run::Command(SA::OpenSettings)),
             "{query} finds nothing"
         );
     }
@@ -427,7 +428,9 @@ fn fit_columns_and_tab_colour_are_found_by_name() {
         ("laya", SA::OpenSettings),
     ] {
         assert!(
-            app.command_rows(query).iter().any(|r| r.action == action),
+            app.command_rows(query)
+                .iter()
+                .any(|r| r.run == Run::Command(action)),
             "{query} finds nothing"
         );
     }
@@ -444,7 +447,9 @@ fn the_cell_file_entries_are_found_by_name() {
         ("file path", SA::CopyCellFilePath),
     ] {
         assert!(
-            app.command_rows(query).iter().any(|r| r.action == action),
+            app.command_rows(query)
+                .iter()
+                .any(|r| r.run == Run::Command(action)),
             "{query} finds nothing"
         );
     }
@@ -458,7 +463,7 @@ fn libraries_are_found_by_name() {
         assert!(
             app.command_rows(query)
                 .iter()
-                .any(|r| r.action == SA::Libraries),
+                .any(|r| r.run == Run::Command(SA::Libraries)),
             "{query} finds nothing"
         );
     }
@@ -471,7 +476,7 @@ fn the_libraries_button_is_found_by_name() {
     assert!(
         app.command_rows("libraries")
             .iter()
-            .any(|r| r.action == SA::ToggleSqlLibraries),
+            .any(|r| r.run == Run::Command(SA::ToggleSqlLibraries)),
         "libraries finds nothing"
     );
 }
@@ -485,7 +490,7 @@ fn earlier_versions_are_found_by_name() {
         assert!(
             app.command_rows(query)
                 .iter()
-                .any(|r| r.action == SA::OpenFileVersions),
+                .any(|r| r.run == Run::Command(SA::OpenFileVersions)),
             "{query} finds nothing"
         );
     }
@@ -499,7 +504,7 @@ fn convert_units_is_found_by_name() {
         assert!(
             app.command_rows(query)
                 .iter()
-                .any(|r| r.action == SA::OpenConvertUnits),
+                .any(|r| r.run == Run::Command(SA::OpenConvertUnits)),
             "{query} finds nothing"
         );
     }
@@ -514,7 +519,9 @@ fn pseudonymise_and_its_way_back_are_found_by_name() {
         ("real values", SA::OpenRestoreValues),
     ] {
         assert!(
-            app.command_rows(query).iter().any(|r| r.action == action),
+            app.command_rows(query)
+                .iter()
+                .any(|r| r.run == Run::Command(action)),
             "{query} finds nothing"
         );
     }
@@ -529,7 +536,7 @@ fn rows_behind_a_number_is_found_by_name() {
         assert!(
             app.command_rows(query)
                 .iter()
-                .any(|r| r.action == SA::ShowRowsBehind),
+                .any(|r| r.run == Run::Command(SA::ShowRowsBehind)),
             "{query} finds nothing"
         );
     }
@@ -544,7 +551,7 @@ fn sepa_transfer_file_is_found_by_name() {
         assert!(
             app.command_rows(query)
                 .iter()
-                .any(|r| r.action == SA::OpenSepa),
+                .any(|r| r.run == Run::Command(SA::OpenSepa)),
             "{query} finds nothing"
         );
     }
@@ -564,7 +571,9 @@ fn the_save_formats_batch_is_found_by_name() {
         ("writer tables", SA::OpenSettings),
     ] {
         assert!(
-            app.command_rows(query).iter().any(|r| r.action == action),
+            app.command_rows(query)
+                .iter()
+                .any(|r| r.run == Run::Command(action)),
             "{query} finds nothing"
         );
     }
@@ -577,7 +586,8 @@ fn database_overview_is_found_and_greyed_without_a_connection() {
     let (mut app, _) = opened("");
     let rows = app.command_rows("database overview");
     assert!(
-        rows.iter().any(|r| r.action == SA::OpenDbOverview),
+        rows.iter()
+            .any(|r| r.run == Run::Command(SA::OpenDbOverview)),
         "not found"
     );
     assert_eq!(
@@ -602,7 +612,7 @@ fn the_personal_data_map_is_found_by_name() {
     assert!(
         app.command_rows("personal data map")
             .iter()
-            .any(|r| r.action == SA::OpenPiiMap),
+            .any(|r| r.run == Run::Command(SA::OpenPiiMap)),
         "not listed"
     );
 }
@@ -615,7 +625,7 @@ fn time_zones_find_change_type_and_the_saving_setting() {
         assert!(
             app.command_rows("time zone")
                 .iter()
-                .any(|r| r.action == action),
+                .any(|r| r.run == Run::Command(action)),
             "time zone does not find {action:?}"
         );
     }
@@ -629,7 +639,7 @@ fn comparing_dates_by_the_moment_is_found_by_name() {
         assert!(
             app.command_rows(query)
                 .iter()
-                .any(|r| r.action == SA::OpenSettings),
+                .any(|r| r.run == Run::Command(SA::OpenSettings)),
             "{query}"
         );
     }
@@ -641,7 +651,8 @@ fn the_json_graph_is_found_and_greyed_without_a_document() {
     for query in ["graph", "json graph", "yaml"] {
         let rows = app.command_rows(query);
         assert!(
-            rows.iter().any(|r| r.action == SA::OpenJsonGraph),
+            rows.iter()
+                .any(|r| r.run == Run::Command(SA::OpenJsonGraph)),
             "{query} does not find it"
         );
     }
@@ -665,8 +676,285 @@ fn the_graphs_own_tools_are_found_by_their_names() {
     ] {
         let rows = app.command_rows(query);
         assert!(
-            rows.iter().any(|r| r.action == SA::OpenJsonGraph),
+            rows.iter()
+                .any(|r| r.run == Run::Command(SA::OpenJsonGraph)),
             "{query} does not find the graph"
         );
     }
+}
+
+/// The My IP address window is found by its name, under Help.
+#[test]
+fn my_ip_address_is_found_by_name() {
+    let (app, _) = opened("");
+    for query in ["my ip address", "ip address"] {
+        let rows = app.command_rows(query);
+        assert!(
+            rows.iter()
+                .any(|r| r.run == Run::Command(SA::OpenMyAddress)),
+            "{query} finds nothing"
+        );
+    }
+}
+
+/// Load into database is found by its name, and says why it cannot run
+/// without a cloud file in front or a database that takes writes.
+#[test]
+fn load_into_database_is_found_and_greyed_with_its_reasons() {
+    let (mut app, _) = opened("");
+    assert!(
+        app.command_rows("load into database")
+            .iter()
+            .any(|r| r.run == Run::Command(SA::LoadIntoDatabase)),
+        "not found"
+    );
+    assert_eq!(
+        app.command_unavailable(SA::LoadIntoDatabase),
+        Some(t("dialog.dbl_need_file"))
+    );
+    app.tabs[0].cloud_origin = Some(crate::app::state::CloudOrigin {
+        conn_id: "c".into(),
+        key: "a.csv".into(),
+    });
+    assert_eq!(
+        app.command_unavailable(SA::LoadIntoDatabase),
+        Some(t("greyed.need_writable_db"))
+    );
+    app.settings
+        .db_connections
+        .push(octa::db::DbConnection::file(
+            "a".into(),
+            "a",
+            octa::db::DbEngine::DuckDb,
+            "/nowhere",
+            true,
+        ));
+    assert_eq!(app.command_unavailable(SA::LoadIntoDatabase), None);
+    assert!(
+        app.command_rows("where")
+            .iter()
+            .any(|r| r.run == Run::Command(SA::OpenDbExport)),
+        "the export's Where is not found"
+    );
+}
+
+/// Type `query` and press Enter, as a person does.
+fn run_first(app: &mut OctaApp, ctx: &egui::Context, query: &str) {
+    app.command_search = None;
+    app.open_command_search(ctx);
+    app.command_search.as_mut().unwrap().query = query.into();
+    settle(app, ctx);
+    step(app, ctx, key(egui::Key::Enter));
+    assert!(app.command_search.is_none(), "{query} did not run");
+    settle(app, ctx);
+}
+
+/// Two columns `b` and `a`, three rows, the cursor on row 2 of `a`.
+fn with_table() -> (OctaApp, egui::Context) {
+    use octa::data::{CellValue, ColumnInfo, DataTable};
+    let (mut app, ctx) = opened("");
+    let column = |name: &str, data_type: &str| ColumnInfo {
+        name: name.into(),
+        data_type: data_type.into(),
+    };
+    let tab = &mut app.tabs[0];
+    tab.table = DataTable {
+        columns: vec![column("b", "Int64"), column("a", "Utf8")],
+        rows: [(3, "y"), (1, "x"), (2, "z")]
+            .map(|(n, s)| vec![CellValue::Int(n), CellValue::String(s.into())])
+            .into(),
+        ..DataTable::empty()
+    };
+    tab.filtered_rows = vec![0, 1, 2];
+    tab.table_state.selected_cell = Some((1, 1));
+    (app, ctx)
+}
+
+fn column_names(app: &OctaApp) -> Vec<&str> {
+    let columns = &app.tabs[0].table.columns;
+    columns.iter().map(|c| c.name.as_str()).collect()
+}
+
+fn first_column(app: &OctaApp) -> Vec<String> {
+    let table = &app.tabs[0].table;
+    (0..table.row_count())
+        .map(|r| table.get(r, 0).unwrap().to_string())
+        .collect()
+}
+
+/// The menu entries that became commands of their own do what their menu
+/// entry does.
+#[test]
+fn a_menu_entry_run_by_name_changes_the_table() {
+    let (mut app, ctx) = with_table();
+    run_first(&mut app, &ctx, "move row up");
+    assert_eq!(first_column(&app), ["1", "3", "2"]);
+    run_first(&mut app, &ctx, "move row down");
+    assert_eq!(first_column(&app), ["3", "1", "2"]);
+    run_first(&mut app, &ctx, "sort rows a -> z");
+    assert_eq!(first_column(&app), ["1", "3", "2"], "by column a");
+    run_first(&mut app, &ctx, "sort rows z -> a");
+    assert_eq!(first_column(&app), ["2", "3", "1"]);
+    run_first(&mut app, &ctx, "move column left");
+    assert_eq!(column_names(&app), ["a", "b"]);
+    run_first(&mut app, &ctx, "move column right");
+    assert_eq!(column_names(&app), ["b", "a"]);
+    run_first(&mut app, &ctx, "sort columns a -> z");
+    assert_eq!(column_names(&app), ["a", "b"]);
+    run_first(&mut app, &ctx, "sort columns z -> a");
+    assert_eq!(column_names(&app), ["b", "a"]);
+    // A tick box: off, the names become a row, and on again.
+    run_first(&mut app, &ctx, "first row is header");
+    assert_eq!(first_column(&app), ["b", "2", "3", "1"]);
+    // The central panel's work, which this frame does not draw.
+    app.tabs[0].filtered_rows = (0..4).collect();
+    run_first(&mut app, &ctx, "first row is header");
+    assert_eq!(column_names(&app), ["b", "a"]);
+    assert_eq!(app.tabs[0].table.row_count(), 3);
+}
+
+#[test]
+fn a_menu_entry_run_by_name_clears_marks_hidden_columns_and_edits() {
+    use octa::data::{CellValue, MarkColor, MarkKey};
+    let (mut app, ctx) = with_table();
+    for cell in [(0, 0), (1, 1), (2, 0)] {
+        let key = MarkKey::Cell(cell.0, cell.1);
+        app.tabs[0].table.set_mark(key, MarkColor::Red);
+    }
+    run_first(&mut app, &ctx, "clear mark");
+    assert_eq!(app.tabs[0].table.marks.len(), 2, "the selected cell's mark");
+    run_first(&mut app, &ctx, "clear all marks");
+    assert!(app.tabs[0].table.marks.is_empty());
+
+    app.tabs[0].hidden_columns.insert(0);
+    run_first(&mut app, &ctx, "show hidden columns");
+    assert!(app.tabs[0].hidden_columns.is_empty());
+
+    app.tabs[0].table.set(0, 0, CellValue::Int(99));
+    run_first(&mut app, &ctx, "discard all edits");
+    assert_eq!(first_column(&app), ["3", "1", "2"]);
+}
+
+#[test]
+fn a_menu_entry_run_by_name_opens_its_window() {
+    use octa::ui::toolbar::ParseScope;
+    let (mut app, ctx) = with_table();
+    run_first(&mut app, &ctx, "insert column");
+    assert!(app.tabs[0].show_add_column_dialog);
+    run_first(&mut app, &ctx, "delete columns");
+    assert!(app.tabs[0].show_delete_columns_dialog);
+    run_first(&mut app, &ctx, "fix duplicate names");
+    assert!(app.rename_columns_state.as_ref().unwrap().fix_duplicates);
+    run_first(&mut app, &ctx, "about");
+    assert!(app.show_about_dialog);
+    for (query, scope) in [
+        ("parse in new tab cell", ParseScope::Cell { row: 1, col: 1 }),
+        ("parse in new tab row", ParseScope::Row { row: 1 }),
+        ("parse in new tab column", ParseScope::Column { col: 1 }),
+        ("parse in new tab whole table", ParseScope::Table),
+    ] {
+        run_first(&mut app, &ctx, query);
+        let modal = app.pending_parse_modal.take().expect(query);
+        assert_eq!(modal.scope, scope, "{query}");
+    }
+}
+
+/// Every view by its name, on a tab that has them all.
+#[test]
+fn every_view_opens_by_its_name() {
+    let (mut app, ctx) = with_table();
+    let tab = &mut app.tabs[0];
+    tab.raw_content = Some("text".into());
+    tab.json_value = Some(serde_json::json!({"a": 1}));
+    tab.yaml_value = tab.json_value.clone();
+    tab.epub_chapters_md = vec!["chapter".into()];
+    tab.table.columns[0].data_type = "Date".into();
+    for (query, format, mode) in [
+        ("record view", "CSV", ViewMode::Record),
+        ("table view", "CSV", ViewMode::Table),
+        ("raw text", "CSV", ViewMode::Raw),
+        ("epub reader", "CSV", ViewMode::EpubReader),
+        ("timeline", "CSV", ViewMode::Timeline),
+        ("json tree", "CSV", ViewMode::JsonTree),
+        ("yaml tree", "CSV", ViewMode::YamlTree),
+        ("map view", "GeoJSON", ViewMode::Map),
+        ("markdown view", "Markdown", ViewMode::Markdown),
+        ("notebook view", "Jupyter Notebook", ViewMode::Notebook),
+    ] {
+        app.tabs[0].table.format_name = Some(format.into());
+        run_first(&mut app, &ctx, query);
+        assert_eq!(app.tabs[0].view_mode, mode, "{query}");
+    }
+}
+
+/// A chart tab is its chart, and nothing in the View menu leads back to it.
+#[test]
+fn a_chart_tab_stays_a_chart() {
+    let (mut app, _) = with_table();
+    app.tabs[0].is_chart_tab = true;
+    app.tabs[0].view_mode = ViewMode::Chart;
+    assert_eq!(
+        app.command_unavailable(SA::ViewTable),
+        Some(t("greyed.view_table_chart"))
+    );
+}
+
+/// Open as, Reopen as and its character sets list every choice of their own.
+#[test]
+fn a_choice_of_a_submenu_is_found_and_run_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lies.csv");
+    std::fs::write(&path, b"{\"name\": \"M\xfcller\"}\n").unwrap();
+    let (mut app, ctx) = with_table();
+    let row = |app: &OctaApp, query: &str| {
+        let row = app.command_rows(query).remove(0);
+        (row.run, row.name, row.place, row.why)
+    };
+    assert_eq!(
+        row(&app, "open as csv"),
+        (
+            Run::OpenAs("CSV"),
+            "Open as: CSV".into(),
+            "File".into(),
+            None
+        )
+    );
+    assert_eq!(
+        row(&app, "reopen as text").3,
+        Some(t("greyed.need_file")),
+        "nothing to read again"
+    );
+    app.tabs[0].table.source_path = Some(path.to_string_lossy().into_owned());
+    app.tabs[0].table.format_name = Some("CSV".into());
+    run_first(&mut app, &ctx, "reopen as plain text");
+    assert_eq!(app.tabs[0].table.format_name.as_deref(), Some("Text"));
+    run_first(&mut app, &ctx, "character set windows 1257");
+    assert_eq!(app.tabs[0].table.source_charset, Some("windows-1257"));
+}
+
+/// A key bound to such a command works like any other: not while text is
+/// being typed, and not where the menu greys the entry.
+#[test]
+fn a_key_bound_to_a_menu_entry_keeps_to_the_menus_rules() {
+    use octa::ui::shortcuts::KeyCombo;
+    let (mut app, ctx) = with_table();
+    app.command_search = None;
+    let f7 = KeyCombo::plain(egui::Key::F7);
+    app.settings.shortcuts.set(SA::MoveColumnLeft, f7);
+    settle(&mut app, &ctx);
+
+    ctx.memory_mut(|m| m.request_focus(other_field()));
+    settle(&mut app, &ctx);
+    step(&mut app, &ctx, key(egui::Key::F7));
+    assert_eq!(column_names(&app), ["b", "a"], "a text field had the focus");
+
+    ctx.memory_mut(|m| m.surrender_focus(other_field()));
+    settle(&mut app, &ctx);
+    app.readonly_mode = true;
+    step(&mut app, &ctx, key(egui::Key::F7));
+    assert_eq!(column_names(&app), ["b", "a"], "read-only");
+
+    app.readonly_mode = false;
+    step(&mut app, &ctx, key(egui::Key::F7));
+    assert_eq!(column_names(&app), ["a", "b"]);
 }

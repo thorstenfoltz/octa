@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, anyhow, bail};
 
 use octa::cloud::{CloudConnection, CloudKind, CloudSecret};
+use octa::db::bigquery::{settle_billing_project, split_projects};
 use octa::db::tls::{self, DbTls, TlsMode};
 use octa::db::{DbAuth, DbAuthKind, DbConnection, DbEngine};
 use octa::ui::settings::AppSettings;
@@ -180,6 +181,7 @@ const DB_KEYS: &[&str] = &[
     "hostaddr",
     "srv",
     "authsource",
+    "also_show",
     "billing_project",
     "password_over_http",
 ];
@@ -516,7 +518,7 @@ fn add_db(
     let mut tls = db_tls(engine, spec)?;
     tls.password_over_http = password_over_http_key(engine, spec)?;
     let (srv, auth_database) = mongo_keys(engine, spec)?;
-    let billing_project = bigquery_keys(engine, spec)?;
+    let (database, also_show) = bigquery_keys(engine, spec)?;
     let existing = existing_by_name(&settings.db_connections, name, "database connection")?;
     let id = existing
         .map(|i| settings.db_connections[i].id.clone())
@@ -533,7 +535,7 @@ fn add_db(
                 opt(spec, "host").unwrap_or_default()
             },
             port,
-            database: opt(spec, "database").unwrap_or_default(),
+            database,
             username: opt(spec, "user").unwrap_or_default(),
             // Password is the only auth a spec can express: every other method
             // (AWS IAM, Azure AD, key-pair JWT, browser sign-in) needs fields and
@@ -548,7 +550,7 @@ fn add_db(
             athena_workgroup: None,
             athena_output_location: None,
             datetimeoffset_as_timestamp: false,
-            billing_project,
+            also_show,
             srv,
             auth_database,
             query_timeout_secs: match opt(spec, "query_timeout") {
@@ -656,13 +658,27 @@ fn password_over_http_key(engine: DbEngine, spec: &BTreeMap<String, String>) -> 
     flag(spec, "password_over_http", false)
 }
 
-/// `billing_project=` (the project BigQuery runs query jobs in). BigQuery only,
-/// refused elsewhere like the MongoDB keys.
-fn bigquery_keys(engine: DbEngine, spec: &BTreeMap<String, String>) -> Result<Option<String>> {
-    if engine != DbEngine::BigQuery && spec.contains_key("billing_project") {
-        bail!("billing_project only applies to bigquery connections");
+/// `database=` and BigQuery's `also_show=` (more projects for the tree,
+/// several separated by `;`). `billing_project=`, the key before 0.23.2, is
+/// still read and turned into today's shape, as a saved connection is
+/// ([`settle_billing_project`]). Both BigQuery only, refused elsewhere like
+/// the MongoDB keys.
+fn bigquery_keys(
+    engine: DbEngine,
+    spec: &BTreeMap<String, String>,
+) -> Result<(String, Vec<String>)> {
+    let database = opt(spec, "database").unwrap_or_default();
+    if engine != DbEngine::BigQuery {
+        for key in ["also_show", "billing_project"] {
+            if spec.contains_key(key) {
+                bail!("{key} only applies to bigquery connections");
+            }
+        }
+        return Ok((database, Vec::new()));
     }
-    Ok(opt(spec, "billing_project"))
+    let also_show = split_projects(&opt(spec, "also_show").unwrap_or_default());
+    let billing = opt(spec, "billing_project").unwrap_or_default();
+    Ok(settle_billing_project(&database, &billing, &also_show))
 }
 
 /// `srv=` (the Atlas `mongodb+srv` seed list) and `authsource=` (MongoDB's own

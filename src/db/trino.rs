@@ -56,7 +56,7 @@ impl TrinoConnector {
         let base = if host.starts_with("http://") || host.starts_with("https://") {
             format!("{host}:{}", conn.port)
         } else {
-            format!("https://{host}:{}", conn.port)
+            format!("https://{}:{}", super::rest::url_host(host), conn.port)
         };
 
         let user = if conn.username.trim().is_empty() {
@@ -107,9 +107,22 @@ impl TrinoConnector {
     }
 
     /// Run `sql` to completion, following `nextUri` and accumulating rows up
-    /// to `cap`. Reaching the cap cancels the rest with a DELETE, which is how
-    /// Trino is told a client has stopped reading.
+    /// to `cap`.
     fn run(&self, sql: &str, cap: usize) -> Result<DataTable> {
+        super::batches::one_table(cap, |cap, size, sink| self.read(sql, cap, size, sink))
+    }
+
+    /// Run `sql` once, following `nextUri`, and hand its rows to `sink` in
+    /// batches of `size`, up to `cap` rows. Reaching the cap, or a sink that
+    /// fails, cancels the rest with a DELETE, which is how Trino is told a
+    /// client has stopped reading.
+    fn read(
+        &self,
+        sql: &str,
+        cap: usize,
+        size: usize,
+        sink: super::batches::Sink<'_>,
+    ) -> Result<()> {
         self.cancel.reset();
         self.in_flight.clear();
         let mut page = self
@@ -118,8 +131,7 @@ impl TrinoConnector {
             .with_context(|| format!("submitting to '{}'", self.conn_label))
             .map_err(|e| super::rest::plain_http_hint(e, "http://localhost"))?;
 
-        let mut columns: Vec<ColumnInfo> = Vec::new();
-        let mut rows: Vec<Vec<CellValue>> = Vec::new();
+        let mut out = super::batches::Batches::new(cap, size, sink);
         let mut capped = false;
         let budget = std::time::Duration::from_secs(u64::from(self.timeout_secs));
         let mut last_progress = std::time::Instant::now();
@@ -127,10 +139,10 @@ impl TrinoConnector {
             if let Some(message) = trino_error(&page) {
                 return Err(anyhow::Error::new(super::ServerError(message)));
             }
-            if columns.is_empty()
+            if out.columns.is_empty()
                 && let Some(cols) = page["columns"].as_array()
             {
-                columns = cols
+                out.columns = cols
                     .iter()
                     .map(|c| ColumnInfo {
                         name: c["name"].as_str().unwrap_or("").to_string(),
@@ -144,19 +156,26 @@ impl TrinoConnector {
                     last_progress = std::time::Instant::now();
                 }
                 for row in data {
-                    if rows.len() >= cap {
-                        capped = true;
+                    if out.done() {
                         break;
                     }
-                    rows.push(
-                        columns
-                            .iter()
-                            .enumerate()
-                            .map(|(i, col)| {
-                                trino_cell(row.get(i).unwrap_or(&Value::Null), &col.data_type)
-                            })
-                            .collect(),
-                    );
+                    let cells = out
+                        .columns
+                        .iter()
+                        .enumerate()
+                        .map(|(i, col)| {
+                            trino_cell(row.get(i).unwrap_or(&Value::Null), &col.data_type)
+                        })
+                        .collect();
+                    out.rows.push(cells);
+                }
+                capped = out.done();
+                if let Err(e) = out.settle() {
+                    if let Some(next) = page["nextUri"].as_str() {
+                        let _ = self.client.delete_with(next, &self.headers);
+                    }
+                    self.in_flight.clear();
+                    return Err(e);
                 }
             }
             let Some(next) = page["nextUri"].as_str().map(str::to_string) else {
@@ -189,10 +208,7 @@ impl TrinoConnector {
                 .with_context(|| format!("reading results from '{}'", self.conn_label))?;
         }
         self.in_flight.clear();
-        let mut table = DataTable::empty();
-        table.columns = columns;
-        table.rows = rows;
-        Ok(table)
+        out.finish()
     }
 
     /// The first column of every row of `sql`, for the SHOW listings.
@@ -319,13 +335,43 @@ impl DbConnector for TrinoConnector {
     }
 
     fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(super::overview::names_only(
+            self.list_tables_with_kind(catalog, schema)?,
+        ))
+    }
+
+    /// The catalogue's `information_schema.tables` (what SHOW TABLES reads
+    /// too), for the type beside each name.
+    fn list_tables_with_kind(
+        &mut self,
+        catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, super::overview::TableKind)>> {
         let catalog = self.catalog_or_default(catalog)?;
-        let schema = DbEngine::Trino.quote_ident(schema);
-        self.names(&format!("SHOW TABLES FROM {catalog}.{schema}"))
+        let t = self.run(
+            &format!(
+                "SELECT table_name, table_type FROM {catalog}.information_schema.tables \
+                 WHERE table_schema = '{}' ORDER BY table_name",
+                schema.replace('\'', "''")
+            ),
+            crate::formats::initial_load_rows(),
+        )?;
+        Ok(super::overview::named_kinds(&t))
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {
         self.run(sql, crate::formats::initial_load_rows())
+    }
+
+    fn fetch_batches(
+        &mut self,
+        sql: &str,
+        batch_rows: usize,
+        sink: &mut dyn FnMut(DataTable) -> Result<()>,
+    ) -> Result<()> {
+        super::batches::every_batch(batch_rows, sink, |cap, size, sink| {
+            self.read(sql, cap, size, sink)
+        })
     }
 
     fn execute(&mut self, sql: &str) -> Result<u64> {
@@ -333,8 +379,7 @@ impl DbConnector for TrinoConnector {
         // TRANSACTION binds to a session, and the statement API gives each
         // request its own unless one is negotiated. The shared write skeleton's
         // BEGIN / COMMIT are therefore no-ops, as on the warehouse engines.
-        let head = sql.trim_start().to_ascii_uppercase();
-        if head.starts_with("BEGIN") || head.starts_with("COMMIT") || head.starts_with("ROLLBACK") {
+        if super::is_transaction_control(sql) {
             return Ok(0);
         }
         let table = self.run(sql, 1)?;

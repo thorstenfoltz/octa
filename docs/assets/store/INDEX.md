@@ -68,9 +68,10 @@ and a freshly captured file in `shots/` overrides it.
   language's own app listings use. The 2026-09-05 pass produced a faithful
   rendering of the English; a colloquial rewrite on 2026-09-10 ("double-click
   and there is the table", "with undo") was rejected the same day and replaced
-  by the neutral version. A new language starts from the facts in
-  `content-brief.txt` (formats, SQL, local processing, 35 languages, MIT), not
-  from the English sentences. The bullet **count** must stay the same as `_default`,
+  by the neutral version. That one still read like a translation, so all texts
+  were written again on 2026-12-23, each after reading how local software sites
+  describe such programs; `de.toml` is the approved yardstick. A new language
+  starts from the facts in `content-brief.txt`, not from the English sentences. The bullet **count** must stay the same as `_default`,
   though: a missing `Feature<N>` leaves the cell blank, and a blank cell
   inherits the English one. `en-us` has no file: it inherits `_default`.
   Serbian is `sr-cyrl.toml`, and Brazilian Portuguese `pt-br.toml` beside the

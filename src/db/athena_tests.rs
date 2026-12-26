@@ -55,7 +55,7 @@ fn region_comes_from_auth_then_host() {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
-        billing_project: None,
+        also_show: Vec::new(),
         srv: false,
         auth_database: None,
         ssh: None,
@@ -81,4 +81,39 @@ fn time_cells_read_typed() {
         athena_cell(&v, "Time64(µs)"),
         CellValue::Time(52_200_250_000_000)
     );
+}
+
+/// A Glue listing answer gives its items and the next page's token; the
+/// last page gives none.
+#[test]
+fn a_listing_page_gives_its_items_and_the_next_token() {
+    let page = json!({"TableMetadataList": [{"Name": "a"}, {"Name": "b"}], "NextToken": "t2"});
+    let (items, next) = page_of(&page, "TableMetadataList");
+    assert_eq!(names(&items, "Name"), ["a", "b"]);
+    assert_eq!(next.as_deref(), Some("t2"));
+    let (items, next) = page_of(&json!({"TableMetadataList": []}), "TableMetadataList");
+    assert!(items.is_empty() && next.is_none());
+}
+
+#[test]
+fn a_script_is_sent_and_a_lone_begin_is_not() {
+    let (address, seen) = crate::db::test_server::refusing();
+    let mut c = AthenaConnector {
+        client: RestClient::new(address),
+        creds: Credentials {
+            access_key_id: "k".into(),
+            secret_access_key: "s".into(),
+            session_token: String::new(),
+        },
+        region: "eu-west-1".into(),
+        host: "athena.test".into(),
+        database: "d".into(),
+        workgroup: "primary".into(),
+        output_location: None,
+        conn_label: "ath".into(),
+        timeout_secs: 5,
+        cancel: CancelFlag::new(),
+        in_flight: InFlight::default(),
+    };
+    crate::db::test_server::only_scripts_are_sent(&mut c, &seen);
 }

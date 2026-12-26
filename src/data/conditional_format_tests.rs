@@ -75,3 +75,48 @@ fn times_and_durations_compare_by_time() {
     assert!(rule_matches(&rule(CondOp::Eq, "08:30"), "08:30:00"));
     assert!(rule_matches(&rule(CondOp::Gt, "lunch"), "09:00:00") == ("09:00:00" > "lunch"));
 }
+
+/// A Float column shows `1000.0`, and nobody types that. A leading zero makes
+/// it a code, not a number.
+#[test]
+fn equals_compares_numbers_by_their_value() {
+    for (value, cell, equal) in [
+        ("1000", "1000.0", true),
+        ("1000.0", "1000", true),
+        ("1.50", "1.5", true),
+        (" 7", "7.0", true),
+        ("-3", "-3.0", true),
+        ("1000", "1000.5", false),
+        ("7", "007", false),
+        ("007", "007", true),
+        ("9007199254740993", "9007199254740992", false),
+        ("1.2.3", "1.2.30", false),
+        ("", "0", false),
+        ("0", "", false),
+    ] {
+        assert_eq!(
+            rule_matches(&rule(CondOp::Eq, value), cell),
+            equal,
+            "{cell} = {value}"
+        );
+        assert_eq!(
+            rule_matches(&rule(CondOp::Ne, value), cell),
+            !equal,
+            "{cell} != {value}"
+        );
+    }
+}
+
+/// As in SQL, where a comparison with NULL is never true. `amount < 100` used
+/// to list every row without an amount.
+#[test]
+fn an_empty_cell_is_neither_less_nor_more_than_anything() {
+    for op in [CondOp::Lt, CondOp::Le, CondOp::Gt, CondOp::Ge] {
+        for value in ["100", "0", "-5", "b", "08:30", "2024-01-01", ""] {
+            assert!(!rule_matches(&rule(op, value), ""), "{op:?} {value:?}");
+        }
+    }
+    // It still is not equal to a value, and does not contain it.
+    assert!(rule_matches(&rule(CondOp::Ne, "100"), ""));
+    assert!(rule_matches(&rule(CondOp::NotContains, "a"), ""));
+}

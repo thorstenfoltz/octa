@@ -8,8 +8,10 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::DbEngine;
 use super::file_db::FileDb;
-use crate::data::{ColumnInfo, DataTable, column_type_from_cells};
-use crate::formats::sqlite_reader::{sqlite_type_to_arrow, sqlite_value_to_cell, time_cell};
+use crate::data::{ColumnInfo, DataTable};
+use crate::formats::sqlite_reader::{
+    sqlite_type_to_arrow, sqlite_value_to_cell, time_cell, type_of_values,
+};
 
 pub(crate) struct SqliteFile;
 
@@ -70,17 +72,9 @@ impl FileDb for SqliteFile {
             .enumerate()
             .map(|(i, (name, decl))| ColumnInfo {
                 name,
-                // An expression has no declared type; its values say what it is.
                 data_type: match decl {
                     Some(d) => sqlite_type_to_arrow(&d),
-                    // SQLite stores REAL as a binary double: it stays a float
-                    // here, where text files read their digits as decimals.
-                    None => match column_type_from_cells(rows.iter().map(|r| &r[i])) {
-                        t if crate::data::decimal::decimal_parts(&t).is_some() => {
-                            "Float64".to_string()
-                        }
-                        t => t,
-                    },
+                    None => type_of_values(rows.iter().map(|r| &r[i])),
                 },
             })
             .collect();
@@ -104,7 +98,7 @@ impl FileDb for SqliteFile {
 
     fn tables_sql(schema: &str) -> String {
         format!(
-            "SELECT name FROM {}.sqlite_master \
+            "SELECT name, type FROM {}.sqlite_master \
              WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*' ORDER BY name",
             DbEngine::Sqlite.quote_ident(schema)
         )

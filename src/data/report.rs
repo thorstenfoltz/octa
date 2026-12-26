@@ -12,8 +12,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::data::DataTable;
 use crate::data::summary::{SummaryStat, build_summary_table};
+use crate::data::{DataTable, on_every_core};
 
 /// Which parts of the report to produce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,8 +210,8 @@ fn distributions_section(table: &DataTable, opts: &ReportOptions) -> String {
     let rows: Vec<usize> = (0..table.row_count()).collect();
     let shown = table.col_count().min(opts.max_charted_columns);
 
-    let mut out = String::from("<h2>Distributions</h2>");
-    for col in 0..shown {
+    let cols: Vec<usize> = (0..shown).collect();
+    let pictures = on_every_core(&cols, |&col| {
         let info = &table.columns[col];
         let numeric = is_numeric_data_type(&info.data_type);
         let cfg = ChartConfig {
@@ -231,7 +231,7 @@ fn distributions_section(table: &DataTable, opts: &ReportOptions) -> String {
         let Ok(prep) = build_chart(table, &rows, &cfg, ChartLimits::default()) else {
             // A column a chart cannot express (all null, too many categories)
             // is not an error; it simply has no picture.
-            continue;
+            return String::new();
         };
         let export = ExportOptions::from_prep(
             &prep,
@@ -241,12 +241,13 @@ fn distributions_section(table: &DataTable, opts: &ReportOptions) -> String {
             LegendPosition::Off,
             |_| SeriesStyle::default(),
         );
-        out.push_str(&format!(
+        format!(
             "<figure><h3>{}</h3>{}</figure>",
             esc(&info.name),
             to_svg(&prep, &export)
-        ));
-    }
+        )
+    });
+    let mut out = format!("<h2>Distributions</h2>{}", pictures.concat());
 
     let omitted = table.col_count().saturating_sub(shown);
     if omitted > 0 {
@@ -263,18 +264,18 @@ fn top_values_section(table: &DataTable, opts: &ReportOptions) -> String {
     if table.col_count() == 0 {
         return String::new();
     }
-    let mut out = String::from("<h2>Most common values</h2>");
-    for col in 0..table.col_count() {
+    let cols: Vec<usize> = (0..table.col_count()).collect();
+    let lists = on_every_core(&cols, |&col| {
         let Some(vf) =
             compute_value_frequency(table, col, Some(opts.top_values), BinningMode::None)
         else {
-            continue;
+            return String::new();
         };
-        out.push_str(&format!(
+        let mut out = format!(
             "<h3>{}</h3><table><thead><tr><th>value</th><th>count</th><th>share</th>\
 </tr></thead><tbody>",
             esc(&vf.column_name)
-        ));
+        );
         for row in &vf.rows {
             let share = if vf.total_non_null == 0 {
                 0.0
@@ -292,8 +293,9 @@ fn top_values_section(table: &DataTable, opts: &ReportOptions) -> String {
             "<p class=\"note\">{} distinct value(s), {} null(s).</p>",
             vf.unique_count, vf.nulls
         ));
-    }
-    out
+        out
+    });
+    format!("<h2>Most common values</h2>{}", lists.concat())
 }
 
 fn correlation_section(table: &DataTable) -> String {

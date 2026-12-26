@@ -59,9 +59,9 @@ pub struct ChatModelProfile {
     pub verbosity: String,
     /// Ask for OpenAI's Pro reasoning mode (`reasoning.mode: "pro"`): the
     /// slower, more thorough execution path, billed at the same per-token
-    /// rate but spending more tokens. GPT-5.6 only, so it is off by default
-    /// and a model that does not have it answers 400 rather than silently
-    /// ignoring it.
+    /// rate but spending more tokens. Not every model has it (GPT-6.3 Astra
+    /// does not), so it is off by default, and one without it answers 400
+    /// rather than silently ignoring it.
     #[serde(default)]
     pub pro_mode: bool,
     /// Base URL, for OpenAI-compatible and Ollama profiles. Empty otherwise.

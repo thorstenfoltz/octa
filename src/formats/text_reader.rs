@@ -176,6 +176,9 @@ pub fn read_file_as(
     table.source_path = Some(path.to_string_lossy().to_string());
     table.format_name = Some("Text".to_string());
     table.source_charset = (used != encoding_rs::UTF_8).then(|| used.name());
+    table
+        .damage
+        .extend(crate::formats::damage::bad_bytes(&bytes, used));
     Ok(table)
 }
 

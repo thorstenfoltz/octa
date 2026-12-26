@@ -14,8 +14,9 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::decimal::{Exact, Sum, break_tie};
-use super::{CellValue, DataTable, cmp_cell_values};
+use super::decimal::{Exact, Sum};
+use super::sort_key::{SortKey, sort_keys, sort_rows};
+use super::{CellValue, DataTable, TextOrder, is_numeric_data_type};
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, schemars::JsonSchema,
@@ -318,6 +319,17 @@ fn number(v: &CellValue) -> Option<f64> {
     }
 }
 
+/// The change from `from` to `to` as a percentage of `whole`, by the digits
+/// they show: 0.1 to 19.99 is 19890, not 19889.999999999996.
+fn percent(from: f64, to: f64, whole: f64) -> f64 {
+    let exact = || {
+        let part = Exact::of_f64(to)?.checked_sub(Exact::of_f64(from)?)?;
+        let hundred = Exact::from_raw(100, 0);
+        part.checked_mul(hundred)?.quotient(Exact::of_f64(whole)?)
+    };
+    exact().map_or_else(|| (to - from) / whole * 100.0, Exact::to_f64)
+}
+
 /// A moment as seconds: a date is its midnight, text is read as a date or a
 /// timestamp, a plain number counts as seconds already.
 pub(crate) fn seconds(v: &CellValue) -> Option<f64> {
@@ -338,42 +350,30 @@ pub(crate) fn seconds(v: &CellValue) -> Option<f64> {
 /// one (text "10" after "9"), else by the table's cell order. Empty cells
 /// last in either direction. Callers sort stably, so ties keep table order.
 struct Sorter<'a> {
-    t: &'a DataTable,
-    col: usize,
-    nums: Option<Vec<Option<f64>>>,
+    keys: Vec<SortKey<'a>>,
 }
 
 impl<'a> Sorter<'a> {
     fn new(t: &'a DataTable, col: usize) -> Self {
-        let n = t.row_count();
-        let nums: Vec<Option<f64>> = (0..n).map(|r| number(cell(t, r, col))).collect();
-        let all = (0..n).all(|r| nums[r].is_some() || is_empty(cell(t, r, col)));
+        let filled = |r| Some(cell(t, r, col)).filter(|v| !is_empty(v));
+        let cells: Vec<&CellValue> = (0..t.row_count())
+            .map(|r| filled(r).unwrap_or(&NULL))
+            .collect();
+        let numbers = is_numeric_data_type(&t.columns[col].data_type)
+            || (cells.iter()).all(|v| number(v).is_some() || matches!(v, CellValue::Null));
         Self {
-            t,
-            col,
-            nums: all.then_some(nums),
+            keys: sort_keys(&cells, numbers),
         }
     }
 
     fn cmp(&self, a: usize, b: usize, desc: bool) -> Ordering {
-        let (ea, eb) = (
-            is_empty(cell(self.t, a, self.col)),
-            is_empty(cell(self.t, b, self.col)),
-        );
-        match (ea, eb) {
-            (true, true) => return Ordering::Equal,
-            (true, false) => return Ordering::Greater,
-            (false, true) => return Ordering::Less,
-            _ => {}
+        match (&self.keys[a], &self.keys[b]) {
+            (SortKey::Empty, SortKey::Empty) => Ordering::Equal,
+            (SortKey::Empty, _) => Ordering::Greater,
+            (_, SortKey::Empty) => Ordering::Less,
+            (a, b) if desc => b.cmp(a, TextOrder::Letters),
+            (a, b) => a.cmp(b, TextOrder::Letters),
         }
-        let o = match &self.nums {
-            Some(n) => n[a]
-                .partial_cmp(&n[b])
-                .unwrap_or(Ordering::Equal)
-                .then_with(|| break_tie(cell(self.t, a, self.col), cell(self.t, b, self.col))),
-            None => cmp_cell_values(cell(self.t, a, self.col), cell(self.t, b, self.col)),
-        };
-        if desc { o.reverse() } else { o }
     }
 }
 
@@ -455,7 +455,7 @@ pub fn compute(t: &DataTable, spec: &CalcSpec) -> Result<Vec<CellValue>, String>
         match spec.kind {
             CalcKind::Rank | CalcKind::DenseRank => {
                 let s = ranked.as_ref().expect("value checked above");
-                rows.sort_by(|&a, &b| s.cmp(a, b, spec.descending));
+                sort_rows(&mut rows, |a, b| s.cmp(a, b, spec.descending));
                 let (mut place, mut dense) = (0usize, 0usize);
                 for (i, &r) in rows.iter().enumerate() {
                     let tie = i > 0 && s.cmp(rows[i - 1], r, spec.descending) == Ordering::Equal;
@@ -479,7 +479,7 @@ pub fn compute(t: &DataTable, spec: &CalcSpec) -> Result<Vec<CellValue>, String>
                 let total = sum.value();
                 for &r in &rows {
                     out[r] = match nums[r] {
-                        Some(v) if total != 0.0 => CellValue::Float(v / total * 100.0),
+                        Some(v) if total != 0.0 => CellValue::Float(percent(0.0, v, total)),
                         _ => CellValue::Null,
                     };
                 }
@@ -499,7 +499,7 @@ pub fn compute(t: &DataTable, spec: &CalcSpec) -> Result<Vec<CellValue>, String>
                 let mut before = Sum::default();
                 for &r in &rows {
                     if total > 0.0 {
-                        let share = before.value() / total * 100.0;
+                        let share = percent(0.0, before.value(), total);
                         let class = if share < a {
                             "A"
                         } else if share < b {
@@ -528,7 +528,7 @@ pub fn compute(t: &DataTable, spec: &CalcSpec) -> Result<Vec<CellValue>, String>
             }
             _ => {
                 if let Some(s) = &order {
-                    rows.sort_by(|&a, &b| s.cmp(a, b, spec.descending));
+                    sort_rows(&mut rows, |a, b| s.cmp(a, b, spec.descending));
                 } else if spec.descending {
                     rows.reverse();
                 }
@@ -568,7 +568,7 @@ pub fn compute(t: &DataTable, spec: &CalcSpec) -> Result<Vec<CellValue>, String>
                             _ => CellValue::Null,
                         },
                         CalcKind::PctChangePrev => match (prev.flatten(), nums[r]) {
-                            (Some(p), Some(c)) if p != 0.0 => CellValue::Float((c - p) / p * 100.0),
+                            (Some(p), Some(c)) if p != 0.0 => CellValue::Float(percent(p, c, p)),
                             _ => CellValue::Null,
                         },
                         _ => unreachable!("handled above"),

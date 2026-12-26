@@ -83,3 +83,25 @@ fn the_registry_finds_it() {
         "iCalendar"
     );
 }
+
+/// An event may say how long it lasts in place of when it ends.
+#[test]
+fn a_duration_stands_in_for_the_end() {
+    let book = parse_book(
+        "BEGIN:VEVENT\nDTSTART:20240310T080000Z\nDURATION:PT1H30M\n\
+         BEGIN:VALARM\nDURATION:PT5M\nEND:VALARM\nEND:VEVENT\n\
+         BEGIN:VEVENT\nDURATION:P1W\nDTSTART;VALUE=DATE:20240310\nEND:VEVENT\n\
+         BEGIN:VEVENT\nDTSTART:20240310T080000\nEND:VEVENT\n\
+         BEGIN:VTODO\nDTSTART:20240310T080000\nDURATION:P2D\nEND:VTODO\n",
+    );
+    let ends: Vec<Option<&str>> = book.events.iter().map(|e| e.end.as_deref()).collect();
+    assert_eq!(
+        ends,
+        [
+            Some("2024-03-10 09:30:00"),
+            Some("2024-03-17 00:00:00"),
+            None
+        ]
+    );
+    assert_eq!(book.tasks[0].due.as_deref(), Some("2024-03-12 08:00:00"));
+}

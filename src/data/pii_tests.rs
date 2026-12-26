@@ -138,3 +138,108 @@ fn a_finding_counts_what_it_looked_at_and_matched() {
     assert_eq!(found.len(), 1);
     assert_eq!((found[0].matched, found[0].sampled), (3, 4));
 }
+
+/// The kind found for a column of these values, under this header.
+fn kind_of(header: &str, values: &[&str]) -> Option<PiiKind> {
+    let t = table(&[header], values.iter().map(|v| vec![s(v)]).collect());
+    scan_pii(&t, 100).first().map(|f| f.kind)
+}
+
+#[test]
+fn numbers_that_are_no_phone_numbers_stay_unreported() {
+    for (header, values) in [
+        ("revenue", ["123456.78", "98765.40", "1234567.89"]),
+        ("latitude", ["52.520008", "48.137154", "53.551086"]),
+        ("weight", ["12.34567890", "7.00000001", "88.12345678"]),
+        ("order_no", ["4500017381", "4500017382", "4500017399"]),
+        (
+            "article",
+            ["4006381333931", "4012345678901", "4260000000004"],
+        ),
+        (
+            "epoch_ms",
+            ["1700000000000", "1700000060000", "1700000120000"],
+        ),
+        ("invoice", ["2024-000123", "2024-000124", "2025-000001"]),
+        ("period", ["2001-2004", "2005-2011", "2012-2024"]),
+        (
+            "logged",
+            ["24.12.2024 18-30", "25.12.2024 09-05", "01.01.2025 00-01"],
+        ),
+        ("people", ["1 234 567", "612 345 678", "80 000 000"]),
+        (
+            "isbn",
+            [
+                "978-3-16-148410-0",
+                "978-0-306-40615-7",
+                "978-3-446-46052-4",
+            ],
+        ),
+        ("version", ["1.20.3.45", "10.4.22.1", "2.0.0.7"]),
+    ] {
+        assert_eq!(kind_of(header, &values), None, "{header}");
+    }
+}
+
+#[test]
+fn phone_numbers_are_found_the_ways_they_are_written() {
+    for values in [
+        ["+49 151 23456789", "+33 1 23 45 67 89", "+14155550123"],
+        ["(555) 123-4567", "555-123-4567", "555.123.4567"],
+        ["0151 1234567", "030/1234567", "01511234567"],
+        ["01.23.45.67.89", "06 12 34 56 78", "12 34 56 78"],
+    ] {
+        assert_eq!(
+            kind_of("contact", &values),
+            Some(PiiKind::Phone),
+            "{values:?}"
+        );
+    }
+    // Under a phone header digits alone are enough.
+    let bare = ["5551234567", "5559876543", "1234567"];
+    assert_eq!(kind_of("Telefon", &bare), Some(PiiKind::Phone));
+    assert_eq!(kind_of("contact", &bare), None);
+}
+
+/// An IBAN in groups of four holds four groups of digits, as a card does.
+#[test]
+fn ibans_cards_and_ssns_are_told_apart() {
+    let ibans = ["DE89 3704 0044 0532 0130 00", "GB29NWBK60161331926819"];
+    assert_eq!(kind_of("a", &ibans), Some(PiiKind::Iban));
+    let in_text = ["pay to DE89 3704 0044 0532 0130 00 BIC COBADEFF today"];
+    assert_eq!(kind_of("a", &in_text), Some(PiiKind::Iban));
+    let cards = ["4111 1111 1111 1111", "5500-0000-0000-0004"];
+    assert_eq!(kind_of("a", &cards), Some(PiiKind::CreditCard));
+    assert_eq!(kind_of("a", &["4111 1111 1111 1112"]), None);
+    assert_eq!(kind_of("a", &["123-45-6789"]), Some(PiiKind::Ssn));
+    assert_eq!(kind_of("a", &["192.168.100.200"]), Some(PiiKind::Ip));
+}
+
+#[test]
+fn headers_are_read_word_by_word() {
+    for (header, kind) in [
+        ("Straße", PiiKind::Address),
+        ("Geburtstag", PiiKind::BirthDate),
+        ("Kundenname", PiiKind::Name),
+        ("firstName", PiiKind::Name),
+        ("USER_NAME", PiiKind::Name),
+        ("e_mail", PiiKind::Email),
+        ("customerEmail", PiiKind::Email),
+        ("ship to country", PiiKind::Country),
+    ] {
+        assert_eq!(kind_of(header, &["x"]), Some(kind), "{header}");
+    }
+    for header in [
+        "filename",
+        "file_name",
+        "product name",
+        "cancelled",
+        "destination",
+        "tournament",
+        "recipient",
+        "discard",
+        "blackmailed",
+    ] {
+        assert_eq!(kind_of(header, &["x"]), None, "{header}");
+    }
+}

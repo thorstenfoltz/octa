@@ -43,7 +43,8 @@ columns use [`transform_columns`](transform_columns.md).
 - `set[].col` is either a 0-based column **index** or a column **name**.
 - `set[].row` and `delete_rows[]` are 0-based indices into the loaded rows.
 - `insert_rows[].at` is the 0-based insertion index; omit it to append at
-  the end. `values` line up positionally with the columns.
+  the end. Rows with the same `at` go in as one block, in the order given.
+  `values` line up positionally with the columns.
 - Cell values are coerced to the target column's type, the same way
   [`write_table`](write_table.md) coerces them.
 - `add_column[].expression` is a DuckDB SQL expression evaluated per row

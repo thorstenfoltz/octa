@@ -239,9 +239,11 @@ fn address(conn: &DbConnection) -> String {
     if typed || conn.is_tunnelled() {
         return super::rest::base_url(conn);
     }
-    match conn.dial_target() {
-        (host, 443) => format!("https://{host}"),
-        (host, port) => format!("https://{host}:{port}"),
+    let (host, port) = conn.dial_target();
+    let host = super::rest::url_host(host.trim());
+    match port {
+        443 => format!("https://{host}"),
+        port => format!("https://{host}:{port}"),
     }
 }
 

@@ -37,7 +37,7 @@ Open it via **Columns > Column navigator**. The shortcut is unbound by default
 
 ## Where the panel docks
 
-**Settings > Table > Column navigator position** picks which edge of the
+**Settings > Panels > Column navigator position** picks which edge of the
 window the panel docks to (left, right, top or bottom). It is resizable
 within the window like the SQL panel, the Assistant panel and Multi-search.
 

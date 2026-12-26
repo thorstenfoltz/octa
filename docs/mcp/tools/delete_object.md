@@ -26,7 +26,8 @@ underlying object stores behave.
 
 ## Limits
 
-More than 10,000 objects in one call is refused rather than partly done.
+A folder of any size is deleted. The first object that cannot be deleted stops
+the run, and the objects not started by then are left.
 
 ## Response shape
 

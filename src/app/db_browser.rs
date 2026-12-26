@@ -60,7 +60,9 @@ pub(crate) fn baseline_db_meta(table: &mut octa::data::DataTable, table_name: &s
         row_tags: (0..table.rows.len()).map(|i| Some(i as i64)).collect(),
         original,
         original_columns: table.columns.iter().map(|c| c.name.clone()).collect(),
+        is_view: false,
     });
+    table.forget_deleted_places();
 }
 
 /// Cached state of one expanded node's listing.
@@ -71,12 +73,22 @@ pub(crate) enum DbListState {
     Catalogs(Vec<String>),
     /// The connection root (two-level engine) or one catalog: its schemas.
     Schemas(Vec<String>),
-    /// One schema: its tables (and views).
-    Tables(Vec<String>),
+    /// One schema: its tables and views, and which of them are views.
+    Tables(Vec<String>, std::collections::HashSet<String>),
     Error(String),
     /// The listing failed because no token could be had, and a browser
     /// sign-in would give one: the error, shown beside a Sign in button.
     NeedsSignIn(String),
+}
+
+/// A schema's listing with its views picked out.
+fn tables_state(listed: Vec<(String, octa::db::overview::TableKind)>) -> DbListState {
+    let views = listed
+        .iter()
+        .filter(|(_, k)| *k == octa::db::overview::TableKind::View)
+        .map(|(n, _)| n.clone())
+        .collect();
+    DbListState::Tables(listed.into_iter().map(|(n, _)| n).collect(), views)
 }
 
 /// Turns a listing node that is still `Loading` when its worker ends into an
@@ -291,13 +303,13 @@ impl OctaApp {
                     match parts.as_slice() {
                         [] => DbListState::Catalogs(c.list_catalogs()?),
                         [cat] => DbListState::Schemas(c.list_schemas(Some(cat))?),
-                        [cat, sch] => DbListState::Tables(c.list_tables(Some(cat), sch)?),
+                        [cat, sch] => tables_state(c.list_tables_with_kind(Some(cat), sch)?),
                         _ => DbListState::Error(octa::i18n::t("gui.bad_tree_depth")),
                     }
                 } else {
                     match parts.as_slice() {
                         [] => DbListState::Schemas(c.list_schemas(None)?),
-                        [sch] => DbListState::Tables(c.list_tables(None, sch)?),
+                        [sch] => tables_state(c.list_tables_with_kind(None, sch)?),
                         _ => DbListState::Error(octa::i18n::t("gui.bad_tree_depth")),
                     }
                 };

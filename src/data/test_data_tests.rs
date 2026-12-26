@@ -196,3 +196,44 @@ fn a_link_loop_is_refused_in_words() {
     let err = generate(&plans, 1).unwrap_err();
     assert!(format!("{err:#}").contains("circle"));
 }
+
+/// One text in a number column that is empty otherwise was the only value
+/// there is, so unique, and no number, so all of them whole. It crashed.
+#[test]
+fn a_number_column_holding_no_number_is_left_empty() {
+    let rows = vec![vec![CellValue::Null], vec![s("n/a")], vec![CellValue::Null]];
+    for data_type in ["Int64", "Float64"] {
+        let mut plan = vec![profile_table(
+            &table(&[("n", data_type)], rows.clone()),
+            "t",
+        )];
+        assert_eq!(plan[0].columns[0].generator, Generator::Empty);
+        plan[0].rows = 5;
+        let t = &generate(&plan, 1).unwrap()[0];
+        assert!(col(t, "n").iter().all(|v| *v == CellValue::Null));
+    }
+}
+
+/// The first look is at a sample. Numbers that come in pairs are all different
+/// in every second row, and became a running number, which no key repeats in.
+#[test]
+fn numbers_that_repeat_between_the_sampled_rows_are_no_running_number() {
+    let rows = 2 * SAMPLE as i64;
+    let t = table(
+        &[("order", "Int64"), ("id", "Int64")],
+        (0..rows)
+            .map(|r| vec![CellValue::Int(r / 2), CellValue::Int(r)])
+            .collect(),
+    );
+    let plan = profile_table(&t, "t");
+    assert!(!plan.columns[0].unique);
+    assert!(!matches!(
+        plan.columns[0].generator,
+        Generator::RunningNumber
+    ));
+    assert!(plan.columns[1].unique);
+    assert!(matches!(
+        plan.columns[1].generator,
+        Generator::RunningNumber
+    ));
+}

@@ -33,15 +33,18 @@ server runs with `--mcp-read-only`.
 ```json
 {
   "files": [
-    { "value": "North", "path": "/out/North.csv", "rows": 40 },
-    { "value": "South", "path": "/out/South.csv", "rows": 35 }
+    { "value": "North", "path": "/out/north.csv", "rows": 40 },
+    { "value": "South", "path": "/out/south.csv", "rows": 35 }
   ],
   "count": 2,
   "partial": false
 }
 ```
 
-`value` is `null` when the split is not by a column. `partial` is `true` when
+`value` is `null` when the split is not by a column. The two `hive` layouts write
+special characters as `%2F` and the like and a missing value as
+`__HIVE_DEFAULT_PARTITION__`, the way Spark, DuckDB and pandas do. A very long
+value is cut in the file name, never in the file. `partial` is `true` when
 the source was cut at the load cap; pass `unlimited: true` to split every row.
 
 ### With `one_workbook: true`

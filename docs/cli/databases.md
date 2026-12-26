@@ -26,7 +26,16 @@ connection read-only on the server too (see
 octa --db warehouse --db-tables
 ```
 
-Prints every schema and table the connection can see. A schema the server
+Prints every schema and table the connection can see. The last column, `kind`,
+says `table` or `view`:
+
+```text
+schema  table        kind
+public  customers    table
+public  open_orders  view
+```
+
+A schema the server
 refuses to list (BigQuery refuses a few unlinked datasets of
 `bigquery-public-data`) is named in a `warning:` on stderr with the server's
 reason, and the rest is still listed.
@@ -211,8 +220,9 @@ no progress after the connection's timeout (default 60 seconds). Set it with
 ## See also
 
 - In the app: [Database Connections](../usage/database-connections.md),
-  [Working with Databases](../usage/working-with-databases.md), and
-  [Database overview](../usage/database-overview.md)
+  [Working with Databases](../usage/working-with-databases.md),
+  [Database overview](../usage/database-overview.md), and
+  [Load a file into a database](../usage/cloud-storage.md#load-a-file-into-a-database)
 - MCP: [`list_db_connections`](../mcp/tools/list_db_connections.md),
   [`list_db_tables`](../mcp/tools/list_db_tables.md),
   [`database_overview`](../mcp/tools/database_overview.md),

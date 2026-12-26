@@ -8,6 +8,7 @@ use crate::i18n::t;
 /// `DE89 3704 ...`). Invalid values are left exactly as they are: tidying
 /// must never disguise a value that needs a human look.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TidyId {
     pub column: String,
     /// `iban`, `card_number`, `gtin`, `vat_id` or `email`.

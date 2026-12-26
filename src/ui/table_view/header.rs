@@ -35,6 +35,7 @@ pub(super) fn draw_header_direct(
         num_fmt,
         frozen_cols,
         frozen_width,
+        cols,
         readonly,
         ..
     } = *cx;
@@ -81,14 +82,11 @@ pub(super) fn draw_header_direct(
         panel_rect
     };
 
-    let mut col_starts: Vec<f32> = Vec::with_capacity(table.col_count());
-
-    let mut x_frozen = data_left;
-    let mut x_scrolled = data_left + frozen_width - state.scroll_x;
-
-    for (col_idx, col) in table.columns.iter().enumerate() {
+    for &(col_idx, x) in cols {
+        let Some(col) = table.columns.get(col_idx) else {
+            continue;
+        };
         let is_frozen = col_idx < frozen_cols;
-        let x = if is_frozen { x_frozen } else { x_scrolled };
         let region_clip = if is_frozen {
             frozen_clip
         } else {
@@ -100,27 +98,11 @@ pub(super) fn draw_header_direct(
             scrolled_interact
         };
         let region_painter = painter.with_clip_rect(region_clip);
-        // Hidden columns collapse to zero width and skip every paint /
-        // interaction inside this loop. col_idx arithmetic is otherwise
-        // unchanged so col_widths, marks, edits, sort arrows, selected_cols
-        // - everything keyed by col_idx - stays correct.
-        let hidden = hidden_columns.contains(&col_idx);
-        let w = if hidden {
-            0.0
-        } else {
-            state
-                .col_widths
-                .get(col_idx)
-                .copied()
-                .unwrap_or(DEFAULT_COL_WIDTH)
-        };
-
-        col_starts.push(x);
-
-        if hidden {
-            // No header paint, no resize handle, no x advance.
-            continue;
-        }
+        let w = state
+            .col_widths
+            .get(col_idx)
+            .copied()
+            .unwrap_or(DEFAULT_COL_WIDTH);
 
         let rect = egui::Rect::from_min_size(egui::pos2(x, top_y), Vec2::new(w, header_h));
 
@@ -767,6 +749,7 @@ pub(super) fn draw_header_direct(
                     let target = super::drag_target_at_x(
                         pointer_pos.x - data_left,
                         &state.col_widths,
+                        hidden_columns,
                         frozen_cols,
                         frozen_width,
                         state.scroll_x,
@@ -838,19 +821,14 @@ pub(super) fn draw_header_direct(
                 state.invalidate_row_heights();
             }
         }
-
-        if is_frozen {
-            x_frozen += w;
-        } else {
-            x_scrolled += w;
-        }
     }
 
     // Drop indicator line
     if let (Some(from), Some(to)) = (state.dragging_col, state.drag_drop_target)
         && from != to
     {
-        let target_x = col_starts.get(to).copied().unwrap_or(x_scrolled);
+        let start = cols.iter().find(|(i, _)| *i >= to);
+        let target_x = start.map_or(f32::INFINITY, |c| c.1);
         let indicator_x = if to > from {
             target_x
                 + state
@@ -1053,10 +1031,7 @@ fn draw_facet_popup(
         };
         let vf = compute_value_frequency(table, col_idx, top_n, BinningMode::None);
         match vf {
-            Some(vf) => {
-                state.facet_unique = vf.unique_count;
-                state.facet_rows = vf.rows.into_iter().map(|r| (r.label, r.count)).collect();
-            }
+            Some(vf) => (state.facet_rows, state.facet_unique) = super::facet_rows(&vf),
             None => {
                 state.facet_rows.clear();
                 state.facet_unique = 0;
@@ -1297,7 +1272,11 @@ fn draw_facet_popup(
                     } else {
                         for (value, count) in &visible {
                             let mut on = state.facet_ticked.contains(value);
-                            let label = format!("{value}  ({count})");
+                            let label = if value.is_empty() {
+                                format!("{}  ({count})", crate::i18n::t("dialog.cf_empty"))
+                            } else {
+                                format!("{value}  ({count})")
+                            };
                             if ui.checkbox(&mut on, label).changed() {
                                 if on {
                                     state.facet_ticked.insert(value.clone());

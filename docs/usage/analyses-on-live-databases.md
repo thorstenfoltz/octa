@@ -117,7 +117,7 @@ result from the server.
 
 On a database tab that does not hold every row, sorting and every filter
 that hides rows run on the database over the whole table: the sort (column
-header, **Edit -> Sort**, **Sort by several columns...**, the sort an Ask
+header, **Edit -> Sort rows**, **Columns -> Sort by columns...**, the sort an Ask
 question sets), the value filters, the comparison filters and the search box
 in Filter mode become the query that pages the tab. Scrolling then pages
 through that result, and **Load whole table** loads it. The line above the

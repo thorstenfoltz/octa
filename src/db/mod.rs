@@ -29,6 +29,7 @@ use crate::data::{CellValue, ColumnInfo, DataTable};
 pub mod athena;
 pub mod auth;
 pub(crate) mod aws;
+pub(crate) mod batches;
 pub mod bigquery;
 pub mod cassandra;
 pub mod clickhouse;
@@ -48,6 +49,7 @@ pub mod fetch_table;
 pub mod file_db;
 pub mod hana;
 pub mod ident_fix;
+pub mod load_file;
 pub mod mongo_shell;
 pub mod mongodb;
 pub mod mssql;
@@ -255,12 +257,15 @@ pub struct DbConnection {
     /// where Atlas and `mongosh`'s default users live.
     #[serde(default)]
     pub auth_database: Option<String>,
-    /// BigQuery only: the project queries run in and are billed to. None =
-    /// the Database project. Set it when Database names a project the user
-    /// may only read (`bigquery-public-data`): every BigQuery query is a job,
-    /// and a job in someone else's project is refused.
-    #[serde(default)]
-    pub billing_project: Option<String>,
+    /// BigQuery only: more projects for the tree, such as
+    /// `bigquery-public-data`. Google lists only the projects the account
+    /// belongs to, so a public one has to be named. Every query, on these
+    /// too, runs in and is billed to the Database project. A `settings.toml`
+    /// from before 0.23.2 kept a `billing_project` instead, which
+    /// `AppSettings::load` turns into this shape
+    /// ([`bigquery::settle_billing_project`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_show: Vec<String>,
     /// How many seconds to keep waiting for a statement that is making no
     /// progress, before giving up. Default 60.
     ///
@@ -328,7 +333,7 @@ impl DbConnection {
             athena_workgroup: None,
             athena_output_location: None,
             datetimeoffset_as_timestamp: false,
-            billing_project: None,
+            also_show: Vec::new(),
             srv: false,
             auth_database: None,
             query_timeout_secs: DEFAULT_QUERY_TIMEOUT_SECS,
@@ -480,6 +485,20 @@ pub trait DbConnector: Send {
     }
     fn list_schemas(&mut self, catalog: Option<&str>) -> anyhow::Result<Vec<String>>;
     fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> anyhow::Result<Vec<String>>;
+    /// [`list_tables`](Self::list_tables) with each name's kind, so the
+    /// sidebar can mark the views. An engine that cannot tell cheaply keeps
+    /// this default, which calls everything a table.
+    fn list_tables_with_kind(
+        &mut self,
+        catalog: Option<&str>,
+        schema: &str,
+    ) -> anyhow::Result<Vec<(String, overview::TableKind)>> {
+        Ok(self
+            .list_tables(catalog, schema)?
+            .into_iter()
+            .map(|n| (n, overview::TableKind::Table))
+            .collect())
+    }
     fn query(&mut self, sql: &str) -> anyhow::Result<DataTable>;
     /// [`query`](Self::query), plus the documents the rows came from where
     /// the engine stores documents (MongoDB), so one read gives a tab both its
@@ -1084,6 +1103,34 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
             .expect("building the db tokio runtime")
     })
 }
+
+/// Whether `sql` does nothing but begin or end a transaction. The engines
+/// without one swallow it, so the shared writer can send the same statements
+/// everywhere. The whole statement counts, not its first word: `BEGIN UPDATE ..
+/// END` is a script, and swallowed it would read as done.
+pub(crate) fn is_transaction_control(sql: &str) -> bool {
+    begins_transaction(sql) || is_transaction_word(sql, &["COMMIT", "ROLLBACK"])
+}
+
+/// The first half of [`is_transaction_control`], for an engine that has a
+/// COMMIT but no BEGIN.
+pub(crate) fn begins_transaction(sql: &str) -> bool {
+    is_transaction_word(sql, &["BEGIN"])
+}
+
+/// One of `words` alone, or with `TRANSACTION` / `WORK` behind it.
+fn is_transaction_word(sql: &str, words: &[&str]) -> bool {
+    let statement = sql.trim().trim_end_matches(';');
+    let is = |word: &str, one_of: &[&str]| one_of.iter().any(|w| w.eq_ignore_ascii_case(word));
+    match statement.split_whitespace().collect::<Vec<_>>()[..] {
+        [word] => is(word, words),
+        [word, kind] => is(word, words) && is(kind, &["TRANSACTION", "WORK"]),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_server;
 
 #[cfg(test)]
 #[path = "mod_batch_tests.rs"]

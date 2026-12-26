@@ -165,6 +165,8 @@ pub struct Exact {
 const MEAN_EXTRA_DIGITS: u32 = 12;
 
 impl Exact {
+    pub const ZERO: Exact = Exact { raw: 0, scale: 0 };
+
     /// Plain decimal text: digits, at most one point, an optional sign. `None` for
     /// an exponent, a space, anything else, or more than 38 digits after the point.
     pub fn parse(text: &str) -> Option<Exact> {
@@ -348,6 +350,15 @@ impl Exact {
             .map(Exact::trimmed)
     }
 
+    /// `self / other` when that ends, within as many decimals as a float shows
+    /// reliably. `None` for 1/3: cut off, three times it would not be 1.
+    pub fn quotient(self, other: Exact) -> Option<Exact> {
+        self.div_up_to(other, 15).filter(|q| {
+            q.checked_mul(other)
+                .is_some_and(|back| back.same_value(self))
+        })
+    }
+
     /// Rounded half away from zero to `decimals`. A number with fewer
     /// decimals comes back as it is: rounding never adds digits.
     pub fn round_to(self, decimals: u32) -> Exact {
@@ -377,6 +388,11 @@ impl Exact {
         self
     }
 
+    /// Its text without zeros at the end of the fraction.
+    pub fn shortest_text(self) -> String {
+        self.trimmed().text()
+    }
+
     /// Every digit, as text.
     pub fn text(self) -> String {
         decimal_text(self.raw, self.scale as i8)
@@ -404,6 +420,18 @@ impl Exact {
         let whole_digits = if whole == 0 { 1 } else { whole.ilog10() + 1 };
         (whole_digits, self.scale)
     }
+}
+
+/// Whether two texts are one number written differently, `1000` and `1000.0`. A
+/// leading zero makes a code of it: `007` is not 7.
+pub fn same_number(a: &str, b: &str) -> bool {
+    let read = |text: &str| {
+        let text = text.trim();
+        let digits = text.trim_start_matches(['-', '+']).as_bytes();
+        let code = matches!(digits, [b'0', next, ..] if next.is_ascii_digit());
+        Exact::parse(text).filter(|_| !code)
+    };
+    matches!((read(a), read(b)), (Some(a), Some(b)) if a.same_value(b))
 }
 
 /// Whether a column of `data_type` (`Decimal128(p, s)`) holds the number in `cell` with

@@ -7,16 +7,14 @@
 //!
 //! Computes no statistic of its own. Every number is read out of
 //! [`summary::build_summary_table`](crate::data::summary::build_summary_table),
-//! called once per side, and the category lists come from
-//! [`value_frequency`](crate::data::value_frequency). A second implementation
-//! here would drift away from what the Summary tab shows, which is exactly the
-//! bug this feature exists to catch in the user's data.
+//! called once per side. A second implementation here would drift away from
+//! what the Summary tab shows, which is exactly the bug this feature exists to
+//! catch in the user's data.
 
 use std::collections::{BTreeSet, HashMap};
 
 use crate::data::summary::{SummaryStat, build_summary_table, infer_column_type, num_cell};
 use crate::data::times::TimeKind;
-use crate::data::value_frequency::{BinningMode, compute_value_frequency};
 use crate::data::{CellValue, ColumnInfo, DataTable, is_numeric_data_type};
 
 /// Columns with more distinct values than this are not compared value by
@@ -186,13 +184,20 @@ fn profile(t: &DataTable) -> anyhow::Result<HashMap<String, ColumnProfile>> {
 }
 
 /// Distinct values of one column as text, or `None` when the column has more
-/// than `cap` of them.
+/// than `cap` of them, which the first rows of an id column settle.
 fn categories(t: &DataTable, col: usize, cap: usize) -> Option<BTreeSet<String>> {
-    let vf = compute_value_frequency(t, col, None, BinningMode::None)?;
-    if vf.unique_count > cap {
-        return None;
+    let mut seen = BTreeSet::new();
+    for cell in (0..t.row_count()).filter_map(|r| t.get(r, col)) {
+        let text = cell.shown();
+        if text.is_empty() || seen.contains(&*text) {
+            continue;
+        }
+        if seen.len() == cap {
+            return None;
+        }
+        seen.insert(text.into_owned());
     }
-    Some(vf.rows.into_iter().map(|r| r.label).collect())
+    Some(seen)
 }
 
 /// `a, b, c and 4 more`, or an empty string.
@@ -224,8 +229,11 @@ pub fn compare_profiles(
     opts: &DriftOptions,
 ) -> anyhow::Result<DriftReport> {
     let cap = opts.category_cap;
-    let pa = profile(a)?;
-    let pb = profile(b)?;
+    let (pa, pb) = std::thread::scope(|s| {
+        let b = s.spawn(|| profile(b));
+        (profile(a), b.join().expect("a profile panicked"))
+    });
+    let (pa, pb) = (pa?, pb?);
 
     let mut report = DriftReport {
         rows_before: a.row_count(),

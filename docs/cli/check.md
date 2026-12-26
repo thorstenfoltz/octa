@@ -48,6 +48,10 @@ optional), `regex` (with `pattern`) and `max_length` (with
 [Data Validation](../usage/data-validation.md#checking-ids-iban-card-numbers-barcodes-vat-email)).
 A rule without a `column` applies to every column.
 
+A `range` without `min` and `max` still checks that every value is a number. An
+empty cell fails `not_null`, and `regex` unless the pattern matches empty text;
+every other kind lets it pass.
+
 Two more kinds: `compare` (a `column`, an `op` of `=`, `!=`, `<`, `<=`,
 `>`, `>=`, and an `other_column`; the cell must compare that way with the
 other column in the same row) and `one_of` (a list of `values`; matching
@@ -74,9 +78,12 @@ One row per failing rule on stdout:
 For a `compare` rule each sample names both values, for example
 `end=2024-01-01, start=2024-02-01`.
 
-A rule that could not run at all, because it names a column the file
-does not have, appears as its own row with the problem in the `rule`
-field. The summary line goes to stderr.
+A rule that could not run at all appears as its own row with the problem in the
+`rule` field: it names a column the file does not have, its `kind` is not one of
+the above, its pattern cannot be read, or something it needs is missing
+(`max_length`, `pattern`, `op`, `values`). So does a rule carrying a setting its
+kind does not use, such as `min` on a `unique` rule. The summary line goes to
+stderr.
 
 ## Exit code
 
@@ -84,6 +91,10 @@ field. The summary line goes to stderr.
 only when everything passed. That second half matters: a rules file
 whose columns have since been renamed would otherwise report a clean
 run over checks it silently skipped.
+
+A rules file that holds no rule, or a word Octa does not know (`[[rules]]`,
+`mim = 0`), is refused as a whole with exit code 1, and the message names the
+word.
 
 See [Data Validation](../usage/data-validation.md) for the dialog.
 

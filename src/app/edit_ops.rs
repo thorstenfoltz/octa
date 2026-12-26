@@ -156,9 +156,16 @@ impl OctaApp {
     /// Precedence (matches the toolbar Mark menu): selected rows > selected
     /// columns > free multi-cell selection > single selected cell.
     pub(crate) fn mark_selection_default(&mut self, color: MarkColor) {
-        let tab = &mut self.tabs[self.active_tab];
-        let state = &tab.table_state;
-        let keys: Vec<MarkKey> = if !state.selected_rows.is_empty() {
+        for k in self.selection_mark_keys() {
+            self.tabs[self.active_tab].table.set_mark(k, color);
+        }
+    }
+
+    /// What a colour mark of the selection covers: its rows, else its
+    /// columns, else its cells, else the cell the cursor is on.
+    pub(crate) fn selection_mark_keys(&self) -> Vec<MarkKey> {
+        let state = &self.tabs[self.active_tab].table_state;
+        if !state.selected_rows.is_empty() {
             let mut rs: Vec<usize> = state.selected_rows.iter().copied().collect();
             rs.sort();
             rs.into_iter().map(MarkKey::Row).collect()
@@ -170,13 +177,9 @@ impl OctaApp {
             let mut cs: Vec<(usize, usize)> = state.selected_cells.iter().copied().collect();
             cs.sort();
             cs.into_iter().map(|(r, c)| MarkKey::Cell(r, c)).collect()
-        } else if let Some((r, c)) = state.selected_cell {
-            vec![MarkKey::Cell(r, c)]
         } else {
-            return;
-        };
-        for k in keys {
-            tab.table.set_mark(k, color);
+            let cell = state.selected_cell.map(|(r, c)| MarkKey::Cell(r, c));
+            cell.into_iter().collect()
         }
     }
 
@@ -295,8 +298,6 @@ impl OctaApp {
     /// bar. Both sets are already cached on the tab and rebuilt by
     /// `recompute_filter`, so this costs one ordering pass and no scanning.
     pub(crate) fn jump_to_problem(&mut self, forward: bool) {
-        let row_height =
-            (self.settings.font_size * self.zoom_percent as f32 / 100.0 * 2.0).max(26.0);
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
         };
@@ -325,21 +326,7 @@ impl OctaApp {
         };
 
         tab.view_mode = octa::data::ViewMode::Table;
-        tab.table_state.selected_cell = Some(next);
-        tab.table_state.selected_rows.clear();
-        tab.table_state.selected_cols.clear();
-        // Scroll by display position, not data row, so the view follows the
-        // filter the same way the multi-search jump does.
-        let display = tab
-            .filtered_rows
-            .iter()
-            .position(|&r| r == next.0)
-            .unwrap_or(next.0);
-        tab.table_state.set_scroll_y(display as f32 * row_height);
-        if next.1 < tab.table_state.col_widths.len() {
-            let col_left: f32 = tab.table_state.col_widths[..next.1].iter().sum();
-            tab.table_state.set_scroll_x(col_left);
-        }
+        tab.table_state.show_cell(next.0, next.1);
 
         let total = octa::data::problem_nav::visible_problem_count(&problems, &tab.filtered_rows);
         let pos = octa::data::problem_nav::problem_position(&problems, &tab.filtered_rows, next)
@@ -367,11 +354,8 @@ impl TabState {
         let Some(&first) = targets.iter().find(|&&r| r < row_count) else {
             return;
         };
-        let undo_start = self.table.undo_stack.len();
-        for &r in targets.iter().rev().filter(|&&r| r < row_count) {
-            self.table.delete_row(r);
-        }
-        self.table.coalesce_undo_since(undo_start);
+        self.table
+            .delete_rows(&targets.into_iter().collect::<Vec<_>>());
         let col = self.table_state.selected_cell.map_or(0, |(_, c)| c);
         let left = self.table.row_count();
         self.table_state.selected_cell = (left > 0).then(|| (first.min(left - 1), col));

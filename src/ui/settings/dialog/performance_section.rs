@@ -46,6 +46,16 @@ impl SettingsDialog {
                 .on_hover_text(crate::i18n::t("settings_hint.db_page_rows"));
                 ui.end_row();
 
+                ui.label(crate::i18n::t("settings.ask_copy_rows"))
+                    .on_hover_text(crate::i18n::t("settings_hint.ask_copy_rows"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ask_copy_rows_buf)
+                        .desired_width(120.0)
+                        .hint_text("10,000,000"),
+                )
+                .on_hover_text(crate::i18n::t("settings_hint.ask_copy_rows"));
+                ui.end_row();
+
                 ui.label(crate::i18n::t("settings.raw_view_cap"))
                     .on_hover_text(crate::i18n::t("settings_hint.raw_view_cap"));
                 crate::ui::control_row::control_line(ui, |ui| {
@@ -53,7 +63,7 @@ impl SettingsDialog {
                         !self.draft.raw_view_max_bytes_unlimited,
                         egui::TextEdit::singleline(&mut self.raw_view_max_mb_buf)
                             .desired_width(120.0)
-                            .hint_text("500"),
+                            .hint_text("50"),
                     )
                     .on_hover_text(crate::i18n::t("settings_hint.raw_view_cap"))
                     .on_disabled_hover_text(crate::i18n::t("settings_hint.raw_view_cap"));
@@ -284,6 +294,16 @@ impl SettingsDialog {
                                 .hint_text("8"),
                         )
                         .on_hover_text(crate::i18n::t("settings_hint.cloud_download_concurrency"));
+                        ui.end_row();
+
+                        ui.label(crate::i18n::t("settings.ask_copy_gb"))
+                            .on_hover_text(crate::i18n::t("settings_hint.ask_copy_gb"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.ask_copy_gb_buf)
+                                .desired_width(120.0)
+                                .hint_text("10"),
+                        )
+                        .on_hover_text(crate::i18n::t("settings_hint.ask_copy_gb"));
                         ui.end_row();
                     });
             },

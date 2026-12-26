@@ -117,3 +117,34 @@ fn anonymize_combined_hash_into_new_column() {
     assert_eq!(id1.len(), 16);
     assert_ne!(id1, id2); // Jane vs John
 }
+
+/// `slat` left the hashes unsalted and `new_colums` wrote over the originals,
+/// both without a word.
+#[test]
+fn a_misspelt_word_in_the_spec_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let csv_path = dir.path().join("people.csv");
+    std::fs::write(&csv_path, "name\nJane\n").unwrap();
+    let rules = r#""rules":[{"columns":"name","strategy":{"type":"hash"}}]"#;
+    let typo = r#""rules":[{"columns":"name","strategy":{"type":"hash","lenght":8}}]"#;
+    for (spec, names) in [
+        (format!(r#"{{"slat":"s",{rules}}}"#), "slat"),
+        (
+            format!(r#"{{"output":"new_colums",{rules}}}"#),
+            "new_colums",
+        ),
+        (format!("{{{typo}}}"), "lenght"),
+    ] {
+        let spec_path = dir.path().join("spec.json");
+        std::fs::write(&spec_path, &spec).unwrap();
+        let out = octa(dir.path())
+            .arg("--anonymize")
+            .arg(&spec_path)
+            .arg(&csv_path)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{spec}");
+        assert!(stderr.contains(names), "{spec}: {stderr}");
+    }
+}

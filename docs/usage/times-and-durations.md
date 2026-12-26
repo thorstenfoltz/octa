@@ -28,7 +28,7 @@ which columns are times.
 Turn it off under **Settings > Opening files > Detect times and durations
 on open** to keep such columns as text. It is on by default.
 
-**Change column type.** **Columns > Change column type...** offers
+**Change column type.** **Columns > Change type...** offers
 **Time of day** and **Duration**. Its preview counts the values that
 convert; one that does not read as a time keeps its text. **Insert
 column** offers the same two types.
@@ -43,7 +43,8 @@ What stays text, on purpose:
 
 - `24:00:00` and the leap second `23:59:60`: neither is a clock reading
   Octa can store.
-- A time with a zone (`TIMETZ`, `TIME WITH TIME ZONE`).
+- A time with a zone (`TIMETZ`, `TIME WITH TIME ZONE`), which keeps its
+  offset: `10:00:00+05`.
 - An interval with a month or year part (`1 mon 2 days`): a month has no
   fixed length. One such value turns its whole column into text, so no
   later save has to drop it.

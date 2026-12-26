@@ -181,3 +181,69 @@ fn the_people_behind_a_cell_are_as_many_as_it_counts() {
         HashSet::from(["b".to_string()])
     );
 }
+
+/// A made-up date among real ones asks for millions of columns: said before
+/// the table is made, and refused only when the memory does not hold it.
+#[test]
+fn a_large_table_is_named_and_refused_only_without_room() {
+    let mut table = sample();
+    table.rows[0][1] = CellValue::Date("9999-12-31".into());
+    let by = |period| {
+        let spec = CohortSpec {
+            period,
+            ..spec(Show::Count)
+        };
+        collect(&table, &spec).unwrap()
+    };
+    let day = by(Period::Day);
+    let said = day.size_note_with(ONCE, None).unwrap().unwrap();
+    for part in ["2024-01-20", "9999-12-31", "2,913,155", "GB"] {
+        assert!(said.contains(part), "{part} in {said}");
+    }
+    // 1.1 GB: with 5 GB free the table fits, and its MCP answer does not.
+    let free = Some(5_000_000_000);
+    assert_eq!(day.size_note_with(ONCE, free), Ok(Some(said)));
+    let refused = day.size_note_with(AS_ANSWER, free).unwrap_err();
+    for part in ["9999-12-31", "6.4 GB", "does not have that much"] {
+        assert!(refused.contains(part), "{part} in {refused}");
+    }
+    // Many columns alone are no reason to ask.
+    let month = by(Period::Month);
+    assert_eq!(month.size_note_with(ONCE, None), Ok(None));
+    assert_eq!(wide(&month).col_count(), 95_714);
+}
+
+/// Every cell is what its own period says, the ones without a value included.
+#[test]
+fn each_cell_holds_its_own_period() {
+    for period in Period::ALL {
+        for show in Show::ALL {
+            let cells = collect(
+                &sample(),
+                &CohortSpec {
+                    period,
+                    ..spec(show)
+                },
+            )
+            .unwrap();
+            let table = wide(&cells);
+            for (r, (cohort, size)) in cells.sizes.iter().enumerate() {
+                for k in 0..cells.periods() {
+                    let at = period.offset(*cohort, k);
+                    let v = cells.values.get(&(*cohort, at)).copied().unwrap_or(0.0);
+                    let want = match show {
+                        _ if at > cells.last => CellValue::Null,
+                        Show::Share => CellValue::Float((v / *size as f64 * 1000.0).round() / 10.0),
+                        Show::Count => CellValue::Int(v as i64),
+                        Show::Sum => CellValue::Float(v),
+                    };
+                    assert_eq!(
+                        table.get(r, 2 + k as usize),
+                        Some(&want),
+                        "{period:?} {show:?}"
+                    );
+                }
+            }
+        }
+    }
+}

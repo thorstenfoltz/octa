@@ -8,6 +8,7 @@ use crate::i18n::t;
 
 /// Copy the part of each cell that matches `pattern` into a new column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Extract {
     pub column: String,
     pub pattern: String,

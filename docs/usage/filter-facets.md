@@ -24,7 +24,8 @@ want more room or a column that is scrolled out of view.
 
 ## What the list shows
 
-The **50 most common values**, ordered by count. When the column holds
+The **50 most common values**, ordered by count. Empty cells are listed too,
+as **(empty)**, so untick that line to leave them out. When the column holds
 more distinct values than that, the popup adds a search box and a line
 saying how many are not shown.
 

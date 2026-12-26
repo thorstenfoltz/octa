@@ -419,8 +419,12 @@ pub fn duckdb_attach(
     password: &str,
     alias: &str,
     read_only: bool,
+    app_name: Option<&str>,
 ) -> Result<()> {
-    let sql = duckdb_attach_sql(db_conn, password, alias, read_only)?;
+    let mut sql = duckdb_attach_sql(db_conn, password, alias, read_only)?;
+    if let Some(name) = app_name {
+        sql = sql.replacen("ATTACH '", &format!("ATTACH 'application_name={name} "), 1);
+    }
     // YugabyteDB has no `ctid`, which the extension's parallel scans of a big
     // table read. The setting is the connection's: other Postgres attachments
     // on it then scan in one stream (slower on a huge table, same rows).

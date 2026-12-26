@@ -4,6 +4,7 @@ use crate::data::DataTable;
 use crate::i18n::t;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RenamePair {
     pub from: String,
     pub to: String,
@@ -11,6 +12,7 @@ pub struct RenamePair {
 
 /// Rename columns, in order, so `a -> b` then `b -> c` works as typed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rename {
     pub renames: Vec<RenamePair>,
 }

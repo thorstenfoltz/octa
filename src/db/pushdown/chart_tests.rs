@@ -171,6 +171,30 @@ fn the_server_histogram_is_the_local_one() {
     }
 }
 
+/// NaN is the largest value on most servers, so the column looked like one
+/// without numbers. Left out, as in the local chart.
+#[test]
+fn a_histogram_with_nan_and_infinity_is_the_local_one() {
+    let (nan, inf) = (f64::NAN, f64::INFINITY);
+    let cells = [1.0, 2.0, nan, 2.5, inf, -inf, 4.0].map(CellValue::Float);
+    let t = one_column("Float64", cells.to_vec());
+    let cfg = ChartConfig {
+        kind: ChartKind::Histogram,
+        x_col: Some(0),
+        ..ChartConfig::default()
+    };
+    let got = histogram(
+        &mut DuckConn::new(t.clone()),
+        &source(),
+        &request_for(&t, &cfg, limits()),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let rows: Vec<usize> = (0..t.row_count()).collect();
+    let local = crate::data::chart::build_chart(&t, &rows, &cfg, limits()).unwrap();
+    assert_eq!(chart_of(got), Ok(local));
+}
+
 #[test]
 fn a_word_column_is_not_a_number_on_the_server_either() {
     let cfg = ChartConfig {

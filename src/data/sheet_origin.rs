@@ -515,6 +515,7 @@ pub fn rebase_after_whole_write(table: &mut DataTable, path: &std::path::Path) {
     table.sheet_origin =
         xlsx.then(|| SheetOrigin::at("Sheet1", (0, 0), table.row_count(), table.col_count()));
     table.snapshot_sheet_origin();
+    table.forget_deleted_places();
 }
 
 #[cfg(test)]

@@ -1,32 +1,38 @@
 # cs: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite a zhruba třicet dalších datových formátů ihned jako tabulka. Řazení, filtrování, hledání, úpravy a dotazy SQL, lokálně na vlastním počítači."
+short = "Prohlížení, úpravy a analýza tabulek ve více než 50 formátech, například CSV, XLSX, Parquet, JSON a SQLite. Program zdarma s otevřeným zdrojovým kódem, bez účtu a bez cloudu."
 
 long = """
-Octa otevírá soubory Parquet, CSV, XLSX, SQLite, DuckDB a JSON a zhruba třicet dalších datových formátů přímo jako tabulku. Není třeba import, nastavení ani soubor projektu.
+Octa je program k prohlížení, úpravám a analýze tabulek. Otevře soubory CSV a XLSX, ale i Parquet, JSON, SQLite, SAS nebo SPSS, celkem více než 50 formátů. Umí načíst také tabulky z dokumentů PDF.
 
-Tabulku lze řadit, filtrovat a prohledávat; buňky, sloupce i řádky jsou upravitelné a každou změnu lze vrátit zpět. Každý otevřený soubor je v DuckDB k dispozici jako tabulka SQL a více souborů lze spojit v jednom dotazu. K tomu grafy, statistiky sloupců, detekce duplicit a odlehlých hodnot, kontingenční tabulky a porovnání dvou souborů. Soubory Parquet s miliony řádků se načítají na pozadí.
+Řádky lze řadit, filtrovat a prohledávat, hodnoty se mění přímo v buňce. Při čištění dat Octa najde duplicitní řádky, odlehlé hodnoty, chybějící údaje i sloupce s osobními údaji. Součástí jsou grafy, kontingenční tabulky, korelace a předpovědi a také porovnání dvou souborů.
 
-Data v Amazon S3, Azure Blob Storage a Google Cloud Storage nebo v databázích PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery a dalších se otevírají přímo; zápis je ve výchozím nastavení vypnutý. Volitelný asistent s umělou inteligencí odpovídá na otázky k datům běžným jazykem, s vlastním klíčem API nebo lokálním modelem přes Ollama, a zůstává neaktivní, dokud není nastaven.
+Nad otevřenými soubory fungují dotazy SQL, a to i nad několika najednou, třeba nad exportem v CSV a databází SQLite. U souborů s miliony řádků se první řádky zobrazí hned a zbytek se načítá na pozadí.
 
-Zpracování probíhá lokálně na vlastním počítači, s výjimkou funkcí, které vyžadují externí API. Rozhraní je k dispozici ve 35 jazycích. Octa je svobodný software pod licencí MIT: https://github.com/thorstenfoltz/octa
+Octa se připojí k 22 databázovým systémům, mezi které patří PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks a BigQuery. Otevírá i soubory uložené v Amazon S3, Azure Blob Storage a Google Cloud Storage.
+
+K dispozici je i AI asistent, ale nikdo ho používat nemusí. Odpovídá na otázky k otevřené tabulce a zapne se teprve po zadání API klíče nebo nastavení lokálního modelu. Všechno ostatní funguje bez umělé inteligence.
+
+Octa běží přímo na počítači, nepotřebuje účet ani cloud a nesbírá údaje o používání. Data počítač opouštějí jen u funkcí, které se bez externí služby neobejdou, jako je cloudová databáze nebo AI model na internetu.
+
+Octa je zdarma, má otevřený zdrojový kód a licenci MIT. Rozhraní je v češtině a dalších 34 jazycích. Zdrojový kód je na GitHubu: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Zhruba třicet formátů: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata a další",
-  "SQL DuckDB přímo nad každým otevřeným souborem, bez importu",
-  "Řazení, filtrování a hledání prostým textem, zástupnými znaky nebo regulárními výrazy",
-  "Úpravy buněk, sloupců a řádků s úplným vracením zpět; do databáze se zapisují jen změny",
-  "Grafy ve vlastní kartě, export do PNG, SVG nebo PDF",
-  "Porovnání dvou souborů řádek po řádku nebo záznam po záznamu",
-  "Statistiky sloupců, detekce duplicit a odlehlých hodnot, kontingenční tabulky",
-  "Soubory Parquet s miliony řádků se načítají na pozadí",
-  "Přímý přístup k Amazon S3, Azure Blob Storage a Google Cloud Storage",
-  "Připojení k PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery a dalším",
-  "Volitelný asistent s umělou inteligencí, s vlastním klíčem API nebo lokálním modelem",
-  "Také nástroj příkazového řádku a server Model Context Protocol",
-  "Rozhraní ve 35 jazycích",
-  "Svobodný software s otevřeným kódem, licence MIT",
+  "Více než 50 formátů, například CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS a Stata",
+  "Zvládá soubory s miliony řádků",
+  "Řazení, filtrování a hledání, podle potřeby se zástupnými znaky nebo regulárními výrazy",
+  "Úpravy buněk, řádků a sloupců přímo v tabulce",
+  "Ukládání v původním nebo jiném formátu, například CSV jako Parquet",
+  "Dotazy SQL nad otevřenými soubory, i nad několika najednou",
+  "Hledání duplicitních řádků, odlehlých a chybějících hodnot a osobních údajů",
+  "Tvorba grafů a jejich uložení do PNG, SVG nebo PDF",
+  "Kontingenční tabulky, statistiky sloupců, korelace a předpovědi",
+  "Porovnání dvou souborů s rozdíly řádek po řádku",
+  "Připojení k 22 databázím, například PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks a BigQuery",
+  "Přístup k úložištím Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP a WebDAV",
+  "AI asistent jen pro zájemce, s vlastním API klíčem nebo lokálním modelem přes Ollama",
+  "Program zdarma s otevřeným zdrojovým kódem, bez účtu, bez cloudu a bez telemetrie",
 ]
 
 [fields]

@@ -14,7 +14,7 @@ That way back is the difference from
    `sender` and `receiver` gets the same code in both. Empty cells stay empty.
 2. Choose where the key file goes. Octa suggests `<your file>-key.csv.zip`.
 3. Type a passphrase twice. Tick **Remember** to keep it in this computer's
-   keyring.
+   keyring, or in `settings.toml` as plain text when there is none.
 4. Change the code prefix if you like. It is `TDZAFJ` unless you type another.
 5. Press **Pseudonymise**.
 

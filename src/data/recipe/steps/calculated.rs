@@ -6,6 +6,7 @@ use crate::i18n::t;
 
 /// Columns > Calculated column..., by column name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Calculated {
     pub kind: CalcKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]

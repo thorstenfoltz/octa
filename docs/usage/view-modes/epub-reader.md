@@ -16,7 +16,7 @@ which is useful for full-text searching the book via the
 [search bar](../search-and-filter.md) or
 [SQL](../sql.md).
 
-Switch with **View → Table** (or the
+Switch with **View → Table view** (or the
 [**F4**](../../reference/shortcuts.md#view) cycle shortcut).
 
 ## Toolbar
@@ -80,7 +80,7 @@ Anything else (TIFF, BMP, SVG) renders as alt-text only.
 
 ## Table view fallback
 
-Switch to **View → Table** to inspect the book's text as a flat
+Switch to **View → Table view** to inspect the book's text as a flat
 table. Three columns:
 
 | Column      | Type  | Notes                                      |

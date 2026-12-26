@@ -49,6 +49,7 @@ impl OctaApp {
                 tab.compare_right_raw = None;
                 tab.compare_right_table = None;
                 tab.compare_cache = None;
+                tab.compare_loading = None;
                 tab.compare_error = None;
                 // A tab that holds text and no table has nothing to show in
                 // the Table view: an empty file came back as a blank window.
@@ -368,9 +369,11 @@ impl OctaApp {
         };
 
         let mut welcome_logo_clicked = false;
+        let mut welcome_logo_held = false;
         let mut welcome_logo_rect = None;
         for interaction in interactions {
             welcome_logo_clicked |= interaction.welcome_logo_clicked;
+            welcome_logo_held |= interaction.welcome_logo_held;
             welcome_logo_rect = welcome_logo_rect.or(interaction.welcome_logo_rect);
             self.handle_table_interaction(interaction, ctx);
         }
@@ -384,11 +387,14 @@ impl OctaApp {
         // decoration goes at once rather than leaving a hat behind. The
         // snow overlay runs earlier in the frame and has already started
         // the clock, so this only reads it.
-        if let Some(rect) = welcome_logo_rect
-            && crate::app::easter_eggs::is_christmas_window()
-            && crate::app::easter_eggs::festive_intro_running(&mut self.christmas_until)
-        {
-            crate::app::easter_eggs::paint_santa_hat_overlay(ctx, rect);
+        if let Some(rect) = welcome_logo_rect {
+            let santa = crate::app::easter_eggs::is_christmas_window()
+                && crate::app::easter_eggs::festive_intro_running(&mut self.christmas_until);
+            if santa {
+                crate::app::easter_eggs::paint_santa_hat_overlay(ctx, rect);
+            }
+            let nightcap = !santa && crate::app::easter_eggs::is_night();
+            self.welcome_octopus(ui, rect, welcome_logo_held, nightcap);
         }
     }
 

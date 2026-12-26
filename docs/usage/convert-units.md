@@ -34,6 +34,10 @@ In the cells and in a unit column, a unit is read by its symbol or by its
 name in English or the language Octa is set to: `kg`, `kilos`, `Kilogramm`,
 `°C`, `degC`, `km/h`, `kph`, `sq ft`, `m^2`.
 
+An amount of money such as `5 €` or `EUR 5` is not converted here. Split the
+number from its sign with [Clean-up suggestions](cleanup-suggestions.md), then
+[Reference data](reference-data.md) converts it to another currency.
+
 ## Which units
 
 | Kind        | Units                                                                                        |

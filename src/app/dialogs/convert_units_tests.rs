@@ -47,3 +47,13 @@ fn a_number_column_starts_on_one_unit_and_asks_for_it() {
     st.unit_col = Some(1);
     assert_eq!(st.spec().unwrap_err(), t("unitconv.err_same_column"));
 }
+
+/// Opening the window reads the column at once, on the thread that draws: a
+/// panic there closed Octa with everything unsaved.
+#[test]
+fn it_opens_on_text_in_any_alphabet() {
+    for v in ["\u{20ac}5", "Jos\u{e9}", "\u{fc}ber", "\u{65e5}\u{672c}"] {
+        let st = ConvertUnitsState::new(&table(&[v; 12]), Some(0));
+        assert_eq!(st.source, Source::Fixed, "{v}");
+    }
+}

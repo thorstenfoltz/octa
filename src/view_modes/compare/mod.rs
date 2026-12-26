@@ -25,6 +25,16 @@ pub mod row_diff;
 pub mod text_diff;
 pub mod tolerance;
 
+/// The last worked-out comparison of the table-based sub-modes, kept on
+/// the tab so a frame draws it instead of computing it again. One slot:
+/// switching sub-mode works the new one out once.
+pub enum CompareCache {
+    Keys(Box<key_diff::KeyDiffCache>),
+    Rows(Box<row_diff::RowDiffCache>),
+    /// A row hash diff still being worked out, a slice per frame.
+    RowsHashing(Box<row_diff::RowDiffJob>),
+}
+
 /// User actions emitted by the Compare view in one frame.
 #[derive(Default)]
 pub struct CompareAction {
@@ -146,6 +156,16 @@ pub fn render_compare_view(
                     ),
                 ))
                 .color(colors.text_muted),
+            );
+        });
+        return action;
+    }
+
+    // The right-hand file is still being read on a worker.
+    if tab.compare_loading.is_some() {
+        ui.centered_and_justified(|ui| {
+            ui.label(
+                RichText::new(octa::i18n::t("msg.busy_loading_file")).color(colors.text_muted),
             );
         });
         return action;

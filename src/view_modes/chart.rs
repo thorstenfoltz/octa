@@ -17,12 +17,13 @@ use egui_plot::{
 use crate::app::chart_server::ChartShow;
 use crate::app::state::TabState;
 use crate::ui::theme::{ThemeColors, ThemeMode};
+use crate::view_modes::compare::key_diff::{Generation, generation};
 use octa::data::chart::{
     Aggregation, ChartData, ChartKind, ChartLimits, LegendPosition, MAX_HIST_BINS, SeriesStyle,
     XAxisKind, build_chart, calendar_cell, default_x_range, format_clock_tick, format_days_as_date,
     format_seconds_as_datetime, has_numeric_column, heat_rgb, is_chart_numeric, text_on,
 };
-use octa::data::chart::{ChartConfig, ChartSeries};
+use octa::data::chart::{ChartConfig, ChartError, ChartPrep, ChartSeries};
 use octa::data::chart_export::{self, ExportOptions};
 use octa::data::forecast::{Band, TrendKind, forecast, forecast_table, overlays};
 use octa::data::seasonality::{decompose, decomposition_table};
@@ -85,8 +86,7 @@ pub fn render_chart_view(
         Some(ChartShow::Drawn(prep)) => prep,
         Some(ChartShow::Waiting) => return Vec::new(),
         Some(ChartShow::Local | ChartShow::NotExpressible) | None => {
-            let filtered: Vec<usize> = tab.filtered_rows.clone();
-            build_chart(&tab.table, &filtered, &cfg, limits)
+            local_chart(tab, &cfg, limits, ui.ctx().cumulative_pass_nr())
         }
     };
 
@@ -165,9 +165,12 @@ pub fn render_chart_view(
                 match decompose(&s.points, *kind, tab.chart_config.forecast_season) {
                     Ok(d) => new_tabs.push(ChartTab {
                         label: format!("{} - {}", s.name, t("chart.seasonality_tab")),
-                        hint: t("seasonality.summary")
-                            .replace("{season}", &d.season.to_string())
-                            .replace("{percent}", &format!("{:.0}", d.strength * 100.0)),
+                        hint: match d.strength {
+                            Some(s) => t("seasonality.summary")
+                                .replace("{percent}", &format!("{:.0}", s * 100.0)),
+                            None => t("seasonality.summary_few"),
+                        }
+                        .replace("{season}", &d.season.to_string()),
                         table: decomposition_table(&d, *kind),
                         chart: Some(format!("{} - {}", s.name, t("chart.seasonality_chart_tab"))),
                     }),
@@ -474,6 +477,58 @@ pub fn render_chart_view(
         }
     }
     new_tabs
+}
+
+/// A chart worked out from the tab's own rows, and what it was worked out from.
+pub struct ChartCache {
+    table: Generation,
+    rows: Vec<usize>,
+    cfg: ChartConfig,
+    limits: ChartLimits,
+    /// Axis titles are in the language of the day.
+    language: String,
+    /// egui pass that last drew it, see [`local_chart`].
+    pass: u64,
+    prep: Result<ChartPrep, ChartError>,
+}
+
+/// The chart of the tab's own rows. Reading every row again on every frame
+/// made the window sluggish with a large table, and unusable with a heatmap of
+/// a few million cells (9 seconds a frame).
+///
+/// The stored one only counts if the previous pass drew it: while the tab is in
+/// the background its table may be freed and a new one take its address, which
+/// is part of [`generation`].
+fn local_chart(
+    tab: &mut TabState,
+    cfg: &ChartConfig,
+    limits: ChartLimits,
+    pass: u64,
+) -> Result<ChartPrep, ChartError> {
+    let table = generation(&tab.table);
+    let language = octa::i18n::current_language();
+    if let Some(c) = tab.chart_cache.as_mut()
+        && pass <= c.pass.saturating_add(1)
+        && c.table == table
+        && c.limits == limits
+        && c.language == language
+        && c.cfg == *cfg
+        && c.rows == tab.filtered_rows
+    {
+        c.pass = pass;
+        return c.prep.clone();
+    }
+    let prep = build_chart(&tab.table, &tab.filtered_rows, cfg, limits);
+    tab.chart_cache = Some(Box::new(ChartCache {
+        table,
+        rows: tab.filtered_rows.clone(),
+        cfg: cfg.clone(),
+        limits,
+        language,
+        pass,
+        prep: prep.clone(),
+    }));
+    prep
 }
 
 /// What the overlays depend on, for `TabState::chart_overlay_cache`.

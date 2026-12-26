@@ -63,6 +63,24 @@ A person counts once per period however many rows they have in it. Rows with
 no Who, or a When that does not read as a date, are left out, and the status
 line says how many.
 
+## Very large tables
+
+Every period between the first and the last date is a column, however many
+that makes. One made-up `9999-12-31` among real dates asks for millions of them
+by day, so before a table that takes more than about half a gigabyte of memory
+Octa shows the first date, the last date and the number of columns, and asks:
+
+- **Make it anyway** makes the table at that size.
+- **Cancel** goes back to the choices, where a longer period or a corrected date
+  brings the size down.
+
+A table that does not fit in the free memory of your computer is not made, since
+trying would close Octa and lose unsaved work. The message names the same dates.
+
+A chart shows as many columns and rows as **Chart max categories** in Settings
+allows. When the heatmap would need more, only the table opens and the status
+line says so.
+
 ## Which rows are these?
 
 Right-click a figure and choose **Show rows behind this number** to see the rows

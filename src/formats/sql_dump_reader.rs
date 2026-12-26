@@ -65,6 +65,8 @@ pub struct DumpReport {
     pub skipped: Vec<String>,
     /// How many statements carrying schema or data were seen in total.
     pub data_statements: usize,
+    /// The dump stops before its end.
+    pub cut: bool,
 }
 
 impl DumpReport {
@@ -197,7 +199,7 @@ impl FormatReader for SqlDumpReader {
     }
 
     fn read_table(&self, path: &Path, table: &str) -> Result<DataTable> {
-        with_replay(path, |conn| {
+        let read = with_replay(path, |conn| {
             let mut t = sqlite_reader::read_table_conn(conn, table)?;
             settle_server_types(conn, table, &mut t)?;
             // The rows came out of a scratch database, not out of the file on
@@ -206,7 +208,9 @@ impl FormatReader for SqlDumpReader {
             t.format_name = Some("SQL dump".to_string());
             t.source_path = Some(path.to_string_lossy().to_string());
             Ok(t)
-        })
+        });
+        let cut = report_for(path).is_some_and(|r| r.cut);
+        super::damage::marked(read, cut.then_some(super::damage::Damage::CutShort))
     }
 }
 
@@ -249,21 +253,43 @@ fn replay(path: &Path) -> Result<(Connection, DumpReport)> {
     let _ = conn.execute_batch("PRAGMA foreign_keys = OFF");
 
     let mut report = DumpReport::default();
-    for_each_statement(&text, |stmt| {
+    for_each_statement(&text, |stmt, ended| {
+        report.cut |= !ended && matches!(stmt, Stmt::Copy { .. });
         let carries_data = stmt.carries_data();
         if carries_data {
             report.data_statements += 1;
         }
         match execute(&conn, &stmt) {
             Ok(()) => report.replayed += 1,
-            Err(e) if carries_data => report.skipped.push(format!("{}: {e:#}", stmt.excerpt())),
+            Err(e) if carries_data => {
+                report.cut |= !ended;
+                report.skipped.push(format!("{}: {e:#}", stmt.excerpt()));
+            }
             // Everything else a dump contains that SQLite cannot run - `SET`,
             // `LOCK TABLES`, `ALTER ... OWNER TO`, `CREATE INDEX` on a MySQL
             // prefix - loses nothing that is visible in a table.
             Err(_) => {}
         }
     });
+    report.cut |= lacks_end_mark(&text);
     Ok((conn, report))
+}
+
+/// Whether a dump that starts with its tool's own comment is missing the one
+/// the tool ends it with.
+fn lacks_end_mark(text: &str) -> bool {
+    const MARKS: [(&str, &str); 3] = [
+        ("-- MySQL dump", "-- Dump completed"),
+        ("-- MariaDB dump", "-- Dump completed"),
+        (
+            "-- PostgreSQL database dump\n",
+            "-- PostgreSQL database dump complete",
+        ),
+    ];
+    let head = &text[..char_boundary(text, 1_000)];
+    MARKS
+        .iter()
+        .any(|(start, end)| head.contains(start) && !text.contains(end))
 }
 
 /// One statement out of the dump.
@@ -432,7 +458,7 @@ fn decode_copy_field(field: &str) -> String {
 /// Each one is handed over and dropped rather than collected: a 500 MB dump
 /// would otherwise be held twice, once as text and once as a vector of the
 /// same bytes cut up.
-fn for_each_statement(text: &str, mut f: impl FnMut(Stmt)) {
+fn for_each_statement(text: &str, mut f: impl FnMut(Stmt, bool)) {
     let b = text.as_bytes();
     let mut start = 0usize;
     let mut i = 0usize;
@@ -447,23 +473,24 @@ fn for_each_statement(text: &str, mut f: impl FnMut(Stmt)) {
             start = i;
             if let Some(header) = copy_header(strip_leading_noise(raw)) {
                 // The rows run from here to a line holding exactly `\.`.
-                let (rows, after) = take_copy_rows(text, start);
+                let (rows, after, ended) = take_copy_rows(text, start);
                 start = after;
                 i = after;
-                f(Stmt::Copy {
+                let copy = Stmt::Copy {
                     table: header.0,
                     columns: header.1,
                     rows,
-                });
+                };
+                f(copy, ended);
             } else if let Some(sql) = scrub(raw) {
-                f(Stmt::Sql(sql));
+                f(Stmt::Sql(sql), true);
             }
             continue;
         }
         i += 1;
     }
     if let Some(sql) = scrub(&text[start..]) {
-        f(Stmt::Sql(sql));
+        f(Stmt::Sql(sql), false);
     }
 }
 
@@ -558,7 +585,7 @@ fn copy_header(raw: &str) -> Option<(String, Vec<String>)> {
 
 /// The data lines of a `COPY` block, and the offset just past its `\.`
 /// terminator.
-fn take_copy_rows(text: &str, from: usize) -> (Vec<String>, usize) {
+fn take_copy_rows(text: &str, from: usize) -> (Vec<String>, usize, bool) {
     let mut rows = Vec::new();
     // What is left of the header's own line.
     let mut pos = text[from..]
@@ -572,12 +599,12 @@ fn take_copy_rows(text: &str, from: usize) -> (Vec<String>, usize) {
         };
         let trimmed = line.strip_suffix('\r').unwrap_or(line);
         if trimmed == "\\." {
-            return (rows, next);
+            return (rows, next, true);
         }
         rows.push(trimmed.to_string());
         pos = next;
     }
-    (rows, text.len())
+    (rows, text.len(), false)
 }
 
 // ---------------------------------------------------------------------------

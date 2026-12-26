@@ -76,6 +76,18 @@ impl TableViewState {
         self.pending_scroll_row = Some(display_idx);
     }
 
+    /// Select one cell and bring it into view on the next frame. Every jump to
+    /// a cell goes through here: where it is depends on the filter, the hidden
+    /// and frozen columns and the row heights, which `draw_table` knows. Its
+    /// `row` is a data row; one the filter leaves out is selected all the same.
+    pub fn show_cell(&mut self, row: usize, col: usize) {
+        self.selected_cell = Some((row, col));
+        self.selected_rows.clear();
+        self.selected_cols.clear();
+        self.selected_cells.clear();
+        self.pending_show_cell = Some((row, col));
+    }
+
     /// Set the vertical scroll offset (used for navigation).
     pub fn set_scroll_y(&mut self, y: f32) {
         self.scroll_y = y;
@@ -85,11 +97,6 @@ impl TableViewState {
     /// user scrolled off the top of the loaded page.
     pub fn scroll_y(&self) -> f32 {
         self.scroll_y
-    }
-
-    /// Set the horizontal scroll offset (used for navigation).
-    pub fn set_scroll_x(&mut self, x: f32) {
-        self.scroll_x = x;
     }
 
     /// Start editing the given cell with the given initial buffer.

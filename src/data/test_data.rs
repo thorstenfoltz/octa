@@ -375,7 +375,15 @@ fn profile_column(
     for t in &texts {
         *counts.entry(t.as_str()).or_default() += 1;
     }
-    let unique = !texts.is_empty() && counts.len() == texts.len();
+    // What does not repeat in the sample may still repeat between its rows.
+    let unique = !texts.is_empty()
+        && counts.len() == texts.len()
+        && (step == 1 || {
+            let mut seen = HashSet::new();
+            (0..rows)
+                .filter_map(|r| table.get(r, c).filter(|v| !is_blank(v)))
+                .all(|v| seen.insert(v.to_string()))
+        });
     let ty = info.data_type.to_ascii_lowercase();
 
     let mut category: Vec<(String, usize)> =
@@ -427,15 +435,16 @@ fn profile_column(
     } else if is_numeric_data_type(&info.data_type) {
         let xs: Vec<f64> = values.iter().filter_map(|v| as_f64(v)).collect();
         let whole = xs.iter().all(|x| x.fract() == 0.0);
-        if unique && whole {
+        if xs.is_empty() {
+            // Filled, but with nothing that is a number.
+            Generator::Empty
+        } else if unique && whole {
             alts.push(Generator::Number {
                 quantiles: quantiles(xs.clone()),
                 decimals: 0,
                 whole,
             });
             Generator::RunningNumber
-        } else if xs.is_empty() {
-            Generator::Empty
         } else {
             Generator::Number {
                 quantiles: quantiles(xs),
@@ -782,6 +791,9 @@ fn value(rng: &mut StdRng, g: &Generator, row: usize) -> CellValue {
 /// `_2`, `_3` ... after repeats, so a unique column stays unique.
 fn make_unique(cells: &mut [CellValue]) {
     let mut seen: HashSet<String> = HashSet::new();
+    // The number each repeated value goes on from. Counting from `_2` for
+    // every repeat took longer the more there were.
+    let mut next: HashMap<String, usize> = HashMap::new();
     for c in cells.iter_mut() {
         if is_blank(c) {
             continue;
@@ -790,8 +802,14 @@ fn make_unique(cells: &mut [CellValue]) {
         if seen.insert(base.clone()) {
             continue;
         }
-        let v = crate::data::unique_name(&base, |v| seen.contains(v));
-        seen.insert(v.clone());
+        let n = next.entry(base.clone()).or_insert(2);
+        let v = loop {
+            let v = format!("{base}_{n}");
+            *n += 1;
+            if seen.insert(v.clone()) {
+                break v;
+            }
+        };
         *c = CellValue::String(v);
     }
 }
