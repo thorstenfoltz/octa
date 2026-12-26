@@ -421,8 +421,9 @@ pub struct Cli {
     #[arg(long = "merge-key", value_name = "COLS", value_delimiter = ',')]
     pub merge_key: Vec<String>,
 
-    /// Settle every `--merge` conflict in favour of version N (1 = the first
-    /// file given to `--merge`).
+    /// Settle the `--merge` conflicts in favour of version N (1 = the first
+    /// file given to `--merge`). One about a row or column that version does
+    /// not have stays open.
     #[arg(long = "merge-prefer", value_name = "N")]
     pub merge_prefer: Option<usize>,
 
@@ -1718,7 +1719,7 @@ pub struct Cli {
     /// utf-8 (default), utf-8-bom, utf-16le, utf-16be, windows-1252,
     /// iso-8859-15, windows-1250, windows-1251, windows-1253, windows-1254,
     /// windows-1257, shift_jis, gb18030, big5, euc-kr, or any WHATWG label. Applies to
-    /// --convert, --batch-convert, --harmonise and --db-export, and is
+    /// --convert, --batch-convert, --harmonise-schema and --db-export, and is
     /// refused for a target that is not CSV, TSV, text or fixed width.
     #[arg(long = "encoding", value_name = "NAME")]
     pub encoding: Option<String>,

@@ -119,3 +119,24 @@ fn empty_table_still_writes_a_header() {
     write_json(&mut json, &t).unwrap();
     assert_eq!(String::from_utf8(json).unwrap().trim(), "[]");
 }
+
+/// Row by row gives the very text the whole document at once gave, a column
+/// name that comes twice included.
+#[test]
+fn json_is_the_text_of_the_whole_document() {
+    let mut t = table();
+    t.columns[3].name = "id".to_string();
+    let rows: Vec<serde_json::Value> = (0..t.row_count())
+        .map(|row| {
+            let mut map = serde_json::Map::new();
+            for (col, c) in t.columns.iter().enumerate() {
+                map.insert(c.name.clone(), cell_to_json(t.get(row, col)));
+            }
+            map.into()
+        })
+        .collect();
+    let mut json: Vec<u8> = Vec::new();
+    write_json(&mut json, &t).unwrap();
+    let want = serde_json::to_string_pretty(&rows).unwrap();
+    assert_eq!(String::from_utf8(json).unwrap(), want + "\n");
+}

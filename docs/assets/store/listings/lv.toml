@@ -1,32 +1,38 @@
 # lv: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite un aptuveni trīsdesmit citi datu formāti uzreiz kā tabula. Kārtošana, filtrēšana, meklēšana, rediģēšana un SQL vaicājumi lokāli, savā datorā."
+short = "Programma tabulu skatīšanai, rediģēšanai un analīzei. Vairāk nekā 50 formātu, tostarp CSV, XLSX, Parquet, JSON un SQLite. Bezmaksas, ar atvērto kodu, bez konta un bez mākoņa."
 
 long = """
-Octa atver Parquet, CSV, XLSX, SQLite, DuckDB un JSON failus, kā arī aptuveni trīsdesmit citus datu formātus tieši kā tabulu. Imports, iestatīšana vai projekta fails nav nepieciešami.
+Octa ir programma tabulu skatīšanai, rediģēšanai un analīzei. Tā atver CSV un XLSX failus, kā arī Parquet, JSON, SQLite, SAS un SPSS, kopā vairāk nekā 50 formātu. Nolasīt var arī tabulas no PDF dokumentiem.
 
-Tabulu var kārtot, filtrēt un pārmeklēt; šūnas, kolonnas un rindas ir rediģējamas, un katru izmaiņu var atsaukt. Katrs atvērtais fails DuckDB ir pieejams kā SQL tabula, un vairākus failus var apvienot vienā vaicājumā. Papildus ir diagrammas, kolonnu statistika, dublikātu un noviržu noteikšana, rakurstabulas un divu failu salīdzināšana. Parquet faili ar miljoniem rindu tiek ielādēti fonā.
+Rindas var kārtot, filtrēt un pārmeklēt, bet vērtības mainīt tieši šūnā. Kad dati jāsakārto, Octa atrod rindas, kas atkārtojas, netipiskas vērtības, trūkstošas vērtības un kolonnas ar personas datiem. Programmā ir arī diagrammas, rakurstabulas, korelācijas un prognozes, un divus failus var savstarpēji salīdzināt.
 
-Dati Amazon S3, Azure Blob Storage un Google Cloud Storage vai PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery un citās datubāzēs tiek atvērti tieši; rakstīšanas piekļuve pēc noklusējuma ir izslēgta. Neobligāts MI asistents atbild uz jautājumiem par datiem parastā valodā, izmantojot savu API atslēgu vai lokālu modeli caur Ollama, un paliek neaktīvs, līdz tiek konfigurēts.
+Atvērtajiem failiem var veikt SQL vaicājumus, arī vairākiem reizē, piemēram, CSV eksportam kopā ar SQLite datubāzi. Failos ar miljoniem rindu pirmās redzamas uzreiz, bet pārējās tiek ielādētas fonā.
 
-Apstrāde notiek lokāli, savā datorā, izņemot funkcijas, kurām nepieciešama ārēja API. Saskarne pieejama 35 valodās. Octa ir brīva programmatūra ar MIT licenci: https://github.com/thorstenfoltz/octa
+Octa savienojas ar 22 datubāzu sistēmām, tostarp PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks un BigQuery, un atver failus no Amazon S3, Azure Blob Storage un Google Cloud Storage.
+
+Ir arī MI asistents, taču to lietot nav obligāti. Tas atbild uz jautājumiem par atvērto tabulu un sāk darboties tikai tad, kad ir pievienota API atslēga vai iestatīts lokāls modelis. Viss pārējais darbojas bez mākslīgā intelekta.
+
+Octa darbojas lietotāja datorā, tai nav vajadzīgs ne konts, ne mākonis, un tā nevāc lietošanas datus. Dati atstāj datoru tikai tajās funkcijās, kurām nepieciešams ārējs pakalpojums, piemēram, datubāze mākonī vai MI modelis internetā.
+
+Octa ir bezmaksas atvērtā koda programmatūra ar MIT licenci. Saskarne pieejama latviešu valodā un vēl 34 valodās. Pirmkods atrodams vietnē GitHub: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Aptuveni trīsdesmit formāti: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata un citi",
-  "DuckDB SQL tieši jebkuram atvērtam failam, bez importa",
-  "Kārtošana, filtrēšana un meklēšana ar vienkāršu tekstu, aizstājējzīmēm vai regulārajām izteiksmēm",
-  "Šūnu, kolonnu un rindu rediģēšana ar pilnu atsaukšanu; datubāzē nonāk tikai izmaiņas",
-  "Diagrammas atsevišķā cilnē, eksports uz PNG, SVG vai PDF",
-  "Divu failu salīdzināšana rindu pa rindai vai ierakstu pa ierakstam",
-  "Kolonnu statistika, dublikātu un noviržu noteikšana, rakurstabulas",
-  "Parquet faili ar miljoniem rindu tiek ielādēti fonā",
-  "Tieša piekļuve Amazon S3, Azure Blob Storage un Google Cloud Storage",
-  "Savienojums ar PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery un citām",
-  "Neobligāts MI asistents ar savu API atslēgu vai lokālu modeli",
-  "Arī komandrindas rīks un Model Context Protocol serveris",
-  "Saskarne 35 valodās",
-  "Brīva atvērtā pirmkoda programmatūra, MIT licence",
+  "Vairāk nekā 50 formātu, tostarp CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS un Stata",
+  "Piemērota arī failiem ar miljoniem rindu",
+  "Kārtošana, filtrēšana un meklēšana, vajadzības gadījumā ar aizstājējzīmēm vai regulārajām izteiksmēm",
+  "Šūnu, rindu un kolonnu rediģēšana tieši tabulā",
+  "Saglabāšana sākotnējā vai citā formātā, piemēram, CSV kā Parquet",
+  "SQL vaicājumi atvērtajiem failiem, arī vairākiem reizē",
+  "Atkārtotu rindu, netipisku un trūkstošu vērtību un personas datu atrašana",
+  "Diagrammu veidošana un saglabāšana PNG, SVG vai PDF formātā",
+  "Rakurstabulas, kolonnu statistika, korelācijas un prognozes",
+  "Divu failu salīdzināšana ar atšķirībām pa rindām",
+  "Savienojums ar 22 datubāzēm, tostarp PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks un BigQuery",
+  "Piekļuve Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP un WebDAV",
+  "MI asistents tikai pēc izvēles, ar savu API atslēgu vai lokālu modeli, izmantojot Ollama",
+  "Bezmaksas atvērtā koda programmatūra, bez konta, bez mākoņa un bez telemetrijas",
 ]
 
 [fields]

@@ -242,7 +242,39 @@ fn abc_carries_its_limits_into_the_sql() {
     calc.extras.abc_a = Some(70.0);
     let sql = calc_sql(DbEngine::Postgres, &calc).unwrap();
     assert!(
-        sql.contains("< 70 THEN 'A'") && sql.contains("< 95 THEN 'B'"),
+        sql.contains("< 69.999999999 THEN 'A'") && sql.contains("< 94.999999999 THEN 'B'"),
         "{sql}"
     );
+}
+
+/// 1.938 is 95 percent of 2.04, where B ends. As doubles the share is a
+/// hair less, which must not make the next row a B.
+#[test]
+fn a_share_right_on_the_limit_belongs_to_the_next_class_on_a_server_too() {
+    use super::super::derived::{ServerColumn, select_with};
+    use super::super::test_support::DuckConn;
+    use crate::data::calculated::CalcSpec;
+    use crate::data::{CellValue, ColumnInfo, DataTable};
+    use crate::db::DbConnector;
+
+    let mut t = DataTable::empty();
+    t.columns = vec![ColumnInfo {
+        name: "amount".into(),
+        data_type: "Float64".into(),
+    }];
+    t.rows = vec![vec![CellValue::Float(1.938)], vec![CellValue::Float(0.102)]];
+    let spec = CalcSpec {
+        kind: CalcKind::Abc,
+        value: Some(0),
+        order: None,
+        descending: false,
+        groups: vec![],
+        extras: Default::default(),
+    };
+    let col = ServerColumn::Calc(ServerCalc::of(&spec, &t.columns, "x"));
+    let sql = select_with(DbEngine::Postgres, "\"data\"", &[col]);
+    let got = DuckConn::new(t).query(&sql).unwrap();
+    let mut classes: Vec<String> = (0..2).map(|r| got.get(r, 1).unwrap().to_string()).collect();
+    classes.sort();
+    assert_eq!(classes, ["A", "C"], "{sql}");
 }

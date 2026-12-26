@@ -216,8 +216,45 @@ fn the_address_follows_the_port_unless_a_scheme_is_given() {
         base_url(&conn("http://10.0.0.5:9201/ignored/path", 9200)),
         "http://10.0.0.5:9201"
     );
+    assert_eq!(base_url(&conn("fe80::1", 8000)), "http://[fe80::1]:8000");
     // Through a jump host the loopback forward is dialled.
     let mut c = conn("es.internal", 9200);
     c.tunnel_port = Some(40000);
     assert_eq!(base_url(&c), "http://127.0.0.1:40000");
+}
+
+/// A listing in pages of 50, as Athena hands out tables: all 120 arrive,
+/// each page asked for with the token the one before gave.
+#[test]
+fn every_page_follows_the_tokens_to_the_end() {
+    let mut asked: Vec<Option<String>> = Vec::new();
+    let all = every_page(|token| {
+        asked.push(token.map(str::to_string));
+        let from: usize = token.map_or(0, |t| t.parse().unwrap());
+        let to = (from + 50).min(120);
+        let next = (to < 120).then(|| to.to_string());
+        Ok(((from..to).collect::<Vec<usize>>(), next))
+    })
+    .unwrap();
+    assert_eq!(all, (0..120).collect::<Vec<_>>());
+    assert_eq!(asked, [None, Some("50".into()), Some("100".into())]);
+}
+
+/// An empty token ends the listing, as no token does.
+#[test]
+fn every_page_stops_at_an_empty_token() {
+    let mut calls = 0;
+    let all = every_page(|_| {
+        calls += 1;
+        Ok((vec![1], Some(String::new())))
+    })
+    .unwrap();
+    assert_eq!((all, calls), (vec![1], 1));
+}
+
+/// A service that never stops handing out tokens is stopped, with a reason.
+#[test]
+fn every_page_gives_up_on_a_listing_without_end() {
+    let err = every_page(|_| Ok((Vec::<u8>::new(), Some("again".into())))).unwrap_err();
+    assert!(err.to_string().contains("had not ended"), "{err}");
 }

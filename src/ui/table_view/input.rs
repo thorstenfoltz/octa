@@ -1,6 +1,8 @@
 //! Keyboard input for the table: arrow / page / jump navigation, the
 //! extend-selection shortcuts, and paste events.
 
+use std::collections::HashSet;
+
 use egui::Ui;
 
 use super::{TableInteraction, TableViewState, scroll_col_into_view, scroll_row_into_view};
@@ -9,12 +11,14 @@ use crate::ui::shortcuts::{ShortcutAction, Shortcuts};
 
 /// The viewport numbers the navigation needs to scroll a moved selection
 /// back into view.
-pub(super) struct NavGeometry {
+pub(super) struct NavGeometry<'a> {
     pub row_height: f32,
     pub data_area_height: f32,
     pub max_scroll_y: f32,
     pub max_scroll_x: f32,
+    /// What the columns have of it, the vertical scrollbar left out.
     pub view_width: f32,
+    pub hidden_columns: &'a HashSet<usize>,
     pub frozen_cols: usize,
     pub frozen_width: f32,
 }
@@ -36,7 +40,7 @@ pub(super) fn handle_keyboard_nav(
     table: &DataTable,
     filtered_rows: &[usize],
     shortcuts: &Shortcuts,
-    geometry: NavGeometry,
+    geometry: NavGeometry<'_>,
     interaction: &mut TableInteraction,
 ) {
     let NavGeometry {
@@ -45,9 +49,18 @@ pub(super) fn handle_keyboard_nav(
         max_scroll_y,
         max_scroll_x,
         view_width,
+        hidden_columns,
         frozen_cols,
         frozen_width,
     } = geometry;
+    // Left and right mean the columns on screen. Stepping onto a hidden one
+    // made the selection vanish, and typing then changed a cell nobody saw.
+    let shown = |c: &usize| !hidden_columns.contains(c);
+    let col_count = table.col_count();
+    let first_col = (0..col_count).find(shown).unwrap_or(0);
+    let last_col = (0..col_count).rfind(shown).unwrap_or(0);
+    let left_of = |c: usize| (0..c).rfind(shown).unwrap_or(c);
+    let right_of = |c: usize| (c + 1..col_count).find(shown).unwrap_or(c);
     let triggered = |a: ShortcutAction| ui.input(|i| shortcuts.triggered(a, i));
     let mut jump_first_row = triggered(ShortcutAction::JumpFirstRow);
     let mut jump_last_row = triggered(ShortcutAction::JumpLastRow);
@@ -80,7 +93,7 @@ pub(super) fn handle_keyboard_nav(
     // nav block so the plain-arrow handler doesn't also fire.
     if (page_up || page_down) && !filtered_rows.is_empty() {
         let row_count = filtered_rows.len();
-        let (cur_row, cur_col) = state.selected_cell.unwrap_or((0, 0));
+        let (cur_row, cur_col) = state.selected_cell.unwrap_or((0, first_col));
         let cur_display = filtered_rows
             .iter()
             .position(|&r| r == cur_row)
@@ -164,11 +177,10 @@ pub(super) fn handle_keyboard_nav(
         && (ext_left || ext_right)
         && let Some((cur_row, cur_col)) = state.selected_cell
     {
-        let col_count = table.col_count();
         let new_col = if ext_left {
-            cur_col.saturating_sub(1)
+            left_of(cur_col)
         } else {
-            (cur_col + 1).min(col_count.saturating_sub(1))
+            right_of(cur_col)
         };
         state.selected_cells.insert((cur_row, cur_col));
         state.selected_cells.insert((cur_row, new_col));
@@ -176,6 +188,7 @@ pub(super) fn handle_keyboard_nav(
         scroll_col_into_view(
             state,
             new_col,
+            hidden_columns,
             view_width,
             max_scroll_x,
             frozen_cols,
@@ -221,11 +234,10 @@ pub(super) fn handle_keyboard_nav(
     if col_block_selected && (ext_left || ext_right) {
         let cols: Vec<usize> = state.selected_cols.iter().copied().collect();
         if !cols.is_empty() {
-            let col_count = table.col_count();
             let new_col = if ext_left {
-                cols.iter().copied().min().unwrap().saturating_sub(1)
+                left_of(cols.iter().copied().min().unwrap())
             } else {
-                (cols.iter().copied().max().unwrap() + 1).min(col_count.saturating_sub(1))
+                right_of(cols.iter().copied().max().unwrap())
             };
             state.selected_cols.insert(new_col);
             let row = state.selected_cell.map(|(r, _)| r).unwrap_or(0);
@@ -233,6 +245,7 @@ pub(super) fn handle_keyboard_nav(
             scroll_col_into_view(
                 state,
                 new_col,
+                hidden_columns,
                 view_width,
                 max_scroll_x,
                 frozen_cols,
@@ -264,8 +277,7 @@ pub(super) fn handle_keyboard_nav(
             || jump_last_col
         {
             let row_count = filtered_rows.len();
-            let col_count = table.col_count();
-            let (cur_row, cur_col) = state.selected_cell.unwrap_or((0, 0));
+            let (cur_row, cur_col) = state.selected_cell.unwrap_or((0, first_col));
 
             let cur_display = filtered_rows
                 .iter()
@@ -285,13 +297,13 @@ pub(super) fn handle_keyboard_nav(
                 new_display = cur_display + 1;
             }
             if jump_first_col {
-                new_col = 0;
+                new_col = first_col;
             } else if jump_last_col {
-                new_col = col_count.saturating_sub(1);
-            } else if arrow_left && cur_col > 0 {
-                new_col = cur_col - 1;
-            } else if arrow_right && cur_col + 1 < col_count {
-                new_col = cur_col + 1;
+                new_col = last_col;
+            } else if arrow_left {
+                new_col = left_of(cur_col);
+            } else if arrow_right {
+                new_col = right_of(cur_col);
             }
 
             if let Some(&new_row) = filtered_rows.get(new_display) {
@@ -329,6 +341,7 @@ pub(super) fn handle_keyboard_nav(
                 scroll_col_into_view(
                     state,
                     new_col,
+                    hidden_columns,
                     view_width,
                     max_scroll_x,
                     frozen_cols,

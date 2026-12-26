@@ -1,5 +1,6 @@
-use crate::data::conditional_format::match_color;
+use crate::data::conditional_format::{CondOp, match_color, rule_matches};
 use crate::data::{CellValue, ColumnInfo, DataTable, MarkColor, MarkKey};
+use crate::formats::damage::{Damage, marked};
 use crate::formats::excel_layout::{self, SheetLayout, SheetState};
 use crate::formats::sheet_tables::{self, Block, Kind};
 use crate::formats::write_options::{TableStyle, WriteOptions, XlsxOptions};
@@ -11,8 +12,8 @@ use anyhow::Result;
 use calamine::{Data, Reader, Sheets, open_workbook_auto};
 use rust_xlsxwriter::{
     Color, ConditionalFormatBlank, ConditionalFormatCell, ConditionalFormatCellRule,
-    ConditionalFormatText, ConditionalFormatTextRule, DataValidation, DataValidationRule,
-    ExcelDateTime, Format, Workbook, Worksheet,
+    ConditionalFormatFormula, ConditionalFormatText, ConditionalFormatTextRule, DataValidation,
+    DataValidationRule, ExcelDateTime, Format, Workbook, Worksheet,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -34,13 +35,14 @@ impl FormatReader for ExcelReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let mut workbook = open_workbook_auto(path)?;
+        let (mut workbook, damage) = open_checked(path)?;
         let sheet_names = workbook.sheet_names().to_vec();
         let Some(first) = sheet_names.first() else {
-            return Ok(DataTable::empty());
+            // Every workbook has a sheet; the part that lists them is broken.
+            anyhow::bail!("the list of sheets is damaged");
         };
         let first = first.clone();
-        read_sheet(&mut workbook, &first, path)
+        marked(read_sheet(&mut workbook, &first, path), damage)
     }
 
     /// Each worksheet is exposed as a "table" so the app can open multiple
@@ -90,8 +92,8 @@ impl FormatReader for ExcelReader {
     }
 
     fn read_table(&self, path: &Path, table: &str) -> Result<DataTable> {
-        let mut workbook = open_workbook_auto(path)?;
-        read_named(&mut workbook, table, path)
+        let (mut workbook, damage) = open_checked(path)?;
+        marked(read_named(&mut workbook, table, path), damage)
     }
 
     /// Just the sheet names, from the workbook's index: the listing above
@@ -105,18 +107,15 @@ impl FormatReader for ExcelReader {
     /// all sheets share and the styles, which in a large workbook takes about
     /// as long as reading a sheet.
     fn read_tables(&self, path: &Path, names: &[String]) -> Vec<Result<DataTable>> {
-        match open_workbook_auto(path) {
-            Ok(mut workbook) => names
+        match open_checked(path) {
+            Ok((mut workbook, damage)) => names
                 .iter()
-                .map(|name| read_named(&mut workbook, name, path))
+                .map(|name| marked(read_named(&mut workbook, name, path), damage.clone()))
                 .collect(),
-            Err(e) => {
-                let e = anyhow::Error::from(e);
-                names
-                    .iter()
-                    .map(|_| Err(anyhow::anyhow!("{e:#}")))
-                    .collect()
-            }
+            Err(e) => names
+                .iter()
+                .map(|_| Err(anyhow::anyhow!("{e:#}")))
+                .collect(),
         }
     }
 
@@ -154,6 +153,43 @@ impl FormatReader for ExcelReader {
         let style = adjusted.as_ref();
         write_workbook_with(path, &[("Sheet1".to_string(), table, style)], &opts.xlsx)
     }
+}
+
+type Book = Sheets<std::io::BufReader<std::fs::File>>;
+
+/// The workbook, and whether a part all its sheets share is damaged. calamine leaves a part before its end, where the checksum is
+/// compared, so a damaged one gave wrong text without a word.
+fn open_checked(path: &Path) -> Result<(Book, Option<Damage>)> {
+    std::thread::scope(|scope| {
+        let damage = scope.spawn(|| (!shared_parts_hold(path)).then_some(Damage::Checksum));
+        let book = open_workbook_auto(path)?;
+        Ok((book, damage.join().unwrap_or_default()))
+    })
+}
+
+fn shared_parts_hold(path: &Path) -> bool {
+    let zip = std::fs::File::open(path).map(|f| zip::ZipArchive::new(std::io::BufReader::new(f)));
+    // An `.xls` is no zip and has no checksums.
+    let Ok(Ok(mut zip)) = zip else { return true };
+    let shared = |name: &str| {
+        name.strip_prefix("xl/").is_some_and(|part| {
+            ["workbook.", "sharedStrings.", "styles."]
+                .iter()
+                .any(|p| part.starts_with(p))
+                // A sheet of an `.xlsb`; those of an `.xlsx` are read to their
+                // end for their layout.
+                || (part.starts_with("worksheets/") && part.ends_with(".bin"))
+        })
+    };
+    let parts: Vec<String> = zip
+        .file_names()
+        .filter_map(|name| Some(name.ok()?.into_owned()))
+        .filter(|name| shared(name))
+        .collect();
+    parts.iter().all(|part| {
+        zip.by_name(part)
+            .is_ok_and(|mut e| std::io::copy(&mut e, &mut std::io::sink()).is_ok())
+    })
 }
 
 /// Name a header cell, falling back to `Column{n}` for empty / non-text cells.
@@ -504,6 +540,7 @@ fn as_excel_shows(
     let mut table = typed_table((columns, rows, formulas), path, (sheet, at));
     let (hidden_rows, hidden_cols) = hidden_in_table(layout, at, table.row_count(), width);
     table.hidden_rows = hidden_rows.into_iter().collect();
+    table.damage = layout.damage();
     let note = sheet_note(workbook, sheet, table.hidden_rows.len(), hidden_cols);
     (table, note)
 }
@@ -620,7 +657,10 @@ fn read_sheet(
                 note,
             },
         );
-        return Ok(DataTable::empty());
+        return Ok(DataTable {
+            damage: layout.damage(),
+            ..DataTable::empty()
+        });
     };
     let tables = (1..=grid.tables().len())
         .map(|n| sheet_tables::table_name(sheet, n))
@@ -1293,7 +1333,8 @@ fn write_cell(
             // `ExcelDateTime` takes one and drops the seconds before a `+`.
             let offset = crate::data::date_infer::zoned_moment(s)
                 .is_some_and(|(_, zone)| zone.local_minus_utc() != 0);
-            let date = (!offset)
+            // Nor has it a day before 1900: its day 0 reads back as a time.
+            let date = (!offset && s.as_str() >= "1900")
                 .then(|| ExcelDateTime::parse_from_str(s).ok())
                 .flatten();
             match (date, format) {
@@ -1522,6 +1563,32 @@ fn apply_conditional(
                     .set_format(fmt);
                 worksheet.add_conditional_format(1, first_col, last_row, final_col, &cf)?;
             }
+            // Excel takes an empty cell for 0. Where that decides differently
+            // than Octa does, the rule has to name the empty cell itself.
+            XlsxRule::Cell {
+                op,
+                numeric: Some(n),
+                ..
+            } if rule_matches(rule, "0") != rule_matches(rule, "") => {
+                let cell = rust_xlsxwriter::utility::row_col_to_cell(1, first_col);
+                let sign = match op {
+                    CondOp::Ne => "<>",
+                    CondOp::Gt => ">",
+                    CondOp::Ge => ">=",
+                    CondOp::Lt => "<",
+                    CondOp::Le => "<=",
+                    _ => "=",
+                };
+                let formula = if op == CondOp::Ne {
+                    format!("=OR({cell}=\"\",{cell}<>{n})")
+                } else {
+                    format!("=AND({cell}<>\"\",{cell}{sign}{n})")
+                };
+                let cf = ConditionalFormatFormula::new()
+                    .set_rule(formula.as_str())
+                    .set_format(fmt);
+                worksheet.add_conditional_format(1, first_col, last_row, final_col, &cf)?;
+            }
             XlsxRule::Cell { op, numeric, text } => {
                 let cf = match numeric {
                     Some(n) => ConditionalFormatCell::new().set_rule(numeric_rule(op, n)),
@@ -1540,11 +1607,8 @@ fn apply_conditional(
     Ok(())
 }
 
-fn numeric_rule(
-    op: crate::data::conditional_format::CondOp,
-    n: f64,
-) -> ConditionalFormatCellRule<f64> {
-    use crate::data::conditional_format::CondOp as O;
+fn numeric_rule(op: CondOp, n: f64) -> ConditionalFormatCellRule<f64> {
+    use CondOp as O;
     match op {
         O::Eq => ConditionalFormatCellRule::EqualTo(n),
         O::Ne => ConditionalFormatCellRule::NotEqualTo(n),
@@ -1559,11 +1623,8 @@ fn numeric_rule(
     }
 }
 
-fn text_rule(
-    op: crate::data::conditional_format::CondOp,
-    text: String,
-) -> ConditionalFormatCellRule<String> {
-    use crate::data::conditional_format::CondOp as O;
+fn text_rule(op: CondOp, text: String) -> ConditionalFormatCellRule<String> {
+    use CondOp as O;
     match op {
         O::Ne => ConditionalFormatCellRule::NotEqualTo(text),
         // map_rule only routes Eq / Ne here.

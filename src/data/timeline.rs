@@ -42,8 +42,11 @@ pub struct Timeline {
     pub bars: Vec<Bar>,
     /// Rows whose end is before their start: counted, not drawn.
     pub bad_rows: Vec<usize>,
-    /// Rows with no readable start.
+    /// Rows whose start is empty.
     pub skipped: usize,
+    /// Rows whose start or end holds something that is no date: not drawn,
+    /// since a bar without its real end hides the overlaps it has.
+    pub unreadable: Vec<usize>,
     /// Names of the chosen start, end, label and lane columns, so the
     /// overlaps table can say what its columns hold.
     pub names: [Option<String>; 4],
@@ -60,8 +63,26 @@ pub fn to_secs(v: &CellValue) -> Option<f64> {
         return None;
     }
     parse_datetime(s)
+        .or_else(|| crate::data::date_infer::own_clock(s))
         .or_else(|| parse_date(s).and_then(|d| d.and_hms_opt(0, 0, 0)))
         .map(|d| d.and_utc().timestamp() as f64)
+}
+
+/// What a start or end cell says.
+enum Time {
+    Empty,
+    /// Filled, with something that is no date.
+    Unreadable,
+    At(f64),
+}
+
+fn time_of(cell: Option<&CellValue>) -> Time {
+    match cell {
+        Some(v) if !v.to_string().trim().is_empty() => {
+            to_secs(v).map_or(Time::Unreadable, Time::At)
+        }
+        _ => Time::Empty,
+    }
 }
 
 /// The column names a time column would show, for tooltips and tables.
@@ -121,14 +142,22 @@ pub fn build(
     t.names = [name(Some(start)), name(end), name(label), name(lane)];
     let mut lane_of: HashMap<String, usize> = HashMap::new();
     for &r in rows {
-        let Some(s) = table.get(r, start).and_then(to_secs) else {
-            t.skipped += 1;
-            continue;
+        let (s, e) = (
+            time_of(table.get(r, start)),
+            end.map(|c| time_of(table.get(r, c))),
+        );
+        let (s, e) = match (s, e.unwrap_or(Time::Empty)) {
+            (Time::Unreadable, _) | (_, Time::Unreadable) => {
+                t.unreadable.push(r);
+                continue;
+            }
+            (Time::Empty, _) => {
+                t.skipped += 1;
+                continue;
+            }
+            (Time::At(s), Time::Empty) => (s, s),
+            (Time::At(s), Time::At(e)) => (s, e),
         };
-        let e = end
-            .and_then(|c| table.get(r, c))
-            .and_then(to_secs)
-            .unwrap_or(s);
         if e < s {
             t.bad_rows.push(r);
             continue;

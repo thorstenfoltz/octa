@@ -337,7 +337,7 @@ impl LegendPosition {
 /// Per-Y-column display override: a custom legend name and/or color picked
 /// by the user. Either may be empty / unset - the renderer falls back to the
 /// column name + an auto-cycled color.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SeriesStyle {
     /// User-set legend label. Empty string = use the column name.
     pub display_name: String,
@@ -348,7 +348,7 @@ pub struct SeriesStyle {
 /// User-driven chart configuration. Lives on `TabState` as transient state -
 /// not persisted because the right columns are usually obvious from the
 /// table on screen and persisting would re-open the chart on the wrong file.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChartConfig {
     pub kind: ChartKind,
     /// Column used for the X axis. `None` until the user picks one.
@@ -649,8 +649,13 @@ fn parse_datetime_to_seconds(s: &str) -> Option<f64> {
     ];
     for fmt in FORMATS {
         if let Ok(dt) = NaiveDateTime::parse_from_str(s, fmt) {
-            return Some(dt.and_utc().timestamp_nanos_opt()? as f64 / 1_000_000_000.0);
+            // Not by nanoseconds, which only reach from 1677 to 2262.
+            let utc = dt.and_utc();
+            return Some(utc.timestamp() as f64 + f64::from(utc.timestamp_subsec_nanos()) / 1e9);
         }
+    }
+    if let Some(clock) = crate::data::date_infer::own_clock(s) {
+        return Some(clock.and_utc().timestamp_micros() as f64 / 1e6);
     }
     // Fall back to date-only - treat as midnight UTC.
     parse_date_to_days(s).map(|d| d * 86_400.0)
@@ -679,10 +684,20 @@ fn sample_indices(indices: &[usize], cap: usize) -> Vec<usize> {
         .collect()
 }
 
-/// Collect numeric values from `(rows, col)` skipping non-numeric / null cells.
+/// A cell's number when it can be drawn. NaN and infinity have no place on an
+/// axis and are left out like an empty cell; the limit also keeps the distance
+/// between two values, and a sum of them, a number.
+fn plot_value(cell: &CellValue) -> Option<f64> {
+    cell_to_f64(cell).filter(|v| v.abs() <= DRAWABLE)
+}
+
+/// The largest value a chart draws, on a database as well.
+pub(crate) const DRAWABLE: f64 = 1e300;
+
+/// Collect the numbers a chart draws from `(rows, col)`.
 fn collect_numeric(table: &DataTable, rows: &[usize], col: usize) -> Vec<f64> {
     rows.iter()
-        .filter_map(|&r| table.get(r, col).and_then(cell_to_f64))
+        .filter_map(|&r| table.get(r, col).and_then(plot_value))
         .collect()
 }
 
@@ -697,7 +712,7 @@ fn col_name(table: &DataTable, col: usize) -> String {
 /// Runtime caps the renderer can adjust per call. Threading them through as a
 /// struct keeps the build_chart signature stable as more knobs land later
 /// (per-axis date format, dpi, ...).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChartLimits {
     /// Max input rows the pipeline will plot before evenly-spaced sampling.
     /// Honoured by Histogram / Line / Scatter; Bar and Box ignore it.
@@ -782,7 +797,7 @@ pub fn pareto_sort(data: &mut ChartData) {
         .iter()
         .filter_map(|p| Some((categories.get(p[0] as usize)?.clone(), p[1])))
         .collect();
-    bars.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    bars.sort_by(|a, b| b.1.total_cmp(&a.1));
     first.points = bars
         .iter()
         .enumerate()
@@ -931,7 +946,7 @@ fn build_bar(
         for (yi, &y_col) in y_cols.iter().enumerate() {
             if count_only {
                 buckets[cat_idx][yi].push(1.0);
-            } else if let Some(v) = table.get(row, y_col).and_then(cell_to_f64) {
+            } else if let Some(v) = table.get(row, y_col).and_then(plot_value) {
                 buckets[cat_idx][yi].push(v);
             }
         }
@@ -1015,12 +1030,12 @@ fn build_line_or_scatter(
             let Some(x_cell) = table.get(row, x_col) else {
                 continue;
             };
-            let Some(x_val) = cell_to_f64(x_cell) else {
+            let Some(x_val) = plot_value(x_cell) else {
                 continue;
             };
             any_x = true;
             for (yi, &y_col) in y_cols.iter().enumerate() {
-                if let Some(y_val) = table.get(row, y_col).and_then(cell_to_f64) {
+                if let Some(y_val) = table.get(row, y_col).and_then(plot_value) {
                     series_buf[yi].points.push([x_val, y_val]);
                 }
             }
@@ -1035,9 +1050,7 @@ fn build_line_or_scatter(
             // segments criss-cross. Sort each series by X so the user gets a
             // sensible line even when the underlying table isn't sorted.
             for series in &mut series_buf {
-                series
-                    .points
-                    .sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
+                series.points.sort_by(|a, b| a[0].total_cmp(&b[0]));
             }
         }
         None
@@ -1070,7 +1083,7 @@ fn build_line_or_scatter(
                 }
             };
             for (yi, &y_col) in y_cols.iter().enumerate() {
-                if let Some(y_val) = table.get(row, y_col).and_then(cell_to_f64) {
+                if let Some(y_val) = table.get(row, y_col).and_then(plot_value) {
                     series_buf[yi].points.push([cat_idx as f64, y_val]);
                 }
             }
@@ -1139,7 +1152,7 @@ fn build_box(
             continue;
         }
         any_data = true;
-        values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        values.sort_by(f64::total_cmp);
         let q1 = quantile(&values, 0.25);
         let median = quantile(&values, 0.50);
         let q3 = quantile(&values, 0.75);
@@ -1230,13 +1243,15 @@ fn ordered_categories<'a>(cells: impl Iterator<Item = &'a CellValue>) -> Vec<(St
         seen.entry(category_label(c)).or_insert_with(|| c.clone());
     }
     let mut out: Vec<(String, CellValue)> = seen.into_iter().collect();
-    out.sort_by(|a, b| match (&a.1, &b.1) {
-        (CellValue::Null, CellValue::Null) => std::cmp::Ordering::Equal,
-        (CellValue::Null, _) => std::cmp::Ordering::Greater,
-        (_, CellValue::Null) => std::cmp::Ordering::Less,
-        (x, y) => crate::data::cmp_cell_values(x, y).then_with(|| a.0.cmp(&b.0)),
-    });
-    out
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    let cells: Vec<&CellValue> = out.iter().map(|(_, cell)| cell).collect();
+    let mut order = crate::data::sort_key::in_order(&cells, crate::data::TextOrder::Letters);
+    let empty = cells
+        .iter()
+        .filter(|c| matches!(c, CellValue::Null))
+        .count();
+    order.rotate_left(empty);
+    order.into_iter().map(|i| out[i].clone()).collect()
 }
 
 pub fn heatmap_prep(
@@ -1331,7 +1346,7 @@ fn build_heatmap(
             .entry((category_label(xc), category_label(yc)))
             .or_insert_with(|| (xc.clone(), yc.clone(), Vec::new(), 0));
         e.3 += 1;
-        if let Some(v) = value.and_then(|c| table.get(r, c)).and_then(cell_to_f64) {
+        if let Some(v) = value.and_then(|c| table.get(r, c)).and_then(plot_value) {
             e.2.push(v);
         }
     }
@@ -1403,7 +1418,7 @@ fn build_calendar(
         };
         let e = by_day.entry(day).or_default();
         e.1 += 1;
-        if let Some(v) = value.and_then(|c| table.get(r, c)).and_then(cell_to_f64) {
+        if let Some(v) = value.and_then(|c| table.get(r, c)).and_then(plot_value) {
             e.0.push(v);
         }
     }

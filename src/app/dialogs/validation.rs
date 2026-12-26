@@ -382,7 +382,7 @@ pub(crate) fn render_validation_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                     // otherwise look like it still checks everything.
                     (
                         false,
-                        octa::i18n::t("rules.unknown_columns")
+                        octa::i18n::t("rules.left_out")
                             .replace("{n}", &unknown.len().to_string())
                             .replace("{names}", &unknown.join(", ")),
                     )
@@ -450,6 +450,11 @@ fn kind_params(
                 .changed()
             {
                 changed = true;
+            }
+            if octa::data::validation::whole_cell(pattern).is_err() {
+                // Such a rule runs on nothing, so no red cell means nothing.
+                let warn = ui.visuals().warn_fg_color;
+                ui.colored_label(warn, octa::i18n::t("transform.bad_regex"));
             }
         }
         ValidationKind::MaxLength(max) => {

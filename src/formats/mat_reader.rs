@@ -167,6 +167,8 @@ fn rows_cols(dims: &[usize]) -> Result<(usize, usize)> {
 /// text as UTF-16 units, so a character past U+FFFF is a pair of them.
 fn char_rows(dims: &[usize], codes: &[u32]) -> Result<Vec<String>> {
     let (rows, cols) = rows_cols(dims)?;
+    // A damaged file can state billions of columns it holds nothing for.
+    let cols = cols.min(codes.len().div_ceil(rows.max(1)));
     Ok((0..rows)
         .map(|r| {
             let row: Vec<u32> = (0..cols)
@@ -629,6 +631,13 @@ mod v5 {
                 }
             }
             4 => {
+                // Text of no width has rows and no data to count them by.
+                if dims
+                    .first()
+                    .is_some_and(|rows| *rows > m.len().max(1 << 20))
+                {
+                    bail!("it states more rows of text than it holds");
+                }
                 let (ty, data, _) = element(m, pos, o)?;
                 let codes = if ty == MI_UTF8 {
                     String::from_utf8_lossy(data)

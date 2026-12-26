@@ -1,32 +1,38 @@
 # nl: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite en zo'n dertig andere dataformaten, direct als tabel weergegeven. Sorteren, filteren, zoeken, bewerken en met SQL bevragen, lokaal op de eigen computer."
+short = "Tabellen bekijken, bewerken en analyseren in ruim 50 bestandsformaten, waaronder CSV, XLSX, Parquet, JSON en SQLite. Gratis en open source, zonder account en zonder cloud."
 
 long = """
-Octa opent Parquet-, CSV-, XLSX-, SQLite-, DuckDB- en JSON-bestanden en zo'n dertig andere dataformaten rechtstreeks als tabel. Importeren, instellen of een projectbestand aanmaken is niet nodig.
+Octa is een programma om tabellen te bekijken, te bewerken en te analyseren. Het opent CSV en XLSX, maar ook Parquet, JSON, SQLite, SAS en SPSS, in totaal ruim 50 formaten. Zelfs tabellen uit PDF-documenten kan het inlezen.
 
-De tabel is te sorteren, te filteren en te doorzoeken; cellen, kolommen en rijen zijn bewerkbaar en elke wijziging kan ongedaan worden gemaakt. Elk geopend bestand staat in DuckDB als SQL-tabel klaar, en meerdere bestanden kunnen in één query worden gecombineerd. Daarnaast zijn er grafieken, kolomstatistieken, detectie van duplicaten en uitschieters, draaitabellen en het vergelijken van twee bestanden. Parquet-bestanden met miljoenen rijen worden op de achtergrond geladen.
+Rijen zijn te sorteren, te filteren en te doorzoeken, en waarden worden gewoon in de cel aangepast. Bij het opschonen spoort Octa dubbele rijen, uitschieters, ontbrekende waarden en kolommen met persoonsgegevens op. Grafieken, draaitabellen, correlaties en voorspellingen zitten er standaard in, net als het vergelijken van twee bestanden.
 
-Gegevens in Amazon S3, Azure Blob Storage en Google Cloud Storage, of in PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery en andere databases, zijn rechtstreeks te openen; schrijftoegang staat standaard uit. Een optionele AI-assistent beantwoordt vragen over de gegevens in gewone taal, met een eigen API-sleutel of een lokaal model via Ollama, en blijft inactief zolang hij niet is ingesteld.
+Wie SQL kent, kan er geopende bestanden mee bevragen, ook meerdere tegelijk, bijvoorbeeld een CSV-export samen met een SQLite-database. Bij bestanden met miljoenen rijen staan de eerste rijen er meteen en wordt de rest op de achtergrond geladen.
 
-De verwerking vindt lokaal plaats, op de eigen computer, behalve wanneer de gebruikte functie een externe API nodig heeft. De interface is beschikbaar in 35 talen. Octa is vrije software onder de MIT-licentie: https://github.com/thorstenfoltz/octa
+Verder maakt Octa verbinding met 22 databasesystemen, waaronder PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks en BigQuery, en opent het bestanden uit Amazon S3, Azure Blob Storage en Google Cloud Storage.
+
+Er is ook een AI-assistent, maar die hoeft niemand te gebruiken. Hij beantwoordt vragen over de geopende tabel en wordt pas actief als er een API-sleutel of een lokaal model is ingesteld. De rest van het programma werkt gewoon zonder AI.
+
+Octa draait op de eigen pc en heeft geen account en geen cloud nodig. Gebruiksgegevens worden niet verzameld. Gegevens verlaten de computer alleen bij functies die een externe dienst nodig hebben, zoals een clouddatabase of een AI-model op internet.
+
+Octa is gratis opensourcesoftware met een MIT-licentie. De interface is er in het Nederlands en in 34 andere talen. De broncode staat op GitHub: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Zo'n dertig formaten: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata en meer",
-  "DuckDB-SQL rechtstreeks op elk geopend bestand, zonder import",
-  "Sorteren, filteren en zoeken met gewone tekst, jokertekens of reguliere expressies",
-  "Cellen, kolommen en rijen bewerken, volledig ongedaan te maken; naar de database gaan alleen de wijzigingen",
-  "Grafieken in een eigen tabblad, te exporteren als PNG, SVG of PDF",
-  "Twee bestanden regel voor regel of record voor record vergelijken",
-  "Kolomstatistieken, detectie van duplicaten en uitschieters, draaitabellen",
-  "Parquet-bestanden met miljoenen rijen worden op de achtergrond geladen",
-  "Rechtstreekse toegang tot Amazon S3, Azure Blob Storage en Google Cloud Storage",
-  "Verbinding met PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery en meer",
-  "Optionele AI-assistent, met eigen API-sleutel of lokaal model",
-  "Ook een opdrachtregelprogramma en een Model Context Protocol-server",
-  "Interface in 35 talen",
-  "Vrije en open source software, MIT-licentie",
+  "Ruim 50 formaten, waaronder CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS en Stata",
+  "Geschikt voor bestanden met miljoenen rijen",
+  "Sorteren, filteren en zoeken, desgewenst met wildcards of reguliere expressies",
+  "Cellen, rijen en kolommen rechtstreeks in de tabel bewerken",
+  "Opslaan in het oorspronkelijke of een ander formaat, bijvoorbeeld CSV als Parquet",
+  "SQL-query's op geopende bestanden, ook over meerdere bestanden heen",
+  "Dubbele rijen, uitschieters, ontbrekende waarden en persoonsgegevens opsporen",
+  "Grafieken maken en opslaan als PNG, SVG of PDF",
+  "Draaitabellen, kolomstatistieken, correlaties en voorspellingen",
+  "Twee bestanden vergelijken, met de verschillen rij voor rij",
+  "Verbinding met 22 databases, waaronder PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks en BigQuery",
+  "Toegang tot Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP en WebDAV",
+  "AI-assistent alleen voor wie dat wil, met een eigen API-sleutel of een lokaal model via Ollama",
+  "Gratis opensourcesoftware, geen account, geen cloud, geen telemetrie",
 ]
 
 [fields]

@@ -371,3 +371,26 @@ fn the_graph_follows_the_table_and_the_text_for_json_and_yaml() {
     let tab = tab_of(&dir, "a.csv", "a,b\n1,2\n", ViewMode::Table);
     assert!(!tab.available_view_modes().contains(&ViewMode::Graph));
 }
+
+/// A tag the edit left open would drop what follows from the table.
+#[test]
+fn a_tag_left_open_keeps_the_user_in_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let xml = "<l><i><a>1</a></i><i><a>2</a></i></l>";
+    let mut tab = tab_of(&dir, "a.xml", xml, ViewMode::Raw);
+    edit_text(&mut tab, "<l><i><a>1</a></i><i><a>3</a></i>");
+    switch(&mut tab, ViewMode::Table);
+    assert_eq!(tab.view_mode, ViewMode::Raw);
+    assert!(tab.parse_error_banner.is_some());
+
+    // A file that came like that is not the edit's fault.
+    let mut tab = tab_of(
+        &dir,
+        "b.xml",
+        "<l><i><a>1</a></i><i><a>2</a></i>",
+        ViewMode::Raw,
+    );
+    edit_text(&mut tab, "<l><i><a>1</a></i><i><a>3</a></i>");
+    switch(&mut tab, ViewMode::Table);
+    assert_eq!(tab.view_mode, ViewMode::Table);
+}

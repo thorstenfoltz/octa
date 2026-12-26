@@ -25,6 +25,10 @@ different providers. Which path runs is decided from the URLs:
   through the server, so object size costs nothing. SFTP has no copy of its
   own, so a copy within one SFTP server is streamed and says
   `"server_side": false`.
+- **Two buckets of one provider** (S3 on one service, Google Cloud, two
+  containers of one Azure account signed in with the account key): the
+  provider copies too, when the destination's sign-in may read the source,
+  and says `"server_side": true`.
 - **Anything else**: the object is streamed in 8 MiB blocks into a multipart
   upload on the destination. Memory stays flat regardless of object size.
 
@@ -33,7 +37,10 @@ prefix (`data/nested/b.csv` → `backup/nested/b.csv`).
 
 ## Limits and refusals
 
-- More than **10,000 objects** in one call is refused rather than partly done.
+- No object limit. A folder copy leaves out the objects the destination
+  already holds unchanged (same size, written after the source last changed)
+  and counts them in `skipped`, so a copy that stopped partway, called again,
+  goes on where it stopped. One object named exactly is always copied.
 - Copying a folder into itself or a descendant is refused.
 - Copying an object onto itself is refused, unless `version` is given.
 
@@ -54,7 +61,8 @@ Hugging Face, or a bucket with versioning off) says so.
   "to": "gs://b/backup/",
   "objects": 42,
   "bytes": 10485760,
-  "server_side": false
+  "server_side": false,
+  "skipped": 3
 }
 ```
 

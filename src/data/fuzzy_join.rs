@@ -20,9 +20,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::data::fuzzy_duplicates::{NormalizeOpts, SimilarityMethod, normalize, similarity};
+use crate::data::fuzzy_duplicates::{
+    NormalizeOpts, Prepared, SimilarityMethod, normalize, prepare, row_similarity,
+};
 use crate::data::join::JoinType;
-use crate::data::{CellValue, ColumnInfo, DataTable};
+use crate::data::{CellValue, ColumnInfo, DataTable, on_every_core};
 
 /// How much worse than the winner a runner-up may be and still count as
 /// "nearly as good". Fixed rather than configurable: it exists to draw
@@ -78,32 +80,20 @@ pub struct FuzzyJoinResult {
     pub steps: Vec<StepReport>,
 }
 
-fn cell_text(t: &DataTable, row: usize, col: usize, opts: &NormalizeOpts) -> String {
-    let raw = t.get(row, col).map(|c| c.to_string()).unwrap_or_default();
-    normalize(&raw, opts)
-}
-
-/// Average similarity of one candidate pair across the step's column pairs.
-fn pair_score(
-    left: &DataTable,
-    right: &DataTable,
-    l: usize,
-    r: usize,
+/// The first `rows` rows of the columns `step` compares, ready to compare.
+fn prepared(
+    t: &DataTable,
+    rows: usize,
+    cols: impl Iterator<Item = usize> + Clone,
     step: &FuzzyJoinStep,
-) -> f64 {
-    if step.pairs.is_empty() {
-        return 0.0;
-    }
-    let sum: f64 = step
-        .pairs
-        .iter()
-        .map(|(lc, rc)| {
-            let a = cell_text(left, l, *lc, &step.normalize);
-            let b = cell_text(right, r, *rc, &step.normalize);
-            similarity(step.method, &a, &b)
-        })
-        .sum();
-    sum / step.pairs.len() as f64
+) -> Vec<Vec<Prepared>> {
+    let cell = |row: usize, col: usize| {
+        let raw = t.get(row, col).map(|c| c.to_string()).unwrap_or_default();
+        prepare(step.method, &normalize(&raw, &step.normalize))
+    };
+    (0..rows)
+        .map(|r| cols.clone().map(|c| cell(r, c)).collect())
+        .collect()
 }
 
 /// Join a list of tables, folding left to right: A to B, then that result to C.
@@ -167,30 +157,31 @@ fn join_once(
             map
         });
 
-    let mut best: Vec<Option<(usize, f64, bool)>> = Vec::with_capacity(left_rows);
-    let mut matched = 0usize;
-    let mut ambiguous_count = 0usize;
+    let left_cells = prepared(left, left_rows, step.pairs.iter().map(|p| p.0), step);
+    let right_cells = prepared(right, right_rows, step.pairs.iter().map(|p| p.1), step);
+    let every: Vec<usize> = (0..right_rows).collect();
+    let rows: Vec<usize> = (0..left_rows).collect();
 
-    for l in 0..left_rows {
+    let best: Vec<Option<(usize, f64, bool)>> = on_every_core(&rows, |&l| {
         if cancel.load(Ordering::Relaxed) {
-            anyhow::bail!("cancelled");
+            return None;
         }
 
-        let candidates: Vec<usize> = match (&blocks, step.block) {
+        let candidates: &[usize] = match (&blocks, step.block) {
             (Some(map), Some((lc, _))) => {
                 let key = left.get(l, lc).map(|c| c.to_string()).unwrap_or_default();
-                map.get(&key).cloned().unwrap_or_default()
+                map.get(&key).map_or(&[], Vec::as_slice)
             }
-            _ => (0..right_rows).collect(),
+            _ => &every,
         };
 
         let mut top: Option<(usize, f64)> = None;
         let mut runner: f64 = 0.0;
-        for r in candidates {
-            let score = pair_score(left, right, l, r, step);
-            if score < step.threshold {
+        for &r in candidates {
+            let (a, b) = (&left_cells[l], &right_cells[r]);
+            let Some(score) = row_similarity(step.method, a, b, step.threshold) else {
                 continue;
-            }
+            };
             match top {
                 // Strictly greater keeps the first occurrence on a tie: an
                 // equal score never displaces the row that got there first.
@@ -209,18 +200,16 @@ fn join_once(
             }
         }
 
-        match top {
-            Some((r, score)) => {
-                let close = runner > 0.0 && score - runner <= AMBIGUITY_MARGIN;
-                if close {
-                    ambiguous_count += 1;
-                }
-                matched += 1;
-                best.push(Some((r, score, close)));
-            }
-            None => best.push(None),
-        }
+        top.map(|(r, score)| {
+            let close = runner > 0.0 && score - runner <= AMBIGUITY_MARGIN;
+            (r, score, close)
+        })
+    });
+    if cancel.load(Ordering::Relaxed) {
+        anyhow::bail!("cancelled");
     }
+    let matched = best.iter().flatten().count();
+    let ambiguous = best.iter().flatten().filter(|(_, _, close)| *close).count();
 
     let out = assemble(left, right, &best, step.how, right_rows, n);
 
@@ -230,7 +219,7 @@ fn join_once(
             left_rows,
             right_rows,
             matched,
-            ambiguous: ambiguous_count,
+            ambiguous,
             capped,
         },
     ))

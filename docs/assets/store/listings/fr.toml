@@ -1,32 +1,38 @@
 # fr: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite et une trentaine d'autres formats de données, affichés aussitôt en tableau. Tri, filtre, recherche, édition et requêtes SQL, en local sur la machine."
+short = "Consulter, modifier et analyser des tableaux dans plus de 50 formats, dont CSV, XLSX, Parquet, JSON et SQLite. Logiciel libre et gratuit, sans compte ni cloud."
 
 long = """
-Octa ouvre directement les fichiers Parquet, CSV, XLSX, SQLite, DuckDB et JSON, ainsi qu'une trentaine d'autres formats de données, et les affiche en tableau. Aucun import, aucune configuration, aucun fichier de projet.
+Octa est un logiciel qui permet de consulter, modifier et analyser des tableaux de données. Il ouvre le CSV et le XLSX, mais aussi Parquet, JSON, SQLite, SAS ou SPSS, soit plus de 50 formats au total. Il sait également récupérer les tableaux contenus dans un document PDF.
 
-Le tableau se trie, se filtre et se parcourt par recherche ; les cellules, colonnes et lignes sont modifiables, chaque modification pouvant être annulée. Chaque fichier ouvert est exposé à DuckDB comme table SQL, et plusieurs fichiers peuvent être joints dans une même requête. S'y ajoutent les graphiques, les statistiques par colonne, la détection des doublons et des valeurs aberrantes, les tableaux croisés dynamiques et la comparaison de deux fichiers. Les fichiers Parquet de plusieurs millions de lignes se chargent en arrière-plan.
+Le tableau peut être trié, filtré et parcouru à l'aide de la recherche, et les valeurs se modifient directement dans la cellule. Pour faire le ménage dans un fichier, Octa repère les doublons, les valeurs aberrantes, les valeurs manquantes et les colonnes contenant des données personnelles. Graphiques, tableaux croisés dynamiques, corrélations et prévisions sont intégrés, tout comme la comparaison de deux fichiers.
 
-Les données stockées sur Amazon S3, Azure Blob Storage et Google Cloud Storage, ou dans PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery et d'autres bases, s'ouvrent directement ; l'accès en écriture est désactivé par défaut. Un assistant IA facultatif répond en langage courant aux questions sur les données, avec une clé d'API personnelle ou un modèle local via Ollama, et reste inactif tant qu'il n'est pas configuré.
+Les fichiers ouverts peuvent être interrogés en SQL, y compris plusieurs à la fois, par exemple un export CSV avec une base SQLite. Quand un fichier compte plusieurs millions de lignes, les premières s'affichent tout de suite et le reste se charge en arrière-plan.
 
-Le traitement s'effectue en local, sur la machine de l'utilisateur, sauf lorsque la fonction utilisée requiert une API externe. L'interface est disponible en 35 langues. Octa est un logiciel libre sous licence MIT : https://github.com/thorstenfoltz/octa
+Octa se connecte aussi à 22 systèmes de bases de données, parmi lesquels PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks et BigQuery, et ouvre les fichiers stockés sur Amazon S3, Azure Blob Storage et Google Cloud Storage.
+
+Un assistant IA est aussi disponible, mais rien n'oblige à s'en servir. Il répond aux questions sur le tableau ouvert et ne s'active qu'une fois une clé d'API ou un modèle local configuré. Tout le reste fonctionne sans IA.
+
+Octa tourne sur le PC, sans compte ni cloud, et ne collecte aucune donnée d'utilisation. Les données ne quittent l'ordinateur que pour les fonctions qui dépendent d'un service externe, comme une base de données dans le cloud ou un modèle d'IA en ligne.
+
+Octa est un logiciel libre et gratuit, sous licence MIT. L'interface existe en français et dans 34 autres langues. Le code source est disponible sur GitHub : https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Une trentaine de formats : Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata et d'autres",
-  "Requêtes DuckDB SQL directement sur tout fichier ouvert, sans import",
-  "Tri, filtre et recherche en texte brut, avec jokers ou expressions régulières",
-  "Édition des cellules, colonnes et lignes, entièrement annulable ; seules les modifications sont écrites en base",
-  "Graphiques dans un onglet dédié, export en PNG, SVG ou PDF",
-  "Comparaison de deux fichiers ligne par ligne ou enregistrement par enregistrement",
-  "Statistiques par colonne, détection des doublons et des valeurs aberrantes, tableaux croisés",
-  "Chargement en arrière-plan des fichiers Parquet de plusieurs millions de lignes",
-  "Accès direct à Amazon S3, Azure Blob Storage et Google Cloud Storage",
-  "Connexion à PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery et d'autres",
-  "Assistant IA facultatif, avec clé d'API personnelle ou modèle local",
-  "Également un outil en ligne de commande et un serveur Model Context Protocol",
-  "Interface en 35 langues",
-  "Logiciel libre et open source, licence MIT",
+  "Plus de 50 formats, dont CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS et Stata",
+  "À l'aise avec les fichiers de plusieurs millions de lignes",
+  "Tri, filtres et recherche, avec caractères génériques ou expressions régulières au besoin",
+  "Modification des cellules, des lignes et des colonnes directement dans le tableau",
+  "Enregistrement dans le format d'origine ou dans un autre, par exemple du CSV en Parquet",
+  "Requêtes SQL sur les fichiers ouverts, y compris sur plusieurs à la fois",
+  "Recherche des doublons, des valeurs aberrantes ou manquantes et des données personnelles",
+  "Création de graphiques et export en PNG, SVG ou PDF",
+  "Tableaux croisés dynamiques, statistiques par colonne, corrélations et prévisions",
+  "Comparaison de deux fichiers, avec les différences ligne par ligne",
+  "Connexion à 22 bases de données, dont PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks et BigQuery",
+  "Accès à Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP et WebDAV",
+  "Assistant IA uniquement sur demande, avec une clé d'API personnelle ou un modèle local via Ollama",
+  "Logiciel libre et gratuit, sans compte, sans cloud et sans télémétrie",
 ]
 
 [fields]

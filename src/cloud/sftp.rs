@@ -45,6 +45,8 @@ pub struct SftpProvider {
     target: SshTarget,
     secret: Option<String>,
     key: String,
+    /// See [`CloudProvider::store_name`]: one user on one server.
+    store: String,
 }
 
 impl SftpProvider {
@@ -57,10 +59,12 @@ impl SftpProvider {
             SshAuth::Password => "password".to_string(),
         };
         let key = format!("{}@{}:{}|{auth}", target.username, target.host, target.port);
+        let store = format!("Sftp|{}@{}:{}", target.username, target.host, target.port);
         Self {
             target,
             secret,
             key,
+            store,
         }
     }
 
@@ -192,10 +196,13 @@ async fn mkdir_p(s: &SftpSession, dir: &str) -> Result<()> {
     for seg in dir.split('/').filter(|s| !s.is_empty()) {
         path.push('/');
         path.push_str(seg);
-        if !s.try_exists(path.clone()).await? {
-            s.create_dir(path.clone())
-                .await
-                .with_context(|| format!("creating folder {path}"))?;
+        if !s.try_exists(path.clone()).await?
+            && let Err(e) = s.create_dir(path.clone()).await
+            // Files copied side by side make the same folder: the one that
+            // comes second finds it there.
+            && !s.try_exists(path.clone()).await?
+        {
+            return Err(e).with_context(|| format!("creating folder {path}"));
         }
     }
     Ok(())
@@ -263,6 +270,21 @@ impl CloudProvider for SftpProvider {
         })
     }
 
+    fn find(&self, key: &str) -> Result<Option<ObjectEntry>> {
+        let rt = runtime();
+        let path = remote(key);
+        self.with_session(|s| {
+            if !rt.block_on(s.try_exists(path.clone()))? {
+                return Ok(None);
+            }
+            let meta = rt
+                .block_on(s.metadata(path.clone()))
+                .with_context(|| format!("looking up {path}"))?;
+            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+            Ok(Some(entry(dir, name.to_string(), &meta)).filter(|e| !e.is_prefix))
+        })
+    }
+
     fn list_recursive(&self, prefix: &str, cap: usize) -> Result<(Vec<ObjectEntry>, bool)> {
         self.list_recursive_until(prefix, cap, &AtomicBool::new(false))
     }
@@ -305,11 +327,15 @@ impl CloudProvider for SftpProvider {
 
     /// SFTP has no server-side copy: the bytes travel through Octa in blocks.
     fn copy(&self, from: &str, to: &str) -> Result<()> {
-        copy_across(self, from, self, to)
+        copy_across(self, from, self, to, 1, &Default::default())
     }
 
     fn copies_on_server(&self) -> bool {
         false
+    }
+
+    fn store_name(&self) -> Option<&str> {
+        Some(&self.store)
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<()> {

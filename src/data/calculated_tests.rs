@@ -432,3 +432,39 @@ fn long_ids_are_ranked_by_every_digit() {
     let order = compute(&t, &spec(CalcKind::RowNumber, None, Some(2), false, vec![])).unwrap();
     assert_eq!(order, [i(4), i(1), i(3), i(2)]);
 }
+
+/// One column, one group, in table order.
+fn over(values: &[f64], kind: CalcKind) -> Vec<CellValue> {
+    let mut t = DataTable::empty();
+    t.columns = vec![ColumnInfo {
+        name: "v".into(),
+        data_type: "Float64".into(),
+    }];
+    t.rows = values.iter().map(|v| vec![f(*v)]).collect();
+    compute(&t, &spec(kind, Some(0), None, false, vec![])).unwrap()
+}
+
+/// By the digits the values show, like every other sum here.
+#[test]
+fn percentages_have_no_rounding_noise() {
+    let change = |values| over(values, CalcKind::PctChangePrev)[1].clone();
+    assert_eq!(change(&[0.1, 19.99]), f(19890.0));
+    assert_eq!(change(&[-0.1, 7.0]), f(-7100.0));
+    assert_eq!(change(&[3.0, 4.0]), f((4.0 - 3.0) / 3.0 * 100.0));
+    assert_eq!(
+        over(&[0.07, 0.93], CalcKind::PercentOfTotal),
+        [f(7.0), f(93.0)]
+    );
+}
+
+/// 18.924 is 95 percent of 19.92, and B ends there. As floats it was
+/// 94.99999999999999, which is still B.
+#[test]
+fn a_share_right_on_the_limit_belongs_to_the_next_class() {
+    let class = |c: &str| CellValue::String(c.into());
+    assert_eq!(
+        over(&[18.924, 0.996], CalcKind::Abc),
+        [class("A"), class("C")]
+    );
+    assert_eq!(over(&[8.0, 2.0], CalcKind::Abc), [class("A"), class("B")]);
+}

@@ -51,8 +51,8 @@ The notebook view shows cells in document order from top to bottom
 in a vertical scroll area. Each cell is rendered in its own bordered
 block.
 
-The **Output layout** under
-[**Settings → Search & text views → Notebook output layout**](../../reference/settings.md#search-text-views)
+The setting
+[**Settings → Search & text views → Notebook output**](../../reference/settings.md#search-text-views)
 picks between:
 
 - **Beneath** (default) shows outputs directly under their source

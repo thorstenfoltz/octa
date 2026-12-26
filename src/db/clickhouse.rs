@@ -77,6 +77,7 @@ fn address(conn: &DbConnection) -> String {
                 None => "https",
             };
             let (dial_host, dial_port) = conn.dial_target();
+            let dial_host = super::rest::url_host(dial_host.trim());
             format!("{scheme}://{dial_host}:{dial_port}/")
         }
     }
@@ -110,7 +111,22 @@ impl ClickHouseConnector {
     /// QUERY` it from another connection while this one is blocked waiting
     /// on the response.
     fn post(&self, sql: &str) -> Result<String> {
-        let result = self.post_once(sql);
+        let mut resp = self.send(sql)?;
+        // ClickHouse returns the whole result set in this one response, so
+        // the 10 MB `read_to_string` default would reject any table worth
+        // opening. Same ceiling the other HTTP engines read under.
+        let body = super::rest::read_body_capped(&mut resp)
+            .context("reading ClickHouse response")
+            .with_context(|| format!("posting to ClickHouse '{}'", self.conn_label));
+        self.in_flight.clear();
+        body
+    }
+
+    /// POST `sql` and answer the response once the server accepted it, its
+    /// query id still in flight for `cancel_handle` until the caller has
+    /// read the body and cleared it.
+    fn send(&self, sql: &str) -> Result<ureq::http::Response<ureq::Body>> {
+        let result = self.send_once(sql);
         // A user whose profile already says `readonly=2` may not be sent
         // `readonly=1`. The server holds that user read-only by itself, so
         // the request goes again without it, and so does every later one.
@@ -119,12 +135,12 @@ impl ClickHouseConnector {
             && format!("{e:#}").contains("Cannot modify 'readonly' setting")
         {
             self.read_only.set(false);
-            return self.post_once(sql);
+            return self.send_once(sql);
         }
         result
     }
 
-    fn post_once(&self, sql: &str) -> Result<String> {
+    fn send_once(&self, sql: &str) -> Result<ureq::http::Response<ureq::Body>> {
         let id = new_query_id();
         self.in_flight.set(&id);
         let read_only = if self.read_only.get() {
@@ -138,7 +154,7 @@ impl ClickHouseConnector {
             "{}?query_id={id}{read_only}&output_format_json_quote_decimals=1",
             self.base_url
         );
-        let result = post_statement(
+        let result = send_statement(
             &self.agent,
             &url,
             &self.user,
@@ -151,7 +167,9 @@ impl ClickHouseConnector {
             let plain = self.base_url.replacen("https://", "http://", 1);
             super::rest::plain_http_hint(e, plain.trim_end_matches('/'))
         });
-        self.in_flight.clear();
+        if result.is_err() {
+            self.in_flight.clear();
+        }
         result
     }
 }
@@ -169,6 +187,20 @@ fn post_statement(
     database: &str,
     sql: &str,
 ) -> Result<String> {
+    let mut resp = send_statement(agent, url, user, key, database, sql)?;
+    super::rest::read_body_capped(&mut resp).context("reading ClickHouse response")
+}
+
+/// [`post_statement`] up to the answer, its body still unread: an error
+/// status becomes the server's message, read from the body.
+fn send_statement(
+    agent: &ureq::Agent,
+    url: &str,
+    user: &str,
+    key: &str,
+    database: &str,
+    sql: &str,
+) -> Result<ureq::http::Response<ureq::Body>> {
     let mut resp = agent
         .post(url)
         .header("X-ClickHouse-User", user)
@@ -177,18 +209,16 @@ fn post_statement(
         .send(sql)
         .context("posting to ClickHouse")?;
     let status = resp.status();
-    // ClickHouse returns the whole result set in this one response, so the
-    // 10 MB `read_to_string` default would reject any table worth opening.
-    // Same ceiling the other HTTP engines read under.
-    let body = super::rest::read_body_capped(&mut resp).context("reading ClickHouse response")?;
     if !status.is_success() {
+        let body =
+            super::rest::read_body_capped(&mut resp).context("reading ClickHouse response")?;
         return Err(anyhow::Error::new(super::ServerError(format!(
             "ClickHouse HTTP {}: {}",
             status.as_u16(),
             body.trim()
         ))));
     }
-    Ok(body)
+    Ok(resp)
 }
 
 /// A per-statement id, sent as ClickHouse's `query_id` URL parameter so a
@@ -223,16 +253,23 @@ impl DbConnector for ClickHouseConnector {
             .collect())
     }
 
-    fn list_tables(&mut self, _catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+    fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(super::overview::names_only(
+            self.list_tables_with_kind(catalog, schema)?,
+        ))
+    }
+
+    /// `engine` is `View`, `MaterializedView`, ... for a view.
+    fn list_tables_with_kind(
+        &mut self,
+        _catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, super::overview::TableKind)>> {
         let esc = schema.replace('\'', "''");
         let t = self.query(&format!(
-            "SELECT name FROM system.tables WHERE database = '{esc}' ORDER BY name"
+            "SELECT name, engine FROM system.tables WHERE database = '{esc}' ORDER BY name"
         ))?;
-        Ok(t.rows
-            .iter()
-            .filter_map(|r| r.first())
-            .map(cell_text)
-            .collect())
+        Ok(super::overview::named_kinds(&t))
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {
@@ -251,15 +288,33 @@ impl DbConnector for ClickHouseConnector {
         parse_jsoncompact(&body)
     }
 
+    fn fetch_batches(
+        &mut self,
+        sql: &str,
+        batch_rows: usize,
+        sink: &mut dyn FnMut(DataTable) -> Result<()>,
+    ) -> Result<()> {
+        // One request, read as the rows arrive, one row per line. A page
+        // per request read the table again each time, and since ClickHouse
+        // reads in parallel, no two runs of an unordered query return their
+        // rows in the same order: pages skipped and repeated rows.
+        let inner = sql.trim().trim_end_matches(';');
+        let resp = self.send(&format!(
+            "{inner}\nFORMAT JSONCompactEachRowWithNamesAndTypes"
+        ))?;
+        let read = super::batches::every_batch(batch_rows, sink, |_, size, sink| {
+            read_each_row(resp.into_body().into_reader(), size, sink)
+        })
+        .with_context(|| format!("reading from ClickHouse '{}'", self.conn_label));
+        self.in_flight.clear();
+        read
+    }
+
     fn execute(&mut self, sql: &str) -> Result<u64> {
         // ClickHouse HTTP has no real transactions and does not report rows
         // affected; swallow transaction control and return 0.
-        let head = sql.trim_start();
-        if head.len() >= 5 {
-            let kw = head[..head.len().min(8)].to_ascii_uppercase();
-            if kw.starts_with("BEGIN") || kw.starts_with("COMMIT") || kw.starts_with("ROLLBACK") {
-                return Ok(0);
-            }
+        if super::is_transaction_control(sql) {
+            return Ok(0);
         }
         self.post(sql)?;
         Ok(0)
@@ -384,6 +439,60 @@ pub(crate) fn parse_jsoncompact(body: &str) -> Result<DataTable> {
         .unwrap_or_default();
     table.columns = columns;
     Ok(table)
+}
+
+/// Read `FORMAT JSONCompactEachRowWithNamesAndTypes`: a line of column
+/// names, a line of types, then one JSON array per row. An error after the
+/// rows started arrives in the body, as a line that is no row.
+pub(crate) fn read_each_row(
+    body: impl std::io::Read,
+    size: usize,
+    sink: super::batches::Sink<'_>,
+) -> Result<()> {
+    use std::io::BufRead;
+    let mut lines = std::io::BufReader::new(body).lines();
+    let mut out = super::batches::Batches::new(usize::MAX, size, sink);
+    let mut next = || -> Result<Option<Vec<Value>>> {
+        let Some(line) = lines.next() else {
+            return Ok(None);
+        };
+        let line = line.context("reading the ClickHouse response")?;
+        match serde_json::from_str::<Value>(&line) {
+            Ok(Value::Array(row)) => Ok(Some(row)),
+            Ok(v) if v["exception"].is_string() => Err(anyhow::Error::new(super::ServerError(
+                v["exception"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string(),
+            ))),
+            _ => Err(anyhow::Error::new(super::ServerError(
+                line.trim().to_string(),
+            ))),
+        }
+    };
+    let (Some(names), Some(types)) = (next()?, next()?) else {
+        return out.finish();
+    };
+    out.columns = names
+        .iter()
+        .zip(&types)
+        .map(|(name, ty)| ColumnInfo {
+            name: name.as_str().unwrap_or("").to_string(),
+            data_type: ch_type_to_arrow(ty.as_str().unwrap_or("")).to_string(),
+        })
+        .collect();
+    while let Some(row) = next()? {
+        let cells = out
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(i, col)| json_to_cell(row.get(i).unwrap_or(&Value::Null), &col.data_type))
+            .collect();
+        out.rows.push(cells);
+        out.settle()?;
+    }
+    out.finish()
 }
 
 /// Convert one JSON value to a [`CellValue`] guided by the column's Arrow type.

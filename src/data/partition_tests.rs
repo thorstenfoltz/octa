@@ -76,11 +76,16 @@ fn preserves_row_order_within_group() {
 #[test]
 fn hive_directory_names_are_filesystem_safe() {
     assert_eq!(hive_dir_name("region", "eu"), "region=eu");
-    // Characters that cannot appear in a path component become _.
-    assert_eq!(hive_dir_name("path", "a/b"), "path=a_b");
-    assert_eq!(hive_dir_name("win", "c:\\d"), "win=c__d");
-    // The engine's own null marker survives, so dataset mode reads it back.
-    assert_eq!(hive_dir_name("region", "__null__"), "region=__null__");
+    // Characters that cannot appear in a path component are encoded.
+    assert_eq!(hive_dir_name("path", "a/b"), "path=a%2Fb");
+    assert_eq!(hive_dir_name("win", "c:\\d"), "win=c%3A%5Cd");
+    assert_eq!(hive_dir_name("a=b", "50%"), "a%3Db=50%25");
+    assert_eq!(hive_dir_name("end", "Inc."), "end=Inc%2E");
+    // Rows without a value go where every reader of Hive folders looks.
+    assert_eq!(
+        hive_dir_name("region", "__null__"),
+        "region=__HIVE_DEFAULT_PARTITION__"
+    );
     // Dots and dashes are legal in a Hive value and must be kept, or the
     // value could not be recovered from the directory name.
     assert_eq!(hive_dir_name("d", "2024-01-31"), "d=2024-01-31");
@@ -158,29 +163,86 @@ fn path_illegal_characters_are_replaced_in_folder_names() {
     ] {
         let out = partition_path(l, "c", "a/b", "csv");
         assert!(!out.starts_with("a/b"), "{l:?} left a raw slash: {out}");
-        assert!(out.contains("a_b"), "{l:?}: {out}");
+        let name = if l == PartitionLayout::Folder {
+            "a_b"
+        } else {
+            "a%2Fb"
+        };
+        assert!(out.contains(name), "{l:?}: {out}");
     }
 }
 
-/// Flat is the only lossy layout, so it is the only one that can collide.
+/// Windows makes the folder `Berlin ` as `Berlin` and then does not find
+/// `Berlin ` to write the file into, so the split stopped with "cannot find
+/// the path". A long value cut right behind a space ends the same way.
 #[test]
-fn only_flat_needs_the_collision_counter() {
-    let mut seen = std::collections::HashMap::new();
+fn a_folder_name_never_ends_in_a_dot_or_a_space() {
+    let folder = |v: &str| partition_path(PartitionLayout::Folder, "c", v, "csv");
+    assert_eq!(folder("Berlin "), "Berlin/part-0001.csv");
+    assert_eq!(folder("Acme Inc. ."), "Acme Inc/part-0001.csv");
+    assert_eq!(folder(" .hidden"), " .hidden/part-0001.csv");
+    assert_eq!(folder(".."), "__/part-0001.csv", "nothing is left to keep");
+    // Hive names keep the value readable: `%20` is the space again.
+    assert_eq!(hive_dir_name("c", "Berlin "), "c=Berlin%20");
+
+    for layout in PartitionLayout::ALL {
+        for (word, col) in [("a ", "c"), ("a.", "c"), ("a ", "cc"), ("a.", "cc")] {
+            let path = partition_path(*layout, col, &word.repeat(300), "csv");
+            for part in path.split('/') {
+                assert!(!part.ends_with(['.', ' ']), "{layout:?}: {part:?}");
+                assert!(part.len() <= 255, "{layout:?}: {part:?}");
+            }
+        }
+    }
+}
+
+/// A value longer than a file name can be stopped the split half way, with
+/// some of the files already written.
+#[test]
+fn a_value_longer_than_a_name_is_cut_and_every_file_is_written() {
+    let mut t = numbered(4);
+    let long = "Straße nach Übersee ".repeat(30);
+    t.rows[0][1] = CellValue::String(format!("{long}1"));
+    t.rows[1][1] = CellValue::String(format!("{long}2"));
+    t.rows[2][1] = CellValue::String("/%:".repeat(200));
+    t.columns[1].name = "Ort ".repeat(100);
+    for layout in PartitionLayout::ALL {
+        for max_rows in [None, Some(1)] {
+            let spec = SplitSpec {
+                column: Some(1),
+                layout: *layout,
+                max_rows,
+                max_bytes: None,
+            };
+            let (_d, files) = run(&t, &spec, &mut sized_writer(0, 1)).unwrap();
+            assert_eq!(files.len(), 4, "{layout:?}: {files:?}");
+            for part in files.iter().flat_map(|(rel, _)| rel.split('/')) {
+                assert!(part.len() <= 255, "{layout:?}: {part}");
+            }
+        }
+    }
+    assert!(workbook_name(&long, &long).len() <= 255);
+}
+
+/// Values that share a file name get a number, others keep their own.
+#[test]
+fn a_name_already_taken_gets_a_number() {
+    let mut seen = std::collections::HashSet::new();
     let names: Vec<String> = ["New York", "new-york", "NEW_YORK"]
         .iter()
         .map(|v| {
             let rel = partition_path(PartitionLayout::Flat, "c", v, "csv");
-            dedupe_flat_name(PartitionLayout::Flat, rel, "csv", &mut seen)
+            unique_rel(&rel, "csv", &mut seen)
         })
         .collect();
     assert_eq!(names, ["new_york.csv", "new_york_2.csv", "new_york_3.csv"]);
 
-    let mut seen = std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
     let names: Vec<String> = ["New York", "new-york", "NEW_YORK"]
         .iter()
         .map(|v| {
             let rel = partition_path(PartitionLayout::Hive, "c", v, "csv");
-            dedupe_flat_name(PartitionLayout::Hive, rel, "csv", &mut seen)
+            unique_rel(&rel, "csv", &mut seen)
         })
         .collect();
     assert_eq!(
@@ -624,4 +686,70 @@ fn write_sheets_refuses_an_empty_table_and_a_zero_limit() {
     assert!(write_sheets(&cities(&[]), 0, None, &out, &none).is_err());
     assert!(write_sheets(&cities(&[Some("a")]), 0, Some(0), &out, &none).is_err());
     assert!(write_sheets(&cities(&[Some("a")]), 5, None, &out, &none).is_err());
+}
+
+/// Values whose names clash once the characters a path cannot hold are
+/// replaced, that differ in capitals alone (one file on Windows), or that look
+/// like a numbered name. The later one wrote over the earlier one, and the
+/// split said every row was written.
+#[test]
+fn every_value_keeps_its_rows_in_every_layout() {
+    let values = [
+        "a/b", "a_b", "a b", "a_b_2", "x", "X", "x.", "..", ".", " ", "", "__null__",
+    ];
+    let mut t = DataTable::empty();
+    t.columns = vec![ColumnInfo {
+        name: "k".into(),
+        data_type: "Utf8".into(),
+    }];
+    t.rows = values
+        .iter()
+        .map(|v| vec![CellValue::String(v.to_string())])
+        .collect();
+    let registry = crate::formats::FormatRegistry::new();
+    let csv = registry.reader_by_name("CSV").unwrap();
+    for &layout in PartitionLayout::ALL {
+        for max_rows in [None, Some(1)] {
+            let root = tempfile::tempdir().unwrap();
+            let out = root.path().join("out");
+            let spec = SplitSpec {
+                column: Some(0),
+                layout,
+                max_rows,
+                max_bytes: None,
+            };
+            let io = SplitIo {
+                write: &mut |t, p| csv.write_file(p, t),
+                cancel: &AtomicBool::new(false),
+                progress: &mut |_, _| {},
+            };
+            let done = write_split(&t, &spec, &out, "csv", "src", io).unwrap();
+            assert_eq!(done.parts.len(), values.len());
+            let mut seen = HashSet::new();
+            for part in &done.parts {
+                let rel = part.path.strip_prefix(&out).unwrap().to_string_lossy();
+                assert!(!rel.split('/').any(|s| s == ".."), "{layout:?}: {rel}");
+                assert!(part.path.is_file(), "{layout:?}: {rel}");
+                assert!(seen.insert(rel.to_lowercase()), "{layout:?} twice: {rel}");
+            }
+            // Nothing beside the output folder.
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+            // The window shows the names the split writes.
+            let written: Vec<&str> = done
+                .parts
+                .iter()
+                .filter_map(|p| p.value.as_deref())
+                .collect();
+            let shown = preview_paths(
+                &spec,
+                "k",
+                &written.iter().map(|v| v.to_string()).collect::<Vec<_>>(),
+                "src",
+                "csv",
+            );
+            for (part, name) in done.parts.iter().zip(shown) {
+                assert_eq!(part.path, out.join(name));
+            }
+        }
+    }
 }

@@ -117,7 +117,7 @@ pub(crate) fn fetch_object_to_temp(
     settings: &octa::ui::settings::AppSettings,
 ) -> anyhow::Result<PathBuf> {
     let (provider, real_key) = provider_for_key(conn, key, settings)?;
-    bytes_to_temp(&provider.get(&real_key)?, name)
+    cloud::download_to_temp(provider.as_ref(), &real_key, name)
 }
 
 /// The provider for `key` as the tree spells it, and the key inside its
@@ -1330,7 +1330,8 @@ impl OctaApp {
                 let (bconn, real_key) = bind_bucket(&conn, key);
                 let creds = resolve_creds(&bconn, &settings);
                 let provider = cloud::build_provider(&bconn, &creds)?;
-                cloud::upload_file(provider.as_ref(), &local_path, &real_key)
+                let parallel = conn.parallel_or(settings.cloud_download_concurrency);
+                cloud::upload_file(provider.as_ref(), &local_path, &real_key, parallel)
             })
             .unwrap_or_else(|e| Err(anyhow::Error::msg(e)));
             drop(keep);

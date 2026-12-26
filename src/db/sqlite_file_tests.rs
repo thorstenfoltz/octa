@@ -35,6 +35,14 @@ fn lists_main_and_its_tables_and_views() {
     let mut c = connector(&sample_file(dir.path()), false);
     assert_eq!(c.list_schemas(None).unwrap(), vec!["main"]);
     assert_eq!(c.list_tables(None, "main").unwrap(), vec!["cheap", "items"]);
+    use crate::db::overview::TableKind;
+    assert_eq!(
+        c.list_tables_with_kind(None, "main").unwrap(),
+        vec![
+            ("cheap".to_string(), TableKind::View),
+            ("items".to_string(), TableKind::Table)
+        ]
+    );
 }
 
 #[test]
@@ -205,6 +213,7 @@ fn loaded(c: &mut dyn DbConnector) -> DataTable {
         row_tags: (0..t.rows.len()).map(|i| Some(i as i64)).collect(),
         original,
         original_columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+        is_view: false,
     });
     t
 }

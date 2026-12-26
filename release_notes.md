@@ -1,313 +1,399 @@
-This release is mostly fixes. Many of them stop a save, a convert or a
-change of type from altering values without a word, so it is worth updating
-from 0.23.0. It also adds a **Graph view** for JSON and YAML, lets **Classify
-with Jev** ask a server of your own, and opens every dataset of an HDF5 file.
+This release is about moving a lot of data. Copies between clouds, exports of
+whole databases and loads into a database are faster, cost less and can go on
+where they stopped. Damaged files now say that they are damaged, large files
+open faster, and every translation was written anew.
 
-Some fixes matter for files you already have. Octa lost part of some values
-when it read, saved or converted them: Parquet and Arrow times finer than a
-millisecond, binary cells in JSON, YAML and TOML, ORC decimals between -1 and
-0, and dBASE `F` fields. The first entries under **Fixes** say which files to
-convert again.
-
-If you connect to Elasticsearch, OpenSearch or ClickHouse without TLS, read
-**What behaves differently** first: such a connection needs `http://` in
-front of its host now.
+Some fixes matter for copies you already made. Everything read from **Oracle**
+stopped at 100 rows. **Copy to another connection** and **Export tables** could
+repeat or miss rows of a table with more than 50,000 rows, and **Append**
+between two PostgreSQL, MySQL, Redshift or YugabyteDB servers put values into
+the wrong columns when the two tables list their columns in a different order.
+Reading a **REST endpoint** page by page could stop early and call the result
+complete. The entries under **Lost or changed data** say what to check.
 
 ## What's new
 
-### Graph view for JSON and YAML
+### Big copies between clouds
 
-**View > Graph** draws a JSON or YAML file as boxes joined by lines. Every
-object and list is a box and a line runs to the box it holds, so you see
-what belongs to what.
+- **Buckets of one provider copy without your computer in between.** S3 to S3
+  on the same service, Google Cloud to Google Cloud and two containers of one
+  Azure account (signed in with the account key) copy on the provider's side
+  when the sign-in of the destination may read the source.
+- **Everything else goes several blocks at once**, as many as **Parallel
+  connections** in the cloud connection allows.
+- **A copy that stopped goes on.** Run it again and files that are already
+  there unchanged are left out. The summary says how many. A move goes on with
+  the files still at the source.
+- **No limit of 10,000 files** per copy, move or delete any more.
+- **S3 files over 5 GB** can be copied inside S3.
 
-- **Move around** by dragging empty space, zoom with the wheel, or press
-  **Zoom to area** and drag a rectangle. **Fit to window** shows everything
-  that is open.
-- **Move boxes** by dragging them. The boxes a box opens move along, and
-  <kbd>Shift</kbd> moves it alone. **Reset layout** puts them back.
-- **Show only this branch** and **Hide this branch** on a box's right-click
-  menu take the rest out of the picture.
-- **Edit** a value or key with a double-click, as in the tree.
-- **Export PDF, PNG or SVG** saves what the graph shows, also what lies
-  outside the window.
+### Know what a big copy does before it starts
 
-It works for `.json`, `.jsonl`, `.yaml`, `.yml` and `.ipynb`. A box shows 50
-entries at first, which **Settings > Performance > Graph view: entries per
-box** changes.
+- **A summary comes first** when a cloud copy or move is over 10 GB, a database
+  table has over 10 million rows, or something at the target gets overwritten or
+  replaced. It shows the size, the way the data takes and what is lost, and
+  waits for **Start now**. Small copies still start with one click. The window
+  names the limit, and **Settings > Performance** changes both of them.
+- **Progress and a real Stop.** The window shows what is done so far, and
+  **Stop** ends the work. Closing the window or quitting Octa stops it too, and
+  the status bar says how far it came. After more than a minute of work, Octa
+  asks before it stops. Before, **Cancel** closed the window and
+  the copy went on unseen.
 
-### Classify with Jev on a server of your own
+### Between a database and the cloud
 
-Models that answer like Jev, such as Kev, Laya and Von, can run on your own
-computer or network. Type the address into **Settings > Classify with Jev >
-Own server (Kev, Laya, Von)**, and the cells go there and nothing goes to
-TypeSafe AI.
+- **Load into database...** on a file in the cloud tree writes it into a table
+  without opening it, with no row limit. It takes every format Octa reads.
+- **Export tables...** writes straight into a cloud or SFTP folder. Pick the
+  connection under **Where**. On the command line, `--out-dir` takes an address
+  such as `s3://bucket/exports/`, and so does the MCP tool `export_db_tables`.
+- **A large table is read with one query**, not one per 50,000 rows. BigQuery,
+  Athena, Snowflake and Databricks bill one query for it.
 
-- The two keys never mix. Your TypeSafe key is never sent to your own server,
-  and the other way round.
-- A wrong address stops the run. Nothing falls back to TypeSafe AI.
-- On the command line, set `OCTA_JEV_SERVER`, `OCTA_JEV_MODEL` and, if the
-  server asks for one, `OCTA_JEV_SERVER_KEY`. There is no flag and no MCP
-  parameter for the address, so an AI agent cannot choose where your data
-  goes. The answer of `classify_rows` names the server it asked.
+### Large Parquet files in a cloud library
+
+A query on a Parquet table of 64 MB or more reads only the columns and rows it
+needs, in the bucket, instead of downloading the files whole. Two columns of a
+5 GB table are two columns over the network. **Settings > SQL > Libraries >
+Read Parquet in the bucket from (MB)** changes the size. It works on S3, Azure
+and Google Cloud (with an HMAC key pair).
+
+### Damaged files say so
+
+A download that broke off, or a file that changed on a bad disk, used to open
+without a word, sometimes as an empty table. Now a banner above the table says
+what is wrong, for example that the file ends too early, that rows are missing,
+or that its checksums do not match. A file that is too damaged to open is
+refused with **This file is damaged or incomplete** and the reason.
+
+The command line prints the same as a warning, the MCP tools return it as
+`damage_note`, and **Batch convert** names it per file in its report. A changed
+number in a file without checksums, such as a CSV, cannot be noticed by any
+program.
+
+### Faster
+
+- **Large CSV and Parquet files** open in about a third of the time.
+- **Find near-duplicates** and **Merge duplicate rows into one** are more than
+  ten times as fast on 100,000 rows.
+- **Report**, **Data drift** and **Data quality report** are three to seven
+  times as fast on a million rows.
+- **Tables with very many columns** scroll smoothly, and a chart is worked out
+  again only when its data, its filter or its settings change.
+- **`-f json` on the command line** needs far less memory for a big table.
+
+### My IP address
+
+**Help > My IP address...** shows the IPv4 and IPv6 address servers see you
+at, for the firewall list of a database or a bucket. The same button is beside
+**Test connection**. Octa asks the service ipify.org for it, only when you open
+the window or click **Ask again**.
 
 ### Smaller additions
 
-- **Every dataset of an HDF5 file** is listed in the table picker, named by
-  its path (`/sensors/temperature`). Before, only the first one opened. The
-  command line's `--table` and the MCP tools take the same path.
-- **Settings > SQL > Time zones** decides whether SQL and **Join tables**
-  compare two time zones by the moment or by the clock you see. 09:00 in
-  Berlin and 07:00 in UTC are the same moment on a summer day. By default SQL
-  compares the clocks and **Join tables** the moments.
-- **`--head`, `--tail`, `--sample` and `--schema` read `--table`**, so they
-  show one sheet of a workbook, one table of a database file or one dataset
-  of an HDF5 file. Before, they ignored it and showed the first.
-- **The MCP tool `edit_table` takes `output_path`** and writes the edited
-  table there, leaving the source as it was.
+- **Views carry a dimmed "view"** after their name in the database tree and in
+  the table picker for SQLite, DuckDB and GeoPackage files, which left views out
+  until now. A view from a file opens read-only. `--db-tables` has a new last
+  column `kind`, and the MCP tool `list_db_tables` gives views `kind: "view"`.
+- **BigQuery: Also show projects** lists public projects such as
+  `bigquery-public-data` beside your own.
+- **Find a command (Ctrl+K) knows every menu entry** now. More than 30 were
+  missing, such as **Move column left**, **Map view** and **Discard all edits**.
+  The formats of **Open as** and **Reopen as** have a line each, so
+  `open as csv` works. All but those formats can get a key of their own in
+  **Settings > Shortcuts**.
+- **New models for the assistant**: Claude Opus 5.6 and Sonnet 5.6, GPT-6.3
+  Astra, GPT-6.2 Astra and Sol, Gemini Helium and Gemini 4 Neon, Hydrogen and
+  Carbon, Mistral 5 Flash and Nano, GLM-5.4 and GLM-5.3 FlashX, and new open
+  models through OpenRouter. Models their provider has ended or will end soon
+  leave the list, and names you typed yourself stay. A new installation starts
+  Gemini with Helium.
+- **A cohort table asks before it gets huge.** One made-up date such as
+  `9999-12-31` makes millions of columns. Octa names the first and the last date
+  and the number of columns, and you choose **Make it anyway** or **Cancel**. A
+  table that does not fit into the free memory is not made. Before, Octa made it
+  without asking, and the window hardly responded. A heatmap with more columns
+  or rows than **Chart max categories** allows is left out.
+- **VAT numbers of 13 more countries** are checked by their check digit and not
+  only by their shape, among them Spain, Greece, Ireland and the Czech Republic.
+- **The MCP setup page** covers OpenAI Codex and GitHub Copilot, and shows how
+  to run a smaller or read-only Octa next to the full one.
 
 ## What behaves differently
 
-- **Elasticsearch, OpenSearch and ClickHouse use HTTPS** when the host has no
-  `http://` or `https://` in front, on every port. A password or API key is
-  never sent over plain `http://` to another computer: a server on this
-  computer and one reached through a jump host are fine. For a network you
-  trust, tick **Send the password over plain HTTP** in the connection
-  (`password_over_http=true` on the command line). A saved connection to a
-  server without TLS needs `http://` in front of its host now, and the error
-  says what to write. ClickHouse's default port is 8443, its HTTPS port.
-- **A save asks before it leaves cells empty.** A column of a Parquet, Arrow
-  or ORC file has one type, so a value of another kind, such as `n/a` in a
-  column of whole numbers, has no place there. Octa used to leave such cells
-  empty without a word, and cut `2.5` to 2. Now a save lists them and asks.
-  The command line prints a `warning:` and the MCP tools return
-  `cells_left_empty`.
-- **Text stays text when the file says so.** A text column of a Parquet,
-  Arrow, ORC, Avro, SQLite or DuckDB file, and a text cell of an Excel or ODS
-  workbook, opens as text, as Excel and LibreOffice keep it. A version `1.10`
-  no longer becomes 1.1. **Change type** turns such a column into numbers or
-  dates.
-- **A CSV column of text keeps every value as the file writes it.** `TRUE`,
-  `1.50` and `1e3` in a column that also holds words stay as they are, so a
-  CSV saved again is the same, byte for byte. Numbers in such a column sort
-  as text.
-- **`10` and `10.0` are the same number** wherever both columns hold numbers:
-  in **Compare**, **Merge versions**, the SQL panel's marks of changed cells,
-  `--sync-sql`, the **Join key finder**, the check of references and the
-  **Relationship map**.
-- **A number never drops a leading zero.** Changing a column that holds
-  `01067` or `0171 123 456` to **Whole number** or **Decimal number** is an
-  error now, and the column stays text. Before, `01067` became 1067. Other
-  ticked columns still convert. A recipe's change of type and the MCP tool
-  `transform_columns` refuse too. To drop padding zeros on purpose, cast the
-  column in the SQL panel.
-- **`transform_columns` refuses a change of type that would leave a value
-  behind.** The MCP tool names the column, how many values do not convert and
-  the first of them, and writes nothing. **Change type** in the app still keeps
-  such values as text, where you see them.
-- **A rename onto a name another column has is refused**, in the column
-  header, in a recipe and in `transform_columns`. Before, the table ended up
-  with two columns of one name.
-- **Anonymise names a combined hash after its columns** (`hash_id_joined`),
-  not their positions (`hash_0_4`). A chosen name another column has is
-  refused.
-- **The command line refuses `--table`** on an action that does not read it,
-  instead of ignoring it.
-- **A text stays a text when edited in the JSON or YAML tree.** A postcode
-  `"01234"` corrected to `01235` keeps its leading zero. Before, it became the
-  number 1235. A number, `true`, `false` or `null` still takes the type of
-  what you type.
-- **ODS, Avro and ORC files store real dates.** Dates and dates with times
-  were written as text, so other programs did not see them as dates. A column
-  that still holds a value that is not a date stays text. An Avro `timestamp`
-  written by another program opens on the UTC clock.
-- **CSV times that show their offset** (`2020-07-01T09:35:48+02:00`) are
-  saved as dates in that time zone when every value has the same offset. When
-  the offsets differ, they are written as text, as they were in the file.
-  **Change type** turns them into dates in UTC if you want that instead.
-- **An empty cell in TOML** leaves its key out of that row. Before, it was
-  written as an empty text, and a number column with gaps came back as text.
+- **A folder move deletes each file as soon as its copy has arrived.** When it
+  stops partway, some files are at the destination and the rest still at the
+  source, each of them whole. Run it again to move the rest. Before, the source
+  stayed complete until the very end.
+- **A move or copy whose files would land on one another is refused**, such as
+  moving `a/` to the top of its bucket when it holds both `a/x` and `a/a/x`.
+- **BigQuery: Database is your own project now**, the one that pays for the
+  queries. The field **Billing project** is gone. Saved connections are changed
+  over when Octa starts, and `billing_project=` still works on the command line.
+- **Append matches columns by name** in every copy. A source column the target
+  does not have is refused.
+- **Copying an empty table makes it at the target**, with its columns and no
+  rows. Before, **Create new** and **Replace** reported success and did nothing,
+  except between PostgreSQL, MySQL, Redshift and YugabyteDB. An empty
+  collection of a document store has no columns, so there the copy says so.
+- **Months between two dates count the time of day.** 15 January 18:00 to
+  15 February 06:00 is 0 months, twelve hours short of one. Swapping the two
+  dates gives the same number with a minus.
+- **Equals compares numbers by their value** in filters, colour rules and
+  conditional columns, so `equals 1000` finds `1000.0`. A number with a zero in
+  front stays a code: 7 does not find `007`.
+- **An empty cell is neither less nor greater than anything**, as in SQL. A
+  filter, colour rule or conditional column with `amount < 100` leaves rows
+  without an amount out. Before, it matched them. This also holds for the colour
+  rules saved into an Excel file, where Excel takes an empty cell for 0.
+- **A formula is read as a whole or not at all.** Before, Octa left out what it
+  could not read and showed the result of the rest. `1e6` counted as 1. It works
+  now, and so does a minus in front, such as `-A1`.
+- **An MCP tool refuses an argument it does not have** and names it. Before, a
+  misspelt argument was ignored and the call reported success.
+- **Harmonise schemas and Union tables refuse a table with both `ID` and `id`**
+  when capitals are ignored. Before, one of the two was lost without a word.
+- **A validation rule that cannot run counts as failed**, in `octa --check` and
+  in the MCP tool `check_rules`. That is a rule with a broken pattern, an
+  unknown kind or a missing setting. Before, it counted as passed, so a check
+  that is green today can turn red. A rules file with a misspelt word, or
+  without any rule, is refused.
+- **A misspelt word in an anonymise spec or a recipe is refused** and named.
+  Before, it was ignored, and `"slat"` instead of `"salt"` gave hashes without a
+  salt.
+- **Hive folders are named the way Spark, DuckDB and pandas do it.** `a/b`
+  becomes `a%2Fb`, and a missing value goes into `__HIVE_DEFAULT_PARTITION__`,
+  so all of them read the values back exactly. Folders written earlier keep
+  their names.
+- **A start or end that is not a date is no longer passed over** when Octa looks
+  for overlaps. `octa --overlaps` exits with 1, the MCP tool lists the rows, and
+  the Timeline says how many it does not draw.
+- **Seasonality gives no percentage for fewer than three full seasons.** Two
+  seasons always match their own average, so it said about 100 percent even for
+  pure chance.
+- **Detect PII needs more than digits for a phone number.** It has to be written
+  like one, or the header has to say phone. Before, revenue, coordinates,
+  barcodes and order numbers were reported.
 
 ## Fixes
 
+### Freezes and crashes
+
+- **Opening the SQL panel with three or more tabs open** froze Octa, in most
+  cases for good. Pressing **Run** while the other tabs were still being copied
+  did so too.
+- **Compare froze on big files.** With two Parquet files of 20 MB the
+  window stood still for seconds at every click. They are compared once now,
+  with a progress bar, and the second file is read in the background.
+- **Sorting a column with numbers and words in it**, as JSON files often have,
+  closed Octa. So could a column with `NaN`.
+- **Damaged files** could close Octa or stop it responding. This concerned
+  NetCDF, SAS transport, MATLAB, ORC, Outlook `.olm`, GeoJSON, Parquet, Arrow
+  and Stata. They open as far as they can be read now, or give an error message.
+- **Convert units and Clean-up suggestions** crashed on some text in other
+  alphabets and on signs such as `€`. Amounts like `4,00 €` are split into
+  number and currency now.
+- **Generate test data** crashed when the only filled cell of a number column
+  holds no number.
+
 ### Lost or changed data
 
-- **Times finer than a millisecond were cut** when a Parquet or Arrow file was
-  read, so a save or convert kept only `.123`. Microseconds and nanoseconds
-  are kept now. If you saved or converted such a file with 0.23.0 or earlier,
-  do it again from the original.
-- **Binary cells in JSON, JSON Lines, YAML and TOML** were written as
-  `<3 bytes>`, and a Stata file emptied a binary cell that held a zero byte.
-  They are written as the hex the table shows (`00 ff 0a`).
-- **ORC decimals between -1 and 0 lost their minus sign** when read, so
-  `-0.01` became `0.01`, and the column opened as text. If you converted such
-  a file, do it again.
-- **dBASE `F` fields lost digits**: `1234567.891` read as `1234567.875`.
-  Shapefile attributes had the same fault.
-- **A save rounded a decimal column to its places** and said it had saved:
-  `2.5` typed into a column of whole decimals became 3. The column now grows
-  to hold the digits, and **Undo** puts the old type back with the value.
-- **Rows longer than the CSV header lost their extra values.** They go into
-  added columns now, as in Excel, and a note says how many rows had them.
-- **An empty cell became 0, 1970 or nothing** when saved to dBASE, Avro,
-  SPSS, Stata, ODS or Excel. It stays empty.
-- **Moving a file in S3 could delete it.** When S3 refused a copy behind a
-  "200 OK", Octa counted the copy as done and the move deleted the original.
-- **CSV times with an offset were saved wrong** in other formats. Excel lost
-  the seconds, dBASE wrote 1970, SPSS wrote nothing and a DuckDB connection
-  got the clock without its offset. Every value is saved as the right moment
-  now.
-- **Text turned into 0 or false.** A value that could not become a number,
-  such as `n/a` in a row added by **Follow file**, came in as 0, or as false
-  in a true/false column. It stays as written now.
-- **Leading zeros were lost** in four more places: **Fill missing** with a
-  fixed value (`00000` became 0), the outputs of a **Conditional column**
-  (`007` became 7), min, max and mode in **Summary**, and a column added by
-  the MCP tool `edit_table`.
-- **The CSV separator was guessed wrong** for a list of one column with a few
-  `|` in it, and for a `;` file whose header held a comma.
-- **Stata dates opened as plain numbers** such as 23435, and Octa wrote dates
-  to Stata as text. Both are dates now.
-- **YAML written by Octa** left `NO`, `yes`, `12:30` and `1_000` unquoted, so
-  programs that read YAML 1.1, such as PyYAML and Ansible, took Norway's `NO`
-  as false and `12:30` as 750. Such texts are quoted now.
-- **ODS true and false** were written so that pandas read every true as false.
-- **Nanosecond times**, which pandas writes by default, were text in SQL, so
-  every date function refused them. DuckDB files and Parquet saves keep them
-  to the nanosecond now.
-- **Bytes in some Parquet and Arrow layouts** (fixed size, view, dictionary)
-  were saved as text. They stay bytes now.
-- **32-bit floats** showed, and were saved, as `0.10000000149011612`. They are
-  `0.1` now.
-- **Very small and very large JSON numbers** were read a little off:
-  `1.5e-300` came in as `1.4999999999999998e-300`.
-- **A one-column table saved as Markdown** lost its column name.
-- **XML values lost their spaces** at the start and end. They are kept now.
-- **A line break in a fixed-width value** started a new line and moved every
-  line after it. It is written as a space now.
-- **TOML columns came back sorted by name.** They keep the file's order now.
-- **A key missing from the first record** moved its column to the end when a
-  JSON, JSON Lines, YAML or TOML file was read. It stays beside its neighbour
-  now.
-- **An Excel time just before midnight** (`23:59:59.9995`) read as
-  `24:00:00`.
-
-### Saving
-
-- **A failed save could lose the file.** Most formats wrote straight into the
-  old file, so a refused value or a full disk left neither the old file nor
-  the new one. Every save now writes a new file first and replaces the old
-  one only when it is complete.
-- **A column name a format cannot hold** is refused by name, two columns of
-  one name included. Before, it was changed or cut.
-- **A save that never reached the file** (a failed auto-save, a `.gz` that
-  could not be packed again, a failed cloud upload or Save As) left the tab
-  marked as saved. It stays unsaved now.
-- **SQLite and DuckDB files** get only the cells you changed, in the row they
-  came from, also in `WITHOUT ROWID` tables and after a changed key. A row
-  that another program removed meanwhile stops the save instead of reporting
-  success. A DuckDB column named `rowid` opens as itself.
-- **A semicolon CSV written back** by `--merge-out`, `--recipe-out`, an MCP
-  tool or a settled Git conflict got commas and points. It keeps its
-  separator, decimal mark, character set and byte order mark now.
-- **Merge versions** gave a column the type of the first version, so `2.5` in
-  a later one landed in a column of whole numbers.
-- **Undo and redo** after inserting or removing rows or columns could put
-  edits and marks on the wrong cells.
-- **Rows loading in the background** no longer drop the first rows of a tab
-  that has unsaved changes.
+- **Oracle results stopped at 100 rows** without a word, in a table's tab, the
+  SQL panel, an export and a copy. They are read whole now. If you exported or
+  copied an Oracle table with more than 100 rows, do it again.
+- **Rows could come twice or go missing** when a table of more than 50,000 rows
+  was exported or copied. Octa asked for it in steps, and a server may order
+  the rows differently each time. If you exported such a table, or copied it
+  between other engines than PostgreSQL, MySQL, Redshift and YugabyteDB, do it
+  again.
+- **Append put values into the wrong columns** when source and target list
+  their columns in a different order. This happened between PostgreSQL, MySQL,
+  Redshift and YugabyteDB. If you appended to such a table, check it.
+- **REST endpoints with offset and limit lost rows** when the server sends
+  fewer rows per page than asked for. Octa took the first short page for the
+  last one. If you saved data from such an endpoint, read it again.
+- **Undo after a save could change the wrong row.** This happened after you
+  deleted a row, saved, and then took the deletion back, in a database table and
+  in a workbook. The row comes back as a new one now, and the next save adds it.
+- **An edit in a DuckDB table changed other cells of the same row** when the
+  table is open through a saved connection and has a `TIMETZ` or `BIT` column.
+  `10:00:00+05` became `10:00:00+01`. With a `BIGNUM` column the save failed. If
+  you edited such a table, check it. All three types show their real value now.
+- **Settings and saved connections were lost** when `settings.toml` was saved by
+  an editor in another character set than UTF-8. Octa started with the defaults
+  and wrote them over the file. It reads such a file now. When one of its own
+  files cannot be read at all, a copy goes into the `backups` folder first.
+- **The hour that comes twice in autumn** was saved in UTC to ORC, ODS, Stata
+  and SPSS files, so 02:00 became 00:00 or 01:00. The other rows were right.
+  **Data quality report** showed a gap there, and Seasonality left those rows
+  out.
+- **Dates before March 1900 were a day off** when saved into an existing Excel
+  workbook, and `1899-12-31` came back as `00:00:00`.
+- **Typing could change a cell you did not see.** The arrow keys stepped onto
+  hidden columns. They skip them now.
+- **A formula in Insert Column used the wrong columns** when the new column
+  went in front of the ones it names. If you added a column that way, check it.
+- **Rows inserted as one block came in reverse order** through the MCP tool
+  `edit_table`.
+- **ABC class put a row one class too high** when its share is exactly on a
+  limit, such as 95 percent.
+- **A script in `BEGIN ... END` was reported as done and never ran** on
+  BigQuery, Snowflake, Databricks, Athena, Trino, ClickHouse and Exasol. It is
+  sent to the server now.
+- **Fill series wrote wrong numbers** past 16 digits, cut off fractions of a
+  second, and refused a start in the hour that comes twice in autumn.
+- **A file could be deleted without being copied** when it arrived in a cloud
+  folder while that folder was being moved. It stays where it is now.
+- **A copy between two Azure accounts or two S3 services** stayed inside the
+  source when both containers or buckets have the same name. It goes to the
+  destination now.
+- **Moving several cloud files with the same name into one folder** kept only
+  the last and deleted the others at the source. The later ones now get a
+  number, such as `report_2.csv`.
+- **Moving a cloud file onto itself through two connections** to the same place
+  deleted it. It now stays, and so does a file that changes during the move.
+- **Replacing a database table with itself through two connections** to the same
+  database deleted it. The copy is refused now.
+- **Split into files lost rows** when two values led to the same file name, such
+  as `a/b` and `a_b` in the folder layouts, or `x`, `x` and `x_2` as flat files.
+  **Batch convert** had the same problem with `x_2`.
+- **Split into files stopped halfway** at a very long value, with some of the
+  files already written. The name is cut now, and the value in the file stays
+  whole. On Windows a value ending in a space stopped it too when each value got
+  its own folder.
 
 ### Cloud storage
 
-- **Closing waits for an upload.** Closing a tab or quitting Octa while a save
-  is still uploading waits until it has arrived. When that takes more than a
-  moment, a window offers **Close without waiting**. A failed upload leaves
-  the tab unsaved and asks.
-- **Two quick saves of one file** could arrive in the wrong order, the older
-  last. Uploads to one file take turns now, and **Refresh** waits for a
-  running upload instead of reading the old file.
-- **A Hugging Face listing could send your token to another host**, through a
-  next page elsewhere, or name a file outside the dataset. Both are refused.
+- **A move deleted at a connection without Allow writes.** It needs the
+  permission on both sides now.
+- **File names with letters such as `Ü` or `é`** were uploaded as
+  `%C3%9Cbersicht.csv`, and files that had such names could not be opened. Names
+  stay as they are now. Files uploaded before keep the odd name until you upload
+  them again.
+- **Copying a folder to SFTP or WebDAV** could fail when several files needed
+  the same new folder at once.
+- **An upload that broke off** left its parts in the bucket, where the provider
+  may charge for them. They are removed now.
 
-### Excel
+### Databases
 
-- **Renaming a column of an Excel table** (**Insert > Table** in Excel) and
-  saving into the workbook changed only the header cell, and Excel repaired
-  the file on opening. Now the table's column and every formula that uses it,
-  such as `SUM(Sales[price])`, get the new name too. An empty name, a name the
-  table already has or one longer than 255 characters asks first.
+- **Views were missing** from the tree on SQL Server, Snowflake and Exasol, and
+  materialised views on PostgreSQL.
+- **A DuckDB file whose only table is in another schema than `main`** did not
+  open. Octa said the table has no columns.
+- **Athena listed 50 tables** of a schema and no more, and Cosmos DB only the
+  first page of its databases and containers. All are listed now.
+- **An IPv6 address as host** did not work for SFTP, ClickHouse, Elasticsearch,
+  OpenSearch, Trino, Cassandra and REST connections.
+- **Writing a large table to Oracle** failed after about 300 statements. Copies,
+  **Load into database**, **Create new** and **Replace** go through now. One
+  very large **Append** of an open table is still refused, and writes nothing.
+- **An empty Exasol table** opened without its columns.
+- **Octa crashed on a statement with a quoted name such as `"über"`** on
+  BigQuery, ClickHouse, Databricks and Snowflake.
 
-### Dates and time zones
+### REST endpoints
 
-- **Two time zones** were compared by the clock in **Compare**, **Join
-  tables**, **Merge versions**, **Union** and the date calculations, so 09:00
-  in Berlin and 07:00 in UTC on a summer day did not match. They are compared
-  by the moment now.
-- **The hour that comes twice** in autumn, when the clocks go back, shows its
-  offset (`02:30:00+02:00`, then `02:30:00+01:00`), so the two are told apart
-  and sort in order.
-- **A monthly forecast** from month ends drifted to the 29th after
-  February.
+- **Cancel in the status bar** stops a running read. A tab you were refreshing
+  keeps its rows.
+- **A server that asks to slow down** (HTTP 429) is asked again after the time
+  it names. Before, the read failed.
+- **A 404 after the last page** ends the read and keeps the rows.
+- **Only the first page was read** when the address of the next one holds a
+  comma or the server sends two `Link` headers. An address without the host name
+  ended in an error.
+- **Rows inside a wrapper are found** without a records path. Before, the result
+  was one very wide row.
+- **A server that ignores the page number** was asked for the same page up to
+  10,000 times. The read ends at the first repeat.
 
-### SQL
+### Files and formats
 
-- **Every column of a SQL result was text**, so a result saved as Parquet
-  held its numbers and dates as text. Results keep their types now, unsigned
-  and very large whole numbers included.
-- **Times with an offset lost it in SQL.** `09:35+02:00` and `09:35-05:00`
-  sorted and compared as the same time. Each is its moment on the UTC clock
-  now, or on the column's own clock when the column names a time zone.
-- **A table with two columns of one name** (capitals aside, `Name` and
-  `name`) was refused. The later column is called `name_2` in SQL now, and a
-  note says so.
-- **An attached SQLite file left out a table it could not read** without a
-  word. `--sql` names it in a warning, and `run_sql` lists it.
-- **Format SQL could change what a query means.** Strings, numbers and
-  columns named like keywords (`status`, `month`) stay as typed now, and in
-  one-line mode a `-- note` becomes `/* note */` instead of swallowing the
-  rest of the query.
-- **SQL dumps**: MySQL binary values and Postgres `bytea` arrive as bytes,
-  MySQL `BIT` stays a number, and comments and commas inside text that runs
-  over several lines are kept. A MySQL dump that stopped the reader or lost
-  tables opens whole.
-- **`--sync-sql`** wrote columns the server table does not have, so the server
-  refused the whole script. It writes the shared columns only now, and no
-  longer misses a change such as `0007` to `7`.
+- **A `.json` file with one object per line** opens now, and is saved the same
+  way.
+- **One damaged character in a JSON, XML or text file** turned every `ä`, `é`
+  and the like in it into two wrong characters.
+- **SAS dates and times with fractions of a second** showed as a number such as
+  `1772409599.123456`.
+- **A Stata file with very large numbers** could not be opened again after
+  saving.
+- **A workbook was not written** when the name of a sheet starts or ends with an
+  apostrophe, or is `History`, which Excel keeps for itself. The name is
+  adjusted now.
+- **A GeoJSON file with an empty point** was refused as a whole.
+- **Calendar events with a duration** instead of an end had no end time, and
+  some spellings of a mail's date were not read.
+- **A tag left open while editing XML as text** went into the table without a
+  word. You stay in the text now and see the error.
+- **History of a file in Git LFS** showed the pointer text instead of the file.
 
-### Analysis
+### Tables and menus
 
-- **Quartiles in Summary and `profile`** are exact now, and **Outliers** by
-  the quartile rule flag the same rows pandas does.
-- **Fill missing** works out **Mean** and **Median** on the digits (the mean
-  of 10.10, 0.20, 5 and 7.5 was 5.699999999999999). A fixed value in a text
-  column stays text, and decimals in a column of whole numbers are kept.
-- **Pivot rows** came back in a new order on every run. They are sorted now.
-- **Rank** in a calculated column gave ids of 19 digits that differ only at
-  the end one rank.
-- **Number bands** had edges such as `21.179999999999993`.
-- **Harmonise** and **Schema drift** stumbled over decimal columns of
-  different widths.
-- **Schema export** wrote code that did not run for a column named `order`,
-  `group`, `user` or `from`, or `type` in Rust. Such names are quoted or get
-  a safe name with an alias.
+- **Jumping to a cell** ended in the wrong place when columns are hidden, and
+  could put the cell under the frozen columns. **Replace next** never scrolled
+  sideways.
+- **The view jumped with cell line breaks on**, after an edit or a new column
+  width. It keeps its top row now, and long text in a hidden column no longer
+  makes a row tall.
+- **Find a command greyed the wrong entries.** Open table folder, File internals
+  and Apply recipe could not be run there although their menus allowed it, nor
+  could Save as for a text file. Others, such as Undo with nothing to undo,
+  looked usable and did nothing.
+- **View > Table view on a chart tab** replaced the chart, with no way back to
+  it. The entry is greyed there now.
+- **The hover of Show hidden columns** said that no column is hidden, also when
+  some were.
+- **A shortcut tapped quickly was lost** while a big table was drawing.
+- **The filter list under a column header names empty cells** and counts them.
+  They were missing there, so unticking any value also hid the rows with an
+  empty cell.
 
-### JSON and YAML tree
+### Analysis and calculation
 
-- **The tree could be edited in read-only mode.** It still unfolds and copies,
-  but values and keys cannot be typed and the `+` button is greyed.
-- **A key with a dot in its name** (`{"a.b": 1}`) shared its place with
-  `{"a": {"b": 1}}`, so editing the one changed the other.
-- **A YAML tree edit dropped quotes elsewhere in the file**: `'NO'` came
-  back bare, which YAML 1.1 reads as false. Every text keeps its quotes, or
-  lack of them, as the file had it. Comments, anchors and tags are still lost
-  on a tree edit.
+- **Summary failed on a date such as `9999-12-31`**, and after text was typed
+  into a column of dates or numbers. The MCP tool `profile` failed too.
+- **Timestamps before 1677 or after 2262** were not read as times in charts,
+  **Funnel** and **Customer segments (RFM)**.
+- **The Sum row in Summary** showed `summary_stat.sum` instead of its name.
+- **Formulas and percentages** calculate with the digits you see. `0.1 + 0.2` is
+  0.3, not 0.30000000000000004.
+- **Seasonality and Forecast went wrong over one missing month or day.** Every
+  point after the gap counted for the wrong part of the season.
+- **A column that holds the same decimal number in every row** showed
+  correlations that do not exist, and all its values counted as outliers.
+- **Detect PII** took an IBAN written with spaces for a credit card.
+- **Compare distributions** said "0% lower" when only the spread differs. It
+  names the spread now.
+- **The Benford check** misread the first digit of a few small numbers. 0.0003
+  counted as a 2.
+- **Date/Time calculation** turned `NaN` into 1970-01-01, and a difference under
+  a millisecond into 0.
+- **Copy as IN list** gave SQL that does not run when the column holds `NaN`.
+- **Charts leave out `NaN` and infinity.** Before, a histogram counted `NaN` in
+  its first bar, and one infinite value squeezed everything into a single bar.
+- **Generate test data** took some columns of repeating numbers for unique.
+- **Two columns could end up with one name** after trimming or cleaning headers.
+  The second gets a number, such as `id_2`.
+- **Extract pattern** filled in the whole match when the group in the pattern
+  matched nothing. The cell stays empty now.
+- **Data validation:** `NaN` passed an **In range** rule, and two long numbers
+  that differ in the last digit counted as equal.
+- **Clean-up suggestions** said a table is clean when the scan was cancelled.
 
-### Smaller fixes
+### Assistant
 
-- **A chart of a table with no rows** said "No rows match the current
-  filter". It says the table has no rows now, and so do `--forecast`,
-  `--seasonality` and the MCP tools.
-- **Seasonality** spoke of a forecast when a series was too short or its
-  steps uneven.
-- **The MCP tool `transform_columns`** wrote `1.0` for the number 1 cast to
-  text.
+- **Gemini failed when a question needed your data.** Gemini 3 and newer want a
+  signature back with every tool result, and Octa did not send it.
+- **The token counter for Gemini** counted the question again with every piece
+  of the answer, and left out the thinking.
+- **The assistant says so when it stops** at its limit of tool rounds. After
+  **Cancel** it still knows which steps were finished.
+
+### Translations
+
+- **All 34 translations were rewritten** in the words people use in that
+  language, not word for word from English.
+- **Some texts were wrong in every language**, English included. The hint of
+  **Compare rows...** had yes and no the wrong way round, and the hints of
+  secret fields did not say that Octa keeps a secret in `settings.toml`, as
+  plain text, when the system has no keyring.

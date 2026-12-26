@@ -1,8 +1,10 @@
 # MCP Setup
 
-Three common MCP clients (Claude Desktop, Claude Code, and the
-MCP Inspector) each have a slightly different way to register a
-local MCP server. This page walks through all three.
+Every MCP client has its own way to register a local MCP server. This
+page walks through Claude Desktop, Claude Code, OpenAI Codex, GitHub
+Copilot (in VS Code and in the Copilot CLI) and the MCP Inspector, and
+shows how to register a smaller or read-only Octa next to the full one
+([Several servers side by side](#several-servers-side-by-side)).
 
 ## Prerequisites
 
@@ -26,7 +28,7 @@ local MCP server. This page walks through all three.
     You should see a one-line startup banner on **stderr**:
 
     ```
-    octa --mcp ready (default row limit: 1000, cell cap: 65536 bytes; …)
+    octa --mcp ready (default response row limit: 1000, cell cap: 65536 bytes, …)
     ```
 
     Press Ctrl+C to stop. Stdout is reserved for JSON-RPC traffic;
@@ -129,7 +131,7 @@ The startup banner says how many tools were hidden, here for
 `--mcp-tools core,databases`:
 
 ```
-octa --mcp ready [59 tools hidden] (...)
+octa --mcp ready [64 tools hidden] (...)
 ```
 
 In a client config this is just more `args`:
@@ -157,6 +159,28 @@ for you when you edit its config.
     requests itself. Over MCP the **client** holds the tool list and decides
     what to send its model, so the flags above are the equivalent lever, and
     they are read once at startup.
+
+## Several servers side by side
+
+The flags above make different versions of the same server, and one
+install can be registered more than once, under different names. Four
+that cover most needs:
+
+| Name        | `args`                                                          | What the agent gets                                                      |
+|-------------|-----------------------------------------------------------------|--------------------------------------------------------------------------|
+| `octa`      | `["--mcp"]`                                                     | Everything: 89 tools, about 56,000 tokens per request                    |
+| `octa-read` | `["--mcp", "--mcp-read-only"]`                                  | Everything that reads; nothing can change a file, a database or a bucket |
+| `octa-core` | `["--mcp", "--mcp-tools", "core", "--mcp-read-only"]`           | Reading, schemas, search and SQL in about 7,600 tokens, read-only        |
+| `octa-db`   | `["--mcp", "--mcp-tools", "core,databases", "--mcp-read-only"]` | The core tools plus your saved database connections, read-only           |
+
+Leave `--mcp-read-only` out of `octa-core` if the agent may write: `run_sql`
+is in `core`, and on a server without the flag its `COPY ... TO` writes a file.
+
+Every client section below shows the full server first and then how to add
+the others. Two names for one Octa are two servers to the client, so an agent
+that sees both `octa` and `octa-read` can still pick the one that writes. Turn
+on the version a project needs and leave the rest off, or register them in
+different scopes (one for every project, one for a single repository).
 
 ## How far compressed files may unpack
 
@@ -242,6 +266,33 @@ Try a prompt:
 
 Claude should call `schema` and report the result.
 
+### Several versions
+
+Each version is one more entry in `mcpServers`, with its own name and
+`args`:
+
+```json
+{
+  "mcpServers": {
+    "octa": {
+      "command": "octa",
+      "args": ["--mcp"]
+    },
+    "octa-read": {
+      "command": "octa",
+      "args": ["--mcp", "--mcp-read-only"]
+    },
+    "octa-core": {
+      "command": "octa",
+      "args": ["--mcp", "--mcp-tools", "core", "--mcp-read-only"]
+    }
+  }
+}
+```
+
+Restart Claude Desktop after editing the file. Each name shows up as a server
+of its own.
+
 ## Claude Code
 
 Claude Code registers MCP servers with `claude mcp add`. No config file
@@ -311,6 +362,20 @@ Restart Claude Code after either, since the tool list is read once at
 startup. `claude mcp list` shows the stored command line, so it also
 tells you which flags a registration actually has.
 
+### Several versions
+
+Register each version under its own name. Scopes keep them apart: the small
+read-only server for every project, the full one only in the repository that
+needs it:
+
+```bash
+claude mcp add --scope user octa-core -- octa --mcp --mcp-tools core --mcp-read-only
+claude mcp add --scope user octa-read -- octa --mcp --mcp-read-only
+claude mcp add --scope project octa -- octa --mcp
+```
+
+Inside a session, `/mcp` shows which of them are connected.
+
 ### Verify
 
 ```bash
@@ -343,6 +408,162 @@ claude mcp remove octa --scope user
     active, which `CLAUDE_CONFIG_DIR` controls. If you run more than one
     Claude Code identity from separate config directories, register Octa
     once per directory. `claude mcp list` always reports the active one.
+
+## OpenAI Codex
+
+The Codex CLI registers MCP servers with `codex mcp add`, which writes them
+into `~/.codex/config.toml`. Everything after the `--` is the command Codex
+starts:
+
+```bash
+codex mcp add octa -- octa --mcp
+```
+
+The entry it writes looks like this, and you can just as well type it into
+`config.toml` yourself:
+
+```toml
+[mcp_servers.octa]
+command = "octa"
+args = ["--mcp"]
+```
+
+On Windows, or when `octa` is not on `PATH`, give the full path. A TOML string
+in single quotes takes backslashes as they are:
+
+```toml
+[mcp_servers.octa]
+command = 'C:\Program Files\Octa\octa.exe'
+args = ["--mcp"]
+```
+
+### Several versions
+
+One table per version, each with its own name:
+
+```toml
+[mcp_servers.octa]
+command = "octa"
+args = ["--mcp"]
+enabled = false
+
+[mcp_servers.octa-read]
+command = "octa"
+args = ["--mcp", "--mcp-read-only"]
+
+[mcp_servers.octa-core]
+command = "octa"
+args = ["--mcp", "--mcp-tools", "core", "--mcp-read-only"]
+```
+
+`enabled = false` keeps an entry without starting it, so the full server is one
+edit away and the agent does not see it meanwhile. The same with the command:
+
+```bash
+codex mcp add octa-read -- octa --mcp --mcp-read-only
+codex mcp add octa-core -- octa --mcp --mcp-tools core --mcp-read-only
+```
+
+Codex also reads a `.codex/config.toml` in the project, for a version that
+belongs to one repository only.
+
+Codex has its own `enabled_tools` and `disabled_tools` lists per server. They
+decide which tools Codex hands its model. Octa's `--mcp-tools` and
+`--mcp-without` decide which tools the server offers at all, and a tool it does
+not offer cannot be called by anyone.
+
+### Verify and remove
+
+```bash
+codex mcp list
+codex mcp get octa
+codex mcp remove octa
+```
+
+`codex mcp get` shows the stored command and arguments, so it tells you which
+flags a version has. Start a new Codex session after a change.
+
+## GitHub Copilot
+
+Copilot reads MCP servers in two places: VS Code, for Copilot Chat in agent
+mode, and the Copilot CLI. They use the same entries under different top-level
+keys.
+
+The Copilot coding agent on github.com works in GitHub's own environment,
+where Octa is not installed. What follows is for Copilot on your own machine.
+
+### In VS Code
+
+Put the servers into `.vscode/mcp.json` in your project, under `servers`:
+
+```json
+{
+  "servers": {
+    "octa": {
+      "command": "octa",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Save the file. VS Code shows a **Start** button above the server; click it, and
+Octa's tools appear in the tool list of Copilot Chat in **Agent** mode.
+
+Several versions are more entries in `servers`:
+
+```json
+{
+  "servers": {
+    "octa-read": {
+      "command": "octa",
+      "args": ["--mcp", "--mcp-read-only"]
+    },
+    "octa-core": {
+      "command": "octa",
+      "args": ["--mcp", "--mcp-tools", "core", "--mcp-read-only"]
+    }
+  }
+}
+```
+
+Each one is started and stopped on its own, so only the running versions reach
+the agent.
+
+### In the Copilot CLI
+
+```bash
+copilot mcp add octa -- octa --mcp
+copilot mcp add octa-read -- octa --mcp --mcp-read-only
+copilot mcp add octa-core -- octa --mcp --mcp-tools core --mcp-read-only
+```
+
+This writes to `~/.copilot/mcp-config.json`, under `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "octa": {
+      "type": "local",
+      "command": "octa",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+For one repository, put the same block into `.mcp.json` at the project root, or
+into `.github/mcp.json` to commit it for everyone who works on the repository.
+A name in the project's file wins over the same name in
+`~/.copilot/mcp-config.json`, so a repository can swap `octa` for its own
+version.
+
+A project that already has `.vscode/mcp.json` can copy it over: the entries are
+the same, only `servers` becomes `mcpServers`.
+
+```bash
+jq '{mcpServers: .servers}' .vscode/mcp.json > .mcp.json
+```
 
 ## MCP Inspector
 
@@ -398,7 +619,7 @@ under Octa's GUI ([**Settings → MCP**](../reference/settings.md#mcp)):
 - **Default response row limit**: 1000 by default. Set higher (or
   Unlimited) for analytics workflows where Claude needs to see
   whole tables.
-- **Per-cell byte cap**: 65,536 by default. Lower if a BLOB column
+- **Cell byte cap**: 65,536 by default. Lower if a BLOB column
   is consistently bloating responses.
 
 The streaming file-loader cap lives under

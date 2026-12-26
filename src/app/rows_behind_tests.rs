@@ -340,7 +340,7 @@ fn a_cohort_figure_shows_its_people_in_that_period() {
             },
             None,
         );
-        app.open_cohort_result(&cells, false, None, drill);
+        app.open_cohort_result(crate::app::dialogs::cohort::make(cells, false), None, drill);
         let result = app.tabs[app.active_tab].table.clone();
         for r in 0..result.row_count() {
             for c in 1..result.col_count() {
@@ -542,7 +542,7 @@ fn the_database_names_the_people_behind_its_figures() {
         sum_col: None,
     };
     let cells = octa::data::cohort::collect(&visits(), &spec).unwrap();
-    app.open_cohort_result(&cells, false, None, drill);
+    app.open_cohort_result(crate::app::dialogs::cohort::make(cells, false), None, drill);
 
     app.show_rows_behind(0, 2);
     assert_eq!(app.active_tab, 1, "still looking them up");

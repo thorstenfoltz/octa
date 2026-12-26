@@ -22,10 +22,12 @@ use super::{ToolContext, source_from};
 const MAX_SAMPLES: usize = 3;
 
 pub const DESCRIPTION: &str = "Check a table's values against a TOML rules file and report which rules failed. Rules name \
-their columns, and each supports one check: `not_null`, `unique`, `range` (min/max), `regex` \
-(pattern) or `max_length`. The response carries `passed`, one entry per failing rule with its \
-failure count and up to three offending values, and `unknown` for rules naming columns the table \
-does not have. A rule that cannot run counts as a failure, never as a pass. Use it to verify an \
+their columns, and each makes one check: `not_null`, `unique`, `range` (min/max), `regex` \
+(pattern), `max_length`, `compare` (op, other_column), `one_of` (values), or an ID check (`iban`, \
+`card_number`, `gtin`, `vat_id`, `email`). The response carries `passed`, one entry per failing \
+rule with its failure count and up to three offending values, and `unknown` with the reason for \
+every rule that could not run (no such column, unknown kind, broken pattern, missing setting). \
+Such a rule counts as a failure, never as a pass. Use it to verify an \
 extract before trusting it; the same file works from the command line as `octa --check FILE \
 --rules RULES`.";
 

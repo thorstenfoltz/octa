@@ -123,6 +123,13 @@ Common quirks:
 - **String literals** use single quotes: `WHERE region = 'EU'`.
   Double quotes mean *identifier*.
 
+### "unknown argument `add_columns`. Nothing was run."
+
+The call holds an argument the tool does not have, often a misspelling. The
+message lists the ones it takes, also for an argument inside another, such as
+`descendin` in a sort key. Nothing was run, so the corrected call can simply be
+sent again.
+
 ### Empty / capped results when the file has more data
 
 You're hitting the row limit. See [Limits &

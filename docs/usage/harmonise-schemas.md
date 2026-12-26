@@ -57,6 +57,9 @@ This matters more than it sounds. A harmonised folder full of silently
 emptied cells looks perfectly clean, passes every schema check, and has lost
 data. Refusing is the only honest answer.
 
+With capitals ignored, a file holding both `ID` and `id` is refused as well,
+since only one of the two could be kept.
+
 A date and time given another time zone keeps its moment: 09:00 in Berlin is
 written as 07:00 UTC in summer.
 
@@ -80,7 +83,8 @@ Combining skips the plan step, because there is nothing to refuse: nothing
 is cast, so no value can be lost to a narrowing conversion. Columns that
 only some files have are kept and left empty for the files that lacked
 them, exactly as [Union tables](union-tables.md) does, because it is the
-same engine underneath.
+same engine underneath. Only a file with both `ID` and `id` stops the run when
+capitals are ignored.
 
 If your data already has a column called `source_file`, it is **not**
 overwritten. The provenance column is suffixed (`source_file_2`) instead,

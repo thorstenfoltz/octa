@@ -120,6 +120,11 @@ impl RowMatcher {
 
     pub fn matches(&self, text: &str) -> bool {
         match self {
+            // Without a copy where lower case is a letter for a letter.
+            RowMatcher::Plain(q) if text.is_ascii() => {
+                let same = |part: &[u8]| part.eq_ignore_ascii_case(q.as_bytes());
+                q.is_empty() || text.as_bytes().windows(q.len()).any(same)
+            }
             RowMatcher::Plain(q) => text.to_lowercase().contains(q),
             RowMatcher::Regex(re) | RowMatcher::Literal(re) => re.is_match(text),
             RowMatcher::Invalid => false,

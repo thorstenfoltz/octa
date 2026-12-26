@@ -797,6 +797,25 @@ fn one_clock_only_where_zones_differ() {
     assert!(none.iter().all(|t| matches!(t, Cow::Borrowed(_))));
 }
 
+/// A long column is checked on every core: a cell naming its own zone in
+/// the very last row still puts the group on one clock.
+#[test]
+fn a_zone_in_the_last_row_of_a_long_column_is_found() {
+    use std::borrow::Cow;
+    let group = [vec![(0, 0), (1, 0)]];
+    let berlin = clocks(BERLIN, &["2024-07-01 09:00:00"]);
+    let mut values = vec!["2024-07-01 09:00:00"; 70_000];
+    let plain = clocks(BERLIN, &values);
+    let same = on_one_clock(&[&berlin, &plain], &group);
+    assert!(same.iter().all(|t| matches!(t, Cow::Borrowed(_))));
+    *values.last_mut().unwrap() = "2024-07-01T09:00:00+01:00";
+    let own = clocks(BERLIN, &values);
+    let moved = on_one_clock(&[&berlin, &own], &group);
+    assert!(matches!(moved[1], Cow::Owned(_)));
+    let last = moved[1].get(69_999, 0).map(crate::data::value_text);
+    assert_eq!(last.as_deref(), Some("2024-07-01 08:00:00"));
+}
+
 /// The hour Berlin puts back on 27 October 2024 shows 02:30 twice. Each keeps
 /// its offset, and each comes back as its own moment.
 #[test]

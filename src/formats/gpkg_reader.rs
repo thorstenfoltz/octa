@@ -79,6 +79,10 @@ impl FormatReader for GeoPackageReader {
         }
     }
 
+    fn list_views(&self, path: &Path) -> Result<Vec<TableInfo>> {
+        SqliteReader.list_views(path)
+    }
+
     fn read_table(&self, path: &Path, table: &str) -> Result<DataTable> {
         let mut t = SqliteReader.read_table(path, table)?;
         t.format_name = Some(FORMAT_NAME.to_string());

@@ -17,7 +17,11 @@ use crate::data::conditional_format::CondOp;
 use crate::data::validation::{ValidationKind, ValidationRule};
 
 /// A rules file. The array is named `rule` so the TOML reads `[[rule]]`.
+///
+/// A key it does not know is refused, here and in a rule: `[[rules]]` read as a
+/// file without rules and `pattrn` as a rule without a pattern, and both passed.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct RulesFile {
     #[serde(default)]
     pub rule: Vec<NamedRule>,
@@ -26,6 +30,7 @@ pub struct RulesFile {
 /// One rule as written on disk. Every parameter is optional because each kind
 /// uses a different subset; the kind decides which ones are read.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct NamedRule {
     /// Column this rule applies to. Absent means every column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -122,85 +127,106 @@ pub fn to_named(rules: &[ValidationRule], columns: &[ColumnInfo]) -> RulesFile {
 
 /// Map a file's rules onto a table's columns.
 ///
-/// Returns the rules that resolved plus a list of problems: an unknown column
-/// name, or an unrecognised kind. A caller that treats a non-empty problem
-/// list as a failure gets a rules file that cannot rot silently.
+/// Returns the rules that resolved plus one problem per rule that did not: an
+/// unknown column or kind, or a parameter that is missing, unreadable or not
+/// one of this kind's. A caller that treats a non-empty problem list as a
+/// failure gets a rules file that cannot rot silently.
 pub fn resolve(file: &RulesFile, columns: &[ColumnInfo]) -> (Vec<ValidationRule>, Vec<String>) {
     let mut rules = Vec::new();
-    let mut unknown = Vec::new();
-
+    let mut problems = Vec::new();
     for r in &file.rule {
-        let column = match &r.column {
-            None => None,
-            Some(name) => match columns.iter().position(|c| &c.name == name) {
-                Some(i) => Some(i),
-                None => {
-                    unknown.push(name.clone());
-                    continue;
-                }
-            },
-        };
-        let kind = match r.kind.as_str() {
-            "not_null" => ValidationKind::NotNull,
-            "unique" => ValidationKind::Unique,
-            "range" => ValidationKind::Range {
-                min: r.min,
-                max: r.max,
-            },
-            "regex" => ValidationKind::Regex(r.pattern.clone().unwrap_or_default()),
-            "max_length" => ValidationKind::MaxLength(r.max_length.unwrap_or(0)),
-            "compare" => {
-                if column.is_none() {
-                    unknown.push("a compare rule needs a column".to_string());
-                    continue;
-                }
-                let Some(op) = r.op.as_deref().and_then(op_from_symbol) else {
-                    unknown.push(format!(
-                        "compare rule on '{}' needs op =, !=, <, <=, > or >=",
-                        r.column.as_deref().unwrap_or_default()
-                    ));
-                    continue;
-                };
-                let Some(other_name) = r.other_column.as_deref() else {
-                    unknown.push(format!(
-                        "compare rule on '{}' needs other_column",
-                        r.column.as_deref().unwrap_or_default()
-                    ));
-                    continue;
-                };
-                let Some(other) = columns.iter().position(|c| c.name == other_name) else {
-                    unknown.push(other_name.to_string());
-                    continue;
-                };
-                ValidationKind::CompareColumn { op, other }
-            }
-            "one_of" => match &r.values {
-                Some(values) if !values.is_empty() => ValidationKind::OneOf(values.clone()),
-                _ => {
-                    unknown.push(format!(
-                        "one_of rule on '{}' lists no values",
-                        r.column.as_deref().unwrap_or("(any column)")
-                    ));
-                    continue;
-                }
-            },
-            other => match crate::data::id_checks::IdKind::from_id(other) {
-                Some(k) => ValidationKind::Id(k),
-                None => {
-                    unknown.push(format!("unknown rule kind '{other}'"));
-                    continue;
-                }
-            },
-        };
-        rules.push(ValidationRule { column, kind });
+        match resolve_rule(r, columns) {
+            Ok(rule) => rules.push(rule),
+            Err(problem) => problems.push(problem),
+        }
     }
-    (rules, unknown)
+    (rules, problems)
+}
+
+fn resolve_rule(r: &NamedRule, columns: &[ColumnInfo]) -> Result<ValidationRule, String> {
+    let index = |name: &str| {
+        columns
+            .iter()
+            .position(|c| c.name == name)
+            .ok_or_else(|| format!("no column '{name}'"))
+    };
+    let column = r.column.as_deref().map(index).transpose()?;
+    let rule = match &r.column {
+        Some(c) => format!("the {} rule on '{c}'", r.kind),
+        None => format!("the {} rule", r.kind),
+    };
+    let (kind, uses): (ValidationKind, &[&str]) = match r.kind.as_str() {
+        "not_null" => (ValidationKind::NotNull, &[]),
+        "unique" => (ValidationKind::Unique, &[]),
+        "range" => {
+            let (min, max) = (r.min, r.max);
+            (ValidationKind::Range { min, max }, &["min", "max"])
+        }
+        "regex" => {
+            let pattern = r.pattern.clone();
+            let pattern = pattern.ok_or_else(|| format!("{rule} needs a pattern"))?;
+            super::whole_cell(&pattern)
+                .map_err(|e| format!("{rule} has a pattern that cannot be read: {e}"))?;
+            (ValidationKind::Regex(pattern), &["pattern"])
+        }
+        "max_length" => {
+            let max = r.max_length;
+            let max = max.ok_or_else(|| format!("{rule} needs max_length"))?;
+            (ValidationKind::MaxLength(max), &["max_length"])
+        }
+        "compare" => {
+            if column.is_none() {
+                return Err(format!("{rule} needs a column"));
+            }
+            let op = r.op.as_deref().and_then(op_from_symbol);
+            let op = op.ok_or_else(|| format!("{rule} needs op =, !=, <, <=, > or >="))?;
+            let other = r.other_column.as_deref();
+            let other = index(other.ok_or_else(|| format!("{rule} needs other_column"))?)?;
+            let kind = ValidationKind::CompareColumn { op, other };
+            (kind, &["op", "other_column"])
+        }
+        "one_of" => {
+            let values = r.values.clone().filter(|v| !v.is_empty());
+            let values = values.ok_or_else(|| format!("{rule} lists no values"))?;
+            (ValidationKind::OneOf(values), &["values"])
+        }
+        other => {
+            let id = crate::data::id_checks::IdKind::from_id(other);
+            let id = id.ok_or_else(|| format!("unknown rule kind '{other}'"))?;
+            (ValidationKind::Id(id), &[])
+        }
+    };
+    let given = [
+        ("min", r.min.is_some()),
+        ("max", r.max.is_some()),
+        ("pattern", r.pattern.is_some()),
+        ("max_length", r.max_length.is_some()),
+        ("op", r.op.is_some()),
+        ("other_column", r.other_column.is_some()),
+        ("values", r.values.is_some()),
+    ];
+    // Set for nothing, so the rule does not check what its author meant.
+    match given
+        .iter()
+        .find(|(name, set)| *set && !uses.contains(name))
+    {
+        Some((name, _)) => Err(format!("{rule} does not use {name}")),
+        None => Ok(ValidationRule { column, kind }),
+    }
 }
 
 pub fn load(path: &Path) -> anyhow::Result<RulesFile> {
     let text = crate::data::encoding::read_to_string_detected(path)
         .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
-    Ok(toml::from_str(&text)?)
+    let file: RulesFile =
+        toml::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    if file.rule.is_empty() {
+        anyhow::bail!(
+            "{} holds no rules, each starts with [[rule]]",
+            path.display()
+        );
+    }
+    Ok(file)
 }
 
 pub fn save(path: &Path, file: &RulesFile) -> anyhow::Result<()> {

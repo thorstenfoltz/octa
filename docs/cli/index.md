@@ -45,8 +45,9 @@ Credentials come from a saved connection covering the URL, otherwise from
 the ambient chain (`AWS_*` variables, a cached SSO session, `az login`,
 Google application default credentials).
 
-Cloud objects are **read-only** here: output still goes to a local path.
-See [Cloud storage](cloud.md).
+Output goes to a local path. Only `--cloud-put`, `--cloud-copy`,
+`--cloud-move` and `--db-export-tables` with a cloud `--out-dir` write to the
+cloud. See [Cloud storage](cloud.md).
 
 The same flags work identically across every distribution channel:
 a plain binary off the releases page, an `install.sh` install, the
@@ -223,9 +224,9 @@ These apply across actions (where they make sense):
 | `--compression CODEC`     | `--convert`, `--batch-convert`                                                                                                            | (settings)  | Parquet codec: `uncompressed`, `snappy`, `zstd`, `gzip`, `lz4`. Ignored by other targets.                                                                               |
 | `--row-group-size N`      | `--convert`, `--batch-convert`                                                                                                            | (settings)  | Rows per Parquet row group.                                                                                                                                             |
 | `--time-zones WAY`        | `--convert`, `--batch-convert`                                                                                                            | (settings)  | What becomes of a time zone the target cannot hold: `lose`, `text` or `column`.                                                                                         |
-| `--encoding NAME`         | `--convert`, `--batch-convert`, `--harmonise`, `--db-export`                                                                              | (settings)  | Character set of CSV, TSV, text and fixed-width output, e.g. `windows-1252`, `utf-8-bom`. A character it cannot store stops the write.                                  |
+| `--encoding NAME`         | `--convert`, `--batch-convert`, `--harmonise-schema`, `--db-export`                                                                       | (settings)  | Character set of CSV, TSV, text and fixed-width output, e.g. `windows-1252`, `utf-8-bom`. A character it cannot store stops the write.                                  |
 | `--replace-unstorable`    | `--encoding`                                                                                                                              | off         | Write the closest plain letter for what `--encoding` cannot store instead of stopping.                                                                                  |
-| `--fwf-widths LIST`       | `--convert`, `--batch-convert`, `--harmonise`, `--db-export`                                                                              | automatic   | Width of every column of a fixed-width target, e.g. `3,10,6`. Numbers right, text left. A value too long stops the write.                                               |
+| `--fwf-widths LIST`       | `--convert`, `--batch-convert`, `--harmonise-schema`, `--db-export`                                                                       | automatic   | Width of every column of a fixed-width target, e.g. `3,10,6`. Numbers right, text left. A value too long stops the write.                                               |
 | `--fwf-no-header`         | `--fwf-widths` or a `.fwf` target                                                                                                         | off         | Leave out the line of column names.                                                                                                                                     |
 | `--fwf-no-gap`            | `--fwf-widths` or a `.fwf` target                                                                                                         | off         | No space between columns, for a layout sheet that gives every position.                                                                                                 |
 | `--fwf-cut`               | `--fwf-widths`                                                                                                                            | off         | Cut values longer than their column instead of stopping.                                                                                                                |

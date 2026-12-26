@@ -45,6 +45,9 @@ pub fn dispatch(action: Action, format: OutputFormat, rows_override: Option<usiz
     {
         eprintln!("note: {note}");
     }
+    for damage in octa::formats::partial_reads::take_damage() {
+        eprintln!("warning: {damage}");
+    }
     for lost in octa::formats::emptied::take() {
         eprintln!("warning: {lost}");
     }

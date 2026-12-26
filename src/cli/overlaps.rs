@@ -3,7 +3,8 @@
 //! overlap inside a lane (two bookings of one room, one person on two
 //! shifts).
 //!
-//! **Exits 1 when any overlap is found**, so a script can gate on it; the
+//! **Exits 1 when any overlap is found**, so a script can gate on it, and
+//! when a start or end could not be read, since that row may overlap too; the
 //! pairs go to stdout (the same table the GUI's Timeline view opens), the
 //! summary to stderr. Without `--overlaps-start` / `--overlaps-end` the
 //! first two date columns are used, as the Timeline view does.
@@ -57,19 +58,29 @@ pub fn run(args: Args, format: OutputFormat) -> anyhow::Result<ExitCode> {
         end.map(|e| table.columns[e].name.as_str())
             .unwrap_or("(none)")
     );
-    if !tl.bad_rows.is_empty() {
+    for (rows, why) in [
+        (&tl.bad_rows, "end before they start"),
+        (&tl.unreadable, "have a start or end that is no date"),
+    ] {
+        if !rows.is_empty() {
+            eprintln!(
+                "note: {} row(s) {why} and were left out: {}",
+                rows.len(),
+                rows.iter()
+                    .take(20)
+                    .map(|r| (r + 1).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+    if tl.skipped > 0 {
         eprintln!(
-            "note: {} row(s) end before they start and were left out: {}",
-            tl.bad_rows.len(),
-            tl.bad_rows
-                .iter()
-                .take(20)
-                .map(|r| (r + 1).to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
+            "note: {} row(s) have no start and were left out",
+            tl.skipped
         );
     }
-    Ok(if pairs.is_empty() {
+    Ok(if pairs.is_empty() && tl.unreadable.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

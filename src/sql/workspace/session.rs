@@ -4,17 +4,18 @@
 //! since both connections page through the same tables.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use duckdb::Connection;
 
 use super::SqlWorkspace;
 use crate::data::DataTable;
 use crate::sql::engine::{
     QueryKind, QueryOutcome, append_rows, create_table_for, execute_query, execute_query_cut,
-    h2o_easter_egg, is_create, is_mutation, octopuses_easter_egg, quote_ident, stars_easter_egg,
+    is_create, is_mutation, quote_ident,
 };
 
 /// Table a paged SELECT is materialised into. The `__octa_` prefix keeps
@@ -39,7 +40,7 @@ const RESULT_ORDER_COL: &str = "__octa_rn";
 pub struct PagedResult {
     pub outcome: QueryOutcome,
     /// Rows in the whole result. `None` when the statement was not paged (a
-    /// mutation, an easter egg, or several statements at once), in which case
+    /// mutation, or several statements at once), in which case
     /// `outcome.table` already holds everything there is.
     pub total_rows: Option<usize>,
 }
@@ -48,17 +49,10 @@ pub struct PagedResult {
 /// `SELECT * FROM (...)`, or `None` when it cannot be.
 ///
 /// Refusing is always safe: the caller falls back to the unpaged path. Only
-/// single SELECT-shaped statements qualify - a mutation changes state, an
-/// easter egg is not SQL at all, and several statements separated by `;`
-/// cannot be a subquery.
+/// single SELECT-shaped statements qualify - a mutation changes state, and
+/// several statements separated by `;` cannot be a subquery.
 fn pageable_select(trimmed: &str) -> Option<&str> {
     if trimmed.is_empty() || is_mutation(trimmed) {
-        return None;
-    }
-    if octopuses_easter_egg(trimmed).is_some()
-        || stars_easter_egg(trimmed).is_some()
-        || h2o_easter_egg(trimmed).is_some()
-    {
         return None;
     }
     let inner = trimmed.trim_end().trim_end_matches(';').trim_end();
@@ -114,32 +108,112 @@ pub struct RunDone {
     pub pushed: Vec<String>,
 }
 
+/// The tables a [`SqlWorkspace::copy_tables_job`] has still to land, so a
+/// query that names one waits for it instead of failing on a missing table.
+#[derive(Default)]
+pub(super) struct Copying {
+    names: Mutex<Vec<String>>,
+    landed: Condvar,
+}
+
+impl Copying {
+    fn left(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.names.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn land(&self, name: Option<&str>) {
+        self.left().retain(|n| name.is_some_and(|done| n != done));
+        self.landed.notify_all();
+    }
+
+    /// Wait until no table `sql` may name is on its way, or `stop` is raised.
+    fn wait_for(&self, sql: &str, stop: &AtomicBool) {
+        let sql = sql.to_lowercase();
+        let mut left = self.left();
+        while !stop.load(Ordering::Relaxed) && left.iter().any(|n| sql.contains(&n.to_lowercase()))
+        {
+            // The timeout is for `stop`, which wakes nobody.
+            left = self
+                .landed
+                .wait_timeout(left, std::time::Duration::from_millis(50))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// Empties a [`Copying`] when its job ends, however it ends: a job dropped
+/// before it ran lands nothing, and nobody may wait for it.
+struct CopyingEnds(Arc<Copying>);
+
+impl Drop for CopyingEnds {
+    fn drop(&mut self) {
+        self.0.land(None);
+    }
+}
+
+/// Stops the query of a [`SqlWorkspace::run_job`], also while it still waits
+/// for another tab's copy.
+pub struct JobStop {
+    raised: AtomicBool,
+    running: Arc<duckdb::InterruptHandle>,
+}
+
+impl JobStop {
+    pub fn interrupt(&self) {
+        self.raised.store(true, Ordering::Relaxed);
+        self.running.interrupt();
+    }
+}
+
 impl SqlWorkspace {
     /// Copy each of `feeds` into the workspace table it names, as a job for
-    /// a worker on the runner connection: the other open tabs, registered so
-    /// a query can join them. One failing (its tab changed, or closed) does
-    /// not stop the rest. Each copied table is listed afterwards with
-    /// [`Self::note_table`].
+    /// a worker: the other open tabs, registered so a query can join them.
+    /// One failing (its tab changed, or closed) does not stop the rest. Each
+    /// copied table is listed afterwards with [`Self::note_table`].
+    ///
+    /// It has a connection of its own. On the runner it held that lock while
+    /// waiting for the window's next rows, and the window, asking for the
+    /// same lock, never sent them: opening the SQL panel beside three tabs
+    /// froze Octa (0.23.0 and 0.23.1).
     pub fn copy_tables_job(
-        &self,
+        &mut self,
         feeds: Vec<(String, DataFeed)>,
-    ) -> impl FnOnce() -> Vec<(String, std::result::Result<usize, String>)> + Send + 'static {
-        let runner = self.runner.clone();
+    ) -> impl FnOnce() -> Vec<(String, std::result::Result<usize, String>)> + Send + use<> {
+        let conn = self.copy_connection().map_err(|e| format!("{e:#}"));
         let by_moment = self.by_moment;
+        self.copying = Arc::new(Copying {
+            names: Mutex::new(feeds.iter().map(|(name, _)| name.clone()).collect()),
+            landed: Condvar::new(),
+        });
+        let copying = CopyingEnds(self.copying.clone());
         move || {
             feeds
                 .into_iter()
                 .map(|(name, feed)| {
-                    let copied = match runner.lock() {
-                        Ok(conn) => Session(&conn)
+                    let copied = conn.as_ref().map_err(String::clone).and_then(|conn| {
+                        Session(conn)
                             .copy_into(&name, feed, by_moment)
-                            .map_err(|e| format!("{e:#}")),
-                        Err(_) => Err("the SQL worker stopped".to_string()),
-                    };
+                            .map_err(|e| format!("{e:#}"))
+                    });
+                    copying.0.land(Some(&name));
                     (name, copied)
                 })
                 .collect()
         }
+    }
+
+    /// One more connection to this database, set up as the other two are.
+    fn copy_connection(&self) -> Result<Connection> {
+        let conn = self
+            .conn
+            .try_clone()
+            .context("opening another DuckDB connection")?;
+        crate::formats::duckdb_reader::warm_session_timezone(&conn);
+        if self.by_moment {
+            conn.execute_batch("SET TimeZone = 'UTC'")?;
+        }
+        Ok(conn)
     }
 
     /// Copy `data` from `feed`, make the query's libraries reachable
@@ -147,7 +221,7 @@ impl SqlWorkspace {
     /// the runner connection, so none holds up the window. The copy builds
     /// the new `data` beside the old one and swaps it in whole, so a query on
     /// the window's connection meanwhile sees the old rows, never half of the
-    /// new. The handle interrupts the query; the prepare's own `stop` stops
+    /// new. The [`JobStop`] stops the query; the prepare's own `stop` stops
     /// it. Once a copy landed, the caller calls [`Self::note_active_table`],
     /// and [`Self::note_libraries`] with what the prepare did.
     pub fn run_job(
@@ -155,17 +229,16 @@ impl SqlWorkspace {
         feed: Option<DataFeed>,
         prepare: Option<crate::sql::library::Prepare>,
         query: Option<JobQuery>,
-    ) -> Result<(
-        impl FnOnce() -> RunDone + Send + 'static,
-        Arc<duckdb::InterruptHandle>,
-    )> {
+    ) -> (impl FnOnce() -> RunDone + Send + use<>, Arc<JobStop>) {
         let runner = self.runner.clone();
         let by_moment = self.by_moment;
-        let interrupt = runner
-            .lock()
-            .map_err(|_| anyhow!("the SQL worker stopped"))?
-            .interrupt_handle();
-        Ok((
+        let copying = self.copying.clone();
+        let stop = Arc::new(JobStop {
+            raised: AtomicBool::new(false),
+            running: self.runner_interrupt.clone(),
+        });
+        let stopped_by = stop.clone();
+        (
             move || {
                 let Ok(conn) = runner.lock() else {
                     return RunDone {
@@ -199,11 +272,22 @@ impl SqlWorkspace {
                 let query = match (&copied, stopped, query) {
                     (Some(Err(_)), _, _) | (_, _, None) => None,
                     (_, Some(e), Some(_)) => Some(Err(e)),
-                    (_, None, Some(q)) => Some(
-                        session
-                            .execute_paged(ran.as_deref().unwrap_or(&q.sql), q.page_rows, q.slot)
-                            .map_err(|e| format!("{e:#}")),
-                    ),
+                    (_, None, Some(q)) => {
+                        copying.wait_for(&q.sql, &stopped_by.raised);
+                        // An interrupt before the query starts is forgotten
+                        // by DuckDB when it does.
+                        Some(if stopped_by.raised.load(Ordering::Relaxed) {
+                            Err("INTERRUPT Error: Interrupted!".to_string())
+                        } else {
+                            session
+                                .execute_paged(
+                                    ran.as_deref().unwrap_or(&q.sql),
+                                    q.page_rows,
+                                    q.slot,
+                                )
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                    }
                 };
                 RunDone {
                     copied,
@@ -213,8 +297,8 @@ impl SqlWorkspace {
                     pushed,
                 }
             },
-            interrupt,
-        ))
+            stop,
+        )
     }
 }
 
@@ -283,7 +367,7 @@ impl Session<'_> {
     /// Here the rows stay in DuckDB and only a page crosses into Rust.
     ///
     /// `page_rows` of 0 means "no paging". Anything this cannot safely wrap in
-    /// a subquery (a mutation, an easter egg, several statements at once)
+    /// a subquery (a mutation, several statements at once)
     /// falls through to [`Self::execute`] with `total_rows: None`.
     pub fn execute_paged(&self, query: &str, page_rows: usize, slot: u64) -> Result<PagedResult> {
         let inner = match pageable_select(query.trim()) {
@@ -365,33 +449,6 @@ impl Session<'_> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
             bail!("Query is empty");
-        }
-        if let Some(egg) = octopuses_easter_egg(trimmed) {
-            return Ok(QueryOutcome {
-                kind: QueryKind::Select,
-                affected: None,
-                table: egg,
-                created: None,
-                cut: false,
-            });
-        }
-        if let Some(egg) = stars_easter_egg(trimmed) {
-            return Ok(QueryOutcome {
-                kind: QueryKind::Select,
-                affected: None,
-                table: egg,
-                created: None,
-                cut: false,
-            });
-        }
-        if let Some(egg) = h2o_easter_egg(trimmed) {
-            return Ok(QueryOutcome {
-                kind: QueryKind::Select,
-                affected: None,
-                table: egg,
-                created: None,
-                cut: false,
-            });
         }
         if is_mutation(trimmed) {
             // A CREATE that adds one table or view to the workspace's own

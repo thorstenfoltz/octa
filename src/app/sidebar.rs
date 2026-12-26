@@ -88,6 +88,7 @@ impl OctaApp {
         let can_upload = self.tabs.get(self.active_tab).is_some_and(|t| {
             t.table.col_count() > 0 || t.raw_content_modified || t.raw_content.is_some()
         });
+        let can_load = self.settings.db_connections.iter().any(|c| c.allow_writes);
         let expanded: HashSet<ConnPrefix> = self.cloud_browser.expanded.clone();
         let listings_arc: Arc<Mutex<HashMap<ConnPrefix, ListState>>> =
             self.cloud_browser.listings.clone();
@@ -170,6 +171,7 @@ impl OctaApp {
                             selected: &cloud_selected,
                             search: &search.state,
                             can_upload,
+                            can_load,
                         };
                         cloud_action = cloud_tree::render_cloud_tree(
                             ui,
@@ -327,6 +329,9 @@ impl OctaApp {
         }
         if let Some((conn_id, key)) = cloud_action.versions {
             self.open_cloud_versions(&conn_id, key);
+        }
+        if let Some((conn_id, key)) = cloud_action.load_into_db {
+            self.open_cloud_load_dialog(conn_id, key);
         }
         if let Some(at) = cloud_action.save_here {
             self.open_cloud_upload(Some(at));

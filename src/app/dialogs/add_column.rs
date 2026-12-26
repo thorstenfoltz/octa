@@ -9,7 +9,6 @@ use octa::ui::settings::{
     DialogSize, center_on_first_show, dialog_header, remember_dialog_rect, size_dialog_window,
 };
 
-use super::super::file_io::shift_formula_row;
 use super::super::init::COLUMN_TYPES;
 use super::super::state::OctaApp;
 
@@ -54,7 +53,12 @@ pub(crate) fn render_add_column_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(0, 8)))
             .show(ui, |ui| {
                 octa::ui::control_row::control_line(ui, |ui| {
-                    if ui.button(octa::i18n::t("common.add")).clicked()
+                    let problem = formula_problem(&app.tabs[app.active_tab].new_col_formula);
+                    let add = egui::Button::new(octa::i18n::t("common.add"));
+                    if ui
+                        .add_enabled(problem.is_none(), add)
+                        .on_disabled_hover_text(problem.unwrap_or_default())
+                        .clicked()
                         && !app.tabs[app.active_tab].new_col_name.is_empty()
                     {
                         should_add = true;
@@ -159,11 +163,15 @@ pub(crate) fn render_add_column_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                         .hint_text(octa::i18n::t("dialog.formula_hint")),
                 );
             });
-            ui.label(
-                RichText::new(octa::i18n::t("dialog.add_column_tip"))
-                    .size(10.0)
-                    .color(ui.visuals().weak_text_color()),
-            );
+            // The tip makes room for the problem, so nothing moves while typing.
+            let (note, colour) = match formula_problem(&app.tabs[app.active_tab].new_col_formula) {
+                Some(problem) => (problem, ui.visuals().error_fg_color),
+                None => (
+                    octa::i18n::t("dialog.add_column_tip"),
+                    ui.visuals().weak_text_color(),
+                ),
+            };
+            ui.label(RichText::new(note).size(10.0).color(colour));
         });
     });
 
@@ -192,78 +200,80 @@ pub(crate) fn render_add_column_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     }
 }
 
+/// Why the formula cannot be used, `None` when it can. An empty one is fine:
+/// the column is then added empty.
+fn formula_problem(text: &str) -> Option<String> {
+    (!text.trim().is_empty() && data::Formula::parse(text).is_none())
+        .then(|| octa::i18n::t("dialog.formula_unreadable"))
+}
+
 /// Add the formula column the dialog describes, as ONE undo step.
 fn add_formula_column(app: &mut OctaApp) {
-    let start = app.tabs[app.active_tab].table.undo_stack.len();
-    let idx = app.tabs[app.active_tab]
-        .insert_col_at
-        .unwrap_or(app.tabs[app.active_tab].table.col_count());
-    let formula_text = app.tabs[app.active_tab].new_col_formula.trim().to_string();
-    let col_name = app.tabs[app.active_tab].new_col_name.clone();
-    let col_type = app.tabs[app.active_tab].new_col_type.clone();
-    app.tabs[app.active_tab]
-        .table
-        .insert_column(idx, col_name, col_type);
-    if let Some(formula_body) = formula_text.strip_prefix('=') {
-        let row_count = app.tabs[app.active_tab].table.row_count();
-        // Collect per-row diagnostics so we can pop a "skipped N rows;
-        // first non-numeric cell: X" banner if any reference resolves
-        // to a non-numeric value (previously silent-fall-back to 0).
-        let mut skipped: usize = 0;
-        let mut first_bad: Option<data::FormulaBadCell> = None;
-        for row in 0..row_count {
-            let shifted = shift_formula_row(formula_body, row);
-            let outcome =
-                data::evaluate_formula_with_diagnostics(&shifted, &app.tabs[app.active_tab].table);
-            if let Some(bad) = outcome.bad_cell
-                && first_bad.is_none()
-            {
-                first_bad = Some(bad);
-            }
-            match outcome.value {
-                Some(result) => {
-                    let val = if result.fract() == 0.0 && result.abs() < i64::MAX as f64 {
-                        data::CellValue::Int(result as i64)
-                    } else {
-                        data::CellValue::Float(result)
-                    };
-                    app.tabs[app.active_tab].table.set(row, idx, val);
-                }
-                None => {
-                    skipped += 1;
-                }
-            }
-        }
-        if let Some(bad) = first_bad {
-            let col_name = app.tabs[app.active_tab]
-                .table
-                .columns
-                .get(bad.col)
-                .map(|c| c.name.as_str())
-                .unwrap_or("?");
-            app.tabs[app.active_tab].parse_error_banner = Some(format!(
-                "{} {}/{} {}; {} \"{}\" {} {} = {:?}",
-                octa::i18n::t("dialog.formula_skipped"),
-                skipped,
-                row_count,
-                octa::i18n::t("dialog.formula_rows"),
-                octa::i18n::t("dialog.formula_first_ref"),
-                col_name,
-                octa::i18n::t("dialog.formula_row"),
-                bad.row + 1,
-                bad.content
-            ));
+    let tab = &mut app.tabs[app.active_tab];
+    if formula_problem(&tab.new_col_formula).is_some() {
+        return;
+    }
+    let start = tab.table.undo_stack.len();
+    let idx = tab.insert_col_at.unwrap_or(tab.table.col_count());
+    // Worked out before the column goes in: that moves the letters of every
+    // column behind it, and the formula means the ones on screen.
+    let row_count = tab.table.row_count();
+    let results: Vec<data::FormulaOutcome> = match data::Formula::parse(&tab.new_col_formula) {
+        Some(f) => (0..row_count).map(|r| f.evaluate(&tab.table, r)).collect(),
+        None => Vec::new(),
+    };
+    if let Some(problem) = left_empty(&results, &tab.table) {
+        tab.parse_error_banner = Some(problem);
+    }
+
+    let col_name = tab.new_col_name.clone();
+    let col_type = tab.new_col_type.clone();
+    tab.table.insert_column(idx, col_name, col_type);
+    for (row, outcome) in results.into_iter().enumerate() {
+        if let Some(value) = outcome.value {
+            tab.table.set(row, idx, value);
         }
     }
     // The column and every formula value come out with one Ctrl+Z.
-    app.tabs[app.active_tab].table.coalesce_undo_since(start);
-    if let Some((row, _)) = app.tabs[app.active_tab].table_state.selected_cell {
-        app.tabs[app.active_tab].table_state.selected_cell = Some((row, idx));
+    tab.table.coalesce_undo_since(start);
+    if let Some((row, _)) = tab.table_state.selected_cell {
+        tab.table_state.selected_cell = Some((row, idx));
     }
-    app.tabs[app.active_tab].table_state.widths_initialized = false;
-    app.tabs[app.active_tab].filter_dirty = true;
-    app.tabs[app.active_tab].show_add_column_dialog = false;
-    app.tabs[app.active_tab].insert_col_at_text.clear();
+    tab.table_state.widths_initialized = false;
+    tab.filter_dirty = true;
+    tab.show_add_column_dialog = false;
+    tab.insert_col_at_text.clear();
+}
+
+/// What to say about the rows a formula left empty, by the reason: a cell that
+/// is no number, and a division by zero.
+fn left_empty(results: &[data::FormulaOutcome], table: &data::DataTable) -> Option<String> {
+    let empty = results.iter().filter(|r| r.value.is_none());
+    let (bad, div_zero): (Vec<_>, Vec<_>) = empty.partition(|r| r.bad_cell.is_some());
+    let mut said = Vec::new();
+    if let Some(first) = bad.first().and_then(|r| r.bad_cell.as_ref()) {
+        said.push(format!(
+            "{} {}/{} {}; {} \"{}\" {} {} = {:?}",
+            octa::i18n::t("dialog.formula_skipped"),
+            bad.len(),
+            results.len(),
+            octa::i18n::t("dialog.formula_rows"),
+            octa::i18n::t("dialog.formula_first_ref"),
+            table
+                .columns
+                .get(first.col)
+                .map_or("?", |c| c.name.as_str()),
+            octa::i18n::t("dialog.formula_row"),
+            first.row + 1,
+            first.content
+        ));
+    }
+    if !div_zero.is_empty() {
+        said.push(
+            octa::i18n::t("dialog.formula_div_zero").replace("{n}", &div_zero.len().to_string()),
+        );
+    }
+    (!said.is_empty()).then(|| said.join("\n"))
 }
 
 #[cfg(test)]

@@ -26,6 +26,9 @@ While a scan runs, the header shows a spinner and a **Cancel** button.
 The work happens on a background thread against a snapshot of the table,
 so the window stays responsive and you can keep editing.
 
+A scan that was cancelled, or broke on something, says that it did not get to
+the end. Only a whole scan that found nothing calls the table clean.
+
 Closing and reopening the panel scans again. That is how you refresh the
 list after editing the table by hand.
 
@@ -93,7 +96,7 @@ column of one row is constant by accident.
 
 ### Numbers wearing a unit
 
-`1.2k`, `EUR 4,00`, `12 kg`, `45%` are text to every reader, so they sort
+`1.2k`, `EUR 4,00`, `4,00 €`, `12 kg`, `45%` are text to every reader, so they sort
 alphabetically, refuse to sum, and quietly poison any average taken over them.
 Octa reports a column when at least 80% of its values split this way, and at
 least three of them do.

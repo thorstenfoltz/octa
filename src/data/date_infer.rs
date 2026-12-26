@@ -283,9 +283,13 @@ impl DateTimeLayout {
 /// Whether `t` (trimmed) could end in a zone: a `+` or `-` after the 10
 /// characters of the date, or a trailing letter (`Z`, `UTC`, `GMT`). A plain
 /// value fails this at once, so it never pays for the zone-aware attempt.
+/// Bytes, not chars: `+`, `-` and ASCII letters are whole characters in
+/// UTF-8, so the answer is the same, and `contains` with a list of chars took
+/// ~120 ns a value (340 ms to compare two 350,000-row Parquet files).
 fn could_carry_zone(t: &str) -> bool {
-    t.get(10..).is_some_and(|r| r.contains(['+', '-']))
-        || t.ends_with(|c: char| c.is_ascii_alphabetic())
+    t.get(10..)
+        .is_some_and(|r| r.bytes().any(|b| b == b'+' || b == b'-'))
+        || t.as_bytes().last().is_some_and(u8::is_ascii_alphabetic)
 }
 
 /// One date-and-time value read with its layout's pair.
@@ -314,6 +318,15 @@ pub fn zoned_moment(s: &str) -> Option<(chrono::NaiveDateTime, chrono::FixedOffs
     }
     let reading = read_iso(s)?;
     Some((reading.moment, reading.zone?))
+}
+
+/// The clock a date and time that names its own offset shows: 02:00 for
+/// `2024-10-27 02:00:00+01:00`. For what reads a column by its clocks: a cell
+/// in an hour a clock change repeats carries its offset ([`clock_text_in`]),
+/// and was left out as no date.
+pub fn own_clock(s: &str) -> Option<chrono::NaiveDateTime> {
+    let (utc, offset) = zoned_moment(s)?;
+    utc.checked_add_offset(offset)
 }
 
 /// How a moment is written into a `DateTime` cell: whole seconds bare,
@@ -523,10 +536,12 @@ pub fn on_one_clock<'a>(
     let zone =
         |t: usize, c: usize| crate::data::timestamp_timezone(&tables[t].columns[c].data_type);
     let brings_its_own = |t: usize, c: usize| {
-        is_datetime_type(&tables[t].columns[c].data_type)
-            && (0..tables[t].row_count()).any(|r| {
-                matches!(tables[t].get(r, c), Some(CellValue::DateTime(s)) if zoned_moment(s).is_some())
-            })
+        let table = tables[t];
+        is_datetime_type(&table.columns[c].data_type)
+            && any_row(
+                table.row_count(),
+                |r| matches!(table.get(r, c), Some(CellValue::DateTime(s)) if zoned_moment(s).is_some()),
+            )
     };
     for group in groups {
         let mut zones = group.iter().filter_map(|&(t, c)| zone(t, c));
@@ -543,6 +558,28 @@ pub fn on_one_clock<'a>(
         }
     }
     out
+}
+
+/// Whether `test` holds for any row below `rows`, a large table's rows shared
+/// out over every core: each cell is its own string on the heap, so a column
+/// scan waits on memory, and two 350,000-row Parquet files took 240 ms on one.
+fn any_row(rows: usize, test: impl Fn(usize) -> bool + Sync) -> bool {
+    const ALONE: usize = 65_536;
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
+    if rows < ALONE || threads == 1 {
+        return (0..rows).any(test);
+    }
+    let chunk = rows.div_ceil(threads);
+    let test = &test;
+    std::thread::scope(|s| {
+        let parts: Vec<_> = (0..rows)
+            .step_by(chunk)
+            .map(|from| s.spawn(move || (from..(from + chunk).min(rows)).any(test)))
+            .collect();
+        parts
+            .into_iter()
+            .any(|p| p.join().expect("a zone check panicked"))
+    })
 }
 
 /// How many values of a column carry each zone, and how many carry none.

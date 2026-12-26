@@ -81,11 +81,13 @@ The season length is read from the spacing of the dates, as for the forecast
 (see [Seasons](#seasons)), or taken from **Advanced** when you set it there.
 Yearly data and plain numbers name no season, so set one under **Advanced**
 for those. The split needs at least two full seasons of history and evenly
-spaced points; when it cannot run, the reason is shown under the row.
+spaced points; when it cannot run, the reason is shown under the row. A missing
+month or day is fine: the other points keep their place in the season.
 
 Both tabs' hint says how much of the movement around the trend the
 pattern explains, from 0% (no pattern at all) to 100% (the line repeats
-exactly). This is the classical additive decomposition.
+exactly). It takes three full seasons to say that: two always match their own
+average well, whether there is a pattern or not. This is the classical additive decomposition.
 
 An example, from `samples/features/monthly_sales.csv` (four years of monthly
 sales with a summer peak), `month` as X and `sales` as Y:

@@ -8,6 +8,7 @@ use crate::i18n::t;
 
 /// Join several columns into one new text column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Merge {
     pub columns: Vec<String>,
     #[serde(default)]

@@ -15,6 +15,7 @@ use anyhow::Result;
 use super::mapi::person;
 use super::{Attachment, Contact, Event, Mail, MailBook, join, with_format};
 use crate::data::DataTable;
+use crate::formats::damage::Damage;
 use crate::formats::xml_reader::{XmlElement, parse_tree};
 use crate::formats::{FormatReader, TableInfo};
 
@@ -78,7 +79,7 @@ fn folder_of(entry: &str) -> String {
     let Some(i) = parts.iter().position(|p| p.starts_with("com.microsoft.__")) else {
         return String::new();
     };
-    let inner = &parts[i + 1..parts.len().saturating_sub(1)];
+    let inner = parts.get(i + 1..parts.len() - 1).unwrap_or_default();
     if inner.is_empty() {
         parts[i].trim_start_matches("com.microsoft.__").to_string()
     } else {
@@ -170,12 +171,15 @@ fn book(path: &Path, with_bytes: bool) -> Result<MailBook> {
         has_folders: true,
         ..MailBook::default()
     };
+    let mut unreadable = 0;
     for name in names {
         let mut xml = String::new();
         if zip.by_name(&name)?.read_to_string(&mut xml).is_err() {
+            unreadable += 1;
             continue;
         }
         let Ok(tree) = parse_tree(&xml) else {
+            unreadable += 1;
             continue;
         };
         let folder = folder_of(&name);
@@ -193,6 +197,9 @@ fn book(path: &Path, with_bytes: bool) -> Result<MailBook> {
                 }
             }
         }
+    }
+    if unreadable > 0 {
+        book.damage.push(Damage::LeftOut(unreadable));
     }
     Ok(book)
 }

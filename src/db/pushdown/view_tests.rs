@@ -104,7 +104,13 @@ fn comparisons_keep_the_same_rows() {
         ("n", "Int64", CondOp::Gt, "50", false),
         ("n", "Int64", CondOp::Lt, "50", false),
         ("n", "Int64", CondOp::Le, "-3", false),
+        ("n", "Int64", CondOp::Le, "5", false),
         ("n", "Int64", CondOp::Ge, "1000", false),
+        ("n", "Int64", CondOp::Eq, "1000", false),
+        ("n", "Int64", CondOp::Eq, "1000.0", false),
+        ("n", "Int64", CondOp::Ne, "5.0", false),
+        ("n", "Int64", CondOp::Eq, "x", false),
+        ("n", "Int64", CondOp::Eq, "", false),
     ];
     for (col, ty, op, value, cs) in cases {
         let idx = if col == "name" { 1 } else { 2 };

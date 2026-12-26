@@ -9,6 +9,7 @@ use chrono::{Datelike, Duration, Months, NaiveDate};
 
 use crate::data::timeseries::Interval;
 use crate::data::{CellValue, ColumnInfo, DataTable};
+use crate::ui::status_bar::{format_number, human_size};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Period {
@@ -168,6 +169,18 @@ impl CohortError {
     }
 }
 
+/// From this size on a table is asked about first: one made-up date
+/// (`9999-12-31`, `1900-01-01`) among real ones asks for millions of columns.
+const LARGE: u64 = 500_000_000;
+/// The table itself (measured at 1.1 times the estimate), with room left for
+/// the rest of the computer.
+pub const ONCE: f64 = 1.5;
+/// As the answer of an MCP tool, in memory as a whole before it is sent:
+/// measured at 5.2 times.
+pub const AS_ANSWER: f64 = 6.0;
+/// What a column costs beside its cells: its name, type, width and hint.
+const COLUMN_BYTES: u64 = 300;
+
 /// What the table is built from: cohort sizes and one value per
 /// (cohort start, activity period start).
 #[derive(Debug, Clone, PartialEq)]
@@ -179,6 +192,47 @@ pub struct Cells {
     /// The latest activity period in the data: later cells are empty.
     pub last: NaiveDate,
     pub skipped: usize,
+}
+
+impl Cells {
+    /// Periods from the first cohort to the last date, both counted: each is a
+    /// column of the table.
+    pub fn periods(&self) -> i64 {
+        let first = self.sizes.keys().next();
+        first
+            .map_or(0, |c| self.period.between(*c, self.last))
+            .max(0)
+            + 1
+    }
+
+    /// What there is to say before the table is made: nothing, that it is
+    /// large (the window asks, the command line and MCP server warn), or as an
+    /// error that the free memory does not hold it. Trying that one would end
+    /// Octa and take unsaved work with it. `times` is what the caller holds of
+    /// it at once: [`ONCE`] or [`AS_ANSWER`].
+    pub fn size_note(&self, times: f64) -> Result<Option<String>, String> {
+        self.size_note_with(times, crate::platform::free_memory())
+    }
+
+    fn size_note_with(&self, times: f64, free: Option<u64>) -> Result<Option<String>, String> {
+        let columns = self.periods() as u64;
+        let cells = columns * self.sizes.len() as u64;
+        let bytes = cells * size_of::<CellValue>() as u64 + columns * COLUMN_BYTES;
+        let need = (bytes as f64 * times) as u64;
+        let fits = free.is_none_or(|free| need <= free);
+        let Some(first) = self.sizes.keys().next().filter(|_| !fits || bytes > LARGE) else {
+            return Ok(None);
+        };
+        let note = crate::i18n::t("cohort.large")
+            .replace("{first}", &self.period.label(*first))
+            .replace("{last}", &self.period.label(self.last))
+            .replace("{n}", &format_number(columns as usize))
+            .replace("{size}", &human_size(if fits { bytes } else { need }));
+        if fits {
+            return Ok(Some(note));
+        }
+        Err(format!("{note} {}", crate::i18n::t("cohort.no_room")))
+    }
 }
 
 /// An ISO date or timestamp, from a date cell or text.
@@ -300,12 +354,7 @@ pub fn collect(table: &DataTable, spec: &CohortSpec) -> Result<Cells, CohortErro
 /// data's last period stay empty.
 pub fn wide(cells: &Cells) -> DataTable {
     let p = cells.period;
-    let max_k = cells
-        .sizes
-        .keys()
-        .next()
-        .map_or(0, |c0| p.between(*c0, cells.last))
-        .max(0);
+    let max_k = cells.periods() - 1;
     let value_type = if cells.show == Show::Count {
         "Int64"
     } else {
@@ -325,30 +374,32 @@ pub fn wide(cells: &Cells) -> DataTable {
         name: format!("{}_{k}", p.id()),
         data_type: value_type.into(),
     }));
-    let rows = cells
-        .sizes
-        .iter()
-        .map(|(c, size)| {
-            let horizon = p.between(*c, cells.last);
-            let mut row = vec![CellValue::String(p.label(*c)), CellValue::Int(*size)];
-            row.extend((0..=max_k).map(|k| {
-                if k > horizon {
-                    return CellValue::Null;
-                }
-                let v = cells
-                    .values
-                    .get(&(*c, p.offset(*c, k)))
-                    .copied()
-                    .unwrap_or(0.0);
-                match cells.show {
-                    Show::Share => CellValue::Float((v / *size as f64 * 1000.0).round() / 10.0),
-                    Show::Count => CellValue::Int(v as i64),
-                    Show::Sum => CellValue::Float(v),
-                }
-            }));
-            row
-        })
-        .collect();
+    let cell = |v: f64, size: i64| match cells.show {
+        Show::Share => CellValue::Float((v / size as f64 * 1000.0).round() / 10.0),
+        Show::Count => CellValue::Int(v as i64),
+        Show::Sum => CellValue::Float(v),
+    };
+    // Zeros first, then the periods that have a value: with dates far apart
+    // those are few, and looking each cell up took most of the time.
+    let mut at: HashMap<NaiveDate, usize> = HashMap::new();
+    let mut rows: Vec<Vec<CellValue>> = Vec::with_capacity(cells.sizes.len());
+    for (c, size) in &cells.sizes {
+        let reached = 3 + p.between(*c, cells.last).max(-1) as usize;
+        let mut row = Vec::with_capacity(columns.len());
+        row.extend([CellValue::String(p.label(*c)), CellValue::Int(*size)]);
+        row.resize(reached, cell(0.0, *size));
+        row.resize(columns.len(), CellValue::Null);
+        at.insert(*c, rows.len());
+        rows.push(row);
+    }
+    for ((c, period), v) in &cells.values {
+        if let Some(&r) = at.get(c)
+            && let Ok(k) = usize::try_from(p.between(*c, *period))
+            && let Some(slot) = rows[r].get_mut(2 + k)
+        {
+            *slot = cell(*v, cells.sizes[c]);
+        }
+    }
     DataTable {
         columns,
         rows,

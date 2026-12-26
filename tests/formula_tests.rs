@@ -1,5 +1,14 @@
 use octa::data::*;
 
+/// The value as a number, for the tests that are not about the kind of cell.
+fn evaluate_formula(formula: &str, table: &DataTable) -> Option<f64> {
+    match octa::data::evaluate_formula(formula, table)? {
+        CellValue::Int(n) => Some(n as f64),
+        CellValue::Float(f) => Some(f),
+        other => panic!("{formula} gave {other:?}"),
+    }
+}
+
 fn formula_table() -> DataTable {
     DataTable {
         columns: vec![
@@ -194,7 +203,7 @@ fn diagnostics_string_reference_is_rejected() {
 fn diagnostics_numeric_only_path_is_clean() {
     let table = formula_table();
     let outcome = evaluate_formula_with_diagnostics("A1+B1", &table);
-    assert_eq!(outcome.value, Some(12.5));
+    assert_eq!(outcome.value, Some(CellValue::Float(12.5)));
     assert!(outcome.bad_cell.is_none());
 }
 
@@ -205,7 +214,7 @@ fn diagnostics_numeric_string_still_parses() {
     let mut table = formula_table();
     table.rows[0][2] = CellValue::String("4.5".into());
     let outcome = evaluate_formula_with_diagnostics("A1+C1", &table);
-    assert_eq!(outcome.value, Some(14.5));
+    assert_eq!(outcome.value, Some(CellValue::Float(14.5)));
     assert!(outcome.bad_cell.is_none());
 }
 
@@ -221,4 +230,126 @@ fn diagnostics_first_bad_cell_wins() {
     let bad = outcome.bad_cell.expect("expected bad cell");
     assert_eq!(bad.col, 1, "left operand should be reported first");
     assert_eq!(bad.content, "also bad");
+}
+
+// --- What the docs promise, and what used to be misread without a word ---
+
+/// `1e6` was read as `1`, because the number stopped at the `e`.
+#[test]
+fn formula_reads_scientific_notation() {
+    let table = formula_table();
+    for (formula, want) in [
+        ("1e6", 1_000_000.0),
+        ("1.5E2", 150.0),
+        ("2e-1", 0.2),
+        ("2e+1", 20.0),
+        ("A1*1e3", 1000.0 * evaluate_formula("A1", &table).unwrap()),
+    ] {
+        assert_eq!(evaluate_formula(formula, &table), Some(want), "{formula}");
+    }
+}
+
+/// Text after a complete formula was dropped, so `(A1+B1)) * 2` gave the sum
+/// without the factor.
+#[test]
+fn formula_with_leftover_text_has_no_value() {
+    let table = formula_table();
+    for formula in [
+        "A1+B1) * 2",
+        "5 5",
+        "A1 B1",
+        "2A1",
+        "1e",
+        "A1+",
+        "()",
+        "1.2.3",
+        "A1 # note",
+    ] {
+        assert_eq!(evaluate_formula(formula, &table), None, "{formula}");
+    }
+}
+
+#[test]
+fn formula_takes_a_sign_before_a_cell_or_a_bracket() {
+    let table = formula_table();
+    let a1 = evaluate_formula("A1", &table).unwrap();
+    let b1 = evaluate_formula("B1", &table).unwrap();
+    for (formula, want) in [
+        ("-A1", -a1),
+        ("+A1", a1),
+        ("2*-B1", -2.0 * b1),
+        ("-(A1+B1)", -(a1 + b1)),
+        ("A1--B1", a1 + b1),
+    ] {
+        assert_eq!(evaluate_formula(formula, &table), Some(want), "{formula}");
+    }
+}
+
+/// The docs call the `=` optional in the Insert Column dialog.
+#[test]
+fn formula_may_start_with_an_equals_sign() {
+    let table = formula_table();
+    assert_eq!(
+        evaluate_formula("=A1+B1", &table),
+        evaluate_formula("A1+B1", &table)
+    );
+}
+
+/// Neither a very long column name nor thousands of brackets may end the app.
+#[test]
+fn formula_of_absurd_size_has_no_value() {
+    let table = formula_table();
+    let letters = format!("{}1", "Z".repeat(200));
+    assert_eq!(evaluate_formula(&letters, &table), None);
+    let brackets = format!("{}1{}", "(".repeat(50_000), ")".repeat(50_000));
+    assert_eq!(evaluate_formula(&brackets, &table), None);
+    assert_eq!(evaluate_formula(&"-".repeat(50_000), &table), None);
+}
+
+/// The digits on screen are what counts, as everywhere else in Octa.
+#[test]
+fn formulas_calculate_with_the_digits_they_show() {
+    let mut table = formula_table();
+    table.rows[0][0] = CellValue::Float(0.1);
+    table.rows[0][1] = CellValue::String("0.2".into());
+    table.rows[1][0] = CellValue::Int(9_007_199_254_740_993);
+    table.rows[1][1] = CellValue::String("1e3".into());
+    for (formula, want) in [
+        ("A1+B1", CellValue::Float(0.3)),
+        ("0.3/A1", CellValue::Int(3)),
+        ("1.1*1.1", CellValue::Float(1.21)),
+        ("4.35*100", CellValue::Int(435)),
+        ("A2+1", CellValue::Int(9_007_199_254_740_994)),
+        ("B2*2", CellValue::Int(2000)),
+        ("-(A1-A1)", CellValue::Int(0)),
+        // No end to the digits: the nearest number, and back again.
+        ("1/3", CellValue::Float(1.0 / 3.0)),
+        ("1/3*3", CellValue::Int(1)),
+        ("1/1048576", CellValue::Float(1.0 / 1048576.0)),
+        // Too long for exact digits, still a number and never text.
+        (
+            "1.23456789012345*9.87654321098765",
+            CellValue::Float(1.23456789012345 * 9.87654321098765),
+        ),
+        ("1e200*1e50", CellValue::Float(1e200 * 1e50)),
+        ("1e30+1", CellValue::Float(1e30)),
+    ] {
+        assert_eq!(
+            octa::data::evaluate_formula(formula, &table),
+            Some(want),
+            "{formula}"
+        );
+    }
+}
+
+/// `nan` and `inf` in a text column are words.
+#[test]
+fn a_word_that_reads_as_a_special_number_is_no_number() {
+    let mut table = formula_table();
+    for word in ["nan", "inf", "-Infinity"] {
+        table.rows[0][2] = CellValue::String(word.into());
+        let outcome = evaluate_formula_with_diagnostics("C1+1", &table);
+        assert!(outcome.value.is_none(), "{word}");
+        assert_eq!(outcome.bad_cell.map(|b| b.content).as_deref(), Some(word));
+    }
 }

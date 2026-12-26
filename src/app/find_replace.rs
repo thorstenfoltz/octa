@@ -133,47 +133,46 @@ impl OctaApp {
         if !text_hides_rows && !has_column_filters && !has_predicates && !mark_hides_rows {
             tab.filtered_rows = (0..tab.table.row_count()).collect();
         } else {
-            tab.filtered_rows = (0..tab.table.row_count())
-                .filter(|&row_idx| {
-                    // 0. Filter to marked (row set): keep only marked rows when
-                    //    the mark set constrains rows.
-                    if let Some(k) = mark_keep.as_ref()
-                        && !k.rows.is_empty()
-                        && !k.rows.contains(&row_idx)
-                    {
-                        return false;
-                    }
-                    // 1. Text search (filter mode only): any in-scope cell must match.
-                    let text_ok = !text_hides_rows
-                        || matcher.as_ref().is_none_or(|m| {
-                            (scope_lo..scope_hi).any(|col_idx| {
-                                tab.table
-                                    .get(row_idx, col_idx)
-                                    .map(|v| m.matches(&v.to_string()))
-                                    .unwrap_or(false)
-                            })
-                        });
-                    if !text_ok {
-                        return false;
-                    }
-                    // 2. Excel-style column filters: every filtered column's
-                    //    cell must appear in its allow-set. Filters AND with
-                    //    each other and with the text search above.
-                    let values_ok = !has_column_filters
-                        || tab.column_filters.iter().all(|(&col, allowed)| {
-                            tab.table
-                                .get(row_idx, col)
-                                .map(|v| allowed.contains(&v.to_string()))
+            let (table, column_filters) = (&tab.table, &tab.column_filters);
+            tab.filtered_rows = octa::data::rows_where(table.row_count(), |row_idx| {
+                // 0. Filter to marked (row set): keep only marked rows when
+                //    the mark set constrains rows.
+                if let Some(k) = mark_keep.as_ref()
+                    && !k.rows.is_empty()
+                    && !k.rows.contains(&row_idx)
+                {
+                    return false;
+                }
+                // 1. Text search (filter mode only): any in-scope cell must match.
+                let text_ok = !text_hides_rows
+                    || matcher.as_ref().is_none_or(|m| {
+                        (scope_lo..scope_hi).any(|col_idx| {
+                            table
+                                .get(row_idx, col_idx)
+                                .map(|v| m.matches(&v.shown()))
                                 .unwrap_or(false)
-                        });
-                    if !values_ok {
-                        return false;
-                    }
-                    // 3. Comparison filters (`amount > 1000`), which a value
-                    //    allow-set cannot express. Also ANDed.
-                    octa::data::predicate_filter::row_passes(&local_predicates, &tab.table, row_idx)
-                })
-                .collect();
+                        })
+                    });
+                if !text_ok {
+                    return false;
+                }
+                // 2. Excel-style column filters: every filtered column's
+                //    cell must appear in its allow-set. Filters AND with
+                //    each other and with the text search above.
+                let values_ok = !has_column_filters
+                    || column_filters.iter().all(|(&col, allowed)| {
+                        table
+                            .get(row_idx, col)
+                            .map(|v| allowed.contains(&*v.shown()))
+                            .unwrap_or(false)
+                    });
+                if !values_ok {
+                    return false;
+                }
+                // 3. Comparison filters (`amount > 1000`), which a value
+                //    allow-set cannot express. Also ANDed.
+                octa::data::predicate_filter::row_passes(&local_predicates, table, row_idx)
+            });
         }
         // Rows hidden by hand are never shown, whatever the filters keep.
         tab.drop_hidden_rows();
@@ -248,8 +247,6 @@ impl OctaApp {
     /// No-op when there is no pending jump or no matches. Mirrors the cell-jump
     /// path used by the status-bar navigation box.
     pub(crate) fn apply_table_search_jump(&mut self) {
-        let row_height =
-            (self.settings.font_size * self.zoom_percent as f32 / 100.0 * 2.0).max(26.0);
         let tab = &mut self.tabs[self.active_tab];
         let Some(dir) = tab.search_nav.pending_jump.take() else {
             return;
@@ -263,12 +260,7 @@ impl OctaApp {
             super::state::NavDir::Prev => (tab.search_nav.current + count - 1) % count,
         };
         let (row, col) = tab.search_cell_matches[tab.search_nav.current];
-        tab.table_state.selected_cell = Some((row, col));
-        tab.table_state.selected_rows.clear();
-        tab.table_state.selected_cols.clear();
-        tab.table_state.set_scroll_y(row as f32 * row_height);
-        let col_left: f32 = tab.table_state.col_widths[..col].iter().sum();
-        tab.table_state.set_scroll_x(col_left);
+        tab.table_state.show_cell(row, col);
     }
 
     /// The Find & Replace box's text and replacement, while it is active.
@@ -310,12 +302,7 @@ impl OctaApp {
         };
         data::search::replace_in_cells(&mut tab.table, &[target], &matcher, &replace_text);
         let show = then.unwrap_or(target);
-        tab.table_state.selected_cell = Some(show);
-        tab.table_state.selected_rows.clear();
-        tab.table_state.selected_cols.clear();
-        if let Some(&i) = display.get(&show.0) {
-            tab.table_state.scroll_to_row(i);
-        }
+        tab.table_state.show_cell(show.0, show.1);
         tab.filter_dirty = true;
         self.status_message = Some((
             octa::i18n::t("search.replaced_at")

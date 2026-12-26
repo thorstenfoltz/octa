@@ -84,9 +84,9 @@ fn exercise(p: &dyn CloudProvider, root: &str) {
 
     // Copy and move inside the store.
     let c = format!("{dir}c.csv");
-    ops::copy(p, &a, p, &c, true, 4).expect("copy");
+    ops::copy(p, &a, p, &c, 4).expect("copy");
     let d = format!("{dir}moved/d.csv");
-    ops::move_(p, &c, p, &d, true, 4).expect("move");
+    ops::move_(p, &c, p, &d, 4).expect("move");
     assert_eq!(p.get(&d).unwrap(), b"id\n2\n");
     assert!(p.get(&c).is_err(), "the moved source is gone");
 
@@ -103,36 +103,46 @@ fn across(server: &dyn CloudProvider, root: &str) {
     let bucket = ObjectStoreProvider::new(Arc::new(InMemory::new()));
     bucket.put("in/t.csv", b"id\n1\n".to_vec()).unwrap();
     let dir = format!("{root}octa-across-{}/", std::process::id());
-    ops::copy(
-        &bucket,
-        "in/t.csv",
-        server,
-        &format!("{dir}t.csv"),
-        false,
-        4,
-    )
-    .expect("bucket to server");
-    ops::copy(server, &dir, &bucket, "back/", false, 4).expect("server folder to bucket");
+    ops::copy(&bucket, "in/t.csv", server, &format!("{dir}t.csv"), 4).expect("bucket to server");
+    ops::copy(server, &dir, &bucket, "back/", 4).expect("server folder to bucket");
     assert_eq!(bucket.get("back/t.csv").unwrap(), b"id\n1\n");
-    ops::move_(
-        &bucket,
-        "back/t.csv",
-        server,
-        &format!("{dir}moved.csv"),
-        false,
-        4,
-    )
-    .expect("move bucket to server");
+    ops::move_(&bucket, "back/t.csv", server, &format!("{dir}moved.csv"), 4)
+        .expect("move bucket to server");
     assert!(
         bucket.get("back/t.csv").is_err(),
         "the moved source is gone"
     );
 
+    // A folder moved inside the server, then on to the bucket. The big file is
+    // past SSH's 2 MB window, so it stalls unless the window is refilled.
+    let big: Vec<u8> = (0..9_000_000u32).map(|i| (i % 251) as u8).collect();
+    bucket.put("big.bin", big.clone()).unwrap();
+    ops::copy(
+        &bucket,
+        "big.bin",
+        server,
+        &format!("{dir}m/sub/big.bin"),
+        4,
+    )
+    .expect("big file");
+    server
+        .put(&format!("{dir}m/a.csv"), b"a\n".to_vec())
+        .unwrap();
+    let inside = ops::move_(server, &format!("{dir}m/"), server, &format!("{dir}n/"), 4)
+        .expect("move a folder inside the server");
+    assert_eq!((inside.objects, inside.server_side), (2, true));
+    let out = ops::move_(server, &format!("{dir}n/"), &bucket, "n/", 4)
+        .expect("move a folder to the bucket");
+    assert_eq!((out.objects, out.server_side), (2, false));
+    assert!(bucket.get("n/sub/big.bin").unwrap() == big, "big file");
+    let (left, _) = server.list_recursive(&dir, 100).unwrap();
+    assert_eq!(left.len(), 2, "only t.csv and moved.csv stay: {left:?}");
+
     let local = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(local.path(), b"x\n2\n").unwrap();
     let up = format!("{dir}up/u.csv");
     assert_eq!(
-        upload_file(server, local.path(), &up).expect("upload_file"),
+        upload_file(server, local.path(), &up, 2).expect("upload_file"),
         4
     );
     assert_eq!(server.get(&up).unwrap(), b"x\n2\n");
@@ -164,6 +174,134 @@ fn sftp_round_trip() {
         .unwrap_or_default();
     exercise(p.as_ref(), &root);
     across(p.as_ref(), &root);
+}
+
+/// `one` and `other` reach the same place, which no setting of theirs shows.
+/// A move from one to the other lands on its own source and must not delete
+/// it, for one file and for a folder; to another name it is a real move.
+fn onto_itself(one: &dyn CloudProvider, other: &dyn CloudProvider, root: &str) {
+    assert!(!ops::same_store(one, other), "the test needs two names");
+    let dir = format!("{root}octa-itself-{}/", std::process::id());
+    let _ = ops::delete(one, &dir, 4);
+    let (a, b) = (format!("{dir}a.csv"), format!("{dir}sub/b.csv"));
+    for k in [&a, &b] {
+        one.put(k, k.clone().into_bytes()).unwrap();
+    }
+    // At once, in the second they were written: times are whole seconds on
+    // these servers, so the move has to find out by itself. A store may refuse
+    // to copy an object onto itself, which is as good.
+    ops::move_(one, &a, other, &a, 4).expect_err("one file onto itself");
+    ops::move_(one, &dir, other, &dir, 4).expect_err("a folder onto itself");
+    for k in [&a, &b] {
+        assert_eq!(one.get(k).expect("still there"), k.as_bytes());
+    }
+    let moved = format!("{dir}moved.csv");
+    ops::move_(one, &a, other, &moved, 4).expect("a real move");
+    assert!(one.find(&a).unwrap().is_none());
+    assert_eq!(one.get(&moved).unwrap(), a.as_bytes());
+    ops::delete(one, &dir, 4).unwrap();
+    stopped_halfway(one, other, &dir);
+}
+
+/// A folder copy stopped while it runs, then run again: the plan is right
+/// both times and nothing is copied twice.
+fn stopped_halfway(one: &dyn CloudProvider, other: &dyn CloudProvider, dir: &str) {
+    const N: usize = 60;
+    let (from, to) = (format!("{dir}from/"), format!("{dir}to/"));
+    for i in 0..N {
+        one.put(&format!("{from}{i:02}.csv"), b"id\n1\n".to_vec())
+            .unwrap();
+    }
+    let plan = || ops::plan(one, &from, other, &to, false).expect("plan");
+    let before = plan();
+    assert_eq!((before.objects, before.replaced), (N, 0), "{before:?}");
+    assert!(!before.unchecked, "{before:?}");
+    let watch = ops::Watch::default();
+    let first = std::thread::scope(|s| {
+        s.spawn(|| {
+            while watch.so_far().0 == 0 {
+                std::thread::yield_now();
+            }
+            watch.stop();
+        });
+        ops::copy_watched(one, &from, other, &to, 1, &watch).expect("copy")
+    });
+    assert!(
+        first.stopped && (1..N).contains(&first.objects),
+        "{first:?}"
+    );
+    assert_eq!(plan().skipped, first.objects);
+    let rest = ops::copy(one, &from, other, &to, 4).expect("the rest");
+    assert_eq!(
+        (rest.objects, rest.skipped),
+        (N - first.objects, first.objects)
+    );
+    ops::delete(one, dir, 4).unwrap();
+}
+
+/// See [`onto_itself`]. `localhost` and `127.0.0.1` stream through Octa; two
+/// S3 connections at one endpoint let the storage copy (the massive way).
+#[test]
+fn a_move_onto_itself_through_two_connections() {
+    if let Some(s) = spec("OCTA_TEST_S3_VERSIONS_URL")
+        && let (Some(key), Some(secret)) = (s.get("key"), s.get("secret"))
+    {
+        let open = |endpoint: String, user: &str| {
+            let conn = CloudConnection {
+                id: format!("itself-{endpoint}-{user}"),
+                kind: CloudKind::S3,
+                bucket: s["bucket"].clone(),
+                endpoint: Some(endpoint),
+                region: Some("us-east-1".into()),
+                force_path_style: true,
+                allow_http: true,
+                username: Some(user.into()),
+                ..Default::default()
+            };
+            let keys = StaticKeys {
+                access_key_id: key.clone(),
+                secret_access_key: secret.clone(),
+                token: None,
+            };
+            build_provider(&conn, &ProviderCreds::S3(keys)).expect("connect")
+        };
+        let named = s["endpoint"].replace("127.0.0.1", "localhost");
+        let one = open(s["endpoint"].clone(), "");
+        onto_itself(one.as_ref(), open(named, "").as_ref(), "streamed/");
+        onto_itself(
+            one.as_ref(),
+            open(s["endpoint"].clone(), "other").as_ref(),
+            "server/",
+        );
+    } else {
+        println!("skipped: OCTA_TEST_S3_VERSIONS_URL not set, or without a key");
+    }
+    if let Some(s) = spec("OCTA_TEST_SFTP_URL") {
+        let port: u16 = s.get("port").and_then(|p| p.parse().ok()).unwrap_or(22);
+        let open = |host: &str| {
+            let conn = CloudConnection {
+                id: format!("itself-{host}"),
+                kind: CloudKind::Sftp,
+                bucket: octa::cloud::sftp_authority(host, port),
+                username: Some(s["user"].clone()),
+                ssh_auth: Some(octa::ssh::SshAuth::Password),
+                accept_new_host_key: true,
+                ..Default::default()
+            };
+            build_provider(&conn, &ProviderCreds::Password(s["pass"].clone())).expect("connect")
+        };
+        let root = s
+            .get("dir")
+            .map(|d| format!("{}/", d.trim_matches('/')))
+            .unwrap_or_default();
+        onto_itself(
+            open("127.0.0.1").as_ref(),
+            open("localhost").as_ref(),
+            &root,
+        );
+    } else {
+        println!("skipped: OCTA_TEST_SFTP_URL not set");
+    }
 }
 
 /// Test connection signs in afresh: with a good session already open, a
@@ -307,6 +445,7 @@ fn sftp_folder_library_reads_its_subfolders() {
             row_cap: usize::MAX,
             reuse_minutes: 0,
             list_cap: usize::MAX,
+            direct_from: u64::MAX,
             parquet: Default::default(),
             gui: false,
             connect: None,
@@ -397,4 +536,223 @@ fn azure_versions_round_trip() {
     )
     .expect("connect");
     versions_round_trip(p.as_ref());
+}
+
+/// A file of several 8 MiB blocks, uploaded three blocks at a time, arrives
+/// byte for byte: the parts are numbered when handed over, not when they land.
+fn parallel_parts_arrive_in_order(p: &dyn CloudProvider) {
+    let bytes: Vec<u8> = (0..8 * 1024 * 1024 * 3 + 99)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let local = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(local.path(), &bytes).unwrap();
+    let key = format!("octa-live-{}/parts.bin", std::process::id());
+    upload_file(p, local.path(), &key, 3).expect("upload_file");
+    assert!(
+        p.get(&key).unwrap() == bytes,
+        "the bytes arrived out of order"
+    );
+    p.delete(&key).unwrap();
+}
+
+#[test]
+fn s3_uploads_parts_side_by_side() {
+    let Some(s) = spec("OCTA_TEST_S3_VERSIONS_URL") else {
+        println!("skipped: OCTA_TEST_S3_VERSIONS_URL not set");
+        return;
+    };
+    let conn = CloudConnection {
+        id: "live-s3-parts".into(),
+        name: "live s3 parts".into(),
+        kind: CloudKind::S3,
+        bucket: s["bucket"].clone(),
+        endpoint: Some(s["endpoint"].clone()),
+        region: Some("us-east-1".into()),
+        force_path_style: true,
+        allow_http: true,
+        allow_writes: true,
+        ..Default::default()
+    };
+    let keys = StaticKeys {
+        access_key_id: s.get("key").cloned().unwrap_or_default(),
+        secret_access_key: s.get("secret").cloned().unwrap_or_default(),
+        token: None,
+    };
+    let p = build_provider(&conn, &ProviderCreds::S3(keys)).expect("connect");
+    parallel_parts_arrive_in_order(p.as_ref());
+}
+
+#[test]
+fn azure_uploads_parts_side_by_side() {
+    let Some(s) = spec("OCTA_TEST_AZURE_VERSIONS_URL") else {
+        println!("skipped: OCTA_TEST_AZURE_VERSIONS_URL not set");
+        return;
+    };
+    let conn = CloudConnection {
+        id: "live-azure-parts".into(),
+        name: "live azure parts".into(),
+        kind: CloudKind::AzureBlob,
+        account: Some("devstoreaccount1".into()),
+        bucket: s["container"].clone(),
+        allow_http: true,
+        allow_writes: true,
+        ..Default::default()
+    };
+    let key =
+        "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
+    let p = build_provider(
+        &conn,
+        &ProviderCreds::Azure(AzureCreds::AccessKey(key.into())),
+    )
+    .expect("connect");
+    parallel_parts_arrive_in_order(p.as_ref());
+}
+
+/// A folder streamed from S3 to Azure, copied again, is left out whole: both
+/// listings carry the size and time the comparison needs.
+#[test]
+fn a_folder_copy_from_s3_to_azure_run_again_copies_nothing() {
+    let (Some(s), Some(a)) = (
+        spec("OCTA_TEST_S3_VERSIONS_URL"),
+        spec("OCTA_TEST_AZURE_VERSIONS_URL"),
+    ) else {
+        println!("skipped: needs OCTA_TEST_S3_VERSIONS_URL and OCTA_TEST_AZURE_VERSIONS_URL");
+        return;
+    };
+    let s3 = build_provider(
+        &CloudConnection {
+            id: "live-s3-resume".into(),
+            kind: CloudKind::S3,
+            bucket: s["bucket"].clone(),
+            endpoint: Some(s["endpoint"].clone()),
+            region: Some("us-east-1".into()),
+            force_path_style: true,
+            allow_http: true,
+            ..Default::default()
+        },
+        &ProviderCreds::S3(StaticKeys {
+            access_key_id: s.get("key").cloned().unwrap_or_default(),
+            secret_access_key: s.get("secret").cloned().unwrap_or_default(),
+            token: None,
+        }),
+    )
+    .expect("connect s3");
+    let key =
+        "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
+    let az = build_provider(
+        &CloudConnection {
+            id: "live-az-resume".into(),
+            kind: CloudKind::AzureBlob,
+            account: Some("devstoreaccount1".into()),
+            bucket: a["container"].clone(),
+            allow_http: true,
+            ..Default::default()
+        },
+        &ProviderCreds::Azure(AzureCreds::AccessKey(key.into())),
+    )
+    .expect("connect azure");
+    let dir = format!("octa-live-{}/resume/", std::process::id());
+    for name in ["a.csv", "b/c.csv"] {
+        s3.put(&format!("{dir}{name}"), b"x,y\n1,2\n".to_vec())
+            .unwrap();
+    }
+    let first = ops::copy(s3.as_ref(), &dir, az.as_ref(), &dir, 2).unwrap();
+    assert_eq!((first.objects, first.skipped), (2, 0), "{first:?}");
+    let again = ops::copy(s3.as_ref(), &dir, az.as_ref(), &dir, 2).unwrap();
+    assert_eq!((again.objects, again.skipped), (0, 2), "{again:?}");
+    ops::delete(s3.as_ref(), &dir, 2).unwrap();
+    ops::delete(az.as_ref(), &dir, 2).unwrap();
+}
+
+/// Two buckets of one S3 service: the provider copies (`CopyObject` with the
+/// other bucket as its source), the report says so, and the bytes arrive.
+/// Needs a server that checks signatures and a second bucket, named by
+/// `other=` in `OCTA_TEST_S3_VERSIONS_URL`.
+#[test]
+fn s3_copies_between_buckets_on_the_server() {
+    let Some(s) = spec("OCTA_TEST_S3_VERSIONS_URL") else {
+        println!("skipped: OCTA_TEST_S3_VERSIONS_URL not set");
+        return;
+    };
+    let Some(other) = s.get("other") else {
+        println!("skipped: no other= bucket in OCTA_TEST_S3_VERSIONS_URL");
+        return;
+    };
+    let bucket = |name: &str| {
+        let conn = CloudConnection {
+            id: format!("live-{name}"),
+            name: format!("live {name}"),
+            kind: CloudKind::S3,
+            bucket: name.into(),
+            endpoint: Some(s["endpoint"].clone()),
+            region: Some("us-east-1".into()),
+            force_path_style: true,
+            allow_http: true,
+            allow_writes: true,
+            ..Default::default()
+        };
+        let keys = StaticKeys {
+            access_key_id: s["key"].clone(),
+            secret_access_key: s["secret"].clone(),
+            token: None,
+        };
+        build_provider(&conn, &ProviderCreds::S3(keys)).expect("connect")
+    };
+    let (a, b) = (bucket(&s["bucket"]), bucket(other));
+    let key = format!("octa-between-{}/Übersicht.csv", std::process::id());
+    a.put(&key, b"a,b\n1,2\n".to_vec()).unwrap();
+    let report = ops::copy(a.as_ref(), &key, b.as_ref(), &key, 1).unwrap();
+    assert!(report.server_side, "the provider copied");
+    assert_eq!(b.get(&key).unwrap(), b"a,b\n1,2\n");
+    b.delete(&key).unwrap();
+
+    // The folder moved: the provider copies, the source is gone.
+    let dir = format!("octa-between-{}/", std::process::id());
+    let report = ops::move_(a.as_ref(), &dir, b.as_ref(), &dir, 2).unwrap();
+    assert_eq!((report.objects, report.server_side), (1, true));
+    assert_eq!(b.get(&key).unwrap(), b"a,b\n1,2\n");
+    assert!(!a.exists(&key).unwrap());
+    b.delete(&key).unwrap();
+}
+
+/// Two containers of one Azure account: `Copy Blob` on the server. Needs
+/// Azurite and a second container, named by `other=` in
+/// `OCTA_TEST_AZURE_VERSIONS_URL`.
+#[test]
+fn azure_copies_between_containers_on_the_server() {
+    let Some(s) = spec("OCTA_TEST_AZURE_VERSIONS_URL") else {
+        println!("skipped: OCTA_TEST_AZURE_VERSIONS_URL not set");
+        return;
+    };
+    let Some(other) = s.get("other") else {
+        println!("skipped: no other= container in OCTA_TEST_AZURE_VERSIONS_URL");
+        return;
+    };
+    let key =
+        "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==";
+    let container = |name: &str| {
+        let conn = CloudConnection {
+            id: format!("live-{name}"),
+            name: format!("live {name}"),
+            kind: CloudKind::AzureBlob,
+            account: Some("devstoreaccount1".into()),
+            bucket: name.into(),
+            allow_http: true,
+            allow_writes: true,
+            ..Default::default()
+        };
+        build_provider(
+            &conn,
+            &ProviderCreds::Azure(AzureCreds::AccessKey(key.into())),
+        )
+        .expect("connect")
+    };
+    let (a, b) = (container(&s["container"]), container(other));
+    let object = format!("octa-live-{}/Übersicht.csv", std::process::id());
+    a.put(&object, b"a,b\n1,2\n".to_vec()).unwrap();
+    let report = ops::copy(a.as_ref(), &object, b.as_ref(), &object, 1).unwrap();
+    assert!(report.server_side, "the provider copied");
+    assert_eq!(b.get(&object).unwrap(), b"a,b\n1,2\n");
+    a.delete(&object).unwrap();
+    b.delete(&object).unwrap();
 }

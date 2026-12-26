@@ -449,6 +449,13 @@ pub struct AppSettings {
     /// many OS threads and is the quickest way to earn an HTTP 429.
     #[serde(default = "default_cloud_download_concurrency")]
     pub cloud_download_concurrency: usize,
+    /// A cloud copy or move over this many GB shows a summary and waits for a
+    /// yes. 0 = every time.
+    #[serde(default = "default_ask_copy_gb")]
+    pub ask_copy_gb: usize,
+    /// The same for a database table copy, in rows.
+    #[serde(default = "default_ask_copy_rows")]
+    pub ask_copy_rows: usize,
     /// Master gate for modifying existing data. Default **true** (protected).
     /// While true: the assistant cannot write to existing files, the chat
     /// live-edit tool refuses, and schema-changing DuckDB/SQLite/GeoPackage
@@ -804,6 +811,10 @@ pub struct AppSettings {
     /// No limit to [`library_list_max_objects`](Self::library_list_max_objects).
     #[serde(default)]
     pub library_list_unlimited: bool,
+    /// Parquet of a cloud library from this many MB on is read in the bucket
+    /// when a query needs only a part of it, instead of downloaded whole.
+    #[serde(default = "default_library_direct_from_mb")]
+    pub library_direct_from_mb: u32,
     /// Where fetched library tables go; `None` is `<config dir>/cache/library`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_cache_dir: Option<PathBuf>,
@@ -1089,6 +1100,11 @@ fn default_library_cache_max_bytes() -> u64 {
     1024 * 1024 * 1024
 }
 
+/// Below this a download is quick, and its copy serves every later query.
+fn default_library_direct_from_mb() -> u32 {
+    64
+}
+
 /// The Cloud sidebar's inventory and `--cloud-ls --recursive` stop there too.
 fn default_library_list_max_objects() -> usize {
     100_000
@@ -1142,6 +1158,14 @@ fn default_raw_view_max_bytes() -> usize {
 
 fn default_max_decompressed_bytes() -> u64 {
     crate::formats::compression::DEFAULT_MAX_DECOMPRESSED_BYTES
+}
+
+fn default_ask_copy_gb() -> usize {
+    10
+}
+
+fn default_ask_copy_rows() -> usize {
+    10_000_000
 }
 
 fn default_cloud_download_concurrency() -> usize {
@@ -1321,6 +1345,8 @@ impl Default for AppSettings {
             folder_union_max_files: default_folder_union_max_files(),
             folder_union_max_files_unlimited: false,
             cloud_download_concurrency: default_cloud_download_concurrency(),
+            ask_copy_gb: default_ask_copy_gb(),
+            ask_copy_rows: default_ask_copy_rows(),
             write_protection: true,
             confirm_url_redirects: true,
             confirm_db_write_back: true,
@@ -1394,6 +1420,7 @@ impl Default for AppSettings {
             library_cache_unlimited: false,
             library_list_max_objects: default_library_list_max_objects(),
             library_list_unlimited: false,
+            library_direct_from_mb: default_library_direct_from_mb(),
             library_cache_dir: None,
             show_invisible_chars: false,
             shape_detail: Default::default(),
@@ -1552,6 +1579,12 @@ impl AppSettings {
             .or_else(Self::default_library_cache_dir)
     }
 
+    /// From how many bytes on Parquet of a cloud library is read in the
+    /// bucket.
+    pub fn library_direct_from(&self) -> u64 {
+        u64::from(self.library_direct_from_mb) * 1024 * 1024
+    }
+
     /// How many objects a library's cloud folder lists at most.
     pub fn library_list_cap(&self) -> usize {
         if self.library_list_unlimited {
@@ -1698,24 +1731,25 @@ impl AppSettings {
         let Some(path) = Self::config_path() else {
             return Self::default();
         };
-        let contents = match std::fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(_) => return Self::default(),
-        };
-        match toml::from_str::<Self>(&contents) {
+        if !path.exists() {
+            return Self::default();
+        }
+        // In the charset it is in: a file an editor saved as Latin-1 was not
+        // read at all, and the next save wrote the defaults over it.
+        let read = crate::data::encoding::read_to_string_detected(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| Ok(toml::from_str::<Self>(&settle_billing_projects(text))?));
+        match read {
             Ok(s) => s,
             Err(err) => {
-                let ts = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
                 let root = path.parent().unwrap_or(Path::new(""));
-                let kept = match crate::config_paths::back_up_settings(root, ts) {
+                let now = crate::config_paths::unix_now();
+                let kept = match crate::config_paths::back_up(root, &path, now) {
                     Ok(backup) => format!("backed up to {}", backup.display()),
                     Err(e) => format!("no backup could be made ({e})"),
                 };
                 eprintln!(
-                    "octa: failed to parse {} ({err}); {kept} and using defaults.",
+                    "octa: failed to read {} ({err:#}); {kept} and using defaults.",
                     path.display(),
                 );
                 Self::default()
@@ -1770,6 +1804,50 @@ impl AppSettings {
         restrict_file_to_owner(&path);
         Ok(path)
     }
+}
+
+/// A `settings.toml` from before 0.23.2 kept a BigQuery connection's paying
+/// project as `billing_project` and the browsed one in `database`. Today
+/// `database` pays and the browsed one is listed under `also_show`
+/// ([`crate::db::bigquery::settle_billing_project`]). Only a file naming the
+/// old key is rewritten; the next save writes the new shape.
+fn settle_billing_projects(contents: String) -> String {
+    if !contents.contains("billing_project") {
+        return contents;
+    }
+    let Ok(mut doc) = contents.parse::<toml::Table>() else {
+        return contents;
+    };
+    let Some(toml::Value::Array(conns)) = doc.get_mut("db_connections") else {
+        return contents;
+    };
+    for conn in conns.iter_mut().filter_map(toml::Value::as_table_mut) {
+        let Some(toml::Value::String(billing)) = conn.remove("billing_project") else {
+            continue;
+        };
+        let database = conn
+            .get("database")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("");
+        let shown: Vec<String> = conn
+            .get("also_show")
+            .and_then(toml::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (database, shown) =
+            crate::db::bigquery::settle_billing_project(database, &billing, &shown);
+        conn.insert("database".into(), database.into());
+        if shown.is_empty() {
+            conn.remove("also_show");
+        } else {
+            conn.insert("also_show".into(), shown.into());
+        }
+    }
+    toml::to_string(&doc).unwrap_or(contents)
 }
 
 /// Best-effort chmod 0600: only the owning user may read files that can hold

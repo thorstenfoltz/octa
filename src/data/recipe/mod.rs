@@ -120,8 +120,10 @@ impl RecipeStep {
     }
 }
 
-/// A whole recipe, as saved.
+/// A whole recipe, as saved. A key it does not know is refused, here and in
+/// every step: a misspelt one was dropped, and the step ran without it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Recipe {
     pub version: u32,
     #[serde(default)]
@@ -141,14 +143,16 @@ impl Recipe {
     }
 
     pub fn from_toml(text: &str) -> anyhow::Result<Self> {
-        let r: Recipe = toml::from_str(text)?;
-        if r.version > VERSION {
+        // The version first: a newer file has keys this Octa does not know.
+        let version = toml::from_str::<toml::Table>(text)?
+            .get("version")
+            .and_then(toml::Value::as_integer);
+        if let Some(version) = version.filter(|v| *v > i64::from(VERSION)) {
             anyhow::bail!(
-                "this recipe was written by a newer Octa (format {}, this one reads up to {VERSION})",
-                r.version
+                "this recipe was written by a newer Octa (format {version}, this one reads up to {VERSION})"
             );
         }
-        Ok(r)
+        Ok(toml::from_str(text)?)
     }
 
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {

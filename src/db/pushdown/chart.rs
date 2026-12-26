@@ -257,22 +257,31 @@ pub fn histogram(
     };
     let name = req.columns[x].name.clone();
     let read = read_of(req, x);
-    let Some(v) = value_sql(e, &e.quote_ident(&name), read) else {
+    let Some(mut v) = value_sql(e, &e.quote_ident(&name), read) else {
         return Ok(drawn(Err(ChartError::XNotNumeric { col: name }), 0));
     };
     let from = src.from_sql();
-    check_cancel(cancel)?;
-    let t = c.query(&format!(
-        "SELECT MIN({v}), MAX({v}), COUNT({v}), COUNT(*) FROM {from}"
-    ))?;
+    let mut limits = |v: &str| {
+        check_cancel(cancel)?;
+        c.query(&format!(
+            "SELECT MIN({v}), MAX({v}), COUNT({v}), COUNT(*) FROM {from}"
+        ))
+    };
+    let mut t = limits(&v)?;
+    let end = |t: &DataTable, i| t.get(0, i).and_then(cell_f64);
+    if count_at(&t, 2) > 0 && (end(&t, 0).is_none() || end(&t, 1).is_none()) {
+        // NaN or infinity is the smallest or largest value: left out, as
+        // locally. A server takes NaN as larger than every number or as equal
+        // to none, so a range leaves it out on all of them.
+        let top = float_lit(crate::data::chart::DRAWABLE);
+        v = format!("(CASE WHEN {v} BETWEEN -{top} AND {top} THEN {v} END)");
+        t = limits(&v)?;
+    }
     let total = count_at(&t, 3);
     if total == 0 {
         return Ok(drawn(Err(ChartError::EmptyAfterFilter), 0));
     }
-    let (Some(min), Some(max)) = (
-        t.get(0, 0).and_then(cell_f64),
-        t.get(0, 1).and_then(cell_f64),
-    ) else {
+    let (Some(min), Some(max)) = (end(&t, 0), end(&t, 1)) else {
         return Ok(drawn(Err(ChartError::XNotNumeric { col: name }), total));
     };
     let bins = req

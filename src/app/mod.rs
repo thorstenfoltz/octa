@@ -50,6 +50,8 @@ pub(crate) mod mark_bookmark;
 pub(crate) mod multi_search;
 pub(crate) mod notify_watch;
 pub(crate) mod pushdown;
+#[cfg(all(test, target_os = "linux"))]
+mod random_clicks_tests;
 pub(crate) mod recipe;
 pub(crate) mod refresh;
 pub(crate) mod rows_behind;

@@ -23,7 +23,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::data::date_infer::{named_alike, on_one_clock};
-use crate::data::{CellValue, ColumnInfo, DataTable, all_numbers, compare_text};
+use crate::data::{CellValue, ColumnInfo, DataTable, all_numbers, compare_text, same_value};
 
 /// Where a merged row stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +226,14 @@ pub fn merge_versions(
     let mut status = Vec::new();
     let mut conflicts = Vec::new();
     let by_value: Vec<bool> = columns.iter().map(|c| numbers(&c.name)).collect();
+    // Where each merged column stands in a table.
+    let places = |t: &DataTable| -> Vec<Option<usize>> {
+        let at = |name: &str| t.columns.iter().position(|c| c.name == name);
+        columns.iter().map(|c| at(&c.name)).collect()
+    };
+    let base_places = original.map(places);
+    let ver_places: Vec<_> = versions.iter().map(|t| places(t)).collect();
+    let mut values: Vec<Option<&CellValue>> = vec![None; versions.len()];
 
     for key in order {
         let b = base_rows.as_ref().and_then(|kr| kr.get(key));
@@ -245,17 +253,16 @@ pub fn merge_versions(
         let mut row = Vec::with_capacity(columns.len());
         let mut changed = false;
         let mut cell_conflicts = Vec::new();
-        for (col, info) in columns.iter().enumerate() {
-            let base_v = b.map(|r| cell(original.expect("row implies table"), r, &info.name));
-            let values: Vec<Option<CellValue>> = (0..versions.len())
-                .map(|v| {
-                    present
-                        .iter()
-                        .find(|(p, _)| *p == v)
-                        .and_then(|&(_, r)| cell(versions[v], r, &info.name))
-                })
-                .collect();
-            match decide(base_v.as_ref(), &values, by_value[col]) {
+        for col in 0..columns.len() {
+            let base_v = b.map(|r| {
+                let at = base_places.as_ref().and_then(|p| p[col]);
+                original.zip(at).and_then(|(t, c)| t.get(r, c))
+            });
+            values.fill(None);
+            for &(v, r) in &present {
+                values[v] = ver_places[v][col].and_then(|c| versions[v].get(r, c));
+            }
+            match decide(base_v, &values, by_value[col]) {
                 Decision::Keep(v) => row.push(v),
                 Decision::Take(v) => {
                     changed = true;
@@ -267,8 +274,8 @@ pub fn merge_versions(
                         row: row_idx,
                         kind: ConflictKind::Cell {
                             col,
-                            original: base_v.flatten(),
-                            values,
+                            original: base_v.flatten().cloned(),
+                            values: values.iter().map(|v| v.cloned()).collect(),
                             options,
                         },
                         choice: None,
@@ -329,38 +336,41 @@ enum Decision {
 /// when version `v` has no say (no row, or no such column). `numbers`: the
 /// column holds numbers everywhere, so `10` turned into `10.0` is no change.
 fn decide(
-    base: Option<&Option<CellValue>>,
-    values: &[Option<CellValue>],
+    base: Option<Option<&CellValue>>,
+    values: &[Option<&CellValue>],
     numbers: bool,
 ) -> Decision {
-    let text = |v: &CellValue| compare_text(v, numbers);
+    let same = |a: &CellValue, b: &CellValue| same_value(a, b, numbers);
+    // Nearly every cell: the versions agree.
+    let mut said = values.iter().flatten();
+    if let Some(&first) = said.next()
+        && said.all(|v| same(first, v))
+    {
+        return match base {
+            Some(Some(was)) if same(was, first) => Decision::Keep(was.clone()),
+            Some(_) => Decision::Take(first.clone()),
+            None => Decision::Keep(first.clone()),
+        };
+    }
     // Distinct values among the versions that have one, first-seen order.
     let mut options: Vec<CellOption> = Vec::new();
     for (v, val) in values.iter().enumerate() {
         let Some(val) = val else { continue };
-        match options.iter_mut().find(|o| text(&o.value) == text(val)) {
+        match options.iter_mut().find(|o| same(&o.value, val)) {
             Some(o) => o.from.push(v),
             None => options.push(CellOption {
-                value: val.clone(),
+                value: (*val).clone(),
                 from: vec![v],
             }),
         }
     }
     match base {
         Some(bv) => {
-            let bt = bv.as_ref().map(text);
-            let changes: HashSet<String> = options
-                .iter()
-                .map(|o| text(&o.value))
-                .filter(|t| Some(t) != bt.as_ref())
-                .collect();
-            match changes.len() {
-                0 => Decision::Keep(bv.clone().unwrap_or(CellValue::Null)),
-                1 => {
-                    let t = changes.into_iter().next().expect("one");
-                    let o = options.into_iter().find(|o| text(&o.value) == t);
-                    Decision::Take(o.expect("from options").value)
-                }
+            let kept = |o: &CellOption| bv.is_some_and(|b| same(b, &o.value));
+            let mut changes = (0..options.len()).filter(|&i| !kept(&options[i]));
+            match (changes.next(), changes.next()) {
+                (None, _) => Decision::Keep(bv.cloned().unwrap_or(CellValue::Null)),
+                (Some(i), None) => Decision::Take(options.swap_remove(i).value),
                 _ => Decision::Ask(options),
             }
         }
@@ -515,11 +525,6 @@ fn keyed_rows(
         order.push(key);
     }
     Ok(KeyedRows { order, index })
-}
-
-fn cell(table: &DataTable, row: usize, col_name: &str) -> Option<CellValue> {
-    let c = table.columns.iter().position(|ci| ci.name == col_name)?;
-    table.get(row, c).cloned()
 }
 
 #[cfg(test)]

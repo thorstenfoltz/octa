@@ -7,6 +7,7 @@ use rusqlite::{Connection, OpenFlags, types::ValueRef};
 
 use crate::data::{CellValue, ColumnInfo, DataTable, DbRowMeta};
 
+use super::damage::Damage;
 use super::{FormatReader, TableInfo};
 
 pub struct SqliteReader;
@@ -62,6 +63,7 @@ impl FormatReader for SqliteReader {
             .db_meta
             .as_ref()
             .ok_or_else(|| anyhow!("SQLite write requires a table loaded from a database"))?;
+        meta.refuse_view()?;
 
         let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .with_context(|| format!("opening SQLite at {}", path.display()))?;
@@ -134,7 +136,7 @@ impl FormatReader for SqliteReader {
                     tx.execute(&sql, params)?;
                     new_tags.push(Some(match identity {
                         RowIdentity::Number { .. } => tx.last_insert_rowid(),
-                        RowIdentity::Key(_) => next_tag,
+                        RowIdentity::Key(_) | RowIdentity::View => next_tag,
                     }));
                     next_tag += 1;
                 }
@@ -208,13 +210,43 @@ impl FormatReader for SqliteReader {
         Ok(Some(list_user_tables(path)?))
     }
 
+    fn list_views(&self, path: &Path) -> Result<Vec<TableInfo>> {
+        list_of_type(&open_to_read(path)?, "view")
+    }
+
     fn read_table(&self, path: &Path, table: &str) -> Result<DataTable> {
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .with_context(|| format!("opening SQLite at {}", path.display()))?;
+        let conn = open_to_read(path)?;
         let mut t = read_table_conn(&conn, table)?;
         t.source_path = Some(path.to_string_lossy().to_string());
+        if ends_early(path) {
+            t.damage.push(Damage::CutShort);
+        }
         Ok(t)
     }
+}
+
+/// Whether the file is shorter than the database its header describes. SQLite
+/// reads the pages that are not there as empty ones, so every cell of a table
+/// can come back empty without an error.
+fn ends_early(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 100];
+    let read = std::fs::File::open(path).and_then(|mut f| {
+        f.read_exact(&mut head)?;
+        f.metadata()
+    });
+    let Ok(meta) = read else { return false };
+    // Pages waiting in the log are not in the file yet.
+    let mut log = path.as_os_str().to_os_string();
+    log.push("-wal");
+    let waiting = std::fs::metadata(log).is_ok_and(|m| m.len() > 0);
+    let number = |at: usize| u32::from_be_bytes([0, 1, 2, 3].map(|i| head[at + i]));
+    let page = match u16::from_be_bytes([head[16], head[17]]) {
+        1 => 65_536,
+        n => u64::from(n),
+    };
+    // The page count only holds when the last writer kept it (SQLite 3.7 on).
+    !waiting && number(24) == number(92) && meta.len() < page * u64::from(number(28))
 }
 
 /// One table out of an already-open connection. Split out of `read_table` so
@@ -222,7 +254,7 @@ impl FormatReader for SqliteReader {
 /// through exactly this path rather than a second copy of it. `source_path`
 /// is left empty: the caller knows which file it is speaking for.
 pub(crate) fn read_table_conn(conn: &Connection, table: &str) -> Result<DataTable> {
-    let columns = read_table_columns(conn, table)?;
+    let mut columns = read_table_columns(conn, table)?;
     if columns.is_empty() {
         bail!("Table '{table}' has no columns");
     }
@@ -234,10 +266,10 @@ pub(crate) fn read_table_conn(conn: &Connection, table: &str) -> Result<DataTabl
         .join(", ");
     let identity = RowIdentity::of(conn, table, &columns)?;
     let sql = format!(
-        "SELECT {} FROM {} ORDER BY {}",
+        "SELECT {} FROM {}{}",
         match &identity {
             RowIdentity::Number { name, .. } => format!("{name}, {select_cols}"),
-            RowIdentity::Key(_) => format!("0, {select_cols}"),
+            RowIdentity::Key(_) | RowIdentity::View => format!("0, {select_cols}"),
         },
         quote_ident(table),
         identity.order_by()
@@ -253,7 +285,7 @@ pub(crate) fn read_table_conn(conn: &Connection, table: &str) -> Result<DataTabl
     while let Some(r) = q.next()? {
         let tag: i64 = match identity {
             RowIdentity::Number { .. } => r.get(0)?,
-            RowIdentity::Key(_) => rows.len() as i64,
+            RowIdentity::Key(_) | RowIdentity::View => rows.len() as i64,
         };
         let mut row: Vec<CellValue> = Vec::with_capacity(col_count);
         for (i, col) in columns.iter().enumerate() {
@@ -265,6 +297,10 @@ pub(crate) fn read_table_conn(conn: &Connection, table: &str) -> Result<DataTabl
         row_tags.push(Some(tag));
     }
 
+    let is_view = matches!(identity, RowIdentity::View);
+    if is_view {
+        type_expressions(&mut columns, &rows);
+    }
     let original_columns: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
 
     Ok(DataTable {
@@ -277,6 +313,7 @@ pub(crate) fn read_table_conn(conn: &Connection, table: &str) -> Result<DataTabl
             row_tags,
             original,
             original_columns,
+            is_view,
         }),
         ..DataTable::empty()
     })
@@ -294,10 +331,22 @@ enum RowIdentity {
     /// By its primary key: a `WITHOUT ROWID` table has no row number. The tags
     /// then only count the rows.
     Key(Vec<String>),
+    /// Not at all: a view has no rows of its own, and is not saved. The tags
+    /// count its rows too.
+    View,
 }
 
 impl RowIdentity {
     fn of(conn: &Connection, table: &str, columns: &[ColumnInfo]) -> Result<Self> {
+        let is_view: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master \
+             WHERE type = 'view' AND name = ?1 COLLATE NOCASE)",
+            [table],
+            |r| r.get(0),
+        )?;
+        if is_view {
+            return Ok(Self::View);
+        }
         let without_rowid: bool = conn
             .query_row(
                 "SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?1",
@@ -327,14 +376,15 @@ impl RowIdentity {
             })
     }
 
+    /// A view keeps the order its own query gives.
     fn order_by(&self) -> String {
         match self {
-            Self::Number { name, .. } => (*name).to_string(),
-            Self::Key(names) => names
-                .iter()
-                .map(|n| quote_ident(n))
-                .collect::<Vec<_>>()
-                .join(", "),
+            Self::Number { name, .. } => format!(" ORDER BY {name}"),
+            Self::Key(names) => {
+                let names: Vec<String> = names.iter().map(|n| quote_ident(n)).collect();
+                format!(" ORDER BY {}", names.join(", "))
+            }
+            Self::View => String::new(),
         }
     }
 
@@ -354,6 +404,7 @@ impl RowIdentity {
                 ));
             }
             Self::Key(names) => names,
+            Self::View => bail!("a view has no rows of its own"),
         };
         let mut conditions = Vec::with_capacity(names.len());
         let mut values = Vec::with_capacity(names.len());
@@ -383,31 +434,37 @@ fn primary_key(conn: &Connection, table: &str) -> Result<Vec<(String, String)>> 
 }
 
 fn list_user_tables(path: &Path) -> Result<Vec<TableInfo>> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .with_context(|| format!("opening SQLite at {}", path.display()))?;
-    list_user_tables_conn(&conn)
+    list_user_tables_conn(&open_to_read(path)?)
+}
+
+fn open_to_read(path: &Path) -> Result<Connection> {
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("opening SQLite at {}", path.display()))
 }
 
 /// The user tables of an already-open connection. Same split, same reason, as
 /// [`read_table_conn`].
 pub(crate) fn list_user_tables_conn(conn: &Connection) -> Result<Vec<TableInfo>> {
+    list_of_type(conn, "table")
+}
+
+/// The user's entries of SQLite's `kind`, `table` or `view`. A view comes
+/// without a row count: counting would run its query.
+fn list_of_type(conn: &Connection, kind: &str) -> Result<Vec<TableInfo>> {
     let mut stmt = conn.prepare(
         "SELECT name FROM sqlite_master \
-         WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name",
+         WHERE type = ?1 AND name NOT GLOB 'sqlite_*' ORDER BY name",
     )?;
     let names: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
+        .query_map([kind], |r| r.get::<_, String>(0))?
         .collect::<Result<_, _>>()?;
     let mut out = Vec::with_capacity(names.len());
     for name in names {
         let columns = read_table_columns(conn, &name).unwrap_or_default();
-        let row_count: Option<usize> = conn
-            .query_row(
-                &format!("SELECT COUNT(*) FROM {}", quote_ident(&name)),
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .ok()
+        let count = format!("SELECT COUNT(*) FROM {}", quote_ident(&name));
+        let row_count = (kind == "table")
+            .then(|| conn.query_row(&count, [], |r| r.get::<_, i64>(0)).ok())
+            .flatten()
             .map(|n| n as usize);
         out.push(TableInfo {
             name,
@@ -471,6 +528,28 @@ pub(crate) fn time_cell(data_type: &str, cell: CellValue) -> CellValue {
     match &cell {
         CellValue::String(s) => crate::data::times::typed_cell(data_type, s).unwrap_or(cell),
         _ => cell,
+    }
+}
+
+/// The type of a column SQLite declares none for, an expression's: its values
+/// say what it is. SQLite stores REAL as a binary double, so that stays a
+/// float here, where text files read their digits as decimals.
+pub(crate) fn type_of_values<'a>(cells: impl Iterator<Item = &'a CellValue>) -> String {
+    match crate::data::column_type_from_cells(cells) {
+        t if crate::data::decimal::decimal_parts(&t).is_some() => "Float64".to_string(),
+        t => t,
+    }
+}
+
+/// [`type_of_values`] for the columns of a view that came as text and hold
+/// none.
+fn type_expressions(columns: &mut [ColumnInfo], rows: &[Vec<CellValue>]) {
+    for (c, column) in columns.iter_mut().enumerate() {
+        let cells = || rows.iter().map(|r| &r[c]);
+        let texts = cells().any(|v| matches!(v, CellValue::String(_)));
+        if column.data_type == "Utf8" && !texts && cells().any(|v| *v != CellValue::Null) {
+            column.data_type = type_of_values(cells());
+        }
     }
 }
 

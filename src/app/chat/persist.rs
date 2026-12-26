@@ -68,10 +68,15 @@ pub fn save(session: &SavedSession) -> Result<(), String> {
     let path = dir.join(format!("{}.json", sanitize_id(&session.id)));
     let json = serde_json::to_string_pretty(session)
         .map_err(|e| octa::i18n::t("errs.chat_save_failed").replace("{error}", &e.to_string()))?;
-    std::fs::write(&path, json).map_err(|e| {
+    octa::formats::write_atomically(&path, |tmp| {
+        std::fs::write(tmp, "")?;
+        crate::ui::settings::restrict_file_to_owner(tmp);
+        Ok(std::fs::write(tmp, json)?)
+    })
+    .map_err(|e| {
         octa::i18n::t("gui.write_failed")
             .replace("{path}", &path.display().to_string())
-            .replace("{error}", &e.to_string())
+            .replace("{error}", &format!("{e:#}"))
     })?;
     crate::ui::settings::restrict_file_to_owner(&path);
     Ok(())

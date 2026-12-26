@@ -16,6 +16,11 @@ That is why fields with no give-away values, like names, gender or country,
 are still found from their header, while a plain number column like `salary`
 is left alone. It only reads the data; nothing is changed.
 
+Digits alone are not enough. A card number and an IBAN must pass their check
+digits, and digits count as a phone number when they are written like one
+(`+49 30 123456`, `(030) 12 34 56`) or when the header says phone. So amounts,
+coordinates, barcodes and order numbers stay out.
+
 ## Confidence
 
 The percentage combines the two clues:

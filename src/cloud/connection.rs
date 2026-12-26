@@ -96,6 +96,29 @@ pub struct CloudConnection {
 }
 
 impl CloudConnection {
+    /// The store this connection reaches: two connections with the same name
+    /// address the same objects, so a copy between them runs on the server.
+    /// Endpoint, account, user and bucket all take part, since two storage
+    /// accounts (or AWS and a MinIO) can hold a bucket of the same name.
+    /// Credentials do not: they decide who may, not where.
+    pub fn store_name(&self) -> String {
+        let s = |o: &Option<String>| o.as_deref().unwrap_or("").trim().to_string();
+        // One place written two ways: a slash at the end, capitals, or AWS's
+        // own address spelled out instead of left empty.
+        let mut endpoint = s(&self.endpoint).trim_end_matches('/').to_lowercase();
+        if self.kind == CloudKind::S3 && endpoint.ends_with(".amazonaws.com") {
+            endpoint.clear();
+        }
+        format!(
+            "{:?}|{}|{}|{}|{}",
+            self.kind,
+            endpoint,
+            s(&self.account),
+            s(&self.username),
+            self.bucket.trim()
+        )
+    }
+
     /// This connection's [`Self::parallel`], else `default` (the Settings
     /// number); never below 1, so a hand-edited 0 cannot stall a job.
     pub fn parallel_or(&self, default: usize) -> usize {

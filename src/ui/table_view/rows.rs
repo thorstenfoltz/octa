@@ -31,10 +31,10 @@ pub(super) fn draw_data_row_direct(
         panel_rect,
         font_size,
         binary_display_mode,
-        hidden_columns,
         num_fmt,
         frozen_cols,
         frozen_width,
+        cols,
         show_row_numbers,
         alternating_row_colors,
         negative_numbers_red,
@@ -108,18 +108,11 @@ pub(super) fn draw_data_row_direct(
         panel_rect.max,
     );
 
-    let mut x_frozen = data_area_left;
-    let mut x_scrolled = data_area_left + frozen_width - state.scroll_x;
     let row_count = table.row_count();
     let col_count = table.col_count();
 
-    for col_idx in 0..col_count {
-        if hidden_columns.contains(&col_idx) {
-            // Hidden column: zero width, no paint, no x advance.
-            continue;
-        }
+    for &(col_idx, x) in cols {
         let is_frozen = col_idx < frozen_cols;
-        let x = if is_frozen { x_frozen } else { x_scrolled };
         let col_clip = if is_frozen {
             frozen_clip
         } else {
@@ -282,20 +275,9 @@ pub(super) fn draw_data_row_direct(
                         let new_val =
                             if let Some(formula) = new_text.strip_prefix('=') {
                                 // Formula: evaluate and store result
-                                match crate::data::evaluate_formula(formula, table) {
-                                    Some(result) => {
-                                        // Keep result as Int if it's a whole number, otherwise Float
-                                        if result.fract() == 0.0 && result.abs() < i64::MAX as f64 {
-                                            crate::data::CellValue::Int(result as i64)
-                                        } else {
-                                            crate::data::CellValue::Float(result)
-                                        }
-                                    }
-                                    None => {
-                                        // Invalid formula - store as string
-                                        crate::data::CellValue::String(new_text)
-                                    }
-                                }
+                                // One that cannot be read stays as text.
+                                crate::data::evaluate_formula(formula, table)
+                                    .unwrap_or(crate::data::CellValue::String(new_text))
                             } else if matches!(old_val, CellValue::Binary(_)) {
                                 CellValue::parse_binary(&new_text, binary_display_mode)
                             } else {
@@ -917,12 +899,6 @@ pub(super) fn draw_data_row_direct(
                     }
                 });
             }
-        }
-
-        if is_frozen {
-            x_frozen += w;
-        } else {
-            x_scrolled += w;
         }
     }
 

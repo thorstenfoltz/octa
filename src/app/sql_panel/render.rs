@@ -447,7 +447,7 @@ impl OctaApp {
                         DbListState::Catalogs(v) | DbListState::Schemas(v) => {
                             Some((path.clone(), (v.clone(), false)))
                         }
-                        DbListState::Tables(v) => Some((path.clone(), (v.clone(), true))),
+                        DbListState::Tables(v, _) => Some((path.clone(), (v.clone(), true))),
                         _ => None,
                     })
                     .collect()

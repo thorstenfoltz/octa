@@ -162,7 +162,7 @@ MCP tool.
 - Want a complete walk-through? **[Common tasks](tips/workflows.md)** goes from
   a messy CSV to a clean Parquet, compares two files, and more.
 - Setting up MCP? **[MCP setup](mcp/setup.md)** has step-by-step configs for
-  Claude Desktop, Claude Code, and MCP Inspector.
+  Claude Desktop, Claude Code, OpenAI Codex, GitHub Copilot and MCP Inspector.
 - Power user? Jump to **[Keyboard shortcuts](reference/shortcuts.md)** or the
   **[Settings reference](reference/settings.md)**.
 

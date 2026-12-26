@@ -515,6 +515,7 @@ fn a_database_table_keeps_its_servers_type() {
             row_tags: vec![Some(0)],
             original: Default::default(),
             original_columns: vec!["amount".into()],
+            is_view: false,
         }),
         ..DataTable::empty()
     };

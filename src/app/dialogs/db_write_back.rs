@@ -309,6 +309,9 @@ impl OctaApp {
                     // gone from the server: the tab shows the server state
                     // before it becomes the new baseline.
                     report.apply_to(&mut tab.table, &job.columns);
+                    if !report.gone.is_empty() {
+                        tab.recipe_after_history_cleared();
+                    }
                     retag_db_meta(tab);
                     tab.table.clear_modified();
                     tab.filter_dirty = true;

@@ -43,7 +43,7 @@ octa --sample sales.parquet -n 5 --seed 2   # a different set of 5 rows
 ## Performance
 
 For streaming formats the sample is drawn from the rows within the
-**initial-load cap** (2 million by default). To sample from the whole
+**Initial-load row cap** (2 million by default). To sample from the whole
 of a very large file, raise the cap with `--rows all`:
 
 ```bash

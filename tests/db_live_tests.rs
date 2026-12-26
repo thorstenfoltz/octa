@@ -63,7 +63,7 @@ fn conn_from_env(var: &str, engine: DbEngine) -> Option<(DbConnection, String)> 
             athena_workgroup: None,
             athena_output_location: None,
             datetimeoffset_as_timestamp: false,
-            billing_project: None,
+            also_show: Vec::new(),
             srv: false,
             auth_database: None,
             query_timeout_secs: octa::db::DEFAULT_QUERY_TIMEOUT_SECS,
@@ -254,6 +254,7 @@ fn exercise_write_back(engine: DbEngine, env_var: &str, schema: &str) {
         row_tags: (0..t.rows.len()).map(|i| Some(i as i64)).collect(),
         original,
         original_columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+        is_view: false,
     });
 
     // Edit row id=2's name, delete row id=3, insert id=9.
@@ -787,6 +788,7 @@ fn exercise_write_conflicts(engine: DbEngine, env_var: &str, schema: &str) {
             row_tags: (0..t.rows.len()).map(|i| Some(i as i64)).collect(),
             original,
             original_columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+            is_view: false,
         });
         t
     };
@@ -1980,7 +1982,7 @@ fn mysql_to_postgres_copy_live() {
         &target,
         Some(&pg_pass),
         DbWriteMode::Create,
-        &|_| {},
+        octa::db::copy::Steer::NONE,
     )
     .expect("create copy");
     assert_eq!(report.rows_copied, 3);
@@ -2000,7 +2002,7 @@ fn mysql_to_postgres_copy_live() {
         &target,
         Some(&pg_pass),
         DbWriteMode::Append,
-        &|_| {},
+        octa::db::copy::Steer::NONE,
     )
     .expect("append copy");
     assert_eq!(report.rows_copied, 3);
@@ -2015,12 +2017,48 @@ fn mysql_to_postgres_copy_live() {
         &target,
         Some(&pg_pass),
         DbWriteMode::Replace,
-        &|_| {},
+        octa::db::copy::Steer::NONE,
     )
     .expect("replace copy");
     let n = pg
         .query("SELECT COUNT(*) FROM public.octa_copied_people")
         .expect("recount");
+    assert_eq!(n.rows[0][0], CellValue::Int(3));
+
+    // The same table through a second connection that writes the address
+    // differently: refused, and the table is still there.
+    for (conn, pass, schema, table) in [
+        (&pg_conn, &pg_pass, "public", "octa_copied_people"),
+        (&my_conn, &my_pass, "octa_copy_db", "people"),
+    ] {
+        let itself = |id: &str, host: &str| DbCopyEnd {
+            ssh_secret: None,
+            conn: DbConnection {
+                id: id.into(),
+                host: host.into(),
+                allow_writes: true,
+                ..conn.clone()
+            },
+            catalog: None,
+            schema: schema.into(),
+            table: table.into(),
+        };
+        let (a, b) = (itself("a", "127.0.0.1"), itself("b", "localhost"));
+        let err = copy_table(
+            &a,
+            Some(pass),
+            &b,
+            Some(pass),
+            DbWriteMode::Replace,
+            octa::db::copy::Steer::NONE,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("same table"), "{err}");
+    }
+    let n = pg
+        .query("SELECT COUNT(*) FROM public.octa_copied_people")
+        .expect("still there");
     assert_eq!(n.rows[0][0], CellValue::Int(3));
 
     // The target's write gate is enforced.
@@ -2036,7 +2074,7 @@ fn mysql_to_postgres_copy_live() {
         &gated,
         Some(&pg_pass),
         DbWriteMode::Replace,
-        &|_| {},
+        octa::db::copy::Steer::NONE,
     )
     .unwrap_err()
     .to_string();
@@ -2046,6 +2084,98 @@ fn mysql_to_postgres_copy_live() {
         .expect("drop pg");
     my.execute("DROP DATABASE octa_copy_db")
         .expect("drop mysql");
+}
+
+/// An empty table arrives with its columns and their types on every engine
+/// that takes the universal lane, and Replace empties a table that had rows.
+#[test]
+fn empty_tables_are_copied_live() {
+    use octa::db::copy::{DbCopyEnd, copy_table};
+    let engines = [
+        ("OCTA_TEST_MSSQL_URL", DbEngine::Mssql, "dbo"),
+        ("OCTA_TEST_CLICKHOUSE_URL", DbEngine::ClickHouse, "default"),
+        ("OCTA_TEST_ORACLE_URL", DbEngine::Oracle, "OCTA"),
+        ("OCTA_TEST_EXASOL_URL", DbEngine::Exasol, "OCTA_EMPTY"),
+        ("OCTA_TEST_COCKROACH_URL", DbEngine::CockroachDb, "public"),
+    ];
+    for (var, engine, schema) in engines {
+        let Some((conn, pass)) = conn_from_env(var, engine) else {
+            eprintln!("skipped: {var} not set");
+            continue;
+        };
+        let mut c = connect(&conn, Some(&pass), None).expect("connect");
+        if engine == DbEngine::Exasol {
+            c.execute("CREATE SCHEMA IF NOT EXISTS OCTA_EMPTY")
+                .expect("schema");
+        }
+        let columns = [
+            ("id", "Int64"),
+            ("name", "Utf8"),
+            ("price", "Float64"),
+            ("day", "Date32"),
+        ];
+        let end = |table: &str| DbCopyEnd {
+            ssh_secret: None,
+            conn: conn.clone(),
+            catalog: None,
+            schema: schema.into(),
+            table: format!("octa_{table}_{}", std::process::id()),
+        };
+        let (from, to) = (end("empty_from"), end("empty_to"));
+        c.write_table(
+            None,
+            schema,
+            &from.table,
+            DbWriteMode::Create,
+            &table_of(&columns, vec![]),
+        )
+        .unwrap_or_else(|e| panic!("{engine:?}: source: {e:#}"));
+        let shape = |c: &mut dyn octa::db::DbConnector, table: &str| {
+            let sql = octa::db::select_all_sql(engine, None, schema, table);
+            let t = c
+                .query(&sql)
+                .unwrap_or_else(|e| panic!("{engine:?}: {table}: {e:#}"));
+            assert_eq!(t.row_count(), 0, "{engine:?}: {table}");
+            t.columns
+                .into_iter()
+                .map(|c| (c.name, c.data_type))
+                .collect::<Vec<_>>()
+        };
+        let want = shape(c.as_mut(), &from.table);
+        assert_eq!(want.len(), 4, "{engine:?}");
+        assert_ne!(want[0].1, "Utf8", "{engine:?}: a number stays one");
+        for mode in [DbWriteMode::Create, DbWriteMode::Replace] {
+            let report = copy_table(
+                &from,
+                Some(&pass),
+                &to,
+                Some(&pass),
+                mode,
+                octa::db::copy::Steer::NONE,
+            )
+            .unwrap_or_else(|e| panic!("{engine:?}: copy: {e:#}"));
+            assert_eq!((report.rows_copied, report.created), (0, true));
+            assert_eq!(shape(c.as_mut(), &to.table), want, "{engine:?}");
+            // Rows for Replace to clear.
+            let row = vec![
+                CellValue::Int(1),
+                CellValue::String("a".into()),
+                CellValue::Float(1.5),
+                CellValue::Date("2026-01-02".into()),
+            ];
+            let one = table_of(&columns, vec![row]);
+            c.write_table(None, schema, &to.table, DbWriteMode::Append, &one)
+                .unwrap_or_else(|e| panic!("{engine:?}: row: {e:#}"));
+        }
+        for table in [&from.table, &to.table] {
+            c.execute(&format!(
+                "DROP TABLE {}.{}",
+                engine.quote_ident(schema),
+                engine.quote_ident(table)
+            ))
+            .expect("drop");
+        }
+    }
 }
 
 /// A file compared against a live Postgres table, through the same
@@ -2332,6 +2462,7 @@ fn postgres_editing_one_cell_keeps_every_other_column_live() {
         row_tags: vec![Some(0)],
         original: std::collections::HashMap::from([(0, t.rows[0].clone())]),
         original_columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+        is_view: false,
     });
     let name_col = t.columns.iter().position(|c| c.name == "name").unwrap();
     t.rows[0][name_col] = CellValue::String("after".into());
@@ -2434,6 +2565,7 @@ fn edit_one_cell_round_trip(
         row_tags: vec![Some(0)],
         original: std::collections::HashMap::from([(0, t.rows[0].clone())]),
         original_columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+        is_view: false,
     });
     let col = t.columns.iter().position(|c| c.name == edit_col).unwrap();
     t.rows[0][col] = CellValue::String("after".into());
@@ -2494,6 +2626,7 @@ fn save_cells(
         row_tags: (0..t.row_count() as i64).map(Some).collect(),
         original: (0..).zip(t.rows.iter().cloned()).collect(),
         original_columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+        is_view: false,
     });
     for (id, name, value) in edits {
         let col = t.columns.iter().position(|c| c.name == *name).unwrap();
@@ -4179,6 +4312,148 @@ fn postgres_export_tables_live() {
     );
 }
 
+/// Load a file into a server table: a CSV keeps its postcode as text, a
+/// Parquet file of 120,001 rows arrives once on the fast lane (Create, then
+/// Append doubles it), and Update matching rows takes the batch lane.
+fn exercise_load_file(engine: DbEngine, env_var: &str, schema: &str, setup: &[&str]) {
+    use octa::db::copy::DbCopyEnd;
+    use octa::db::load_file::load_file;
+
+    let Some((conn, pass)) = conn_from_env(env_var, engine) else {
+        eprintln!("skipped: {env_var} not set");
+        return;
+    };
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    for sql in setup {
+        c.execute(sql).unwrap_or_else(|e| panic!("{sql}: {e:#}"));
+    }
+    let end = |table: &str| DbCopyEnd {
+        conn: conn.clone(),
+        ssh_secret: None,
+        catalog: None,
+        schema: schema.into(),
+        table: table.into(),
+    };
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let count = |c: &mut Box<dyn octa::db::DbConnector>, sql: &str| -> i64 {
+        match c.query(sql).expect(sql).get(0, 0) {
+            Some(CellValue::Int(n)) => *n,
+            other => panic!("{sql}: {other:?}"),
+        }
+    };
+    let dir = tempfile::tempdir().unwrap();
+
+    let csv = dir.path().join("places.csv");
+    std::fs::write(&csv, "postcode,city\n01067,Dresden\n10115,Berlin\n").unwrap();
+    let r = load_file(
+        &csv,
+        &end("octa_load_places"),
+        Some(&pass),
+        DbWriteMode::Create,
+        &|_| {},
+        &never,
+    )
+    .expect("load csv");
+    assert_eq!(r.rows_copied, 2);
+    let t = c
+        .query(&format!(
+            "SELECT postcode FROM {schema}.octa_load_places ORDER BY city"
+        ))
+        .unwrap();
+    assert_eq!(t.get(1, 0), Some(&CellValue::String("01067".into())));
+
+    // Append goes by column name: this file has the two the other way round.
+    let swapped = dir.path().join("swapped.csv");
+    std::fs::write(&swapped, "CITY,postcode\nKiel,24103\n").unwrap();
+    load_file(
+        &swapped,
+        &end("octa_load_places"),
+        Some(&pass),
+        DbWriteMode::Append,
+        &|_| {},
+        &never,
+    )
+    .expect("append swapped columns");
+    let sql = format!(
+        "SELECT COUNT(*) FROM {schema}.octa_load_places WHERE city = 'Kiel' AND postcode = '24103'"
+    );
+    assert_eq!(count(&mut c, &sql), 1);
+
+    let pq = dir.path().join("items.parquet");
+    let duck = duckdb::Connection::open_in_memory().unwrap();
+    duck.execute_batch(&format!(
+        "COPY (SELECT range + 1 AS id, 'n' || (range + 1) AS label FROM range(120001)) TO '{}'",
+        pq.display()
+    ))
+    .unwrap();
+    for (mode, total) in [
+        (DbWriteMode::Create, 120_001),
+        (DbWriteMode::Append, 240_002),
+    ] {
+        let r = load_file(
+            &pq,
+            &end("octa_load_items"),
+            Some(&pass),
+            mode.clone(),
+            &|_| {},
+            &never,
+        )
+        .expect("load parquet");
+        assert_eq!(r.rows_copied, 120_001, "{mode:?}");
+        let sql = format!("SELECT COUNT(*) FROM {schema}.octa_load_items");
+        assert_eq!(count(&mut c, &sql), total, "{mode:?}");
+    }
+    let sql = format!("SELECT COUNT(DISTINCT id) FROM {schema}.octa_load_items");
+    assert_eq!(count(&mut c, &sql), 120_001);
+
+    let changed = dir.path().join("changed.csv");
+    std::fs::write(
+        &changed,
+        "postcode,city\n01067,Dresden-Neustadt\n80331,Munich\n",
+    )
+    .unwrap();
+    let r = load_file(
+        &changed,
+        &end("octa_load_places"),
+        Some(&pass),
+        DbWriteMode::Update(vec!["postcode".into()]),
+        &|_| {},
+        &never,
+    )
+    .expect("update");
+    assert_eq!((r.updated, r.inserted), (1, 1), "{r:?}");
+    let sql =
+        format!("SELECT COUNT(*) FROM {schema}.octa_load_places WHERE city = 'Dresden-Neustadt'");
+    assert_eq!(count(&mut c, &sql), 1);
+}
+
+#[test]
+fn postgres_loads_a_file_live() {
+    exercise_load_file(
+        DbEngine::Postgres,
+        "OCTA_TEST_POSTGRES_URL",
+        "public",
+        &[
+            "DROP TABLE IF EXISTS public.octa_load_places",
+            "DROP TABLE IF EXISTS public.octa_load_items",
+        ],
+    );
+}
+
+#[test]
+fn mysql_loads_a_file_live() {
+    exercise_load_file(
+        DbEngine::MySql,
+        "OCTA_TEST_MYSQL_URL",
+        "octa_load_db",
+        &[
+            "CREATE DATABASE IF NOT EXISTS octa_load_db",
+            "DROP TABLE IF EXISTS octa_load_db.octa_load_places",
+            "DROP TABLE IF EXISTS octa_load_db.octa_load_items",
+        ],
+    );
+}
+
 #[test]
 fn mysql_export_tables_live() {
     exercise_export(
@@ -4479,6 +4754,25 @@ fn oracle_writes_more_rows_than_fit_one_statement_live() {
     assert_eq!(cell(0), ROWS.to_string(), "every row, once");
     assert_eq!(cell(1), (ROWS * (ROWS + 1) / 2).to_string());
     assert_eq!(cell(2), ROWS.to_string());
+
+    // More statements than a session may have cursors.
+    const MANY: usize = 60_000;
+    let rows = data.rows.clone();
+    data.rows = (0..MANY).map(|i| rows[i % rows.len()].clone()).collect();
+    let report = c
+        .write_table(
+            None,
+            &schema,
+            "OCTA_MANY_PROBE",
+            DbWriteMode::Replace,
+            &data,
+        )
+        .expect("write many");
+    assert_eq!((report.rows_written, report.created), (MANY, true));
+    let back = c
+        .query("SELECT COUNT(*) FROM octa_many_probe")
+        .expect("count");
+    assert_eq!(back.get(0, 0).unwrap().to_string(), MANY.to_string());
     c.execute("DROP TABLE octa_many_probe").ok();
 }
 
@@ -5005,6 +5299,7 @@ fn an_attached_server_reads_and_is_never_written_live() {
             row_cap: usize::MAX,
             reuse_minutes: 0,
             list_cap: usize::MAX,
+            direct_from: u64::MAX,
             parquet: Default::default(),
             gui: false,
             connect: None,
@@ -5144,6 +5439,7 @@ fn libraries_attach_postgres_and_mysql_live() {
             row_cap: usize::MAX,
             reuse_minutes: 0,
             list_cap: usize::MAX,
+            direct_from: u64::MAX,
             parquet: Default::default(),
             gui: false,
             connect: None,
@@ -5333,6 +5629,7 @@ fn cassandra_live() {
             row_cap: usize::MAX,
             reuse_minutes: 0,
             list_cap: usize::MAX,
+            direct_from: u64::MAX,
             parquet: Default::default(),
             gui: false,
             connect: None,
@@ -5633,6 +5930,7 @@ fn mongodb_live() {
             row_cap: usize::MAX,
             reuse_minutes: 0,
             list_cap: usize::MAX,
+            direct_from: u64::MAX,
             parquet: Default::default(),
             gui: false,
             connect: None,
@@ -5756,6 +6054,7 @@ fn hana_types_text_export_and_libraries_live() {
             row_cap: usize::MAX,
             reuse_minutes: 0,
             list_cap: usize::MAX,
+            direct_from: u64::MAX,
             parquet: Default::default(),
             gui: false,
             connect: None,
@@ -6820,4 +7119,369 @@ fn update_documents(engine: DbEngine, var: &str, schema: &str, key: &str) {
     let said = format!("{refused:#}");
     assert!(said.contains("more than once"), "{label}: {said}");
     eprintln!("updated on {label}");
+}
+
+/// `fetch_batches` runs the statement once and streams it (it used to run it
+/// again per 50,000-row page with LIMIT/OFFSET), and its sink may talk to
+/// another server through the shared runtime, as a copy's target does: a
+/// sink called inside the reader's `block_on` panics there.
+/// `select` must yield the numbers 1 to `n`. `runs`, when given, is a
+/// statement whose first cell counts the SELECTs the session has run: it may
+/// grow by one only.
+fn exercise_read_once(
+    engine: DbEngine,
+    env_var: &str,
+    seed: &[&str],
+    select: &str,
+    n: i64,
+    runs: Option<&str>,
+) {
+    let Some((conn, pass)) = conn_from_env(env_var, engine) else {
+        eprintln!("skipped: {env_var} not set");
+        return;
+    };
+    let mut src = connect(&conn, Some(&pass), None).expect("connect");
+    let mut other = connect(&conn, Some(&pass), None).expect("connect a second time");
+    for sql in seed {
+        src.execute(sql).unwrap_or_else(|e| panic!("{sql}: {e:#}"));
+    }
+    let count_runs = |c: &mut Box<dyn octa::db::DbConnector>| {
+        runs.map(|sql| {
+            let t = c.query(sql).unwrap_or_else(|e| panic!("{sql}: {e:#}"));
+            let cell = t.rows[0].last().unwrap().to_string();
+            cell.parse::<i64>()
+                .unwrap_or_else(|_| panic!("{sql}: {cell}"))
+        })
+    };
+    let before = count_runs(&mut src);
+    let (mut sizes, mut seen) = (Vec::new(), Vec::new());
+    src.fetch_batches(select, 50_000, &mut |batch| {
+        other.query("SELECT 1")?;
+        sizes.push(batch.row_count());
+        for row in &batch.rows {
+            seen.push(match &row[0] {
+                CellValue::Int(v) => *v,
+                CellValue::Float(v) => *v as i64,
+                other => other.to_string().parse().expect("a number"),
+            });
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|e| panic!("{engine:?}: {e:#}"));
+    assert_eq!(
+        sizes,
+        [50_000, 50_000, (n - 100_000) as usize],
+        "{engine:?}"
+    );
+    seen.sort_unstable();
+    assert!(
+        seen == (1..=n).collect::<Vec<_>>(),
+        "{engine:?}: every number once"
+    );
+    if let (Some(before), Some(after)) = (before, count_runs(&mut src)) {
+        assert_eq!(after - before, 1, "{engine:?}: the statement ran once");
+    }
+}
+
+#[test]
+fn postgres_reads_once_live() {
+    // A sequence counts how often the rows were made: read once, it hands
+    // out 1 to n; read in pages, each page ran it again from where it was.
+    exercise_read_once(
+        DbEngine::Postgres,
+        "OCTA_TEST_POSTGRES_URL",
+        &[
+            "DROP SEQUENCE IF EXISTS public.octa_read_once",
+            "CREATE SEQUENCE public.octa_read_once",
+        ],
+        "SELECT nextval('public.octa_read_once') AS n FROM generate_series(1, 120003)",
+        120_003,
+        None,
+    );
+}
+
+#[test]
+fn mysql_reads_once_live() {
+    exercise_read_once(
+        DbEngine::MySql,
+        "OCTA_TEST_MYSQL_URL",
+        &[
+            "CREATE DATABASE IF NOT EXISTS octa_read_once_db",
+            "DROP TABLE IF EXISTS octa_read_once_db.items",
+            "CREATE TABLE octa_read_once_db.items (id BIGINT PRIMARY KEY)",
+            "SET SESSION cte_max_recursion_depth = 200000",
+            "INSERT INTO octa_read_once_db.items \
+             WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 120003) \
+             SELECT n FROM s",
+        ],
+        "SELECT id FROM octa_read_once_db.items",
+        120_003,
+        Some("SHOW SESSION STATUS LIKE 'Com_select'"),
+    );
+}
+
+#[test]
+fn mssql_reads_once_live() {
+    exercise_read_once(
+        DbEngine::Mssql,
+        "OCTA_TEST_MSSQL_URL",
+        &[
+            "IF OBJECT_ID('dbo.octa_read_once') IS NOT NULL DROP TABLE dbo.octa_read_once",
+            "CREATE TABLE dbo.octa_read_once (id BIGINT PRIMARY KEY)",
+            "WITH d(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM d WHERE n < 9) \
+             INSERT INTO dbo.octa_read_once \
+             SELECT 1 + a.n + 10 * b.n + 100 * c.n + 1000 * e.n + 10000 * f.n + 100000 * g.n \
+             FROM d a, d b, d c, d e, d f, d g \
+             WHERE a.n + 10 * b.n + 100 * c.n + 1000 * e.n + 10000 * f.n + 100000 * g.n < 120003",
+        ],
+        "SELECT id FROM dbo.octa_read_once",
+        120_003,
+        None,
+    );
+}
+
+#[test]
+fn clickhouse_reads_once_live() {
+    // Sorted at random, so every run of the statement orders its rows
+    // differently: pages of separate runs skip some and repeat others.
+    exercise_read_once(
+        DbEngine::ClickHouse,
+        "OCTA_TEST_CLICKHOUSE_URL",
+        &[],
+        "SELECT number + 1 AS n FROM numbers(120003) ORDER BY rand()",
+        120_003,
+        None,
+    );
+}
+
+/// The driver stops at 100 rows by itself and reads one packet per answer:
+/// long, wide and CLOB results have to arrive whole all the same.
+#[test]
+fn oracle_reads_whole_results_live() {
+    let var = "OCTA_TEST_ORACLE_URL";
+    let Some((conn, pass)) = conn_from_env(var, DbEngine::Oracle) else {
+        eprintln!("skipped: {var} not set");
+        return;
+    };
+    let mut c = connect(&conn, Some(&pass), None).expect("connect");
+    let numbers = |t: &DataTable| -> Vec<i64> {
+        t.rows
+            .iter()
+            .map(|r| r[0].to_string().parse().expect("a number"))
+            .collect()
+    };
+    let from = "FROM dual CONNECT BY LEVEL <=";
+    for (rows, columns) in [
+        // Around the first 100 and around a page.
+        (0, ""),
+        (99, ""),
+        (100, ""),
+        (101, ""),
+        (1100, ""),
+        (5234, ""),
+        // Wider than a packet from the first page on, and only later.
+        (300, ", RPAD(TO_CHAR(LEVEL), 4000, 'x') AS t"),
+        (
+            400,
+            ", RPAD('x', CASE WHEN LEVEL > 250 THEN 3999 ELSE 1 END, 'x') AS t",
+        ),
+        (
+            120,
+            ", RPAD('x', 4000) a, RPAD('y', 4000) b, RPAD('z', 4000) d, RPAD('w', 4000) e",
+        ),
+        (250, ", TO_CLOB(RPAD(TO_CHAR(LEVEL), 3000, 'x')) AS t"),
+    ] {
+        let sql =
+            format!("SELECT * FROM (SELECT LEVEL AS n{columns} {from} 6000) WHERE n <= {rows}");
+        let got = c.query(&sql).unwrap_or_else(|e| panic!("{sql}: {e:#}"));
+        assert_eq!(numbers(&got), (1..=rows).collect::<Vec<_>>(), "{sql}");
+        if columns.contains("TO_CHAR(LEVEL)") {
+            for (i, r) in got.rows.iter().enumerate() {
+                let text = r[1].to_string();
+                assert!(text.starts_with(&format!("{}x", i + 1)), "{sql}: row {i}");
+                assert!(text.len() >= 3000, "{sql}: row {i}");
+            }
+        }
+        // The session is still in step.
+        assert_eq!(numbers(&c.query("SELECT 5 AS n FROM dual").unwrap()), [5]);
+    }
+
+    // One run in a random order, read in batches: every row once.
+    let (mut seen, mut sizes) = (Vec::new(), Vec::new());
+    c.fetch_batches(
+        &format!("SELECT * FROM (SELECT LEVEL AS n {from} 120003) ORDER BY DBMS_RANDOM.VALUE"),
+        50_000,
+        &mut |b| {
+            sizes.push(b.row_count());
+            seen.extend(numbers(&b));
+            Ok(())
+        },
+    )
+    .expect("batches");
+    assert_eq!(sizes, [50_000, 50_000, 20_003]);
+    seen.sort_unstable();
+    assert!(seen == (1..=120_003).collect::<Vec<_>>(), "every row once");
+
+    // The driver leaves each query's cursor open, of which 300 are allowed.
+    for i in 0..400 {
+        let mut n = 0;
+        c.fetch_batches(&format!("SELECT {i} AS n FROM dual"), 10, &mut |b| {
+            n += b.row_count();
+            Ok(())
+        })
+        .unwrap_or_else(|e| panic!("read {i}: {e:#}"));
+        assert_eq!(n, 1);
+    }
+}
+
+#[test]
+fn trino_reads_once_live() {
+    // Sorted at random, as in `clickhouse_reads_once_live`.
+    exercise_read_once(
+        DbEngine::Trino,
+        "OCTA_TEST_TRINO_URL",
+        &[],
+        // `sequence` makes 10,000 values at most.
+        "SELECT a * 10000 + b + 1 AS n \
+         FROM UNNEST(sequence(0, 12)) AS x(a), UNNEST(sequence(0, 9999)) AS y(b) \
+         WHERE a * 10000 + b < 120003 ORDER BY random()",
+        120_003,
+        None,
+    );
+}
+
+/// Stop on both lanes, with sources that would run for minutes. Fast: the
+/// one INSERT is taken back, so the new table is there and empty. Universal:
+/// the batches written stay, and the report counts exactly those. Either way
+/// it ends within seconds: DuckDB reads the rest of the source's answer
+/// before it lets go, unless the source's server is told to stop too.
+#[test]
+fn a_stopped_copy_live() {
+    use octa::db::copy::{CopyLane, DbCopyEnd, Steer, choose_lane, copy_table};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    let end = |conn: &DbConnection, schema: &str, table: &str| DbCopyEnd {
+        ssh_secret: None,
+        conn: conn.clone(),
+        catalog: None,
+        schema: schema.into(),
+        table: table.into(),
+    };
+    let table = format!("octa_stopped_{}", std::process::id());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("to.sqlite");
+    rusqlite::Connection::open(&file).unwrap();
+    let path = file.to_string_lossy();
+    let sqlite = DbConnection::file("to".into(), "to", DbEngine::Sqlite, &path, true);
+    let mut targets = vec![(end(&sqlite, "main", &table), String::new())];
+    let mut sources = Vec::new();
+    if let Some((conn, pass)) = conn_from_env("OCTA_TEST_POSTGRES_URL", DbEngine::Postgres) {
+        let mut c = connect(&conn, Some(&pass), None).expect("connect");
+        c.execute(
+            "CREATE OR REPLACE VIEW public.octa_endless AS SELECT g AS id, md5(g::text) AS name \
+             FROM (SELECT generate_series(1, 200000000) AS g) s",
+        )
+        .expect("view");
+        sources.push((end(&conn, "public", "octa_endless"), pass.clone()));
+        targets.push((end(&conn, "public", &table), pass));
+    }
+    if let Some((conn, pass)) = conn_from_env("OCTA_TEST_MYSQL_URL", DbEngine::MySql) {
+        let mut c = connect(&conn, Some(&pass), None).expect("connect");
+        for sql in [
+            "CREATE DATABASE IF NOT EXISTS octa_stop",
+            "DROP TABLE IF EXISTS octa_stop.k",
+            "CREATE TABLE octa_stop.k (n INT)",
+            "INSERT INTO octa_stop.k WITH RECURSIVE r AS (SELECT 1 n UNION ALL \
+             SELECT n + 1 FROM r WHERE n < 1000) SELECT n FROM r",
+            "CREATE OR REPLACE VIEW octa_stop.octa_endless AS SELECT a.n AS id, b.n AS name \
+             FROM octa_stop.k a, octa_stop.k b, octa_stop.k c",
+        ] {
+            c.execute(sql).expect(sql);
+        }
+        sources.push((end(&conn, "octa_stop", "octa_endless"), pass.clone()));
+        targets.push((end(&conn, "octa_stop", &table), pass));
+    }
+    if sources.is_empty() {
+        eprintln!("skipped: neither OCTA_TEST_POSTGRES_URL nor OCTA_TEST_MYSQL_URL set");
+    }
+    for ((source, src_pass), (target, pass)) in sources
+        .iter()
+        .flat_map(|s| targets.iter().map(move |t| (s, t)))
+    {
+        let (from, to) = (source.conn.engine, target.conn.engine);
+        let what = format!("{from:?} -> {to:?}");
+        let fast = choose_lane(from, to) == CopyLane::Fast;
+        let (stop, written) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let pressed = Mutex::new(Instant::now());
+        let started = Instant::now();
+        let report = std::thread::scope(|s| {
+            s.spawn(|| {
+                // Universal: once a batch is in. Fast: well inside the INSERT.
+                let limit = Duration::from_secs(if fast { 3 } else { 60 });
+                while written.load(Ordering::Relaxed) == 0 && started.elapsed() < limit {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                *pressed.lock().unwrap() = Instant::now();
+                stop.store(true, Ordering::Relaxed);
+            });
+            let steer = Steer {
+                progress: &|n| written.store(n, Ordering::Relaxed),
+                stop: &stop,
+            };
+            let mode = DbWriteMode::Create;
+            copy_table(source, Some(src_pass), target, Some(pass), mode, steer)
+                .unwrap_or_else(|e| panic!("{what}: {e:#}"))
+        });
+        let took = pressed.lock().unwrap().elapsed();
+        println!("{what}: stopped after {took:?}, {report:?}");
+        assert!(report.stopped && report.created, "{what}: {report:?}");
+        let mut c = connect(&target.conn, Some(pass), None).expect("connect");
+        let n = c
+            .query(&format!("SELECT COUNT(*) FROM {}.{table}", target.schema))
+            .expect("count");
+        let CellValue::Int(there) = n.rows[0][0] else {
+            panic!("{what}: {:?}", n.rows[0][0]);
+        };
+        assert_eq!(there as usize, report.rows_copied, "{what}");
+        assert_eq!(there == 0, fast, "{what}");
+        c.execute(&format!("DROP TABLE {}.{table}", target.schema))
+            .expect("drop");
+        assert!(took < Duration::from_secs(10), "{what}: {took:?}");
+    }
+    for (source, pass) in &sources {
+        let mut c = connect(&source.conn, Some(pass), None).expect("connect");
+        let sql = match source.conn.engine {
+            DbEngine::MySql => "DROP DATABASE octa_stop",
+            _ => "DROP VIEW public.octa_endless",
+        };
+        c.execute(sql).expect("drop");
+    }
+}
+
+/// A script that starts with BEGIN has to reach the server, on the engines
+/// where a lone BEGIN is swallowed. These three have no such scripts, so the
+/// right answer is the server's own refusal; it used to be "done".
+#[test]
+fn a_begin_script_reaches_the_server_live() {
+    for (var, engine) in [
+        ("OCTA_TEST_CLICKHOUSE_URL", DbEngine::ClickHouse),
+        ("OCTA_TEST_TRINO_URL", DbEngine::Trino),
+        ("OCTA_TEST_EXASOL_URL", DbEngine::Exasol),
+    ] {
+        let Some((conn, pass)) = conn_from_env(var, engine) else {
+            eprintln!("skipped: {var} not set");
+            continue;
+        };
+        let mut c = connect(&conn, Some(&pass), None).expect("connect");
+        c.execute("BEGIN").expect("a lone BEGIN does nothing");
+        let err = c
+            .execute("BEGIN INSERT INTO octa_no_such_table VALUES (1); END")
+            .expect_err("the server has no such script");
+        let err = format!("{err:#}").to_lowercase();
+        assert!(
+            err.contains("syntax") || err.contains("mismatched input"),
+            "{engine:?}: {err}"
+        );
+    }
 }

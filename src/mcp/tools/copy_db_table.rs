@@ -118,7 +118,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         tgt_secret.as_deref(),
         mode,
         // No terminal to report into: the tool answers with the row count.
-        &|_| {},
+        octa::db::copy::Steer::NONE,
     )?;
     let mut answer = json!({
         "source": format!("{}.{} @ {}", source.schema, source.table, source.conn.name),

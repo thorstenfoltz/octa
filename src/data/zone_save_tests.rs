@@ -324,3 +324,84 @@ fn a_pending_edit_is_settled_with_the_column() {
     assert_eq!(t.get(0, 0), Some(&clock("2020-07-01T09:35:48+02:00")));
     assert_eq!(t.get(1, 0), Some(&clock("2020-07-01T10:00:00+02:00")));
 }
+
+/// The night the clocks go back in Berlin, as the readers hold it: the hour
+/// that runs twice carries its offset, every other cell is its clock alone.
+fn autumn() -> DataTable {
+    DataTable {
+        columns: vec![col(
+            "at",
+            r#"Timestamp(Microsecond, Some("Europe/Berlin"))"#,
+        )],
+        rows: [
+            "2024-10-27 01:00:00.000",
+            "2024-10-27 02:00:00.000+02:00",
+            "2024-10-27 02:00:00.000+01:00",
+            "2024-10-27 03:00:00.000",
+        ]
+        .map(|s| vec![clock(s)])
+        .into(),
+        ..DataTable::empty()
+    }
+}
+
+const AUTUMN_CLOCKS: [&str; 4] = [
+    "2024-10-27 01:00:00.000",
+    "2024-10-27 02:00:00.000",
+    "2024-10-27 02:00:00.000",
+    "2024-10-27 03:00:00.000",
+];
+
+/// ORC, ODS, Stata and SPSS wrote the two cells with an offset in UTC, 00:00
+/// and 01:00, into a column of Berlin clocks.
+#[test]
+fn the_repeated_hour_is_written_as_its_clock() {
+    let cells = |t: &DataTable| -> Vec<String> {
+        (0..t.row_count())
+            .map(|r| t.get(r, 0).unwrap().to_string())
+            .collect()
+    };
+    for save in [ZoneSave::Ask, ZoneSave::Lose, ZoneSave::Column] {
+        let mut t = autumn();
+        t.edits.insert((3, 0), clock("2024-10-27 02:00:00+01:00"));
+        let opts = ZoneOptions {
+            save,
+            ..ZoneOptions::default()
+        };
+        settle(&mut t, None, &opts);
+        assert_eq!(cells(&t)[..3], AUTUMN_CLOCKS[..3], "{save:?}");
+        assert_eq!(cells(&t)[3], "2024-10-27 02:00:00", "{save:?}");
+    }
+    // Parquet holds the zone, so there each cell keeps what tells it apart.
+    let mut t = autumn();
+    settle(&mut t, Some(&ParquetReader), &ZoneOptions::default());
+    assert_eq!(cells(&t), cells(&autumn()));
+}
+
+#[test]
+fn as_text_the_repeated_hour_reads_like_its_neighbours() {
+    let mut t = autumn();
+    fix(ZoneSave::Text, &t).apply(&mut t);
+    assert_eq!(
+        t.rows,
+        [
+            "2024-10-27 01:00:00.000+02:00",
+            "2024-10-27 02:00:00.000+02:00",
+            "2024-10-27 02:00:00.000+01:00",
+            "2024-10-27 03:00:00.000+01:00",
+        ]
+        .map(|s| vec![text(s)])
+    );
+}
+
+/// On the tab too, and undo brings the offsets back.
+#[test]
+fn undoing_a_lost_zone_brings_the_repeated_hour_back() {
+    let mut t = autumn();
+    fix(ZoneSave::Lose, &t).apply_undoable(&mut t);
+    assert_eq!(t.rows, AUTUMN_CLOCKS.map(|s| vec![clock(s)]));
+    t.undo();
+    let back: Vec<_> = (0..4).map(|r| vec![t.get(r, 0).unwrap().clone()]).collect();
+    assert_eq!(back, autumn().rows);
+    assert_eq!(t.columns, autumn().columns);
+}

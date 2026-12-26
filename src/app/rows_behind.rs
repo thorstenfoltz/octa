@@ -425,12 +425,10 @@ pub(crate) fn filters_for(
     if let Some((name, from, before)) = &figure.days {
         let col = source.columns.iter().position(|c| c.name == *name);
         if col.is_some_and(|c| is_date_type(&source.columns[c].data_type)) {
-            // An empty date is less than any other as text.
-            let first = match from {
-                Some(d) => predicate(CondOp::Ge, d.to_string()),
-                None => predicate(CondOp::NotEmpty, String::new()),
-            };
-            out.predicates.push((name.clone(), first));
+            if let Some(d) = from {
+                out.predicates
+                    .push((name.clone(), predicate(CondOp::Ge, d.to_string())));
+            }
             out.predicates
                 .push((name.clone(), predicate(CondOp::Lt, before.to_string())));
         } else {

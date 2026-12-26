@@ -86,8 +86,9 @@ arithmetic on the value itself; nothing is looked up and nothing leaves
 your computer. A correct IBAN can belong to a closed account, and a VAT
 number can pass its check digit without being registered. Only the EU's
 online VIES service knows that, and asking it would send your data out.
-For some countries (Spain, Greece, Ireland and a few more) Octa knows the
-shape but not a published check digit, so it checks the shape only.
+A few kinds of number have no published check digit, so only their shape is
+checked: French numbers with letters in the key, the personal codes of Latvia,
+Czech birth numbers from before 1954 and all numbers of Northern Ireland.
 
 **Phone numbers are not checked.** Telling a real number from a plausible
 one needs every country's numbering plan, a large dataset that changes
@@ -173,16 +174,21 @@ kind = "one_of"
 values = ["open", "closed"]
 ```
 
-`op` is one of `=`, `!=`, `<`, `<=`, `>`, `>=`. A compare rule without
-`other_column` or with an unknown `op`, and a `one_of` rule with no
-`values`, is reported as a rule that could not run.
+`op` is one of `=`, `!=`, `<`, `<=`, `>`, `>=`.
+
+A rule that cannot run is reported, never counted as passed: a compare rule
+without `other_column` or with an unknown `op`, a `one_of` rule with no
+`values`, a pattern that cannot be read, an unknown `kind`, or a setting the
+kind does not use. A file with a misspelt word (`[[rules]]`, `mim`) or with no
+rule at all is refused.
 
 **Load rules...** reads one back. Rules are stored by **column name**,
 not position, because a rules file outlives the table it was written
 from and an index stops meaning anything the moment a column moves.
 
-If a loaded file names a column this table does not have, the dialog
-says so and names the columns rather than dropping those rules quietly.
+If a loaded file holds rules that cannot run here, for example because this
+table does not have their column, the dialog says which ones and why rather
+than dropping them quietly.
 A rules file that half applies is worse than one that fails loudly.
 
 The same file runs from the command line:

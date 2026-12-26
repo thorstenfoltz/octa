@@ -90,11 +90,10 @@ impl SqlWorkspace {
     }
 
     /// Drop answers of servers nothing reads any more (see
-    /// [`super::RunDone::pushed`]).
+    /// [`super::RunDone::pushed`]). On the window's own connection, which
+    /// sees the same tables and waits for no worker.
     pub fn drop_pushed(&self, tables: &[String]) {
-        if let Ok(conn) = self.runner.lock() {
-            crate::sql::library::assign::drop_pushed(&conn, tables);
-        }
+        crate::sql::library::assign::drop_pushed(&self.conn, tables);
     }
 
     /// Take in what a [`Prepare`] did.

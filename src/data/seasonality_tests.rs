@@ -35,7 +35,7 @@ fn a_trend_plus_a_pattern_comes_apart_exactly() {
         assert!((d.trend[i].unwrap() - (100.0 + 2.0 * i as f64)).abs() < 1e-9);
         assert!(d.rest[i].unwrap().abs() < 1e-9, "month {i}");
     }
-    assert!(d.strength > 0.999, "{}", d.strength);
+    assert!(d.strength.unwrap() > 0.999, "{:?}", d.strength);
 }
 
 #[test]
@@ -53,14 +53,14 @@ fn a_spike_lands_in_the_rest_and_not_in_the_pattern() {
         .unwrap();
     assert_eq!(largest, 20);
     assert!(d.rest[20].unwrap() > 30.0);
-    assert!(d.strength < 0.9);
+    assert!(d.strength.unwrap() < 0.9);
 }
 
 #[test]
 fn a_series_without_a_pattern_has_no_strength() {
     let flat = monthly(48, &[0.0; 12]);
     let d = decompose(&flat, XAxisKind::Date, None).unwrap();
-    assert_eq!(d.strength, 0.0);
+    assert_eq!(d.strength, Some(0.0));
     assert!(d.seasonal.iter().all(|s| s.abs() < 1e-9));
 }
 
@@ -104,4 +104,59 @@ fn the_table_has_one_row_per_point_and_blanks_at_the_ends() {
     assert_eq!(t.rows[0][3], CellValue::Float(-6.0));
     assert_eq!(t.rows[6][2], CellValue::Float(112.0));
     assert_eq!(t.rows[6][4], CellValue::Float(0.0));
+}
+
+/// Row `i` was taken for month `i % 12`, so one missing month moved every
+/// later December to November's place.
+#[test]
+fn a_missing_month_leaves_the_others_in_their_place() {
+    for gone in [vec![17], vec![5, 30, 31]] {
+        let mut points = monthly(48, &PATTERN);
+        for g in gone.iter().rev() {
+            points.remove(*g);
+        }
+        let d = decompose(&points, XAxisKind::Date, None).unwrap();
+        assert_eq!(d.points.len(), points.len());
+        let months: Vec<usize> = (0..48).filter(|i| !gone.contains(i)).collect();
+        for (at, month) in months.iter().enumerate() {
+            let off = (d.seasonal[at] - PATTERN[month % 12]).abs();
+            assert!(
+                off < 0.05,
+                "without {gone:?}, month {month} is off by {off}"
+            );
+        }
+        assert!(d.strength.unwrap() > 0.99, "{:?}", d.strength);
+    }
+}
+
+/// Two seasons leave each place of the season one value, which it explains
+/// whatever it is.
+#[test]
+fn two_seasons_say_nothing_about_the_strength() {
+    let two = decompose(&monthly(24, &PATTERN), XAxisKind::Date, None).unwrap();
+    assert_eq!(two.strength, None);
+    let three = decompose(&monthly(36, &PATTERN), XAxisKind::Date, None).unwrap();
+    assert!(three.strength.unwrap() > 0.999);
+}
+
+/// Numbers without any pattern, from a fixed recipe: the strength stays low
+/// however short the history.
+#[test]
+fn noise_has_little_strength() {
+    let mut seed = 7u64;
+    let mut noise = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as f64 / (1u64 << 31) as f64
+    };
+    let mean = (0..200)
+        .map(|_| {
+            let points: Vec<[f64; 2]> = (0..36).map(|i| [i as f64, noise()]).collect();
+            let d = decompose(&points, XAxisKind::Numeric, Some(12)).unwrap();
+            d.strength.unwrap()
+        })
+        .sum::<f64>()
+        / 200.0;
+    assert!(mean < 0.25, "{mean}");
 }

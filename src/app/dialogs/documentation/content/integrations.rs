@@ -87,8 +87,9 @@ unlimited) and surfaces `truncated` / `total_rows_available` /
 `cell_truncated` flags so MCP clients know when there's more.
 
 Add Octa as an MCP server to any compatible client (Claude Desktop,
-Claude Code, MCP Inspector) pointing the `command` at the `octa`
-binary with `--mcp` as the argument.
+Claude Code, OpenAI Codex, GitHub Copilot, MCP Inspector) pointing the
+`command` at the `octa` binary with `--mcp` as the argument. Codex and
+Copilot have sections of their own below.
 
 In **Claude Code** this is a single command, where `--scope user`
 registers Octa for every project instead of just the current directory:
@@ -104,6 +105,8 @@ held to the same rule: `run_sql` reads only the tables it was given and
 cannot write a file, and `query_db` on a saved DuckDB or SQLite file reaches
 no other file. Without the flag the client is trusted, and a `COPY ... TO`
 in its SQL does write a file.
+An argument a tool does not have is refused by name, with the ones it
+takes, and nothing is run.
 `--mcp-tools` and `--mcp-without` (below) go in the same place. Claude
 Code stores the whole command line, so changing any of those flags
 later means `claude mcp remove octa --scope user` and adding it back,
@@ -162,6 +165,102 @@ owns the tool list, so a static filter is the only lever that works.
 
 The site's tool reference lists every tool, what it does and which
 group it is in.
+
+## Several servers side by side
+
+The flags make different versions of the same server, and one Octa
+can be registered several times under different names:
+
+- `octa`: `--mcp`, everything (89 tools, about 56,000 tokens).
+- `octa-read`: `--mcp --mcp-read-only`, everything that reads.
+- `octa-core`: `--mcp --mcp-tools core --mcp-read-only`, reading,
+  schemas, search and SQL in about 7,600 tokens.
+- `octa-db`: `--mcp --mcp-tools core,databases --mcp-read-only`, the
+  same plus your saved database connections.
+
+Leave `--mcp-read-only` out of `octa-core` if the agent may write:
+`run_sql` is a core tool, and without the flag its `COPY ... TO`
+writes a file. An agent that sees both `octa` and `octa-read` can
+still pick the one that writes, so turn on the version a project
+needs and leave the others off.
+
+In Claude Code, one name per version, in the scope it belongs to:
+
+```
+claude mcp add --scope user octa-core -- octa --mcp --mcp-tools core --mcp-read-only
+claude mcp add --scope project octa -- octa --mcp
+```
+
+In Claude Desktop, one entry per name under `mcpServers` in
+`claude_desktop_config.json`:
+
+```
+"octa-read": { "command": "octa", "args": ["--mcp", "--mcp-read-only"] }
+```
+
+## OpenAI Codex
+
+`codex mcp add` writes the server into `~/.codex/config.toml`:
+
+```
+codex mcp add octa -- octa --mcp
+codex mcp add octa-read -- octa --mcp --mcp-read-only
+```
+
+The same by hand, one table per version. `enabled = false` keeps an
+entry without starting it:
+
+```
+[mcp_servers.octa]
+command = "octa"
+args = ["--mcp"]
+enabled = false
+
+[mcp_servers.octa-core]
+command = "octa"
+args = ["--mcp", "--mcp-tools", "core", "--mcp-read-only"]
+```
+
+On Windows write the path in single quotes, which keep backslashes:
+`command = 'C:\Program Files\Octa\octa.exe'`. A `.codex/config.toml`
+in a project holds versions for that project only. `codex mcp list`
+and `codex mcp get octa` show what is registered, `codex mcp remove
+octa` takes it away.
+
+## GitHub Copilot
+
+**In VS Code** (Copilot Chat in Agent mode), put the servers into
+`.vscode/mcp.json` in the project, then click **Start** above each
+one:
+
+```
+{
+  "servers": {
+    "octa": { "command": "octa", "args": ["--mcp"] },
+    "octa-read": { "command": "octa", "args": ["--mcp", "--mcp-read-only"] }
+  }
+}
+```
+
+Each server starts and stops on its own, so only the running versions
+reach the agent.
+
+**In the Copilot CLI**:
+
+```
+copilot mcp add octa -- octa --mcp
+copilot mcp add octa-core -- octa --mcp --mcp-tools core --mcp-read-only
+```
+
+This writes to `~/.copilot/mcp-config.json` under `mcpServers`. For
+one repository, put the same block into `.mcp.json` at the project
+root, or `.github/mcp.json` to commit it; a name there wins over the
+same name in your own file. A `.vscode/mcp.json` carries over as it
+is, with `servers` renamed to `mcpServers`.
+
+The Copilot coding agent on github.com works in GitHub's own
+environment, where Octa is not installed, so this is for Copilot on
+your own machine.
 "#;
 
 pub const ASSISTANT: &str = r#"# Assistant
@@ -303,8 +402,8 @@ turn a server said nothing about cannot be counted.
 Two things keep it from being worse.
 
 **Tools are loaded when they are needed.** Describing all 93 tools
-costs about 57,700 tokens on every request, used or not. So the core
-group goes out in full, about 7,600 tokens: reading, schemas,
+costs about 58,500 tokens on every request, used or not. So the core
+group goes out in full, about 7,700 tokens: reading, schemas,
 counting, search, profiling and SQL, which is what most questions
 need. The rest are listed for the assistant by name only, grouped, and
 it loads a group when a job calls for one. You see it happen: an
@@ -365,7 +464,7 @@ Anthropic "Opus, deep" beside an Anthropic "Sonnet, quick" beside a local
 "Ollama, free". Switching model is then one click.
 
 Create and edit them under **Settings > Chat / Assistant > Model
-profiles** (the **Profiles...** button in the panel header goes straight
+profiles** (the **Settings** button in the panel header goes straight
 there). Each has a name, an optional description, a provider, a model, a
 temperature, and a thinking value. Your existing setup migrates into one
 profile automatically, so nothing changes until you add more.
@@ -406,7 +505,8 @@ What belongs in which field:
   use the provider's shared key.
 - **Allow writes**: a tick if this profile's assistant may change files,
   open tabs and writable database connections.
-- **Max tool iterations** (1 to 1,000), **Max response tokens**,
+- **Max tool iterations** (1 to 1,000; a reply that needs more stops and
+  says so, and you can ask it to continue), **Max response tokens**,
   **Result row limit** and **Export folder**: this profile's own values,
   or nothing for the value from Global options. **Unlimited** beside the
   tokens lets this model use as many as it can, and beside the rows
@@ -441,8 +541,8 @@ the provider's own error message, plus one line naming the field to fix.
 ## Open-weight models (OpenAI-compatible)
 
 The **OpenAI-compatible** provider is how you reach the open-weight
-models: DeepSeek, GLM, Kimi, Qwen, Nemotron, MiniMax, Muse, gpt-oss,
-Gemma. The model dropdown lists current ones, spelled the way
+models: DeepSeek, GLM, Kimi, Qwen, Mistral, Nemotron, MiniMax, Muse,
+gpt-oss, Gemma. The model dropdown lists current ones, spelled the way
 **OpenRouter** spells them, since that is the gateway most people point it
 at.
 
@@ -466,7 +566,8 @@ When it does not work, in order of how often each is the real cause:
   fields many gateways reject. Empty them on a 400.
 
 For a local server use the **Ollama** provider instead: it finds your
-installed models and can start the server.
+installed models (**Refresh models** after pulling a new one), and **Start
+Ollama** starts a server that is not running.
 
 Ollama talks over its own native endpoint, not the OpenAI-compatible one,
 so that Octa can ask for a **32k context window** on every turn. Ollama
@@ -494,9 +595,10 @@ an effort level, and the shape of what you type picks the knob Octa sends.
   `max` (the default depends on the model). A number is a thinking-token
   budget of at least 1024, and only some older models still take one. The
   others answer 400 to it.
-- **Gemini**: a level word, `minimal` / `low` / `medium` / `high`, on
-  current models. A number is a thinking-token budget on some older ones,
-  where 0 turns thinking off and -1 lets the model decide.
+- **Gemini**: a level word, `minimal` / `low` / `medium` / `high` /
+  `xhigh`, on current models. Which ones a model takes differs here too. A
+  number is a thinking-token budget on some older ones, where 0 turns
+  thinking off and -1 lets the model decide.
 - **OpenAI-compatible / Ollama**: an effort word; a number is passed
   through, since some gateways take one.
 
@@ -527,7 +629,8 @@ dropped, because its provider retired it, is taken out of your list.
 
 The list is a hand-editable `models.toml` beside your settings, and adding or
 removing names there works. Ordering it by hand does not: that order is
-rewritten on load.
+rewritten on load. After an edit, **Reload models.toml** under **Settings >
+Chat / Assistant** reads the file again without a restart.
 
 For Ollama the list comes from your local installation instead, newest pull
 first.
@@ -647,7 +750,7 @@ hf://datasets/)
 in buckets you
 have saved as a connection under **Settings > Cloud storage**; unsaved
 buckets are refused. New files go to the export directory
-(**Settings > Chat / Assistant > Export directory**, default ~/Downloads)
+(**Settings > Chat / Assistant > Export folder**, default ~/Downloads)
 unless you ask for another place. It can read, query (SQL), profile,
 convert, chart, and write data through the same tools the MCP server
 exposes.
@@ -763,7 +866,7 @@ Tick **Allow writes** on a profile to let it edit in place:
 
 Before the assistant (or a schema-changing database save) overwrites an
 existing file, Octa first copies it to a timestamped .bak sidecar next to it
-(**Back up before modifying**, on by default, under **Settings > Chat /
+(**Back up files before modifying**, on by default, under **Settings > Chat /
 Assistant**). Routine manual saves are not backed up.
 
 ## Sessions
@@ -984,8 +1087,8 @@ CockroachDB, YugabyteDB, MySQL, SAP HANA, MongoDB and Cassandra, how to
 encrypt (see **Encryption (SSL mode)** below). The Database field does double duty
 on several engines: the Oracle **service name**, the Trino **default
 catalog**, the Athena **Glue database**, the Databricks SQL warehouse id,
-the BigQuery project id (the project browsed; queries run in **Billing
-project** when that is set, see **Browsing**), the SAP HANA **tenant
+your own BigQuery project id (every query runs in it; more projects for the
+tree go under **Also show projects**, see **Browsing**), the SAP HANA **tenant
 database**, the Cassandra
 **keyspace**, the MongoDB or Cosmos DB database to list, the DynamoDB
 **region** or the Firestore **project**; the Snowflake account comes
@@ -1067,11 +1170,14 @@ decimals become NUMBER rather than BINARY_DOUBLE, which Octa could not
 read back. A statement you run in the SQL panel is committed when it
 succeeds, as on every other engine, so there is nothing left to ROLLBACK.
 
-**Three limitations of the young driver.** A result stops at 100 rows:
-the driver never asks for the next batch, so opening a table, a SQL panel
-query, an export and a copy each see at most 100 rows of an Oracle result,
-and nothing says the rest is missing (SELECT COUNT(*) tells you how many
-there are). A statement the server rejects ends the connection and
+**Four limitations of the young driver.** One answer has to fit into
+64 KB, so a table with long text columns reads more slowly, and a single row
+over that, or wide rows together with a CLOB or BLOB column, end in an error
+(leave some columns out). A result is never cut short without an error.
+Appending a very large open table with Save to database is refused, since
+Oracle hangs up after about 300 statements in one transaction; nothing is
+written then. Load into database, a copy, Create new and Replace write in
+smaller steps. A statement the server rejects ends the connection and
 reports generic text instead of the ORA- reason
 (Octa reconnects on the next action, so nothing wedges, but the reason is
 lost - check it in SQL*Plus when it matters). And BINARY_FLOAT /
@@ -1170,7 +1276,7 @@ the username empty for a server without sign-in.
 
 **What you see.** A database is a schema and a collection a table (admin,
 local, config and system collections are left out). A collection opens in
-the **JSON view** with its documents as they are; **View > Table** shows one
+the **JSON view** with its documents as they are; **View > Table view** shows one
 column per top-level field, a nested object or array as JSON text, an
 ObjectId as its 24 hex digits, a Decimal128 as an exact decimal. A tab holds
 the first **Live database page size** documents (Settings > Performance,
@@ -1280,7 +1386,7 @@ endpoint's name. OpenSearch Serverless is not supported.
 
 **What you see.** One schema, `main`, holding the indices, aliases and data
 streams (hidden ones, starting with a dot, are left out). An index opens in
-the **JSON view**, `_id` first; **View > Table** shows one column per
+the **JSON view**, `_id` first; **View > Table view** shows one column per
 top-level field, and **Load all rows** is greyed, as for MongoDB. **Show
 metadata...** lists the mapping's fields and types.
 
@@ -1320,7 +1426,7 @@ takes an access key: the access key id as username, the secret access key as
 password. DynamoDB Local accepts any key.
 
 **What you see.** One schema, `main`, holding the tables. A table opens in
-the **JSON view** with its key first; **View > Table** shows one column per
+the **JSON view** with its key first; **View > Table view** shows one column per
 top-level attribute. Numbers keep every digit, sets read as arrays, binary
 as base64 text. **Load all rows** is greyed. DynamoDB bills a Scan by what
 it reads, and counting a table's items scans all of it. **Show metadata...**
@@ -1436,7 +1542,8 @@ token, a key, a browser sign-in, or ambient cloud credentials). The engine
 picker gates which methods are offered:
 
 - **Password** - a username and password, stored in the system keyring,
-  never in `settings.toml`. Most engines offer it; BigQuery has none.
+  or in `settings.toml` as plain text when there is none. The same goes
+  for every other secret of a connection. Most engines offer it; BigQuery has none.
 - **AWS IAM (RDS)** (PostgreSQL / MySQL / Redshift) - a token minted per
   connection via the aws CLI (`aws rds generate-db-auth-token`); sign in
   first with `aws sso login`. Or fill the **IAM Identity Center** fields
@@ -1536,10 +1643,11 @@ sign in:
   Windows.
 - **Private key file** takes the path to your key, for example
   ~/.ssh/id_ed25519 - the private one, not the .pub. An encrypted key's
-  passphrase goes below it and is kept in your system keyring, in an
-  entry separate from the database password.
-- **Password** is your account password on the bastion, also kept in the
-  keyring. Many hardened bastions refuse passwords and want a key.
+  passphrase goes below it and is kept in your system keyring (or
+  settings.toml, as plain text, when there is none), in an entry
+  separate from the database password.
+- **Password** is your account password on the bastion, kept the same
+  way. Many hardened bastions refuse passwords and want a key.
 
 Octa opens the SSH connection the first time you use the database
 connection, binds a port on 127.0.0.1 and forwards it to the real server.
@@ -1682,7 +1790,13 @@ settings as `sslmode=`, `sslrootcert=` (the CA file) and `hostaddr=`
 
 **File > Databases** toggles a sidebar tree of your connections:
 expand one to list its schemas, expand a schema to list tables, click a
-table to open its first rows in a tab. Connections are reused across
+table to open its first rows in a tab. A schema lists every one of its
+tables, also on servers that hand the list out a page at a time (Athena
+sends 50 at once, Cosmos DB and BigQuery page theirs too). Views are listed with the tables
+and carry a dimmed **view** after their name (materialised views too). A
+plain name is a table. A view opens like a table, and the server builds
+its rows from the view's query when you open it. The table picker for a
+database file marks views the same way. Connections are reused across
 listings, table opens, and server queries, so browsing several servers
 side by side stays snappy. Right-click a table for **Show metadata...**,
 which opens a read-only tab with its columns; on Databricks it runs
@@ -1715,15 +1829,17 @@ collections; Elasticsearch, OpenSearch and DynamoDB keep everything under
 one schema, `main`.
 
 **BigQuery public datasets.** BigQuery runs every query, a plain `SELECT`
-too, as a job, and a job runs in a project that pays for it: **Billing
-project** in the connection form, or the Database project while that is
-empty. Anyone may read `bigquery-public-data`, but nobody except Google may
-run a job there, so a connection with only that in Database fails with "User
-does not have bigquery.jobs.create permission". Put `bigquery-public-data` in
-Database and a project of your own in Billing project: the tree lists the
-public project beside yours (Google's own project list leaves it out), with
-every dataset, and queries run and are billed in your project. From the
-command line, `--add-connection` takes `billing_project=`.
+too, as a job, and Octa runs every job in the Database project, your own,
+which pays for it. Google's project list names only the projects you belong
+to, so a public one such as `bigquery-public-data` is missing from the tree:
+name it under **Also show projects** in the connection form (several
+separated by commas) and the tree lists it beside yours, with every dataset.
+Nobody except Google may run a job in `bigquery-public-data`, so it never
+goes in Database ("User does not have bigquery.jobs.create permission").
+From the command line, `--add-connection` takes `also_show=`, several
+separated by `;`. A connection saved before 0.23.2 with a **Billing
+project** is moved over at start: that project becomes Database and the old
+Database project goes under Also show projects.
 
 **Hide a connection** you rarely open: right-click it and choose **Hide**.
 It leaves the tree, and a greyed **Hidden (n)** line at the bottom counts
@@ -1969,12 +2085,52 @@ any two of the twenty-two engines, either direction, via two lanes (the dialog s
   streams server-to-server through DuckDB, no row cap, no memory
   blow-up; Postgres writes use the binary COPY protocol.
 - **Universal** - any other pair (a warehouse, ClickHouse, Exasol, SQL
-  Server, Oracle, CockroachDB, SAP HANA, the document stores): Octa pulls the
-  source in batches and writes them to the target. Slower, but works for
+  Server, Oracle, CockroachDB, SAP HANA, the document stores): Octa runs the
+  source query once and writes its rows to the target in batches as they
+  arrive, so a warehouse bills one query, not one per batch. Slower, but works for
   every combination, and Update matching rows always takes it. A Cassandra
   target takes Append and Update matching rows, into a table that exists; a MongoDB or Firestore target is a collection, an
   Elasticsearch or OpenSearch target an index, a Cosmos DB target a
   container.
+
+Append matches the columns by name, not by their order, and capitals do not
+matter. A source column the target does not have is refused.
+
+A copy of a table onto itself is refused, also when source and target are two
+connections to the same database.
+
+An empty table can be copied too: Create new and Replace make the target table
+with its columns and no rows. An empty collection or index of a document store
+has no columns, so there the copy says so instead.
+
+Before a copy starts, Octa asks the source how many rows the table has and looks
+whether the target table exists. It starts at once when there is nothing to
+warn about. Otherwise the window shows what it found and waits for **Start
+now**. That happens when:
+
+- the table has more rows than **Ask before database copies over (rows)**
+  (Settings > Performance, 10,000,000 by default)
+- the server does not say how many rows there are. Octa takes the number from
+  the server's own statistics and never counts a table on a server, since that
+  reads all of it and may cost money. DuckDB and SQLite files are counted.
+- **Replace** would delete a table that exists
+
+The summary also says when the source's provider charges for reading.
+
+The window names the setting and its current number below the summary. The limit
+stops no copy, it only decides when the summary comes first. `0` shows it every
+time.
+
+While it runs, the window shows the time and, on the universal lane, the rows
+written so far. The fast lane hands everything to one statement and reports no
+rows on the way. **Stop** ends the copy and says what is in the target. On the
+universal lane the batches already written stay. On the fast lane the rows are
+taken back, so a new table is there but empty. A stopped **Replace** has
+already deleted the old table, and the message says so. A stopped copy cannot
+go on where it stopped: use **Replace** to start over, or **Update matching
+rows**. Closing the window or quitting Octa stops the copy in the same way.
+All three ask first once it has run for more than a minute. To keep it running
+out of the way, minimise the window.
 
 The target connection needs **Allow writes**. Agents can do the same via
 the `copy_db_table` tool.
@@ -1986,17 +2142,24 @@ table and **Export to file...**, which starts with just that table ticked).
 Tick the tables you want, choose a folder and a format, and **Export**: each
 table becomes one file named after it.
 
+**Where** picks **This computer** or one of your saved cloud or SFTP
+connections that has **Allow writes**. For a cloud connection, type the
+folder inside it (empty is its top folder); the full address is shown under
+the field. Each file is written here first and uploaded the moment it is
+complete, then deleted here, so the cloud folder only ever sees whole files.
+
 - **Formats**: Parquet (small, keeps the column types), CSV, TSV and JSON
   Lines. CSV uses the separator, decimal mark and quoting set under
   **Settings > Saving files > Write options**.
-- **Any size**: each table is read page by page and written as it arrives, so
-  a table with millions of rows never has to fit in memory.
+- **Any size**: each table is read with one query and written as its rows
+  arrive, so a table with millions of rows never has to fit in memory.
 - **Nothing lost by accident**: a table whose file is already in the folder is
   skipped unless **Replace files that are already there** is ticked, and a file
-  is only put in place once it is complete.
+  is only put in place once it is complete. When Octa cannot find out whether a
+  cloud folder holds the file, that table fails instead.
 - **One failure does not stop the rest**: the summary names each table that
-  failed and why. **Stop** ends the run after the current page; finished files
-  stay.
+  failed and why. **Stop** ends the run after the current batch of rows;
+  finished files stay.
 
 Reading needs no **Allow writes**: the export only reads from the server. With
 a database table open, the **Export database tables...** shortcut (unbound by
@@ -2187,6 +2350,9 @@ octa --db-query "SELECT * FROM public.users LIMIT 10" --db warehouse
 octa --db-write-table staging.users --db warehouse users.parquet
 ```
 
+The last column of `--db-tables`, `kind`, says `table` or `view`. The tool
+`list_db_tables` gives a view `kind: "view"` and a table no `kind`.
+
 On Snowflake, Databricks and BigQuery, `--db-catalog NAME` picks the
 catalog for `--db-tables` and `--db-write-table`; without it
 `--db-tables` lists the catalogs themselves. The other six engines have
@@ -2330,7 +2496,7 @@ result from the server.
 
 On a database tab that does not hold every row, sorting and every filter
 that hides rows run on the database over the whole table: the sort (column
-header, **Edit -> Sort**, **Sort by several columns...**, the sort an Ask
+header, **Edit -> Sort rows**, **Columns -> Sort by columns...**, the sort an Ask
 question sets), the value filters, the comparison filters and the search box
 in Filter mode become the query that pages the tab. Scrolling then pages
 through that result, and **Load whole table** loads it. The line above the
@@ -2725,7 +2891,8 @@ or remove one. Connection names are unique too, ignoring capitals.
 **SFTP** asks for the host, the port (22 unless told otherwise), your user
 name and how to sign in: your SSH agent, a private key file (with its
 passphrase if it has one) or a password. Passwords and passphrases go into
-the system keyring. Octa checks the server against `~/.ssh/known_hosts`: a
+the system keyring, or into `settings.toml` as plain text when there is none.
+Octa checks the server against `~/.ssh/known_hosts`: a
 server it has never seen is refused unless you tick **Accept a new host
 key**, and a server whose key has changed is always refused. **Start
 folder** is where the sidebar opens, for example `/home/anna`.
@@ -2871,21 +3038,57 @@ source's name (`data/sales.csv` from a bucket becomes `home/anna/sales.csv`
 on a server that starts in /home/anna), until you type into the path
 yourself. A connection to a whole account keeps the source's path. A folder source needs a destination ending in `/` and
 its shape is recreated underneath. Several selected objects also need a
-folder destination, and each keeps its own name in it; two with the same
-filename overwrite one another rather than being renamed.
+folder destination, and each keeps its own name in it. When two have the same
+filename, the later ones get a number (`report.csv`, `report_2.csv`).
+
+Before a copy or move starts, Octa looks at both sides. It starts at once when
+nothing gets overwritten and the size is under **Ask before cloud copies over
+(GB)** (Settings > Performance, 10 by default). Otherwise the window first shows
+what is ahead and waits for **Start now**:
+
+- the number of files and their size
+- whether the provider copies them itself or everything goes through this
+  computer, where the provider may charge for data that leaves its cloud
+- how many files at the destination get overwritten, and how many are already
+  there unchanged and left out
+
+The window names the setting and its current number below the summary. The limit
+stops no copy, it only decides when the summary comes first. `0` shows it every
+time.
+
+While it runs, the window shows the files and the size done so far.
+**Stop** ends the work. Files already done stay, a file that is only half
+through is given up, and one the provider copies itself is finished first.
+Start again to go on with the rest. Closing the window or quitting Octa stops
+the work in the same way. All three ask first once it has run for more than a
+minute. To keep it running out of the way, minimise the window.
 
 Once the operation has run, the **Cancel** button becomes **Done**.
 
 Within one bucket the provider copies **server-side**, so no bytes pass
-through Octa and a huge object costs one API call. An SFTP server has no
-copy of its own, so there the bytes pass through Octa. Across buckets,
-accounts or providers (S3 to GCS, or a bucket to an SFTP server) the
-object is **streamed** in 8 MiB blocks into the destination, so memory
-does not grow with the object.
+through Octa and a huge object costs one API call (an S3 object over 5 GB
+is copied in parts, still on the server). An SFTP server has no copy of
+its own, so there the bytes pass through Octa. Between two buckets of one
+provider (S3 on one service, Google Cloud, two containers of one Azure
+account signed in with the account key) the provider copies too, when the
+destination's sign-in may read the source. Everything else (S3 to GCS, a
+bucket to an SFTP server, two Azure accounts) is **streamed** in 8 MiB
+blocks into the destination, as many at once as the connection's
+**Parallel connections** allow, so memory does not grow with the object.
 
 A move is a copy then a delete, because object stores have no rename.
-The delete only runs once every copy succeeded, so an interrupted move
-leaves the source intact.
+In a folder, each file is deleted at the source as soon as it has arrived,
+never before. When a big move between two clouds stops partway, every file is
+whole in one of the two places; run the move again and it goes on with the
+rest. A file that lands in the source folder meanwhile stays there. Within one
+bucket or one SFTP server, a move that would put a file where another file of
+the same folder still is, is refused.
+
+A file that changes while it is being moved is not deleted, and the move says
+so. The same happens when source and target are one place reached through two
+connections (`localhost` and `127.0.0.1`, for example), so a move onto itself
+loses nothing. A move needs **Allow writes** on both connections, because it
+deletes at the source.
 
 Pressing **Delete** (`Entf` on a German keyboard, or `Backspace` on a Mac
 keyboard without a forward-delete) with objects selected and the pointer
@@ -2899,8 +3102,12 @@ no trash. The dialog warns, and warns differently for a folder.
 The connection's own **Allow writes** applies, as for saving. With it
 off the dialog refuses before touching anything.
 
-One operation covers at most 10,000 objects: a folder move cannot be
-resumed, so Octa stops before starting rather than halfway.
+A folder may hold any number of objects. A folder copy leaves out every
+object the destination already holds unchanged (the same size, written after
+the source last changed), so a copy that stopped partway goes on where it
+stopped when you run it again. The summary says how many were already there.
+One object picked by name is always copied, and a move leaves nothing out:
+since it deletes the source, it copies every file.
 
 The same operations exist without the GUI: `octa --cloud-copy`,
 `--cloud-move`, `--cloud-delete`, `--cloud-ls`, `--cloud-get`,
@@ -2946,7 +3153,8 @@ To save back to the object, turn on **Allow writes on this connection**
 for the connection it came from, in **Settings > Cloud storage**. Writing
 is permitted per connection and nowhere else. There is no second switch.
 Then **Save** writes the tab back to its original object. Uploads run in
-the background, in blocks, so a big file never has to fit in memory, and
+the background, in blocks sent several at once, so a big file never has to
+fit in memory, and
 the status bar reports success or failure. The checkbox is off for every
 new connection, so only the connections you opt in are writable.
 
@@ -2997,6 +3205,27 @@ only part of its file uploads only those rows. The dialog says so and
 offers **Load all rows**. A large-file tab uploads the whole file as CSV,
 TSV, Parquet, JSON or JSON Lines. On the command line: `octa --cloud-put
 FILE --to URL`.
+
+## Load a file into a database
+
+Right-click a file in the cloud tree and pick **Load into database...** to
+write it into a table of one of your database connections without opening
+it. The **Load into database...** shortcut (unbound by default) does the same
+for the cloud file in the active tab. It is the window that copies a table
+between connections: pick the target connection (it needs **Allow
+writes**), the schema, the table name (it starts as the file's name) and a
+mode, **Create new**, **Append**, **Replace** or **Update matching rows**.
+
+**Load** downloads the file in blocks and writes every row, with no row
+limit. A Parquet file goes in as it is. Any other file is read the way Open
+reads it, so its columns get the types Octa shows (a postcode `01067` stays
+text), and turned into a temporary Parquet file first, held in memory once
+while that happens. Into PostgreSQL, MySQL/MariaDB, Redshift or YugabyteDB,
+DuckDB writes the rows straight into the server. Into any other engine, and
+for **Update matching rows**, Octa writes batches of 50,000 rows, the first
+with the chosen mode, the rest appended. **Append** matches the columns by
+name, not by their order, and a column the table does not have is refused. The
+downloaded copy and the temporary file are deleted afterwards.
 
 ## Connection status
 
@@ -3124,7 +3353,8 @@ The sections, in the order the dialog shows them:
   the date format banner, **Detect times and durations on open** (on),
   **Trim whitespace on load** and its banner, **Clean headers on load**,
   **Offer repair on malformed files**, **Ask about redirects**, how many
-  Excel sheets open at once, how many tables the table picker shows, and
+  Excel sheets open at once, how many tables the table picker shows, how
+  many tables of a Word or Writer document open on their own, and
   **Explain large-file mode before opening**.
 - **Saving files**: **Auto-save** (on/off + interval in minutes), the two
   **Save as** questions (which rows while a filter is on, open the new
@@ -3172,7 +3402,7 @@ The sections, in the order the dialog shows them:
     SQL compares the clocks shown) and **Joins compare dates by the moment**
     (on by default: 09:00 in Berlin finds 07:00 in UTC in summer).
   - **Other open tabs**: query other open tabs, and the row limit above
-    which a tab gets a Register button instead.
+    which a tab is left out.
   - **Query history**: keep the queries you run, how many, and whether a
     query picked from History or inserted from Snippets replaces the editor
     text (off: it is added below).
@@ -3189,7 +3419,9 @@ The sections, in the order the dialog shows them:
     **Size
     limit for fetched tables** (1 GB, in MB or GB, or **Unlimited**),
     **Objects listed in a cloud folder at most** (100,000, or **Unlimited**,
-    past which a cloud library reading subfolders stops and says so) and
+    past which a cloud library reading subfolders stops and says so),
+    **Read Parquet in the bucket from (MB)** (64, from which size a cloud
+    library reads only what a query needs instead of downloading it whole) and
     **Folder for fetched tables** (Choose folder / Use default).
 - **MCP**: default row limit (with **Unlimited** toggle) and per-cell
   byte cap for the `octa --mcp` server. Read at server startup, so
@@ -3222,19 +3454,24 @@ The sections, in the order the dialog shows them:
   folder, then panel position, backups before modifying, Markdown in
   replies, **Ask sends example values** (off by default), **Questions Ask
   remembers** (50, and 0 keeps none), **Apply writing changes directly**,
-  the tool-call audit log and which tools the assistant may use)
+  the tool-call audit log and from which size it warns, whether an
+  exported chat carries **Show what happens**, and which tools the
+  assistant may use)
   and **API keys**. See the **Assistant** section.
 - **Cloud storage**: the per-connection **Allow writes** and **Ask before
   the Assistant uses this connection** switches and your saved S3 / Azure /
-  GCS / SFTP / WebDAV connections (with their credentials). The `::` handle
-  and the arrows change the order. See the **Cloud Storage** section.
+  GCS / SFTP / WebDAV / Hugging Face connections (with their credentials),
+  each with its own **Parallel connections** if you like (empty uses the
+  general setting). The `::` handle and the arrows change the order. See the **Cloud Storage** section.
 - **Databases**: your saved database connections and DuckDB / SQLite
   files: engine, host, port, database, user, sign-in, the jump host,
   **Allow writes**, **Ask before the Assistant uses this connection**, the
   query timeout, for MongoDB **DNS seed list (mongodb+srv)** and **Auth
   database**, and, for PostgreSQL, Redshift, CockroachDB, YugabyteDB, MySQL,
   SAP HANA, MongoDB and Cassandra, **SSL mode**, **CA file** and **Connect
-  via**. **Confirm
+  via**. BigQuery has **Also show projects**, SQL Server **Read
+  datetimeoffset as a timestamp (UTC)**, and Elasticsearch, OpenSearch and
+  ClickHouse **Send the password over plain HTTP** (off). **Confirm
   database write-back**, **Run analyses on the database** and **Refuse
   column changes in database files** are there too (the last one, on by
   default, refuses a save that adds or removes columns in a SQLite,
@@ -3267,7 +3504,13 @@ The sections, in the order the dialog shows them:
   the size from which a file opens in large-file mode, the Multi-search
   file cap, files per folder for Compare folders, chart points and
   categories, the cloud folder union cap and parallel cloud connections, and
-  the **Change type** date layout sample.
+  the **Change type** date layout sample, the entries one box of the Graph
+  view shows, and the rows per table the Personal data map reads. Two more decide when a copy shows a
+  summary and waits for **Start now**: **Ask before cloud copies over (GB)**
+  (default 10) and **Ask before database copies over (rows)** (default
+  10,000,000). They stop no copy. Whatever they say, a copy that overwrites or
+  replaces something, or whose size is unknown, always shows the summary. `0`
+  shows it every time.
 - **Window**: initial size, start maximised, open files in the running
   Octa, the **Read-only mode notice**, and the finish notification.
   **Open files in the running Octa** (default on) sends a file opened
@@ -3295,7 +3538,7 @@ The sections, in the order the dialog shows them:
 
 ## Themes
 
-Seventeen themes under **Appearance > Default theme**, five light and twelve
+Seventeen themes under **Appearance > Theme**, five light and twelve
 dark. A theme changes colours only.
 
 Light:
@@ -3369,7 +3612,8 @@ Everything else Octa keeps lies in the same folder: `models.toml`,
 snippets, questions you asked), `state/` (recent files, last session, search
 history), `recipes/`, `versions/`, `cache/` (fetched library tables, reference
 data, text recognition models), `logs/` and `backups/` (copies of a
-settings.toml that could not be read, the newest five). Up to version 0.23.0
+settings.toml, history or other own file that could not be read, the newest
+five of each). Up to version 0.23.0
 most of these lay side by side; Octa moves them at the next start and
 overwrites and deletes nothing. Folders you chose yourself stay where they are.
 
@@ -3586,6 +3830,9 @@ reads a version number and nothing else: the check never downloads a binary
 and never installs anything on its own. If GitHub cannot be reached, or you
 already have the newest version, Octa stays quiet - a failed check at launch
 is not worth a pop-up.
+
+Behind a company proxy, set the environment variable `HTTPS_PROXY` (or
+`ALL_PROXY`; `NO_PROXY` names the hosts that go without it) before Octa starts.
 
 Turn it off and Octa never contacts GitHub unless you ask it to through
 **Help > Check for updates**, which still works exactly as before. A
@@ -3807,9 +4054,9 @@ the feature:
 | A library over a PostgreSQL or Redshift connection, or copy a table from or to one | `postgres` | 15 to 19 MB |
 | A library over a MySQL connection, or copy a table from or to one | `mysql` | 14 to 19 MB |
 | A library over a SQLite file | `sqlite` | 13 to 17 MB |
-| A Delta or Iceberg table in a cloud library: S3 or Google Cloud | `httpfs` | 6 to 17 MB |
-| A Delta or Iceberg table in a cloud library: Azure | `azure` | 6 to 15 MB |
-| A Delta or Iceberg table in a cloud library: S3 with a profile or SSO | `aws` | 16 to 23 MB |
+| A Delta or Iceberg table, or large Parquet, in a cloud library: S3 or Google Cloud | `httpfs` | 6 to 17 MB |
+| A Delta or Iceberg table, or large Parquet, in a cloud library: Azure | `azure` | 6 to 15 MB |
+| A Delta or Iceberg table, or large Parquet, in a cloud library: S3 with a profile or SSO | `aws` | 16 to 23 MB |
 | A query of yours that uses one, such as `read_xlsx` or an `https://` address | `excel`, `httpfs`, ... | varies |
 
 They come from `extensions.duckdb.org`. The request names the DuckDB version
@@ -3870,12 +4117,14 @@ host and any common prefix), and the default path it reads. Pick how
 it authenticates - none, a bearer token, a key in a header, a key in
 a query parameter, or a username and password - and put the
 credential in. The credential goes to your operating system's
-keyring, never into the settings file.
+keyring, or into the settings file as plain text when there is none.
 
 Press **Test**. It fetches the first page and reports how many rows
 came back and what columns they make, without saving anything. It
 also lists every array of objects it found in the response, so you
-can pick which one holds the rows instead of typing a path.
+can pick which one holds the rows instead of typing a path. Leave the path
+empty and Octa takes the list of objects nearest the top of the response. With
+pagination on it looks deeper too, and an empty list ends the read.
 
 **Ask before the Assistant uses this endpoint**, on by default, makes the
 assistant ask you before it calls the endpoint, once per chat. Off, it
@@ -3898,14 +4147,28 @@ than resolved by their order.
 - **Page number** walks `?page=1`, `?page=2`, ... and stops on the
   first empty page.
 - **Offset and limit** walks `?offset=0&limit=100`, ... and stops on
-  a short page.
+  an empty page or one shorter than those before.
 - **Cursor in the response** reads a cursor from a path in the body
   and sends it back as a parameter, stopping when it is gone.
-- **Link header** follows `Link: <...>; rel="next"`.
+- **Link header** follows `Link: <...>; rel="next"`, a full address or
+  only its end, on the host you saved.
+
+With the first two, a 404 after at least one page also ends the read and
+keeps the rows. A server may send fewer rows per page than you asked for:
+**Offset and limit** counts the rows that really arrived. The same page sent
+again ends the read, and its rows are kept once.
+
+A server that asks to slow down (HTTP 429, or 503 with a `Retry-After`)
+is asked again after the time it names, or after 1, 2, 4, 8 and 16
+seconds. After six tries, or when it wants more than a minute, the read
+ends with the server's answer.
 
 Reading also stops at the row cap under Settings > Performance and at
 a fixed page ceiling. When it stops on a limit the status bar says
 so: a truncated table that looks complete is worse than a slow one.
+
+To stop a read, press **Cancel** in the status bar. Nothing is opened, and
+a tab you were refreshing keeps the rows it has.
 
 ## Opening one
 

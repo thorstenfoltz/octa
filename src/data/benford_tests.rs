@@ -52,6 +52,10 @@ fn leading_digit_ignores_sign_and_scale() {
     assert_eq!(first_digit(-412.0), Some(4));
     assert_eq!(first_digit(0.00072), Some(7));
     assert_eq!(first_digit(9.999), Some(9), "must not round up to 10");
+    for (text, digit) in (1..=9).flat_map(|d| (1..=12).map(move |z| (format!("{d}e-{z}"), d))) {
+        assert_eq!(first_digit(text.parse().unwrap()), Some(digit), "{text}");
+    }
+    assert_eq!(first_digit(1e300), Some(1));
     assert_eq!(first_digit(0.0), None);
     assert_eq!(first_digit(f64::NAN), None);
 }

@@ -109,6 +109,13 @@ impl SettingsDialog {
                         ui.label(t("db.test_running"));
                     }
                     if ui
+                        .button(t("my_address.menu"))
+                        .on_hover_text(t("my_address.menu_hint"))
+                        .clicked()
+                    {
+                        self.my_address_request = true;
+                    }
+                    if ui
                         .add_enabled(
                             !self.cloud_form_id.is_empty(),
                             egui::Button::new(t("cloud.cancel_edit")),

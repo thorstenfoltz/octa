@@ -145,3 +145,29 @@ fn undo_log_restores_original_values() {
     assert_eq!(t.rows[0][0], CellValue::String("  hi  ".into()));
     assert_eq!(t.rows[1][1], CellValue::String(" y ".into()));
 }
+
+fn names(t: &DataTable) -> Vec<&str> {
+    t.columns.iter().map(|c| c.name.as_str()).collect()
+}
+
+/// Two columns of one name cannot be told apart by anything that asks for a
+/// column by its name.
+#[test]
+fn titles_stay_different_after_trimming() {
+    let mut t = table(&["id", " id", "id_2", "id "], vec![]);
+    let (changed, undo) = trim_string_columns_tracked(&mut t);
+    assert_eq!(names(&t), ["id", "id_3", "id_2", "id_4"]);
+    assert_eq!(changed, ["id_3", "id_4"]);
+    assert_eq!(
+        undo.titles,
+        [(1, " id".to_string()), (3, "id ".to_string())]
+    );
+}
+
+#[test]
+fn cleaned_headers_stay_different_from_numbered_ones() {
+    let mut t = table(&["A", "a_2", "a", "A 2"], vec![]);
+    clean_headers(&mut t);
+    let unique: std::collections::HashSet<_> = names(&t).into_iter().collect();
+    assert_eq!(unique.len(), 4, "{:?}", names(&t));
+}

@@ -9,6 +9,7 @@ use crate::i18n::t;
 /// Split one column into several. `by` is `delimiter`, `regex` or `width`;
 /// `value` holds the delimiter, the pattern or the width.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Split {
     pub column: String,
     pub by: String,

@@ -139,6 +139,9 @@ pub fn calc_sql(e: DbEngine, c: &ServerCalc) -> Option<String> {
         CalcKind::Abc => {
             let v = num(c.value.as_deref()?);
             let (a, b) = c.extras.abc();
+            // As a double a share right on the limit can come out a hair less.
+            // It belongs to the next class, as the local engine has it.
+            let (a, b) = (a - 1e-9, b - 1e-9);
             let total = format!("NULLIF(SUM({v}) OVER ({}), 0)", part.trim_end());
             // The share before the row, as the local engine counts it.
             // ponytail: a negative value is refused locally and not here, the

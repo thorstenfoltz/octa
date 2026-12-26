@@ -111,6 +111,7 @@ nav:
           - Header row: usage/header-row.md
           - Clean Headers on Load: usage/clean-headers.md
           - Password-protected files: usage/protected-files.md
+          - Damaged files: usage/damaged-files.md
           - Archive Viewer: usage/archive-viewer.md
           - Several tables on one sheet: usage/sheet-tables.md
           - Hidden rows and merged cells: usage/hidden-and-merged-cells.md
@@ -134,6 +135,7 @@ nav:
           - Database overview: usage/database-overview.md
           - API Endpoints: usage/api-endpoints.md
           - Sidebar Search: usage/sidebar-search.md
+          - My IP address: usage/my-ip-address.md
       - View and find:
           - guide/view/index.md
           - Table view: usage/table-view.md

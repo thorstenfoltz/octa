@@ -139,7 +139,7 @@ fn children(ui: &mut egui::Ui, tree: &mut Tree<'_>, conn: &DbConnection, catalog
                 tick_box(ui, tree.ticks, Tick::schema(&conn.id, catalog, s), s);
             }
         }
-        Some(DbListState::Tables(_)) => {}
+        Some(DbListState::Tables(..)) => {}
     }
 }
 

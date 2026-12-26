@@ -1,6 +1,8 @@
 use crate::data::times::{self, TimeKind};
 use crate::data::{CellValue, DataTable};
 use crate::formats::FormatReader;
+use crate::formats::damage;
+use crate::formats::json_reader::json_to_table;
 use anyhow::Result;
 use std::path::Path;
 
@@ -16,13 +18,13 @@ impl FormatReader for TomlReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = crate::data::encoding::read_to_string_detected(path)?;
+        let (content, bad) = damage::read_text(path)?;
         // toml 1.x split parsing into "single value" (`FromStr`) vs whole
         // document (`from_str`). Files like `[[items]]` are documents, so
         // route through the document parser.
         let value: toml::Value = toml::from_str(&content)?;
         let json_value = toml_to_json(&value);
-        let mut table = crate::formats::json_reader::json_to_table(json_value, path, "TOML")?;
+        let mut table = damage::marked(json_to_table(json_value, path, "TOML"), bad)?;
         // A column whose every cell is the text of a TOML local time is a
         // Time column. ponytail: matched by text, so a quoted string equal to
         // a local time elsewhere in the file would count too; that is rare.

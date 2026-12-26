@@ -289,3 +289,64 @@ fn stata_dates_read_as_dates() {
     assert_eq!(table.rows[2][0], CellValue::Null);
     assert_eq!(table.rows[2][1], CellValue::Null);
 }
+
+/// Stata keeps the top of its number types for missing values: a value up there
+/// made a file that neither Octa nor Stata could read again.
+#[test]
+fn the_largest_numbers_do_not_break_the_file() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("large.dta");
+    let reader = FormatRegistry::new();
+    let reader = reader.reader_for_path(&path).unwrap();
+    let small = f64::from(f32::MAX);
+    for (data_type, largest) in [
+        ("Float32", small),
+        ("Float32", -small),
+        ("Float64", small),
+        ("Float64", 1e308),
+        ("Float64", -1e308),
+    ] {
+        let table = DataTable {
+            columns: vec![ColumnInfo {
+                name: "v".into(),
+                data_type: data_type.into(),
+            }],
+            rows: vec![
+                vec![CellValue::Float(largest)],
+                vec![CellValue::Float(-1.5)],
+            ],
+            ..DataTable::empty()
+        };
+        reader.write_file(&path, &table).unwrap();
+        let back = reader.read_file(&path).unwrap();
+        let read = |row| {
+            back.get(row, 0)
+                .unwrap()
+                .to_string()
+                .parse::<f64>()
+                .unwrap()
+        };
+        assert_eq!((read(0), read(1)), (largest, -1.5), "{data_type}");
+    }
+}
+
+/// A damaged file can hold any number as a day; adding it up ended the read.
+#[test]
+fn a_day_no_calendar_has_stays_a_number() {
+    let sample =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stata_dates.dta");
+    let mut bytes = std::fs::read(sample).unwrap();
+    let day = 23_435f64.to_le_bytes(); // 2024-02-29
+    let at = bytes.windows(8).position(|w| w == day).unwrap();
+    bytes[at..at + 8].copy_from_slice(&1e300f64.to_le_bytes());
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("damaged.dta");
+    std::fs::write(&path, bytes).unwrap();
+    let registry = FormatRegistry::new();
+    let table = registry
+        .reader_for_path(&path)
+        .unwrap()
+        .read_file(&path)
+        .unwrap();
+    assert_eq!(table.rows[0][0], CellValue::Float(1e300));
+}

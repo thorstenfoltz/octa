@@ -87,6 +87,18 @@ fn time_and_duration_are_numeric_axes_with_clock_labels() {
     assert!(has_numeric_column(&table));
 }
 
+/// Counting nanoseconds stops in 1677 and 2262, so a timestamp of 9999-12-31,
+/// which many systems write for "no end", was no time at all.
+#[test]
+fn a_timestamp_of_any_year_is_a_time() {
+    let seconds = |text: &str| cell_to_f64(&CellValue::DateTime(text.into()));
+    let days = |text: &str| cell_to_f64(&CellValue::Date(text.into())).map(|d| d * 86_400.0);
+    for day in ["0001-01-01", "1600-02-29", "1970-01-01", "9999-12-31"] {
+        assert_eq!(seconds(&format!("{day} 00:00:00")), days(day), "{day}");
+    }
+    assert_eq!(seconds("1969-12-31 23:59:59.250"), Some(-0.75));
+}
+
 fn heat_table() -> DataTable {
     let mut t = DataTable::empty();
     t.columns = [("region", "Utf8"), ("month", "Utf8"), ("sales", "Int64")]

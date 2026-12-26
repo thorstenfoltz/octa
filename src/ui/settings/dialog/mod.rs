@@ -182,6 +182,7 @@ pub struct SettingsDialog {
     /// (MB or GB).
     library_reuse_minutes_buf: String,
     library_list_buf: String,
+    library_direct_buf: String,
     library_cache_size_buf: String,
     library_cache_unit: SizeUnit,
     /// Buffer backing the initial-load-rows text input. Holds a comma-
@@ -208,6 +209,8 @@ pub struct SettingsDialog {
     /// Buffer backing the cloud-download concurrency input. Comma-separated
     /// integer, parsed on Apply and refused below 1.
     cloud_download_concurrency_buf: String,
+    ask_copy_gb_buf: String,
+    ask_copy_rows_buf: String,
     /// Buffer backing the raw-view size cap input, in whole MB (the stored
     /// value is bytes; converted on open / Apply). Parsed on Apply.
     raw_view_max_mb_buf: String,
@@ -345,6 +348,9 @@ pub struct SettingsDialog {
     /// A connection test the profile form wants run, for the app to pick up.
     /// `None` between tests; the app `take()`s it.
     pub chat_test_request: Option<ChatTestRequest>,
+    /// The database or cloud form asked for the My IP address window; the
+    /// app `take()`s it.
+    pub my_address_request: bool,
     /// Slot the in-flight test writes into. `Some` while a test is running.
     chat_test_result: Option<ChatTestSlot>,
     /// Last test outcome: `(succeeded, message)`.
@@ -502,8 +508,9 @@ pub struct SettingsDialog {
     db_form_query_timeout: String,
     /// Athena workgroup buffer; maps to `DbConnection.athena_workgroup`.
     db_form_athena_workgroup: String,
-    /// BigQuery billing project buffer; maps to `DbConnection.billing_project`.
-    db_form_bq_billing: String,
+    /// BigQuery Also show projects buffer, comma separated; maps to
+    /// `DbConnection.also_show`.
+    db_form_bq_also_show: String,
     /// Athena S3 result location buffer; maps to
     /// `DbConnection.athena_output_location`.
     db_form_athena_output: String,
@@ -747,6 +754,8 @@ impl SettingsDialog {
             crate::ui::status_bar::format_number(d.syntax_highlight_max_bytes / unit_factor);
         self.library_reuse_minutes_buf = d.library_reuse_minutes.to_string();
         self.library_list_buf = crate::ui::status_bar::format_number(d.library_list_max_objects);
+        self.library_direct_buf =
+            crate::ui::status_bar::format_number(d.library_direct_from_mb as usize);
         // Only MB and GB are offered: a cache is never sized in bytes.
         self.library_cache_unit = match SizeUnit::best_fit(d.library_cache_max_bytes as usize) {
             SizeUnit::GB => SizeUnit::GB,
@@ -769,6 +778,8 @@ impl SettingsDialog {
         self.cloud_download_concurrency_buf =
             crate::ui::status_bar::format_number(d.cloud_download_concurrency);
         self.db_page_rows_buf = crate::ui::status_bar::format_number(d.db_page_rows);
+        self.ask_copy_gb_buf = crate::ui::status_bar::format_number(d.ask_copy_gb);
+        self.ask_copy_rows_buf = crate::ui::status_bar::format_number(d.ask_copy_rows);
         self.auto_refresh_min_buf = d.auto_refresh_min_secs.to_string();
         self.auto_refresh_min_billed_buf = d.auto_refresh_min_billed_secs.to_string();
         self.raw_view_max_mb_buf =
@@ -997,6 +1008,10 @@ impl SettingsDialog {
                                 self.draft.library_reuse_minutes =
                                     u32::try_from(n).unwrap_or(u32::MAX);
                             }
+                            if let Ok(n) = parse_comma_number(&self.library_direct_buf) {
+                                self.draft.library_direct_from_mb =
+                                    u32::try_from(n).unwrap_or(u32::MAX);
+                            }
                             if let Ok(n) = parse_comma_number(&self.library_list_buf)
                                 && n >= 1
                             {
@@ -1054,6 +1069,13 @@ impl SettingsDialog {
                                 && n >= 1
                             {
                                 self.draft.cloud_download_concurrency = n;
+                            }
+                            // 0 is valid for both ("ask every time").
+                            if let Ok(n) = parse_comma_number(&self.ask_copy_gb_buf) {
+                                self.draft.ask_copy_gb = n;
+                            }
+                            if let Ok(n) = parse_comma_number(&self.ask_copy_rows_buf) {
+                                self.draft.ask_copy_rows = n;
                             }
                             // Raw-view size cap, entered in whole MB, stored
                             // in bytes. 0 is valid ("never load raw text").

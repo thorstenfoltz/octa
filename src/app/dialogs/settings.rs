@@ -20,6 +20,9 @@ pub(crate) fn render_settings_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     if let Some(req) = app.settings_dialog.chat_test_request.take() {
         spawn_chat_test(req);
     }
+    if std::mem::take(&mut app.settings_dialog.my_address_request) {
+        app.open_my_address(ctx);
+    }
 
     // Clearing a secret already deleted the keyring entry, so the plaintext
     // fallback has to go from the LIVE settings too - the dialog can only

@@ -48,3 +48,33 @@ fn date_is_a_timestamp() {
     assert_eq!(arrow_type(&col(OracleType::Blob, 0, 0)), "Binary");
     assert_eq!(arrow_type(&col(OracleType::Varchar, 0, 0)), "Utf8");
 }
+
+/// A page must fit one network packet even when every column is as long as it
+/// can be, and never asks for no rows at all.
+#[test]
+fn a_page_fits_one_packet_at_its_widest() {
+    let col = |ty: OracleType, size: u32| {
+        let mut c = oracle_rs::ColumnInfo::new("c", ty);
+        c.data_size = size;
+        c
+    };
+    assert_eq!(page_rows(&[col(OracleType::Number, 22)]), FETCH_ROWS);
+    let text = col(OracleType::Varchar, 4_000);
+    assert_eq!(page_rows(std::slice::from_ref(&text)), 4);
+    assert_eq!(page_rows(&vec![text; 20]), 1);
+    assert_eq!(page_rows(&[col(OracleType::Long, 0)]), 1);
+}
+
+#[test]
+fn only_a_select_is_opened_as_a_cursor() {
+    for sql in [
+        "select 1 from dual",
+        "  WITH a AS (x) SELECT 1",
+        "(SELECT 1 FROM dual)",
+    ] {
+        assert!(is_select(sql), "{sql}");
+    }
+    for sql in ["UPDATE t SET a = 1", "SELECTED", "BEGIN NULL; END;", ""] {
+        assert!(!is_select(sql), "{sql}");
+    }
+}

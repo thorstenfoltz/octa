@@ -65,7 +65,8 @@ pub struct Params {
     pub set: Vec<CellEdit>,
 
     /// Rows to insert. `at` is the 0-based insertion index; omit (or pass null)
-    /// to append at the end. `values` line up positionally with the columns.
+    /// to append at the end. Rows with the same `at` go in as one block, in the
+    /// order given. `values` line up positionally with the columns.
     #[serde(default)]
     pub insert_rows: Vec<RowInsert>,
 
@@ -181,22 +182,29 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         });
     }
 
-    for ins in &p.insert_rows {
-        let rows = vec![
-            ins.values
-                .iter()
-                .enumerate()
-                .map(|(c, v)| {
-                    let ty = table
-                        .columns
-                        .get(c)
-                        .map(|ci| ci.data_type.as_str())
-                        .unwrap_or("Utf8");
-                    cell_from_json(v, ty)
-                })
-                .collect::<Vec<_>>(),
-        ];
-        ops.push(EditOp::InsertRows { at: ins.at, rows });
+    // Neighbours with the same `at` are one block, which keeps their order.
+    for block in p.insert_rows.chunk_by(|a, b| a.at == b.at) {
+        let rows = block
+            .iter()
+            .map(|ins| {
+                ins.values
+                    .iter()
+                    .enumerate()
+                    .map(|(c, v)| {
+                        let ty = table
+                            .columns
+                            .get(c)
+                            .map(|ci| ci.data_type.as_str())
+                            .unwrap_or("Utf8");
+                        cell_from_json(v, ty)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        ops.push(EditOp::InsertRows {
+            at: block[0].at,
+            rows,
+        });
     }
 
     if !p.set.is_empty() {

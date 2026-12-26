@@ -19,7 +19,6 @@ use serde_json::{Map, Value};
 use octa::data::summary::{SummaryStat, quartiles};
 use octa::data::{CellValue, DataTable};
 use octa::db::pushdown::ServerSource;
-use octa::sql::run_query;
 
 use crate::mcp::OctaMcpServer;
 
@@ -117,7 +116,7 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     if dt.col_count() == 0 {
         anyhow::bail!("file has no columns to profile");
     }
-    let mut summary = run_query(&dt, "SUMMARIZE data")?.table;
+    let mut summary = octa::data::summary::summarize(&dt)?;
     let at: Vec<Option<usize>> = ["q25", "q50", "q75"]
         .map(|name| summary.columns.iter().position(|c| c.name == name))
         .to_vec();

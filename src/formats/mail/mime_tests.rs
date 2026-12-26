@@ -102,3 +102,22 @@ fn a_message_that_is_not_mail_adds_nothing() {
     push_message(&mut book, b"", "", true);
     assert!(book.mail.is_empty());
 }
+
+/// Seconds may be left out, and an impossible date is no date.
+#[test]
+fn dates_in_every_spelling() {
+    let sent = |date: &str| {
+        let mut book = MailBook::default();
+        let mail = format!("From: a@example.org\nDate: {date}\nSubject: x\n\nHi\n");
+        push_message(&mut book, mail.as_bytes(), "", false);
+        book.mail[0].0.sent.clone()
+    };
+    let first = Some("2024-01-02 05:06:00".to_string());
+    assert_eq!(sent("Tue, 2 Jan 2024 05:06:00 +0100"), first);
+    assert_eq!(sent("Tue, 2 Jan 2024 05:06 +0100"), first);
+    assert_eq!(sent("Tue, 2 Jan 2024 5:06 EST"), first);
+    assert_eq!(sent("Tue Jan  2 05:06:00 2024"), first);
+    assert_eq!(sent("Tue, 2 January 2024 05:06:00 +0100"), first);
+    assert_eq!(sent("Fri, 30 Feb 2024 05:06:00 +0100"), None);
+    assert_eq!(sent("yesterday"), None);
+}

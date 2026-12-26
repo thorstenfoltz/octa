@@ -1,32 +1,38 @@
 # pt-pt: European Portuguese, written natively in a neutral register, no direct address; not a translation of the English. pt-br.toml is the Brazilian listing.
 
-short = "Parquet, CSV, XLSX, SQLite e cerca de trinta outros formatos de dados, apresentados de imediato como tabela. Ordenar, filtrar, pesquisar, editar e consultar com SQL, localmente no próprio computador."
+short = "Programa para ver, editar e analisar tabelas em mais de 50 formatos, como CSV, XLSX, Parquet, JSON e SQLite. Gratuito e de código aberto, sem conta e sem cloud."
 
 long = """
-O Octa abre ficheiros Parquet, CSV, XLSX, SQLite, DuckDB e JSON, além de cerca de trinta outros formatos de dados, e apresenta-os diretamente como tabela. Não há importação, configuração nem ficheiro de projeto.
+O Octa é um programa para ver, editar e analisar tabelas. Abre ficheiros CSV e XLSX, mas também Parquet, JSON, SQLite, SAS ou SPSS, num total de mais de 50 formatos. Consegue ainda ler tabelas que estejam dentro de documentos PDF.
 
-A tabela pode ser ordenada, filtrada e pesquisada; células, colunas e linhas são editáveis, e cada alteração pode ser anulada. Cada ficheiro aberto fica disponível no DuckDB como tabela SQL, e vários ficheiros podem ser juntados numa única consulta. Há ainda gráficos, estatísticas por coluna, deteção de duplicados e de valores atípicos, tabelas dinâmicas e comparação de dois ficheiros. Os ficheiros Parquet com milhões de linhas são carregados em segundo plano.
+É possível ordenar, filtrar e pesquisar as linhas e alterar os valores diretamente na célula. Na hora de arrumar os dados, o Octa encontra linhas duplicadas, valores atípicos, valores em falta e colunas com dados pessoais. Traz também gráficos, tabelas dinâmicas, correlações e previsões, e permite comparar dois ficheiros.
 
-Dados no Amazon S3, Azure Blob Storage e Google Cloud Storage, ou em PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery e outras bases de dados, abrem diretamente; o acesso de escrita vem desligado por predefinição. Um assistente de IA opcional responde em linguagem natural a perguntas sobre os dados, com uma chave de API própria ou um modelo local através do Ollama, e fica inativo até ser configurado.
+Os ficheiros abertos podem ser consultados com SQL, mesmo vários em conjunto, por exemplo uma exportação CSV e uma base de dados SQLite. Nos ficheiros com milhões de linhas, as primeiras surgem de imediato e as restantes são carregadas em segundo plano.
 
-O processamento é feito localmente, no próprio computador, exceto quando a função utilizada precisa de uma API externa. A interface está disponível em 35 idiomas. O Octa é software livre com licença MIT: https://github.com/thorstenfoltz/octa
+O Octa liga-se a 22 sistemas de bases de dados, incluindo PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks e BigQuery, e abre ficheiros guardados no Amazon S3, no Azure Blob Storage e no Google Cloud Storage.
+
+Há também um assistente de IA, mas ninguém é obrigado a usá-lo. Responde a perguntas sobre a tabela aberta e só fica ativo depois de configurada uma chave de API ou um modelo local. Tudo o resto funciona sem IA.
+
+O Octa corre no próprio PC, dispensa conta e cloud e não recolhe dados de utilização. Os dados só saem do computador nas funções que dependem de um serviço externo, como uma base de dados na cloud ou um modelo de IA na Internet.
+
+O Octa é gratuito e de código aberto, com licença MIT. A interface está disponível em português e em mais 34 línguas. O código-fonte está no GitHub: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Cerca de trinta formatos: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata e outros",
-  "SQL do DuckDB diretamente sobre qualquer ficheiro aberto, sem importação",
-  "Ordenar, filtrar e pesquisar com texto simples, carateres universais ou expressões regulares",
-  "Edição de células, colunas e linhas, totalmente reversível; para a base de dados vão só as alterações",
-  "Gráficos num separador próprio, exportáveis para PNG, SVG ou PDF",
-  "Comparação de dois ficheiros linha a linha ou registo a registo",
-  "Estatísticas por coluna, deteção de duplicados e valores atípicos, tabelas dinâmicas",
-  "Carregamento em segundo plano de ficheiros Parquet com milhões de linhas",
-  "Acesso direto ao Amazon S3, Azure Blob Storage e Google Cloud Storage",
-  "Ligação a PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery e outras",
-  "Assistente de IA opcional, com chave de API própria ou modelo local",
-  "Também ferramenta de linha de comandos e servidor Model Context Protocol",
-  "Interface em 35 idiomas",
-  "Software livre e de código aberto, licença MIT",
+  "Mais de 50 formatos, incluindo CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS e Stata",
+  "Adequado a ficheiros com vários milhões de linhas",
+  "Ordenação, filtros e pesquisa, com wildcards ou expressões regulares se for preciso",
+  "Edição de células, linhas e colunas diretamente na tabela",
+  "Gravação no formato original ou noutro, por exemplo de CSV para Parquet",
+  "Consultas SQL aos ficheiros abertos, mesmo a vários em simultâneo",
+  "Deteção de linhas duplicadas, valores atípicos, valores em falta e dados pessoais",
+  "Criação de gráficos, que podem ser guardados em PNG, SVG ou PDF",
+  "Tabelas dinâmicas, estatísticas das colunas, correlações e previsões",
+  "Comparação de dois ficheiros, com as diferenças linha a linha",
+  "Ligação a 22 bases de dados, incluindo PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks e BigQuery",
+  "Acesso a Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP e WebDAV",
+  "Assistente de IA só para quem quiser, com chave de API própria ou um modelo local através do Ollama",
+  "Software gratuito e de código aberto, sem conta, sem cloud e sem telemetria",
 ]
 
 [fields]

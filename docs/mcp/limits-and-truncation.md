@@ -254,6 +254,16 @@ of any other are left out, so the answer says which:
 }
 ```
 
+**A damaged file that still opens says what is wrong with it.** Rows may be
+missing or values wrong, so do not build on the answer without a word about it
+(see [Damaged files](../usage/damaged-files.md)):
+
+```json
+{
+  "damage_note": "/data/orders.xml: This file ends too early, so some of its data is missing."
+}
+```
+
 **A written file names the values it has no place for.** Every column of a
 Parquet, Arrow or ORC file has one type. A value of another kind is empty in the
 file, and the answer of whichever tool wrote it says so:

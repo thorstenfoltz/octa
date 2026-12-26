@@ -61,7 +61,7 @@ pub enum FakeKind {
 
 /// How one column should be scrambled.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AnonStrategy {
     /// Replace with a hex digest (optionally truncated). Stable and join-able.
     Hash {
@@ -439,6 +439,7 @@ impl ColumnsField {
 // An [`AnonRule`] that names its columns instead of indexing them.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[schemars(rename = "RuleParam")]
+#[serde(deny_unknown_fields)]
 pub struct NamedAnonRule {
     /// One column name or an array of names. Two or more names with a hash
     /// strategy combine them into one new column.
@@ -468,6 +469,17 @@ pub fn taken_new_column(names: &[String], rules: &[AnonRule]) -> Option<String> 
         chosen.push(name);
     }
     None
+}
+
+/// The `output` word: whether the result goes beside the source columns. A
+/// word that is neither is refused, or a misspelt `new_columns` would write
+/// over them.
+pub fn to_new_columns(output: Option<&str>) -> anyhow::Result<bool> {
+    match output {
+        None | Some("in_place") => Ok(false),
+        Some("new_columns") => Ok(true),
+        Some(other) => anyhow::bail!("output is `in_place` or `new_columns`, not `{other}`"),
+    }
 }
 
 /// Resolve `rules` by column name, anonymise, and write the result into

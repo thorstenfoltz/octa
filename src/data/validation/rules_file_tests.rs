@@ -56,7 +56,41 @@ kind = "unique"
     let file: RulesFile = toml::from_str(text).unwrap();
     let (resolved, unknown) = resolve(&file, &cols());
     assert!(resolved.is_empty());
-    assert_eq!(unknown, vec!["nope".to_string()]);
+    assert_eq!(unknown, vec!["no column 'nope'".to_string()]);
+}
+
+/// Each of these ran as a rule that nothing can fail, so the check passed.
+#[test]
+fn a_rule_that_cannot_run_as_written_is_a_problem() {
+    for (rule, says) in [
+        ("kind = \"regex\"", "needs a pattern"),
+        ("kind = \"regex\"\npattern = \"[0-9\"", "cannot be read"),
+        ("kind = \"max_length\"\nmax = 5", "needs max_length"),
+        ("kind = \"not_null\"\nmin = 0", "does not use min"),
+        (
+            "kind = \"range\"\nmin = 0\nvalues = [\"1\"]",
+            "does not use values",
+        ),
+    ] {
+        let text = format!("[[rule]]\ncolumn = \"amount\"\n{rule}\n");
+        let (resolved, problems) = resolve(&toml::from_str(&text).unwrap(), &cols());
+        assert!(resolved.is_empty(), "{rule}");
+        assert_eq!(problems.len(), 1, "{rule}");
+        assert!(problems[0].contains(says), "{rule}: {}", problems[0]);
+    }
+}
+
+#[test]
+fn a_file_with_a_misspelt_key_or_without_rules_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rules.toml");
+    let error = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        format!("{:#}", load(&path).unwrap_err())
+    };
+    assert!(error("[[rules]]\nkind = \"unique\"\n").contains("rules"));
+    assert!(error("[[rule]]\nkind = \"regex\"\npattrn = \"a\"\n").contains("pattrn"));
+    assert!(error("").contains("no rules"));
 }
 
 #[test]

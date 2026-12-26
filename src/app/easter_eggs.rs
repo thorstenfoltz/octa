@@ -1,6 +1,6 @@
 //! Hidden delights: Konami-code confetti, the secret Rainbow theme triggered
-//! by clicking the toolbar logo seven times, and the empty-file ASCII octopus
-//! placeholder. Each is intentionally small and self-contained so it can be
+//! by clicking the toolbar logo seven times, the empty-file ASCII octopus
+//! placeholder, and what the octopus itself is up to (`Eggs`). Each is intentionally small and self-contained so it can be
 //! ripped out in seconds if it ever gets in the way.
 
 use std::time::{Duration, Instant};
@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui::{Color32, Stroke};
 
-use octa::ui::theme::{FontSettings, ThemeMode, apply_theme};
+use octa::ui::settings::IconVariant;
+use octa::ui::theme::{FontSettings, ThemeColors, ThemeMode, apply_theme};
 
 use super::state::OctaApp;
 
@@ -60,6 +61,11 @@ impl OctaApp {
     /// Walk this frame's keyboard events and advance the Konami matcher.
     /// Triggers a confetti animation on full match. Safe to call every frame.
     pub(crate) fn update_easter_egg_inputs(&mut self, ctx: &egui::Context) {
+        ctx.input(|i| {
+            if !i.events.is_empty() {
+                self.eggs.last_input = i.time;
+            }
+        });
         // Don't intercept arrow keys when a TextEdit is focused - the user is
         // navigating text, not entering a code.
         let text_focused = ctx
@@ -865,6 +871,382 @@ fn paint_santa_hat(painter: &egui::Painter, logo_rect: egui::Rect) {
         let c = egui::pos2(cx, cy);
         painter.circle_filled(c, band_r, white);
         painter.circle_stroke(c, band_r, Stroke::new(0.8_f32, white_shade));
+    }
+}
+
+/// How long the ink runs down the window.
+const INK_S: f32 = 5.0;
+/// How long the welcome logo is held before it changes colour.
+const CAMOUFLAGE_HOLD_S: f64 = 3.0;
+const CAMOUFLAGE_S: f32 = 2.4;
+/// How long nobody touches the welcome screen before the octopus falls asleep.
+const ASLEEP_AFTER_S: f64 = 120.0;
+/// One more `z` this often. The letters stand still after `SNORE_S`, so a
+/// window left open does not keep the machine awake.
+const SNORE_STEP_S: f64 = 0.8;
+const SNORE_S: f64 = 30.0;
+/// The arms hold this many tabs, one each, for this long.
+const ARMS: usize = 8;
+const ARMS_S: f32 = 2.0;
+
+/// What the octopus is up to. Every time is egui's own clock (`InputState::time`).
+#[derive(Default)]
+pub(crate) struct Eggs {
+    /// The last mouse move, key press or the like.
+    last_input: f64,
+    /// When the ink was squirted.
+    pub(crate) ink: Option<f64>,
+    /// When the welcome logo began to change colour. It keeps the theme's
+    /// colours after that, until Octa closes.
+    camouflage: Option<f64>,
+    /// When the arms came up, and how many tabs there were a frame ago.
+    arms: Option<f64>,
+    tabs: usize,
+    /// How the welcome logo is drawn right now.
+    pub(crate) look: Look,
+}
+
+/// Every logo is the same drawing in two colours, so a change of colour or of
+/// the eyes is a change of the SVG's text.
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Look {
+    skin: Option<[Color32; 2]>,
+    asleep: bool,
+}
+
+impl Look {
+    pub(crate) fn dress(self, svg: &str) -> String {
+        let mut out = svg.to_string();
+        if let Some([main, light]) = self.skin {
+            let plain = IconVariant::Rose.svg_source();
+            out = plain.to_string();
+            if let Some([old_main, old_light]) = logo_colours(plain) {
+                out = out
+                    .replace(&hex(old_main), &hex(main))
+                    .replace(&hex(old_light), &hex(light));
+            }
+        }
+        if self.asleep
+            && let Some(eyes) = out.find("<!-- Eyes -->")
+            && let Some(len) = out[eyes..].find("<!-- Tentacles")
+        {
+            let dark = logo_colours(&out).is_some_and(|c| c[0].intensity() < 0.15);
+            let line = if dark { "#ffffff" } else { "#1e1b4b" };
+            let lids = format!(
+                r##"<path d="M20,20 Q25,26 30,20 M34,20 Q39,26 44,20" fill="none" stroke="{line}" stroke-width="1.8" stroke-linecap="round"/>"##
+            );
+            out.replace_range(eyes..eyes + len, &lids);
+        }
+        out
+    }
+}
+
+/// The head's colour and the lighter one, the first two fills of the drawing.
+/// `None` for the rainbow logo.
+fn logo_colours(svg: &str) -> Option<[Color32; 2]> {
+    let mut fills = svg
+        .split("fill=\"")
+        .skip(1)
+        .map(|rest| Color32::from_hex(rest.split('"').next().unwrap_or_default()).ok());
+    Some([fills.next()??, fills.next()??])
+}
+
+fn hex(c: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+/// The lighter partner of a colour, as every logo has one.
+fn lighter(c: Color32) -> Color32 {
+    c.lerp_to_gamma(Color32::WHITE, 0.35)
+}
+
+/// The octopus's colour `t` seconds into the change: from its own through a
+/// few others to the theme's.
+fn camouflage_at(own: Color32, theme: Color32, t: f32) -> [Color32; 2] {
+    let stops = [
+        own,
+        Color32::from_rgb(0x0d, 0x94, 0x88),
+        Color32::from_rgb(0xea, 0x58, 0x0c),
+        Color32::from_rgb(0x7c, 0x3a, 0xed),
+        Color32::from_rgb(0x65, 0xa3, 0x0d),
+        theme,
+    ];
+    let last = stops.len() - 1;
+    let at = (t / CAMOUFLAGE_S).clamp(0.0, 1.0) * last as f32;
+    let i = (at as usize).min(last - 1);
+    let main = stops[i].lerp_to_gamma(stops[i + 1], at - i as f32);
+    [main, lighter(main)]
+}
+
+/// Between midnight and 5 in the morning.
+pub(crate) fn is_night() -> bool {
+    use chrono::Timelike;
+    chrono::Local::now().hour() < 5
+}
+
+fn overlay(ctx: &egui::Context, name: &str) -> egui::Painter {
+    ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new(name),
+    ))
+}
+
+impl OctaApp {
+    /// Redraw the welcome logo when its colours or its eyes changed.
+    pub(crate) fn update_octopus_look(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let theme = ThemeColors::for_mode(self.theme_mode).accent;
+        let look = Look {
+            skin: self.eggs.camouflage.map(|start| {
+                let t = (now - start) as f32;
+                if t < CAMOUFLAGE_S {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                let own = logo_colours(self.resolved_icon.svg_source());
+                camouflage_at(own.map_or(theme, |c| c[0]), theme, t)
+            }),
+            asleep: now - self.eggs.last_input >= ASLEEP_AFTER_S,
+        };
+        if look != self.eggs.look {
+            self.eggs.look = look;
+            self.welcome_logo_texture = None;
+        }
+    }
+
+    /// What the welcome logo does by itself: change colour when held, fall
+    /// asleep when left alone, wear a nightcap.
+    pub(crate) fn welcome_octopus(
+        &mut self,
+        ui: &egui::Ui,
+        logo: egui::Rect,
+        held: bool,
+        nightcap: bool,
+    ) {
+        let ctx = ui.ctx();
+        let (now, pressed) = ctx.input(|i| (i.time, i.pointer.press_start_time()));
+        if held && let Some(pressed) = pressed {
+            let left = CAMOUFLAGE_HOLD_S - (now - pressed);
+            if left > 0.0 {
+                ctx.request_repaint_after(Duration::from_secs_f64(left));
+            } else if self.eggs.camouflage.is_none_or(|start| start < pressed) {
+                self.eggs.camouflage = Some(now);
+                ctx.request_repaint();
+            }
+        }
+        if nightcap {
+            paint_nightcap(ui.painter(), logo);
+        }
+        let asleep = now - self.eggs.last_input - ASLEEP_AFTER_S;
+        if asleep < 0.0 {
+            ctx.request_repaint_after(Duration::from_secs_f64(-asleep));
+            return;
+        }
+        let letters = if asleep < SNORE_S {
+            ctx.request_repaint_after(Duration::from_secs_f64(SNORE_STEP_S));
+            (asleep / SNORE_STEP_S) as usize % 4
+        } else {
+            3
+        };
+        let colour = ThemeColors::for_mode(self.theme_mode).text_secondary;
+        for (x, y, size) in [(62.0, 1.0, 7.0), (68.0, -5.0, 9.0), (75.0, -12.0, 11.0)]
+            .into_iter()
+            .take(letters)
+        {
+            ui.painter().text(
+                on_logo(logo, x, y),
+                egui::Align2::CENTER_CENTER,
+                "z",
+                egui::FontId::proportional(size * logo.width() / 64.0),
+                colour,
+            );
+        }
+    }
+
+    /// Paint the ink while it runs. It takes no clicks, like every overlay here.
+    pub(crate) fn render_ink(&mut self, ctx: &egui::Context) {
+        let Some(start) = self.eggs.ink else {
+            return;
+        };
+        let t = (ctx.input(|i| i.time) - start) as f32;
+        if t >= INK_S {
+            self.eggs.ink = None;
+            return;
+        }
+        ctx.request_repaint();
+        let mut painter = overlay(ctx, "octa_ink");
+        painter.set_opacity(((INK_S - t) / 0.4).min(1.0));
+        paint_ink(&painter, ctx.content_rect(), t, self.theme_mode.is_dark());
+    }
+
+    /// The eighth tab brings up eight arms, one for each. `rects` are the tabs'.
+    pub(crate) fn hold_tabs(&mut self, ctx: &egui::Context, rects: &[egui::Rect]) {
+        let now = ctx.input(|i| i.time);
+        if self.eggs.tabs < ARMS && rects.len() >= ARMS {
+            self.eggs.arms = Some(now);
+        }
+        self.eggs.tabs = rects.len();
+        let Some(start) = self.eggs.arms else {
+            return;
+        };
+        let t = (now - start) as f32;
+        if t >= ARMS_S {
+            self.eggs.arms = None;
+            return;
+        }
+        ctx.request_repaint();
+        let skin = logo_colours(self.resolved_icon.svg_source())
+            .or_else(|| logo_colours(IconVariant::Rose.svg_source()))
+            .unwrap_or([Color32::LIGHT_RED; 2]);
+        let painter = overlay(ctx, "octa_arms");
+        for (i, tab) in rects.iter().take(ARMS).enumerate() {
+            paint_arm(&painter, ctx.content_rect(), *tab, i, t, skin[i % 2]);
+        }
+    }
+}
+
+/// A place in the logo's drawing, which is 64 by 64.
+fn on_logo(logo: egui::Rect, x: f32, y: f32) -> egui::Pos2 {
+    logo.min + egui::vec2(x, y) / 64.0 * logo.size()
+}
+
+/// A blue cap hanging over to the right, with a white band and bobble.
+fn paint_nightcap(painter: &egui::Painter, logo: egui::Rect) {
+    let unit = logo.width() / 64.0;
+    let cloth = Color32::from_rgb(0x3f, 0x5a, 0xa8);
+    let fold = Color32::from_rgb(0x32, 0x48, 0x8a);
+    let white = Color32::from_rgb(0xf8, 0xfa, 0xfb);
+    let shape = |points: &[(f32, f32)], colour| {
+        let points = points.iter().map(|&(x, y)| on_logo(logo, x, y)).collect();
+        painter.add(egui::Shape::convex_polygon(points, colour, Stroke::NONE));
+    };
+    shape(
+        &[(38.0, -8.0), (51.0, -4.0), (57.0, 8.0), (44.0, 3.0)],
+        fold,
+    );
+    shape(
+        &[
+            (17.0, 12.5),
+            (20.0, 4.0),
+            (29.0, -5.0),
+            (40.0, -8.0),
+            (46.0, -2.0),
+            (44.0, 8.0),
+        ],
+        cloth,
+    );
+    for (x, y) in [(26.0, 4.0), (34.0, -2.0), (37.0, 5.0), (42.0, 0.0)] {
+        painter.circle_filled(on_logo(logo, x, y), 1.1 * unit, white);
+    }
+    // The grey edge first, or white fur is gone on a white theme.
+    let edge = Color32::from_rgb(0xc4, 0xcc, 0xd6);
+    for (colour, wider) in [(edge, 0.35), (white, 0.0)] {
+        for i in 0..=9 {
+            let t = i as f32 / 9.0;
+            let at = on_logo(logo, 17.0 + 27.0 * t, 12.5 - 4.5 * t);
+            painter.circle_filled(at, (2.3 + wider) * unit, colour);
+        }
+        painter.circle_filled(on_logo(logo, 57.0, 9.0), (3.2 + wider) * unit, colour);
+    }
+}
+
+/// Blots spreading from the toolbar's logo across the window, each with a
+/// drop running down from it.
+fn paint_ink(painter: &egui::Painter, screen: egui::Rect, t: f32, is_dark: bool) {
+    // Black ink would not show on a dark theme.
+    let colour = if is_dark {
+        Color32::from_rgb(0x5b, 0x48, 0xa8)
+    } else {
+        Color32::from_rgb(0x1a, 0x16, 0x38)
+    };
+    let side = screen.width().min(screen.height());
+    // It dries up at the end. Fading it out showed every circle it is made of.
+    let wet = ((INK_S - t) / 1.6).min(1.0);
+    for i in 0..70u32 {
+        // Four numbers from 0 to 1 that are the same in every frame.
+        let mut seed = i.wrapping_mul(2654435761) ^ 0x0c70_9055;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed & 0xffff) as f32 / 65535.0
+        };
+        let (x, y, size, turn) = (next(), next(), next(), next());
+        let at = screen.min + egui::vec2(x, y) * screen.size();
+        let age = t - 0.7 * (x + y) / 2.0;
+        if age <= 0.0 {
+            continue;
+        }
+        let radius = side * (0.025 + 0.06 * size) * (age / 0.18).min(1.0) * wet;
+        painter.circle_filled(at, radius, colour);
+        for k in 0..7 {
+            let angle = (k as f32 / 7.0 + turn) * std::f32::consts::TAU;
+            let (reach, dot) = [(1.05, 0.38), (1.35, 0.16), (0.95, 0.5)][(k + i as usize) % 3];
+            let splash = at + egui::Vec2::angled(angle) * radius * reach;
+            painter.circle_filled(splash, radius * dot, colour);
+        }
+        let run = side * (0.05 + 0.13 * turn) * (age - 0.2).max(0.0).powf(1.2);
+        let width = radius * 0.22;
+        let end = at + egui::vec2(radius * (size - 0.5), run + radius * 0.8);
+        painter.line_segment(
+            [egui::pos2(end.x, at.y), end],
+            Stroke::new(width * 2.0, colour),
+        );
+        painter.circle_filled(end, width * 1.35, colour);
+    }
+}
+
+/// One arm from the bottom of the window up to `tab`, its tip curled over the
+/// tab's lower edge. Circles close together, thinner towards the tip.
+fn paint_arm(
+    painter: &egui::Painter,
+    screen: egui::Rect,
+    tab: egui::Rect,
+    arm: usize,
+    t: f32,
+    colour: Color32,
+) {
+    // Up in 0.5 seconds, down again in the last 0.4.
+    let up = (t / 0.5).min((ARMS_S - t) / 0.4).clamp(0.0, 1.0);
+    let up = up * (2.0 - up);
+    let side = arm as f32 - (ARMS as f32 - 1.0) / 2.0;
+    let from = egui::pos2(screen.center().x + side * 34.0, screen.bottom() + 20.0);
+    let hold = egui::pos2(
+        tab.center().x.clamp(screen.left(), screen.right()),
+        tab.bottom(),
+    );
+    let height = from.y - hold.y;
+    let sway = (t * 5.0 + arm as f32).sin() * 10.0;
+    let bend = [
+        egui::pos2(from.x + side * 30.0 + sway, from.y - height * 0.45),
+        egui::pos2(hold.x - sway, hold.y + height * 0.4),
+    ];
+    let curve = egui::epaint::CubicBezierShape::from_points_stroke(
+        [from, bend[0], bend[1], hold],
+        false,
+        Color32::TRANSPARENT,
+        Stroke::NONE,
+    );
+    let steps = (height / 4.0).max(1.0) as usize;
+    let shown = (steps as f32 * up) as usize;
+    let radius = |k: usize| 16.0 - 10.5 * k as f32 / steps as f32;
+    for k in 0..=shown {
+        painter.circle_filled(curve.sample(k as f32 / steps as f32), radius(k), colour);
+    }
+    let sucker = colour.lerp_to_gamma(Color32::WHITE, 0.45);
+    for k in (0..=shown).step_by(6) {
+        painter.circle_filled(
+            curve.sample(k as f32 / steps as f32) + egui::vec2(radius(k) * 0.4, 0.0),
+            radius(k) * 0.28,
+            sucker,
+        );
+    }
+    if up >= 1.0 {
+        let middle = hold - egui::vec2(0.0, 9.0);
+        for k in 0..=24 {
+            let angle = std::f32::consts::FRAC_PI_2 - k as f32 / 24.0 * 4.6;
+            let at = middle + egui::Vec2::angled(angle) * 9.0;
+            painter.circle_filled(at, 5.0 - k as f32 * 0.1, colour);
+        }
     }
 }
 

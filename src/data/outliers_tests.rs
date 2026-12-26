@@ -229,3 +229,17 @@ fn the_limits_come_from_the_quartiles_summary_shows() {
     let flagged = detect_outliers(&t, &[0], OutlierMethod::Iqr, 1.5);
     assert_eq!(flagged, HashSet::from([(5, 0)]));
 }
+
+/// Equal values have no spread, although their mean is a last digit off them.
+#[test]
+fn equal_values_are_no_outliers() {
+    let mut t = DataTable::empty();
+    t.columns = vec![ColumnInfo {
+        name: "v".into(),
+        data_type: "Float64".into(),
+    }];
+    t.rows = vec![vec![CellValue::Float(0.1)]; 7];
+    for method in [OutlierMethod::ZScore, OutlierMethod::Iqr] {
+        assert!(detect_outliers(&t, &[0], method, 0.5).is_empty());
+    }
+}

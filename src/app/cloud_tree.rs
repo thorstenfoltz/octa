@@ -60,6 +60,8 @@ pub(crate) struct CloudTreeAction {
     pub(crate) inventory: Option<(String, String)>,
     /// "Earlier versions...": (conn_id, file key).
     pub(crate) versions: Option<(String, String)>,
+    /// "Load into database...": (conn_id, file key).
+    pub(crate) load_into_db: Option<(String, String)>,
     /// "Save the active tab here...": (conn_id, folder key).
     pub(crate) save_here: Option<(String, String)>,
     /// "Add to folder comparison...": (conn_id, folder key).
@@ -107,6 +109,8 @@ pub(crate) struct TreeCtx<'a> {
     pub(crate) search: &'a TreeSearch<CloudHit>,
     /// The active tab holds something to upload.
     pub(crate) can_upload: bool,
+    /// A database connection allows writes, for **Load into database...**.
+    pub(crate) can_load: bool,
 }
 
 /// The listing node being drawn, and the filter that still applies there.
@@ -947,6 +951,17 @@ fn draw_listing<'a>(
                                 .as_deref(),
                         ) {
                             action.versions = Some((conn_id.to_string(), entry.key.clone()));
+                            ui.close();
+                        }
+                        if octa::ui::menu_entry::menu_entry(
+                            ui,
+                            &octa::i18n::t("cloud.load_into_db"),
+                            &octa::i18n::t("cloud.load_into_db_hint"),
+                            (!ctx.can_load)
+                                .then(|| octa::i18n::t("greyed.need_writable_db"))
+                                .as_deref(),
+                        ) {
+                            action.load_into_db = Some((conn_id.to_string(), entry.key.clone()));
                             ui.close();
                         }
                         add_library_entry(ui, action, &entry.name, conn_id, &entry.key);

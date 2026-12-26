@@ -140,3 +140,16 @@ fn calendar_and_contacts_read_too() {
 fn write_olm_sample() {
     write_olm(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/mail/sample.olm"));
 }
+
+/// The marker as the last part of the path left a range that ends before it
+/// begins, which ended the program.
+#[test]
+fn an_entry_right_under_the_root_has_its_own_folder() {
+    let folder = |entry| super::folder_of(entry);
+    assert_eq!(folder("Local/com.microsoft.__Calendar"), "Calendar");
+    assert_eq!(
+        folder("Local/com.microsoft.__Messages/Inbox/1.xml"),
+        "Inbox"
+    );
+    assert_eq!(folder("Local/other.xml"), "");
+}

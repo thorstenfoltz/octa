@@ -157,7 +157,8 @@ pub(super) fn draw_map(ui: &mut egui::Ui, st: &mut RelMapState, map: &RelMap) ->
         }
 
         let drag = ui.interact(rect, ui.id().with(("relmap_node", i)), egui::Sense::drag());
-        debug_assert_eq!(drag.interact_rect, rect);
+        // `rect`, not `interact_rect`: that one ends where the map's view does.
+        debug_assert_eq!(drag.rect, rect);
         if drag.dragged()
             && let Some(p) = st.positions.get_mut(i)
         {

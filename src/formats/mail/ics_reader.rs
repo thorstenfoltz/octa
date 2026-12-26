@@ -7,8 +7,10 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::content_line::{Prop, ics_time, parse, unfold};
-use super::{Event, MailBook, Task, join, read_text, with_format};
+use super::{Event, MailBook, Task, join, read_book, with_format};
 use crate::data::DataTable;
+use crate::data::times::parse_duration;
+use crate::formats::damage::Damage;
 use crate::formats::{FormatReader, TableInfo};
 
 pub struct IcsReader;
@@ -27,6 +29,15 @@ fn person(p: &Prop) -> String {
     }
 }
 
+/// `start` and the length a `DURATION` gives, which stands in for the end an
+/// event or a to-do does not name.
+fn end_of(start: Option<&String>, length: Option<i64>) -> Option<String> {
+    const FORM: &str = "%Y-%m-%d %H:%M:%S";
+    let start = chrono::NaiveDateTime::parse_from_str(start?, FORM).ok()?;
+    let end = start.checked_add_signed(chrono::Duration::nanoseconds(length?))?;
+    Some(end.format(FORM).to_string())
+}
+
 /// Every event and to-do in `text`. Properties of a nested block (an alarm
 /// inside an event) are not the event's own and are skipped.
 pub fn parse_book(text: &str) -> MailBook {
@@ -35,6 +46,7 @@ pub fn parse_book(text: &str) -> MailBook {
     let mut event: Option<Event> = None;
     let mut attendees: Vec<String> = Vec::new();
     let mut task: Option<Task> = None;
+    let mut length: Option<i64> = None;
     for line in unfold(text) {
         let Some(p) = parse(&line) else {
             continue;
@@ -46,8 +58,12 @@ pub fn parse_book(text: &str) -> MailBook {
                     "VEVENT" => {
                         event = Some(Event::default());
                         attendees.clear();
+                        length = None;
                     }
-                    "VTODO" => task = Some(Task::default()),
+                    "VTODO" => {
+                        task = Some(Task::default());
+                        length = None;
+                    }
                     _ => {}
                 }
                 stack.push(block);
@@ -58,10 +74,16 @@ pub fn parse_book(text: &str) -> MailBook {
                     "VEVENT" => {
                         if let Some(mut e) = event.take() {
                             e.attendees = join(attendees.drain(..));
+                            e.end = e.end.or_else(|| end_of(e.start.as_ref(), length));
                             book.events.push(e);
                         }
                     }
-                    "VTODO" => book.tasks.extend(task.take()),
+                    "VTODO" => {
+                        if let Some(mut t) = task.take() {
+                            t.due = t.due.or_else(|| end_of(t.start.as_ref(), length));
+                            book.tasks.push(t);
+                        }
+                    }
                     _ => {}
                 }
                 stack.pop();
@@ -74,6 +96,7 @@ pub fn parse_book(text: &str) -> MailBook {
                 "SUMMARY" => e.title = p.text(),
                 "DTSTART" => (e.start, e.all_day) = ics_time(&p),
                 "DTEND" => e.end = ics_time(&p).0,
+                "DURATION" => length = parse_duration(&p.value),
                 "LOCATION" => e.location = p.text(),
                 "ORGANIZER" => e.organiser = person(&p),
                 "ATTENDEE" => attendees.push(person(&p)),
@@ -85,6 +108,7 @@ pub fn parse_book(text: &str) -> MailBook {
                 "SUMMARY" => t.subject = p.text(),
                 "DTSTART" => t.start = ics_time(&p).0,
                 "DUE" => t.due = ics_time(&p).0,
+                "DURATION" => length = parse_duration(&p.value),
                 "STATUS" => t.status = p.text(),
                 "PERCENT-COMPLETE" => t.percent_done = p.value.trim().parse().ok(),
                 "PRIORITY" => t.priority = p.value.trim().to_string(),
@@ -94,11 +118,14 @@ pub fn parse_book(text: &str) -> MailBook {
             _ => {}
         }
     }
+    if !stack.is_empty() {
+        book.damage.push(Damage::CutShort);
+    }
     book
 }
 
 fn book(path: &Path) -> Result<MailBook> {
-    Ok(parse_book(&read_text(path)?))
+    read_book(path, parse_book)
 }
 
 impl FormatReader for IcsReader {

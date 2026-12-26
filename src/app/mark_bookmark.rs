@@ -126,30 +126,12 @@ impl OctaApp {
 
     /// Select `(row, col)` in the active tab and scroll it into view. Shared
     /// by bookmark jump and the edit audit trail's jump button.
-    ///
-    /// The vertical scroll goes through `TableViewState::scroll_to_row`
-    /// rather than a guessed pixel offset: the row height is only known
-    /// inside `draw_table`, so a guess here would land the viewport short on
-    /// a large page. If the row is currently filtered out of view
-    /// (`display_idx` not found), the cell is still selected but the
-    /// viewport is left alone - there is nowhere on screen to scroll it to.
     pub(crate) fn jump_to_cell(&mut self, row: usize, col: usize) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
         };
-        if row >= tab.table.row_count() {
-            return;
-        }
-        tab.table_state.selected_cell = Some((row, col));
-        tab.table_state.selected_rows.clear();
-        tab.table_state.selected_cols.clear();
-        tab.table_state.selected_cells.clear();
-        if let Some(display_idx) = tab.filtered_rows.iter().position(|&r| r == row) {
-            tab.table_state.scroll_to_row(display_idx);
-        }
-        if col < tab.table_state.col_widths.len() {
-            let col_left: f32 = tab.table_state.col_widths[..col].iter().sum();
-            tab.table_state.set_scroll_x(col_left);
+        if row < tab.table.row_count() {
+            tab.table_state.show_cell(row, col);
         }
     }
 }

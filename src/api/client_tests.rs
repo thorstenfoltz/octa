@@ -15,6 +15,31 @@ struct Stub {
     handle: Option<std::thread::JoinHandle<Vec<String>>>,
 }
 
+/// One answer of the stub.
+struct Answer {
+    status: u16,
+    headers: Vec<String>,
+    body: String,
+}
+
+impl Answer {
+    fn ok(body: String) -> Answer {
+        Answer {
+            status: 200,
+            headers: Vec::new(),
+            body,
+        }
+    }
+
+    fn status(status: u16, headers: &[&str]) -> Answer {
+        Answer {
+            status,
+            headers: headers.iter().map(|h| h.to_string()).collect(),
+            body: json!({"detail": "no"}).to_string(),
+        }
+    }
+}
+
 impl Stub {
     /// Bind a port without serving yet, so a test can build a `Link` header
     /// that points back at this stub before deciding what to serve.
@@ -31,9 +56,25 @@ impl Stub {
     }
 
     fn serve_on(listener: TcpListener, port: u16, pages: Vec<(String, Option<String>)>) -> Stub {
+        let answers = pages
+            .into_iter()
+            .map(|(body, link)| Answer {
+                headers: link.map(|l| format!("Link: {l}")).into_iter().collect(),
+                ..Answer::ok(body)
+            })
+            .collect();
+        Stub::answer_on(listener, port, answers)
+    }
+
+    fn answer(answers: Vec<Answer>) -> Stub {
+        let (listener, port) = Stub::bind();
+        Stub::answer_on(listener, port, answers)
+    }
+
+    fn answer_on(listener: TcpListener, port: u16, answers: Vec<Answer>) -> Stub {
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            for (body, link) in pages {
+            for a in answers {
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
@@ -51,11 +92,13 @@ impl Stub {
                     }
                 }
                 seen.push(first.trim().to_string());
-                let link_hdr = link.map(|l| format!("Link: {l}\r\n")).unwrap_or_default();
+                let headers: String = a.headers.iter().map(|h| format!("{h}\r\n")).collect();
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                     Content-Length: {}\r\n{link_hdr}Connection: close\r\n\r\n{body}",
-                    body.len()
+                    "HTTP/1.1 {} X\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\n{headers}Connection: close\r\n\r\n{}",
+                    a.status,
+                    a.body.len(),
+                    a.body
                 );
                 let _ = stream.write_all(resp.as_bytes());
                 let _ = stream.flush();
@@ -363,4 +406,288 @@ fn link_header_parsing_finds_only_next() {
     assert_eq!(next_from_link(h).as_deref(), Some("http://h/p?page=3"));
     assert_eq!(next_from_link("<http://h/p>; rel=\"last\""), None);
     assert_eq!(next_from_link("nonsense"), None);
+}
+
+fn by_page_number(base: String) -> ApiConnection {
+    conn(
+        base,
+        ApiPaging::PageNumber {
+            param: "page".into(),
+            start: 1,
+        },
+    )
+}
+
+fn fetch_error(c: &ApiConnection) -> String {
+    let cancel = Arc::new(AtomicBool::new(false));
+    format!(
+        "{:#}",
+        fetch_table(c, None, &FetchOptions::default(), &cancel)
+            .err()
+            .expect("an error")
+    )
+}
+
+fn column_names(t: &DataTable) -> Vec<&str> {
+    t.columns.iter().map(|c| c.name.as_str()).collect()
+}
+
+/// Every way a server may write the address of the next page. A comma inside
+/// it, or a second header, ended the read after page one without a word.
+#[test]
+fn every_spelling_of_a_next_link_is_followed() {
+    // Each is a list of headers for the stub at the given address.
+    type Spelling = fn(&str) -> Vec<String>;
+    let spellings: [Spelling; 6] = [
+        |base| {
+            vec![format!(
+                "Link: <{base}/rows?ids=1,2,3&page=2>; rel=\"next\""
+            )]
+        },
+        |base| {
+            vec![
+                format!("Link: <{base}/rows?page=9>; rel=\"last\""),
+                format!("Link: <{base}/rows?page=2>; rel=\"next\""),
+            ]
+        },
+        |base| {
+            vec![format!(
+                "Link: <{base}/rows?page=2>; title=\"a, b; c\"; rel=\"next\""
+            )]
+        },
+        |base| vec![format!("Link: <{base}/rows?page=2>; rel=\"last next\"")],
+        |_| vec!["Link: </rows?page=2>; rel=\"next\"".to_string()],
+        |_| vec!["Link: <?page=2>; rel=next".to_string()],
+    ];
+    for spelling in spellings {
+        let (listener, port) = Stub::bind();
+        let headers = spelling(&format!("http://127.0.0.1:{port}"));
+        let what = headers.join(" | ");
+        let first = Answer {
+            headers,
+            ..Answer::ok(page(&[1]))
+        };
+        let s = Stub::answer_on(listener, port, vec![first, Answer::ok(page(&[2]))]);
+        let out = run(&conn(s.base(), ApiPaging::LinkHeader));
+        assert_eq!(out.table.row_count(), 2, "{what}");
+        let asked = s.requests();
+        assert!(asked.iter().any(|r| r.contains("page=2")), "{what}");
+    }
+}
+
+/// `//host/path` has no scheme and still names another host.
+#[test]
+fn a_next_link_without_a_scheme_cannot_leave_the_origin_either() {
+    let s = Stub::serve(vec![(
+        page(&[1]),
+        Some("<//evil.example.com/rows>; rel=\"next\"".to_string()),
+    )]);
+    let err = fetch_error(&conn(s.base(), ApiPaging::LinkHeader));
+    assert!(err.contains("evil.example.com"), "{err}");
+    assert!(err.contains("not the host"), "{err}");
+}
+
+/// Many servers answer 404 for the page after the last one. The rows already
+/// read were thrown away with it.
+#[test]
+fn a_404_after_the_last_page_ends_the_read() {
+    let s = Stub::answer(vec![
+        Answer::ok(page(&[1, 2])),
+        Answer::ok(page(&[3, 4])),
+        Answer::status(404, &[]),
+    ]);
+    let out = run(&by_page_number(s.base()));
+    assert_eq!(out.table.row_count(), 4);
+    assert!(!out.capped, "everything was read");
+
+    let s = Stub::answer(vec![Answer::ok(page(&[1, 2])), Answer::status(404, &[])]);
+    let c = conn(
+        s.base(),
+        ApiPaging::OffsetLimit {
+            offset_param: "offset".into(),
+            limit_param: "limit".into(),
+        },
+    );
+    assert_eq!(run(&c).table.row_count(), 2);
+}
+
+/// Only a page Octa made up may be missing. A wrong address, or a page the
+/// server itself named, is an error.
+#[test]
+fn a_404_anywhere_else_stays_an_error() {
+    let s = Stub::answer(vec![Answer::status(404, &[])]);
+    assert!(fetch_error(&by_page_number(s.base())).contains("404"));
+
+    let s = Stub::answer(vec![
+        Answer {
+            headers: vec!["Link: </rows?page=2>; rel=\"next\"".into()],
+            ..Answer::ok(page(&[1]))
+        },
+        Answer::status(404, &[]),
+    ]);
+    assert!(fetch_error(&conn(s.base(), ApiPaging::LinkHeader)).contains("404"));
+
+    let s = Stub::answer(vec![Answer::ok(page(&[1])), Answer::status(500, &[])]);
+    assert!(fetch_error(&by_page_number(s.base())).contains("500"));
+}
+
+/// With no records path Octa finds the rows itself, on every page, and an
+/// empty one ends the read. They came back as one row of `results[0].id`, and
+/// the read went on for thousands of pages.
+#[test]
+fn rows_in_a_wrapper_are_found_without_a_path() {
+    let wrap: [fn(usize, Value) -> String; 2] = [
+        |n, rows| json!({"meta": {"page": n}, "results": rows}).to_string(),
+        |n, rows| json!({"meta": {"page": n}, "data": {"items": rows}}).to_string(),
+    ];
+    for wrapped in wrap {
+        let s = Stub::answer(vec![
+            Answer::ok(wrapped(1, json!([{"id": 1}, {"id": 2}]))),
+            Answer::ok(wrapped(2, json!([{"id": 3}]))),
+            Answer::ok(wrapped(3, json!([]))),
+        ]);
+        let out = run(&by_page_number(s.base()));
+        assert_eq!(out.table.row_count(), 3);
+        assert_eq!(column_names(&out.table), ["id"]);
+        assert_eq!(out.pages, 3, "the empty page ends it");
+    }
+}
+
+/// A search without a hit: no rows, and no endless search for them.
+#[test]
+fn a_wrapper_without_any_row_is_an_empty_table() {
+    let body = json!({"meta": {"page": 1}, "results": []}).to_string();
+    let s = Stub::answer(vec![Answer::ok(body)]);
+    let out = run(&by_page_number(s.base()));
+    assert_eq!(out.table.row_count(), 0);
+    assert_eq!(out.pages, 1);
+}
+
+/// One record is one row, empty list in it or not.
+#[test]
+fn a_single_record_stays_one_row() {
+    let body = json!({"id": 7, "tags": []}).to_string();
+    let s = Stub::answer(vec![Answer::ok(body)]);
+    let out = run(&conn(s.base(), ApiPaging::None));
+    assert_eq!(out.table.row_count(), 1);
+    assert_eq!(out.table.columns[0].name, "id");
+}
+
+#[test]
+fn a_server_that_asks_to_slow_down_is_asked_again() {
+    let s = Stub::answer(vec![
+        Answer::ok(page(&[1, 2])),
+        Answer::status(429, &["Retry-After: 0"]),
+        Answer::status(503, &["Retry-After: 0"]),
+        Answer::ok(page(&[3])),
+        Answer::ok(page(&[])),
+    ]);
+    let out = run(&by_page_number(s.base()));
+    assert_eq!(out.table.row_count(), 3);
+    assert_eq!(out.pages, 3, "a refused request is not a page");
+}
+
+#[test]
+fn a_server_that_never_gives_in_ends_with_its_answer() {
+    let s = Stub::answer(
+        (0..20)
+            .map(|_| Answer::status(429, &["Retry-After: 0"]))
+            .collect(),
+    );
+    let err = fetch_error(&conn(s.base(), ApiPaging::None));
+    assert!(err.contains("429"), "{err}");
+
+    // A wait nobody sits out is named instead of slept through.
+    let s = Stub::answer(vec![Answer::status(429, &["Retry-After: 86400"])]);
+    let err = fetch_error(&conn(s.base(), ApiPaging::None));
+    assert!(err.contains("429") && err.contains("86400"), "{err}");
+}
+
+#[test]
+fn stop_ends_the_wait_for_a_slow_server() {
+    let s = Stub::answer(vec![
+        Answer::ok(page(&[1, 2])),
+        Answer::status(429, &["Retry-After: 50"]),
+    ]);
+    let c = by_page_number(s.base());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let begun = std::time::Instant::now();
+    let out = fetch_table(&c, None, &FetchOptions::default(), &cancel).expect("what it had");
+    assert!(begun.elapsed() < Duration::from_secs(10));
+    assert_eq!(out.table.row_count(), 2);
+    assert!(out.capped, "a stopped read must not look complete");
+}
+
+/// The last page can be the last one allowed: then nothing is missing.
+#[test]
+fn a_read_that_ends_on_the_page_limit_is_complete() {
+    let s = Stub::serve(vec![(page(&[1]), None)]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let opts = FetchOptions {
+        max_pages: Some(1),
+        ..Default::default()
+    };
+    let c = conn(s.base(), ApiPaging::LinkHeader);
+    let out = fetch_table(&c, None, &opts, &cancel).expect("fetch");
+    assert!(!out.capped, "there was no next page");
+}
+
+#[test]
+fn retry_after_is_seconds_or_a_time() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-24T10:00:00Z")
+        .unwrap()
+        .to_utc();
+    let secs = |h: &str| retry_after(h, now).map(|d| d.as_secs());
+    assert_eq!(secs(" 7 "), Some(7));
+    assert_eq!(secs("Thu, 24 Dec 2026 10:00:30 GMT"), Some(30));
+    assert_eq!(secs("Thu, 24 Dec 2026 09:00:00 GMT"), Some(0), "long past");
+    assert_eq!(secs("soon"), None);
+}
+
+/// A server may hand out fewer rows than it was asked for. That is its limit,
+/// not the end: Octa stopped after the first page and called it everything.
+#[test]
+fn a_server_with_a_smaller_page_is_read_to_the_end() {
+    let stub = Stub::serve(vec![
+        (page(&[1, 2]), None),
+        (page(&[3, 4]), None),
+        (page(&[5]), None),
+    ]);
+    let mut c = conn(
+        stub.base(),
+        ApiPaging::OffsetLimit {
+            offset_param: "offset".into(),
+            limit_param: "limit".into(),
+        },
+    );
+    c.page_size = Some(500);
+    let out = run(&c);
+    assert_eq!((out.table.row_count(), out.capped), (5, false));
+    let asked = stub.requests();
+    for (request, offset) in asked.iter().zip(["offset=0&", "offset=2&", "offset=4&"]) {
+        assert!(request.contains(offset), "{request}");
+    }
+}
+
+/// A server that does not know the page parameter answers with the same page
+/// every time. Octa read it 10,000 times.
+#[test]
+fn the_same_page_again_ends_the_read() {
+    let stub = Stub::serve(vec![(page(&[1, 2]), None); 2]);
+    let out = run(&by_page_number(stub.base()));
+    assert_eq!((out.table.row_count(), out.capped), (2, false));
+    assert_eq!(stub.requests().len(), 2);
+
+    // Equal rows inside different pages stay.
+    let stub = Stub::serve(vec![
+        (page(&[7, 1]), None),
+        (page(&[7, 2]), None),
+        (page(&[]), None),
+    ]);
+    assert_eq!(run(&by_page_number(stub.base())).table.row_count(), 4);
 }

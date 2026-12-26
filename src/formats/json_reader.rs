@@ -1,5 +1,6 @@
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
+use crate::formats::damage;
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -21,9 +22,17 @@ impl FormatReader for JsonReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = crate::data::encoding::read_to_string_detected(path)?;
-        let value: Value = serde_json::from_str(&protect_long_numbers(&content))?;
-        json_to_table(value, path, "JSON")
+        let (content, bad) = damage::read_text(path)?;
+        let table = match serde_json::from_str(&protect_long_numbers(&content)) {
+            Ok(value) => json_to_table(value, path, "JSON"),
+            // Many tools write one object per line and still call the file
+            // `.json`. The format name says so, for a save to keep the lines.
+            Err(e) => match read_lines(&content) {
+                Ok(values) => json_to_table(Value::Array(values), path, LINES),
+                Err(_) => Err(e.into()),
+            },
+        };
+        damage::marked(table, bad)
     }
 
     fn supports_write(&self) -> bool {
@@ -31,6 +40,12 @@ impl FormatReader for JsonReader {
     }
 
     fn write_file(&self, path: &Path, table: &DataTable) -> Result<()> {
+        let same_file = |source: &str| Path::new(source).file_name() == path.file_name();
+        if table.format_name.as_deref() == Some(LINES)
+            && table.source_path.as_deref().is_some_and(same_file)
+        {
+            return JsonlReader.write_file(path, table);
+        }
         crate::formats::refuse_repeated_names(&table.columns, "a JSON")?;
         let json = table_to_json_marked(table);
         let content = restore_long_numbers(&serde_json::to_string_pretty(&json)?);
@@ -39,6 +54,18 @@ impl FormatReader for JsonReader {
 }
 
 pub struct JsonlReader;
+
+/// The format name of a table read from one value per line.
+const LINES: &str = "JSONL";
+
+/// The value on each line that holds one.
+fn read_lines(content: &str) -> serde_json::Result<Vec<Value>> {
+    content
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(&protect_long_numbers(l)))
+        .collect()
+}
 
 impl FormatReader for JsonlReader {
     fn name(&self) -> &str {
@@ -50,13 +77,9 @@ impl FormatReader for JsonlReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = crate::data::encoding::read_to_string_detected(path)?;
-        let values: Vec<Value> = content
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(&protect_long_numbers(l)))
-            .collect::<Result<_, _>>()?;
-        json_to_table(Value::Array(values), path, "JSONL")
+        let (content, bad) = damage::read_text(path)?;
+        let lines = Value::Array(read_lines(&content)?);
+        damage::marked(json_to_table(lines, path, LINES), bad)
     }
 
     fn supports_write(&self) -> bool {

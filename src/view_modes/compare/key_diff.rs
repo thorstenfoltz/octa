@@ -24,6 +24,7 @@ use octa::data::compare::{
 use octa::data::{CellValue, DataTable};
 use octa::i18n::t;
 
+use super::CompareCache;
 use crate::app::state::TabState;
 use crate::ui;
 use ui::theme::ThemeMode;
@@ -52,7 +53,7 @@ pub struct KeyDiffKey {
     left: Generation,
 }
 
-type Generation = (usize, usize, usize, usize, usize, usize);
+pub(crate) type Generation = (usize, usize, usize, usize, usize, usize);
 
 /// A finished comparison and its flattened table.
 pub struct KeyDiffCache {
@@ -62,7 +63,7 @@ pub struct KeyDiffCache {
     outcome: Result<(CompareResult, DataTable), String>,
 }
 
-fn generation(t: &DataTable) -> Generation {
+pub(crate) fn generation(t: &DataTable) -> Generation {
     (
         t.undo_stack.len(),
         t.redo_stack.len(),
@@ -136,11 +137,7 @@ pub fn render(
         left: generation(&tab.table),
     };
     let pass = ui.ctx().cumulative_pass_nr();
-    if !tab
-        .compare_cache
-        .as_ref()
-        .is_some_and(|c| reusable(c, &key, pass))
-    {
+    if !matches!(&tab.compare_cache, Some(CompareCache::Keys(c)) if reusable(c, &key, pass)) {
         let right = tab
             .compare_right_table
             .as_deref()
@@ -156,9 +153,15 @@ pub fn render(
             (r, table)
         })
         .map_err(|e| format!("{e:#}"));
-        tab.compare_cache = Some(KeyDiffCache { key, pass, outcome });
+        tab.compare_cache = Some(CompareCache::Keys(Box::new(KeyDiffCache {
+            key,
+            pass,
+            outcome,
+        })));
     }
-    let cache = tab.compare_cache.as_mut()?;
+    let Some(CompareCache::Keys(cache)) = tab.compare_cache.as_mut() else {
+        return None;
+    };
     cache.pass = pass;
     let (result, table) = match &cache.outcome {
         Ok((result, table)) => (result, table),

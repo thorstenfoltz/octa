@@ -141,20 +141,40 @@ fn mongodb_keys_are_read_for_mongodb_and_refused_elsewhere() {
 }
 
 #[test]
-fn billing_project_is_read_for_bigquery_and_refused_elsewhere() {
+fn also_show_is_read_for_bigquery_and_refused_elsewhere() {
+    let spec =
+        parse_spec("kind=bigquery,database=mine,also_show=bigquery-public-data;other").unwrap();
+    assert_eq!(
+        bigquery_keys(DbEngine::BigQuery, &spec).unwrap(),
+        (
+            "mine".to_string(),
+            vec!["bigquery-public-data".to_string(), "other".to_string()]
+        )
+    );
+    let spec = parse_spec("kind=bigquery,database=mine").unwrap();
+    assert_eq!(
+        bigquery_keys(DbEngine::BigQuery, &spec).unwrap(),
+        ("mine".to_string(), vec![])
+    );
+    for key in ["also_show", "billing_project"] {
+        let spec = parse_spec(&format!("kind=postgres,{key}=mine")).unwrap();
+        let err = bigquery_keys(DbEngine::Postgres, &spec).unwrap_err();
+        assert!(
+            err.to_string().contains("only applies to bigquery"),
+            "{err}"
+        );
+    }
+}
+
+/// The key before 0.23.2 still works: the project it named pays, and the
+/// one in `database=` is shown, as a saved connection is moved over.
+#[test]
+fn an_old_billing_project_key_is_turned_around() {
     let spec =
         parse_spec("kind=bigquery,database=bigquery-public-data,billing_project=mine").unwrap();
     assert_eq!(
         bigquery_keys(DbEngine::BigQuery, &spec).unwrap(),
-        Some("mine".to_string())
-    );
-    let spec = parse_spec("kind=bigquery,database=mine").unwrap();
-    assert_eq!(bigquery_keys(DbEngine::BigQuery, &spec).unwrap(), None);
-    let spec = parse_spec("kind=postgres,billing_project=mine").unwrap();
-    let err = bigquery_keys(DbEngine::Postgres, &spec).unwrap_err();
-    assert!(
-        err.to_string().contains("only applies to bigquery"),
-        "{err}"
+        ("mine".to_string(), vec!["bigquery-public-data".to_string()])
     );
 }
 

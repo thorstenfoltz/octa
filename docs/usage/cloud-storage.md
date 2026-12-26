@@ -127,7 +127,8 @@ needs **Allow writes on this connection**.
 **SFTP** asks for the host, the port (22 unless told otherwise), your user
 name and how to sign in: your SSH agent, a private key file (with its
 passphrase if it has one) or a password. Passwords and passphrases go into
-the system keyring. Octa checks the server against `~/.ssh/known_hosts`: a
+the system keyring, or into `settings.toml` as plain text when there is none.
+Octa checks the server against `~/.ssh/known_hosts`: a
 server it has never seen is refused unless you tick **Accept a new host
 key**, and a server whose key has changed is always refused. **Start
 folder** is where the sidebar opens, for example `/home/anna`.
@@ -166,7 +167,8 @@ as a table, or copy them to your own storage.
   account. Make a read token under **Settings > Access Tokens** on
   huggingface.co, and accept a gated dataset's terms on its page first. Without
   a token in the connection, Octa uses `HF_TOKEN` when it is set, as the Hub's
-  own tools do. The token goes into the system keyring.
+  own tools do. The token goes into the system keyring, or into
+  `settings.toml` as plain text when there is none.
 
 A dataset is **read-only** in Octa: Move, Delete, **Save here** and **Allow
 writes on this connection** are greyed. Copying its files to another
@@ -336,12 +338,40 @@ meant.
 A **folder** source needs a destination ending in `/`, and the folder's shape is
 recreated underneath it. **Several selected objects** likewise need a folder
 destination, and each keeps its own name side by side in it, whatever folders
-they came from. Two selected objects with the same filename will overwrite one
-another: Octa does not silently rename.
+they came from. When two of them have the same filename, the later ones get a
+number: `jan/report.csv` and `feb/report.csv` arrive as `report.csv` and
+`report_2.csv`.
+
+### Before it starts, and while it runs
+
+Before a copy or move starts, Octa looks at both sides. It starts at once when
+nothing gets overwritten and the size is under **Ask before cloud copies over
+(GB)** ([Settings > Performance](../reference/settings.md#performance), 10 by
+default). Otherwise the window first shows
+what is ahead and waits for **Start now**:
+
+- the number of files and their size
+- whether the provider copies them itself or everything goes through this
+  computer, where the provider may charge for data that leaves its cloud
+- how many files at the destination get overwritten, and how many are already
+  there unchanged and left out
+
+The window names the setting and its current number below the summary. The limit
+stops no copy, it only decides when the summary comes first. `0` shows it every
+time.
+
+While it runs, the window shows the files and the size done so far.
+**Stop** ends the work. Files already done stay, a file that is only half
+through is given up, and one the provider copies itself is finished first.
+Start again to go on with the rest. Closing the window or quitting Octa stops
+the work in the same way. All three ask first once it has run for more than a
+minute. To keep it running out of the way, minimise the window.
 
 When the operation has finished, the **Cancel** button becomes **Done** -
 there is nothing left to cancel, and the result line above it says what
 happened.
+
+### Which way the data goes
 
 Two things happen behind that dialog, and the difference matters for large
 objects:
@@ -349,15 +379,33 @@ objects:
 - **Within one bucket**, the provider copies server-side. No bytes travel
   through Octa, so a 100 GB object costs one API call. An SFTP server is the
   exception: it has no copy of its own, so there the bytes pass through Octa.
-- **Across buckets, accounts or providers** (S3 to GCS, a bucket to an SFTP
-  server, one account to another), the object is streamed in 8 MiB blocks
-  straight into the destination. Memory stays flat no matter how big the
-  object is.
+  An S3 object over 5 GB is copied in parts, still on the server, as many at
+  once as the connection's **Parallel connections** allow.
+- **Between two buckets of one provider** the provider copies server-side
+  too: S3 to S3 on the same service (AWS, or the same S3-compatible
+  address), Google Cloud to Google Cloud, and Azure between two containers
+  of one storage account when the connection signs in with the account key.
+  The destination's sign-in asks for the copy, so it must be allowed to
+  read the source. When it is not, Octa streams instead, as below.
+- **Everything else** (S3 to Google Cloud, a bucket to an SFTP server, two
+  Azure accounts), the object is streamed in 8 MiB blocks straight into the
+  destination, as many blocks at once as the connection's **Parallel
+  connections** allow. Memory stays flat no matter how big the object is.
 
 A **move** is a copy followed by deleting the source, because object stores have
-no rename. The delete only runs after every copy has succeeded, so an
-interrupted move leaves the source intact (and some already-written destination
-objects, which is the recoverable direction).
+no rename. In a folder, each file is deleted at the source as soon as it has
+arrived, never before. When a big move between two clouds stops partway, every
+file is therefore whole in one of the two places; run the move again and it goes
+on with the ones still at the source. A file that lands in the source folder
+while the move runs stays there. Within one bucket or one SFTP server, a move
+that would put a file where another file of the same folder still is (`a/`
+moved to the top, holding both `a/x` and `a/a/x`) is refused.
+
+A file that changes while it is being moved is not deleted, and the move says
+so. The same happens when source and target are one place reached through two
+connections (`localhost` and `127.0.0.1`, for example), so a move onto itself
+loses nothing. A move needs **Allow writes** on both connections, because it
+deletes at the source.
 
 Pressing **Delete** (`Entf` on a German keyboard) with objects selected and the
 pointer over the cloud list opens the same confirmation as the menu entry.
@@ -375,9 +423,14 @@ sidebar.
 The connection's own **Allow writes** applies, exactly as it does for saving.
 With it off, the dialog refuses before touching anything.
 
-One operation covers at most 10,000 objects. A folder move is not resumable, so
-Octa stops before starting rather than partway through; split a bigger job, or
-use the provider's own bulk tooling.
+A folder may hold any number of objects. A folder copy leaves out
+every object the destination already holds unchanged: the same size, written
+after the source last changed. (Contents are not compared: each store makes
+its own checksums, so they say nothing across two of them.) So when a big copy
+stops or fails partway, run it again and it goes on where it stopped; the
+summary says how many objects were already there. One object picked by name is
+always copied, and a move leaves nothing out: since it deletes the source, it
+copies every file, also over one of the same size at the destination.
 
 ### From the command line
 
@@ -440,8 +493,8 @@ To save back to the object, turn on **Allow writes on this connection** for
 the connection it came from, in **Settings > Cloud storage**. Writing is
 permitted per connection and nowhere else: there is no second, global switch
 to also satisfy. Then **Save** writes the tab back to its original
-object. Uploads run in the background, in blocks, so a big file never has to
-fit in memory; the status bar reports success or failure.
+object. Uploads run in the background, in blocks sent several at once, so a
+big file never has to fit in memory; the status bar reports success or failure.
 
 Closing the tab, or quitting Octa, waits until the upload has finished and then
 goes on by itself. When that takes more than a moment, a window names the file:
@@ -516,6 +569,43 @@ write (CSV, TSV, Parquet, JSON, JSON Lines).
 Without any cloud connection, the dialog says so and has a button that opens
 **Settings > Cloud storage**. On the command line, save locally and use
 `octa --cloud-put FILE --to URL`.
+
+## Load a file into a database
+
+Right-click a file in the cloud tree and pick **Load into database...** to
+write it into a table of one of your database connections, without opening it
+first. The **Load into database...** shortcut (unbound by default, see
+[Shortcuts](../reference/shortcuts.md)) does the same for the cloud file in
+the active tab. The window is the one that copies a table between
+connections: pick the target connection (it needs **Allow writes**), the
+schema, the table name (it starts as the file's name) and a mode, **Create
+new**, **Append**, **Replace** or [**Update matching
+rows**](working-with-databases.md#updating-matching-rows). The entry is greyed
+until a database connection allows writes.
+
+**Load** downloads the file to this computer in blocks, then writes every row,
+with no row limit. A file larger than **Ask before cloud copies over (GB)** and
+a **Replace** of a table that exists wait for **Start now** first, and **Stop**
+works as it does when [copying a
+table](working-with-databases.md#before-it-starts-and-while-it-runs):
+
+- A **Parquet** file goes in as it is. Any other file is read the way Open
+  reads it, so its columns get the types Octa shows (a postcode `01067` stays
+  text), and turned into a temporary Parquet file first. Such a file is held
+  in memory once while that happens, as when you open it.
+- Into **PostgreSQL, MySQL/MariaDB, Redshift or YugabyteDB** DuckDB writes the
+  rows straight into the server (the fast lane of a copy, binary COPY into
+  PostgreSQL), so they never enter Octa's table model.
+- Into **any other engine**, and for **Update matching rows**, Octa reads the
+  Parquet file in batches of 50,000 rows and writes each batch, the first with
+  the chosen mode, the rest appended. An empty file still creates its table.
+
+**Append** matches the columns by name, not by their order, and capitals do not
+matter. A column the table does not have is refused.
+
+The downloaded copy and the temporary Parquet file are deleted when the load
+is over. On the command line, `--db-write-table SCHEMA.TABLE --db NAME`
+takes a cloud address as its file, read whole like any other file.
 
 ## Connection status and signing out
 

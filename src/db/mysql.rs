@@ -25,6 +25,67 @@ pub struct MySqlConnector {
 }
 
 impl MySqlConnector {
+    /// Run `sql` once and hand its rows to `sink` in batches of `size`, up
+    /// to `cap` rows. The rows stream: each batch is read in its own
+    /// `block_on` and handed on outside it, since the sink may write to
+    /// another server through the same runtime. `drop_result` then drains
+    /// what is left past the cap without materialising it.
+    fn read(
+        &mut self,
+        sql: &str,
+        cap: usize,
+        size: usize,
+        sink: super::batches::Sink<'_>,
+    ) -> Result<()> {
+        let label = format!("querying '{}'", self.conn_label);
+        let mut result = runtime()
+            .block_on(self.conn.query_iter(sql))
+            .with_context(|| label.clone())?;
+        let mut out = super::batches::Batches::new(cap, size, sink);
+        if let Some(columns) = result.columns() {
+            out.columns = columns
+                .iter()
+                .map(|c| ColumnInfo {
+                    name: c.name_str().to_string(),
+                    data_type: mysql_type_to_arrow(c).to_string(),
+                })
+                .collect();
+        }
+        let col_types: Vec<String> = out.columns.iter().map(|c| c.data_type.clone()).collect();
+        loop {
+            let want = out.room().min(size);
+            let (rows, ended) = runtime()
+                .block_on(async {
+                    let mut rows: Vec<mysql_async::Row> = Vec::new();
+                    while rows.len() < want {
+                        match result.next().await? {
+                            Some(row) => rows.push(row),
+                            None => return Ok::<_, mysql_async::Error>((rows, true)),
+                        }
+                    }
+                    Ok((rows, false))
+                })
+                .with_context(|| label.clone())?;
+            out.rows.extend(rows.iter().map(|row| {
+                (0..row.columns_ref().len())
+                    .map(|i| {
+                        row.as_ref(i)
+                            .map(|v| mysql_value_to_cell(v, &col_types[i]))
+                            .unwrap_or(CellValue::Null)
+                    })
+                    .collect()
+            }));
+            out.settle()?;
+            if ended || out.done() {
+                break;
+            }
+        }
+        runtime()
+            .block_on(result.drop_result())
+            .with_context(|| label.clone())?;
+        out.finish()
+    }
+
     pub fn connect(conn: &DbConnection, stored: Option<&str>) -> Result<Self> {
         let password = auth::resolve_password(conn, stored)?;
         let (dial_host, dial_port) = conn.dial_target();
@@ -264,62 +325,48 @@ impl DbConnector for MySqlConnector {
         Ok(rows)
     }
 
-    fn list_tables(&mut self, _catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
-        let rows: Vec<String> = runtime()
+    fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(super::overview::names_only(
+            self.list_tables_with_kind(catalog, schema)?,
+        ))
+    }
+
+    fn list_tables_with_kind(
+        &mut self,
+        _catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, super::overview::TableKind)>> {
+        let rows: Vec<(String, String)> = runtime()
             .block_on(self.conn.exec(
-                "SELECT table_name FROM information_schema.tables \
+                "SELECT table_name, table_type FROM information_schema.tables \
                  WHERE table_schema = ? ORDER BY table_name",
                 (schema,),
             ))
             .with_context(|| format!("listing tables of schema {schema}"))?;
-        Ok(rows)
+        Ok(rows
+            .into_iter()
+            .map(|(name, kind)| (name, super::overview::TableKind::of_type(&kind)))
+            .collect())
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {
-        // Stream rows and stop at the initial-load row cap; `drop_result`
-        // drains the remaining protocol packets without materialising them,
-        // so an unbounded SELECT cannot exhaust memory.
         let cap = crate::formats::initial_load_rows();
-        let rows: Vec<mysql_async::Row> = runtime()
-            .block_on(async {
-                let mut result = self.conn.query_iter(sql).await?;
-                let mut rows = Vec::new();
-                while let Some(row) = result.next().await? {
-                    rows.push(row);
-                    if rows.len() >= cap {
-                        break;
-                    }
-                }
-                result.drop_result().await?;
-                Ok::<_, mysql_async::Error>(rows)
-            })
-            .with_context(|| format!("querying '{}'", self.conn_label))?;
-        let mut table = DataTable::empty();
-        let Some(first) = rows.first() else {
-            return Ok(table);
-        };
-        table.columns = first
-            .columns_ref()
-            .iter()
-            .map(|c| ColumnInfo {
-                name: c.name_str().to_string(),
-                data_type: mysql_type_to_arrow(c).to_string(),
-            })
-            .collect();
-        let col_types: Vec<String> = table.columns.iter().map(|c| c.data_type.clone()).collect();
-        table.rows = rows
-            .iter()
-            .map(|row| {
-                (0..row.columns_ref().len())
-                    .map(|i| {
-                        row.as_ref(i)
-                            .map(|v| mysql_value_to_cell(v, &col_types[i]))
-                            .unwrap_or(CellValue::Null)
-                    })
-                    .collect()
-            })
-            .collect();
-        Ok(table)
+        super::batches::one_table(cap, |cap, size, sink| self.read(sql, cap, size, sink))
+    }
+
+    fn fetch_batches(
+        &mut self,
+        sql: &str,
+        batch_rows: usize,
+        sink: &mut dyn FnMut(DataTable) -> Result<()>,
+    ) -> Result<()> {
+        // The server gives up on a client that reads nothing for
+        // `net_write_timeout` (60 s by default), and a copy's sink may write
+        // a batch to a slow server for longer than that.
+        self.execute("SET SESSION net_write_timeout = 3600")?;
+        super::batches::every_batch(batch_rows, sink, |cap, size, sink| {
+            self.read(sql, cap, size, sink)
+        })
     }
 
     fn execute(&mut self, sql: &str) -> Result<u64> {

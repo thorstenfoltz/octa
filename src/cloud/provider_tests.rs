@@ -81,14 +81,23 @@ fn upload_file_sends_a_file_in_blocks() {
         .map(|i| (i % 251) as u8)
         .collect();
     std::fs::write(&path, &bytes).unwrap();
-    let sent = upload_file(&provider, &path, "out/big.bin").unwrap();
+    let sent = upload_file(&provider, &path, "out/big.bin", 1).unwrap();
     assert_eq!(sent, bytes.len() as u64);
     assert_eq!(provider.get("out/big.bin").unwrap(), bytes);
+
+    // Several blocks on their way at once still arrive in order.
+    let many: Vec<u8> = (0..COPY_CHUNK_BYTES * 4 + 7)
+        .map(|i| (i % 249) as u8)
+        .collect();
+    let path = dir.path().join("many.bin");
+    std::fs::write(&path, &many).unwrap();
+    upload_file(&provider, &path, "out/many.bin", 3).unwrap();
+    assert_eq!(provider.get("out/many.bin").unwrap(), many);
 
     // An empty file still makes an (empty) object.
     let empty = dir.path().join("empty.csv");
     std::fs::write(&empty, b"").unwrap();
-    assert_eq!(upload_file(&provider, &empty, "empty.csv").unwrap(), 0);
+    assert_eq!(upload_file(&provider, &empty, "empty.csv", 1).unwrap(), 0);
     assert_eq!(provider.get("empty.csv").unwrap(), b"");
 }
 
@@ -99,4 +108,49 @@ fn exists_finds_an_object_and_not_a_folder_or_a_missing_key() {
     assert!(provider.exists("sub/inner.txt").unwrap());
     assert!(!provider.exists("sub").unwrap());
     assert!(!provider.exists("missing.csv").unwrap());
+}
+
+/// A source that breaks off after one block and a half.
+struct BreaksOff(ObjectStoreProvider);
+
+impl CloudProvider for BreaksOff {
+    fn list(&self, prefix: &str) -> Result<Vec<ObjectEntry>> {
+        self.0.list(prefix)
+    }
+    fn get(&self, key: &str) -> Result<Vec<u8>> {
+        self.0.get(key)
+    }
+    fn put(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
+        self.0.put(key, bytes)
+    }
+    fn delete(&self, key: &str) -> Result<()> {
+        self.0.delete(key)
+    }
+    fn copy(&self, from: &str, to: &str) -> Result<()> {
+        self.0.copy(from, to)
+    }
+    fn get_streaming(&self, _: &str, on_chunk: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        on_chunk(&vec![7; COPY_CHUNK_BYTES * 3 / 2])?;
+        anyhow::bail!("connection lost")
+    }
+    fn put_streaming(&self, key: &str) -> Result<Box<dyn CloudUpload + '_>> {
+        self.0.put_streaming(key)
+    }
+}
+
+/// The parts sent before the source broke off are removed: `LocalFileSystem`
+/// keeps them in a file beside the target (`big.bin#1`) until told to stop.
+#[test]
+fn a_source_that_breaks_off_leaves_no_parts_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = object_store::local::LocalFileSystem::new_with_prefix(dir.path()).unwrap();
+    let dst = ObjectStoreProvider::new(Arc::new(store));
+    let src = BreaksOff(ObjectStoreProvider::new(Arc::new(InMemory::new())));
+    let err = copy_across(&src, "big.bin", &dst, "big.bin", 2, &Default::default()).unwrap_err();
+    assert!(format!("{err:#}").contains("connection lost"), "{err:#}");
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }

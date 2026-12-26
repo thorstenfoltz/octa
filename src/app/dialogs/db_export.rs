@@ -4,7 +4,9 @@
 //! database tab. The table list comes from the sidebar's own listing cache;
 //! the export runs on a worker with its own connection (it can take minutes,
 //! and the shared one would block the sidebar meanwhile), reporting progress
-//! per page and stopping between pages when asked.
+//! per page and stopping between pages when asked. **Where** picks a folder
+//! here or a folder of a saved cloud connection, into which each file is
+//! uploaded once complete (`export_tables_to_cloud`).
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -52,6 +54,10 @@ pub(crate) struct DbExportState {
     preselect: Option<String>,
     find: String,
     dir: Option<PathBuf>,
+    /// `Some(id)`: into a folder of that cloud connection instead of `dir`.
+    cloud: Option<String>,
+    /// The folder inside that connection, as the cloud tree spells keys.
+    cloud_folder: String,
     format: ExportFormat,
     overwrite: bool,
     job: Option<ExportJob>,
@@ -88,6 +94,8 @@ impl OctaApp {
             preselect: table,
             find: String::new(),
             dir: None,
+            cloud: None,
+            cloud_folder: String::new(),
             format: ExportFormat::Parquet,
             overwrite: false,
             job: None,
@@ -112,8 +120,20 @@ impl OctaApp {
     }
 
     fn spawn_db_export(&self, st: &mut DbExportState, tables: Vec<String>, ctx: &egui::Context) {
-        let (Some(conn), Some(dir)) = (self.find_db_conn(&st.conn_id), st.dir.clone()) else {
+        let Some(conn) = self.find_db_conn(&st.conn_id) else {
             return;
+        };
+        let cloud = match &st.cloud {
+            Some(id) => match self.find_cloud_conn(id) {
+                Some(c) if c.allow_writes => Some((c, st.cloud_folder.trim().to_string())),
+                _ => return,
+            },
+            None => None,
+        };
+        let dir = match (&cloud, st.dir.clone()) {
+            (Some(_), _) => PathBuf::new(),
+            (None, Some(dir)) => dir,
+            (None, None) => return,
         };
         let req = ExportRequest {
             catalog: st.catalog.clone(),
@@ -141,19 +161,36 @@ impl OctaApp {
             let _task = task;
             let secret = octa::ui::settings::db_secrets::get_db_secret(&conn.id, &settings);
             let ssh_secret = octa::ui::settings::db_secrets::get_ssh_secret(&conn.id, &settings);
+            let report = |p: octa::db::export::Progress| {
+                if let Ok(mut g) = progress.lock() {
+                    *g = Some((p.index, p.count, p.table.to_string(), p.rows));
+                }
+                ctx.request_repaint();
+            };
             let outcome = octa::db::connect(&conn, secret.as_deref(), ssh_secret.as_deref())
-                .and_then(|mut c| {
-                    octa::db::export::export_tables(
-                        c.as_mut(),
-                        &req,
-                        &|p| {
-                            if let Ok(mut g) = progress.lock() {
-                                *g = Some((p.index, p.count, p.table.to_string(), p.rows));
-                            }
-                            ctx.request_repaint();
-                        },
-                        &cancel,
-                    )
+                .and_then(|mut c| match &cloud {
+                    Some((cc, folder)) => {
+                        let (provider, prefix) =
+                            super::super::cloud_browser::provider_for_key(cc, folder, &settings)?;
+                        let prefix = match prefix.trim_end_matches('/') {
+                            "" => String::new(),
+                            key => format!("{key}/"),
+                        };
+                        let dest = octa::db::export::CloudFolder {
+                            parallel: cc.parallel_or(settings.cloud_download_concurrency),
+                            provider: provider.as_ref(),
+                            url: cloud_folder_url(cc, folder),
+                            prefix,
+                        };
+                        octa::db::export::export_tables_to_cloud(
+                            c.as_mut(),
+                            &req,
+                            &dest,
+                            &report,
+                            &cancel,
+                        )
+                    }
+                    None => octa::db::export::export_tables(c.as_mut(), &req, &report, &cancel),
                 })
                 .map(|outcomes| (outcomes, octa::formats::emptied::take()))
                 .map_err(|e| format!("{e:#}"));
@@ -163,6 +200,19 @@ impl OctaApp {
             ctx.request_repaint();
         });
     }
+}
+
+/// The address of `folder` in `conn`, ending in `/`, as the summary and the
+/// outcomes name it.
+fn cloud_folder_url(conn: &octa::cloud::CloudConnection, folder: &str) -> String {
+    let (bound, key) = super::super::cloud_browser::bind_bucket(conn, folder.trim());
+    let url = format!(
+        "{}://{}/{}",
+        bound.kind.scheme(),
+        bound.bucket,
+        key.trim_matches('/')
+    );
+    format!("{}/", url.trim_end_matches('/'))
 }
 
 /// The sidebar listing key of a schema node.
@@ -228,7 +278,7 @@ pub(crate) fn render_db_export_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             .cloned()
     });
     let tables: Option<Result<Vec<String>, String>> = match listing {
-        Some(DbListState::Tables(names)) => Some(Ok(names)),
+        Some(DbListState::Tables(names, _)) => Some(Ok(names)),
         Some(DbListState::Error(e)) => Some(Err(e)),
         _ => None,
     };
@@ -248,8 +298,14 @@ pub(crate) fn render_db_export_dialog(app: &mut OctaApp, ctx: &egui::Context) {
         let requested = job.requested;
         st.summary = Some(match res {
             Ok((outcomes, lost)) => {
-                let dir = st.dir.as_deref().unwrap_or(std::path::Path::new(""));
-                let (ok, msg, mut lines) = summarise(&outcomes, requested, dir);
+                let dir = match &st.cloud {
+                    Some(id) => app
+                        .find_cloud_conn(id)
+                        .map(|c| PathBuf::from(cloud_folder_url(&c, &st.cloud_folder)))
+                        .unwrap_or_default(),
+                    None => st.dir.clone().unwrap_or_default(),
+                };
+                let (ok, msg, mut lines) = summarise(&outcomes, requested, &dir);
                 if !lost.is_empty() {
                     let columns: Vec<String> = lost
                         .iter()
@@ -321,7 +377,11 @@ pub(crate) fn render_db_export_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                         }
                         _ => Vec::new(),
                     };
-                    let ready = !running && !ticked.is_empty() && st.dir.is_some();
+                    let place = match &st.cloud {
+                        Some(id) => app.find_cloud_conn(id).is_some_and(|c| c.allow_writes),
+                        None => st.dir.is_some(),
+                    };
+                    let ready = !running && !ticked.is_empty() && place;
                     if ui
                         .add_enabled(ready, egui::Button::new(t("dialog.dbx_export")))
                         .on_hover_text(t("dialog.dbx_export_hint"))
@@ -361,25 +421,87 @@ pub(crate) fn render_db_export_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
                         octa::ui::control_row::pin_control_height(ui);
+                        ui.label(t("dialog.dbx_where"))
+                            .on_hover_text(t("dialog.dbx_where_hint"));
+                        let here = t("dialog.dbx_here");
+                        let shown = match &st.cloud {
+                            Some(id) => app
+                                .find_cloud_conn(id)
+                                .map(|c| c.name)
+                                .unwrap_or_else(|| here.clone()),
+                            None => here.clone(),
+                        };
+                        egui::ComboBox::from_id_salt("db_export_where")
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut st.cloud, None, &here)
+                                    .on_hover_text(t("dialog.dbx_here_hint"));
+                                for c in &app.settings.cloud_connections {
+                                    let label = format!("{} ({})", c.name, c.kind.scheme());
+                                    let picked = st.cloud.as_deref() == Some(c.id.as_str());
+                                    if ui
+                                        .add_enabled(
+                                            c.allow_writes,
+                                            egui::Button::selectable(picked, label),
+                                        )
+                                        .on_hover_text(t("dialog.dbx_where_hint"))
+                                        .on_disabled_hover_text(
+                                            t("cloud.conn_writes_off").replace("{name}", &c.name),
+                                        )
+                                        .clicked()
+                                    {
+                                        st.cloud = Some(c.id.clone());
+                                        st.cloud_folder =
+                                            super::super::cloud_browser::root_prefix(c);
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text(t("dialog.dbx_where_hint"));
+                        ui.end_row();
+
                         ui.label(t("dialog.dbx_folder"))
                             .on_hover_text(t("dialog.dbx_choose_hint"));
-                        octa::ui::control_row::control_line(ui, |ui| {
-                            if ui
-                                .button(t("dialog.dbx_choose"))
-                                .on_hover_text(t("dialog.dbx_choose_hint"))
-                                .clicked()
-                                && let Some(dir) = rfd::FileDialog::new().pick_folder()
-                            {
-                                st.dir = Some(dir);
-                            }
-                            match &st.dir {
-                                Some(dir) => {
-                                    ui.label(RichText::new(dir.display().to_string()).weak())
+                        if let Some(conn) =
+                            st.cloud.as_deref().and_then(|id| app.find_cloud_conn(id))
+                        {
+                            ui.vertical(|ui| {
+                                octa::ui::control_row::control_text_edit(
+                                    ui,
+                                    280.0,
+                                    egui::TextEdit::singleline(&mut st.cloud_folder)
+                                        .font(egui::TextStyle::Monospace),
+                                )
+                                .on_hover_text(t("dialog.dbx_cloud_folder_hint"));
+                                ui.label(
+                                    RichText::new(cloud_folder_url(&conn, &st.cloud_folder))
+                                        .monospace()
+                                        .size(10.0)
+                                        .weak(),
+                                );
+                            });
+                            ui.end_row();
+                        } else {
+                            octa::ui::control_row::control_line(ui, |ui| {
+                                if ui
+                                    .button(t("dialog.dbx_choose"))
+                                    .on_hover_text(t("dialog.dbx_choose_hint"))
+                                    .clicked()
+                                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                                {
+                                    st.dir = Some(dir);
                                 }
-                                None => ui.label(RichText::new(t("dialog.dbx_no_folder")).weak()),
-                            };
-                        });
-                        ui.end_row();
+                                match &st.dir {
+                                    Some(dir) => {
+                                        ui.label(RichText::new(dir.display().to_string()).weak())
+                                    }
+                                    None => {
+                                        ui.label(RichText::new(t("dialog.dbx_no_folder")).weak())
+                                    }
+                                };
+                            });
+                            ui.end_row();
+                        }
 
                         ui.label(t("dialog.dbx_format"))
                             .on_hover_text(t("dialog.dbx_format_hint"));

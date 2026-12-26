@@ -292,10 +292,13 @@ impl OctaApp {
         tab.filter_dirty = true;
         // On the tab, as the status line fades and the row saying so can be far down.
         let short = report.items.iter().filter(|i| i.partial).count();
-        if short > 0 {
-            tab.parse_error_banner =
-                Some(octa::i18n::t("batch.partial").replace("{n}", &short.to_string()));
-        }
+        let damaged = report.items.iter().filter(|i| i.damage.is_some()).count();
+        let said: Vec<String> = [("batch.partial", short), ("batch.damaged", damaged)]
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(key, n)| octa::i18n::t(key).replace("{n}", &n.to_string()))
+            .collect();
+        tab.parse_error_banner = (!said.is_empty()).then(|| said.join(" "));
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
         let lost: Vec<_> = report

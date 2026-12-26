@@ -46,6 +46,13 @@ For `visits.csv` with `who: "who"`, `when: "when"`:
 A `null` cell is a period the data does not reach yet. `skipped` counts the
 rows with no `who` or no readable date.
 
+Every period between the first and the last date is a column. When the table
+takes more than about half a gigabyte of memory, the answer carries a
+`size_note` that names both dates and the number of columns: a made-up
+`9999-12-31` among real dates is the usual cause. An answer is built as a whole
+before it is sent, which takes about five times the memory of the table. One that
+does not fit in the free memory is an error that names the same dates.
+
 ## See also
 
 - In the app: [Cohorts](../../usage/cohorts.md)

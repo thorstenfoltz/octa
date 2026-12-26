@@ -663,3 +663,76 @@ fn an_amount_past_the_calendar_leaves_the_cell_empty() {
         }
     }
 }
+
+fn unix_seconds(cell: CellValue) -> Option<CellValue> {
+    evaluate_cell(
+        TimeCalcOp::UnixConvert {
+            direction: UnixDirection::ToDateTime,
+            unit: UnixUnit::Seconds,
+        },
+        &cell,
+        None,
+    )
+}
+
+/// A value that is no number has no date. NaN became 1970-01-01.
+#[test]
+fn unix_to_datetime_leaves_nan_and_infinity_empty() {
+    for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(unix_seconds(CellValue::Float(v)), None, "{v}");
+        assert_eq!(unix_seconds(CellValue::String(v.to_string())), None, "{v}");
+    }
+}
+
+/// The fraction is the one the cell shows: `.123` came out as `.122999808`.
+#[test]
+fn unix_to_datetime_keeps_the_fraction_as_written() {
+    let want = Some(datetime("2023-11-14 22:13:20.123"));
+    assert_eq!(unix_seconds(CellValue::Float(1_700_000_000.123)), want);
+    assert_eq!(
+        unix_seconds(CellValue::String("1700000000.123".into())),
+        want
+    );
+    assert_eq!(
+        unix_seconds(CellValue::Float(-0.5)),
+        Some(datetime("1969-12-31 23:59:59.500"))
+    );
+}
+
+fn difference(unit: TimeUnit, a: &str, b: &str) -> f64 {
+    match evaluate_cell(
+        TimeCalcOp::Difference { unit },
+        &datetime(a),
+        Some(&datetime(b)),
+    ) {
+        Some(CellValue::Float(f)) => f,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Months are whole ones in both directions: from March back to January was
+/// one too many.
+#[test]
+fn difference_in_months_counts_the_same_backwards() {
+    for (a, b, want) in [
+        ("2024-01-20", "2024-03-15", 1.0),
+        ("2024-01-31", "2024-02-29", 0.0),
+        ("2024-01-15", "2024-04-15", 3.0),
+        ("2023-11-30", "2024-11-30", 12.0),
+        // Twelve hours short of a month is not a month yet.
+        ("2024-01-15 18:00:00", "2024-02-15 06:00:00", 0.0),
+        ("2024-01-15 06:00:00", "2024-02-15 18:00:00", 1.0),
+    ] {
+        assert_eq!(difference(TimeUnit::Months, a, b), want, "{a} to {b}");
+        assert_eq!(difference(TimeUnit::Months, b, a), -want, "{b} to {a}");
+    }
+}
+
+/// Anything under a millisecond was dropped.
+#[test]
+fn difference_keeps_microseconds() {
+    let (a, b) = ("2024-01-01 00:00:00.000100", "2024-01-01 00:00:00.000900");
+    assert_eq!(difference(TimeUnit::Milliseconds, a, b), 0.8);
+    assert_eq!(difference(TimeUnit::Milliseconds, b, a), -0.8);
+    assert_eq!(difference(TimeUnit::Seconds, a, b), 0.0008);
+}

@@ -20,7 +20,7 @@ DD/MM or MM/DD).
 
 Nothing looks for dates unless you ask: with the setting off (the
 default), date columns stay text, and so does a column retyped by
-**Use as header**. Ticking the setting asks first and says what it costs.
+**Use as header row**. Ticking the setting asks first and says what it costs.
 
 When it does run, it runs in the background, on the same thread that
 reads a large file, so the window keeps responding. A column is decided

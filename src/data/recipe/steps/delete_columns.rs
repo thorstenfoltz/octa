@@ -4,6 +4,7 @@ use crate::data::DataTable;
 use crate::i18n::t;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeleteColumns {
     pub columns: Vec<String>,
 }

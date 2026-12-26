@@ -102,7 +102,33 @@ const MAGNITUDES: &[(&str, f64)] = &[
 /// Currency symbols and the three-letter codes worth recognising without a
 /// table of every ISO code, which would start matching ordinary words.
 const CURRENCIES: &[&str] = &[
-    "$", "EUR", "USD", "GBP", "CHF", "JPY", "SEK", "NOK", "DKK", "PLN", "CZK", "CAD", "AUD",
+    "$",
+    "\u{20ac}",
+    "\u{a3}",
+    "\u{a5}",
+    "\u{20b9}",
+    "\u{20a9}",
+    "\u{20ba}",
+    "\u{20bd}",
+    "\u{20b4}",
+    "\u{20ab}",
+    "\u{20aa}",
+    "\u{20b1}",
+    "z\u{142}",
+    "K\u{10d}",
+    "\u{43b}\u{432}",
+    "EUR",
+    "USD",
+    "GBP",
+    "CHF",
+    "JPY",
+    "SEK",
+    "NOK",
+    "DKK",
+    "PLN",
+    "CZK",
+    "CAD",
+    "AUD",
 ];
 
 /// Take one value apart, letting the value pick its own decimal convention.
@@ -208,13 +234,16 @@ fn split_head_tail(s: &str) -> Option<(&str, &str)> {
     Some((head.trim(), tail))
 }
 
-fn strip_prefix_ci<'a>(s: &'a str, pat: &'a str) -> Option<&'a str> {
-    (s.len() >= pat.len() && s[..pat.len()].eq_ignore_ascii_case(pat)).then(|| &s[pat.len()..])
+/// `get`, not `[..n]`: `pat`'s length can end inside a letter of `s`.
+fn strip_prefix_ci<'a>(s: &'a str, pat: &str) -> Option<&'a str> {
+    let head = s.get(..pat.len())?;
+    head.eq_ignore_ascii_case(pat).then(|| &s[pat.len()..])
 }
 
-fn strip_suffix_ci<'a>(s: &'a str, pat: &'a str) -> Option<&'a str> {
-    (s.len() >= pat.len() && s[s.len() - pat.len()..].eq_ignore_ascii_case(pat))
-        .then(|| &s[..s.len() - pat.len()])
+fn strip_suffix_ci<'a>(s: &'a str, pat: &str) -> Option<&'a str> {
+    let cut = s.len().checked_sub(pat.len())?;
+    let tail = s.get(cut..)?;
+    tail.eq_ignore_ascii_case(pat).then(|| &s[..cut])
 }
 
 /// What a column of text looks like, or `None` when it is not worth

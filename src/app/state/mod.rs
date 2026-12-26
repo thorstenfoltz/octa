@@ -697,9 +697,11 @@ pub(crate) struct TabState {
     pub(crate) compare_error: Option<String>,
     /// The compare view's Tolerance block, as typed (session only).
     pub(crate) compare_tolerance: crate::view_modes::compare::tolerance::ToleranceDraft,
-    /// The compare view's last Ordered / Join result. Dropped whenever the
-    /// right side is replaced.
-    pub(crate) compare_cache: Option<crate::view_modes::compare::key_diff::KeyDiffCache>,
+    /// The compare view's last Row hash / Ordered / Join result. Dropped
+    /// whenever the right side is replaced.
+    pub(crate) compare_cache: Option<crate::view_modes::compare::CompareCache>,
+    /// The right-hand file while a worker reads it (`drive_compare_loads`).
+    pub(crate) compare_loading: Option<crate::app::file_io::compare::RightLoad>,
     /// Markdown payload for each EPUB chapter, in spine order. Populated by
     /// `apply_loaded_table` from `epub_reader::read_with_extras`; consumed
     /// by `view_modes::epub_reader::render_epub_view`. Empty for non-EPUB
@@ -779,6 +781,9 @@ pub(crate) struct TabState {
         u64,
         Result<octa::data::forecast::Overlays, octa::data::forecast::ForecastError>,
     )>,
+    /// The chart as last worked out from this tab's rows, so it is not worked
+    /// out again on every frame.
+    pub(crate) chart_cache: Option<Box<crate::view_modes::chart::ChartCache>>,
     /// Set when the chart was opened from a database tab that does not hold
     /// every row: the chart asks the database (batch 5b).
     pub(crate) chart_server: Option<crate::app::chart_server::ChartServer>,
@@ -910,6 +915,10 @@ pub(crate) struct OctaApp {
     pub(crate) exit_queue: Option<Vec<super::tabs::TabId>>,
     /// The quit has asked all it had to and waits for running uploads.
     pub(crate) exit_after_uploads: bool,
+    /// The same for copies it has stopped, and since when.
+    pub(crate) exit_after_copies: Option<std::time::Instant>,
+    /// The question before a long-running copy is stopped.
+    pub(crate) stop_ask: Option<crate::app::dialogs::big_copy::StopAsk>,
     pub(crate) registry: FormatRegistry,
     pub(crate) theme_mode: ThemeMode,
     /// Session search behaviour (Filter vs Highlight). Seeded from
@@ -989,6 +998,8 @@ pub(crate) struct OctaApp {
     pub(crate) show_about_dialog: bool,
     /// Show the "Report AI content" dialog (Store generative-AI policy).
     pub(crate) show_ai_report_dialog: bool,
+    /// The My IP address window, open while `Some`.
+    pub(crate) my_address: Option<crate::app::dialogs::my_address::MyAddressState>,
     /// The days off, the both-ends choice and the holiday list last used for
     /// a working-days calculation, so the next one starts from them. Kept
     /// until Octa closes.
@@ -1245,11 +1256,15 @@ pub(crate) struct OctaApp {
     /// running and the run, one step at a time.
     pub(crate) run_flow: Option<crate::app::dialogs::run_flow::RunFlow>,
     pub(crate) db_copy_dialog: Option<crate::app::dialogs::db_copy::DbCopyState>,
+    /// Cancelled copies on their way to an end; their windows are closed.
+    pub(crate) closed_db_copies: Vec<crate::app::dialogs::db_copy::DbCopyState>,
     /// Databases sidebar -> Export tables...
     pub(crate) db_export_dialog: Option<crate::app::dialogs::db_export::DbExportState>,
     /// Copy / move / delete a cloud object or folder (cloud tree context menu).
     pub(crate) cloud_transfer_dialog:
         Option<crate::app::dialogs::cloud_transfer::CloudTransferState>,
+    /// The same for cloud copies, moves and deletes.
+    pub(crate) closed_transfers: Vec<crate::app::dialogs::cloud_transfer::CloudTransferState>,
     /// File > Save to cloud/SFTP..., and the cloud tree's Save the active tab
     /// here...
     pub(crate) cloud_upload_dialog: Option<crate::app::dialogs::cloud_upload::CloudUploadState>,
@@ -1462,6 +1477,8 @@ pub(crate) struct OctaApp {
     /// The same deadline for the New Year fireworks. Separate from the
     /// Christmas one so a session spanning both holidays gets both.
     pub(crate) new_year_until: Option<std::time::Instant>,
+    /// The octopus's own easter eggs, see `easter_eggs::Eggs`.
+    pub(crate) eggs: crate::app::easter_eggs::Eggs,
     /// Session-only read-only mode. When `true`, every editing path
     /// (cell edits, structural changes, marks, undo/redo, cut/paste,
     /// raw-text editor, SQL DML) short-circuits. Toggled via the
@@ -1501,6 +1518,8 @@ pub(crate) struct OctaApp {
     /// Finished API-endpoint fetches waiting for the UI thread, drained per
     /// frame. Same channel shape as the cloud and database open slots.
     pub(crate) api_pending_open: crate::app::api_browser::ApiOpenSlot,
+    /// Endpoints being read, for the status bar's spinner and its Cancel.
+    pub(crate) api_reads: Vec<crate::app::api_browser::ApiRead>,
     /// Live-tab edits queued by the chat `edit_open_tab` tool, drained per frame.
     pub(crate) pending_tab_edits:
         std::sync::Arc<std::sync::Mutex<Vec<crate::mcp::tools::PendingTabEdit>>>,

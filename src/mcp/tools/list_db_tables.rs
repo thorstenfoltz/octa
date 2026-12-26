@@ -12,7 +12,7 @@ use super::ToolContext;
 
 pub const DESCRIPTION: &str = "List the schemas and tables of a saved live-database connection \
 (see `list_db_connections` for the names). Pass `schema` to list only that schema's tables. \
-Returns `tables` as an array of `{schema, table}`. On Snowflake, Databricks and BigQuery there \
+Returns `tables` as an array of `{schema, table}`; a view also carries `kind: \"view\"`. On Snowflake, Databricks and BigQuery there \
 is a catalog level above the schema: calling this without `catalog` returns `kind: \"catalogs\"` \
 and the catalog list, so call it again with `catalog` set to drill down. Query a listed table \
 with `query_db` (e.g. SELECT * FROM schema.table). Read-only.";
@@ -61,20 +61,24 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     // of bigquery-public-data) is reported, and the rest still listed.
     let mut skipped: Vec<Value> = Vec::new();
     for schema in &schemas {
-        let listed = match c.list_tables(catalog, schema) {
+        let listed = match c.list_tables_with_kind(catalog, schema) {
             Ok(listed) => listed,
             Err(e) => {
                 skipped.push(json!({ "schema": schema, "error": format!("{e:#}") }));
                 continue;
             }
         };
-        for table in listed {
-            match catalog {
-                Some(cat) => {
-                    tables.push(json!({ "catalog": cat, "schema": schema, "table": table }))
-                }
-                None => tables.push(json!({ "schema": schema, "table": table })),
+        for (table, kind) in listed {
+            let mut entry = json!({ "schema": schema, "table": table });
+            if let Some(cat) = catalog {
+                entry["catalog"] = json!(cat);
             }
+            // Views only: most entries are tables, and a long listing costs
+            // the model tokens.
+            if kind == octa::db::overview::TableKind::View {
+                entry["kind"] = json!(kind.word());
+            }
+            tables.push(entry);
         }
     }
     let mut answer = json!({

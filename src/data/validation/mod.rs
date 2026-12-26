@@ -15,6 +15,7 @@ pub mod rules_file;
 use std::collections::{HashMap, HashSet};
 
 use crate::data::conditional_format::CondOp;
+use crate::data::decimal::cmp_decimal;
 use crate::data::id_checks::IdKind;
 use crate::data::{CellValue, DataTable};
 
@@ -139,6 +140,12 @@ pub struct ValidationRule {
     pub kind: ValidationKind,
 }
 
+/// `pattern` anchored, so the whole cell must match (like a format rule).
+pub fn whole_cell(pattern: &str) -> Result<regex::Regex, regex::Error> {
+    regex::Regex::new(pattern)?; // else the error quotes the anchors too
+    regex::Regex::new(&format!("^(?:{pattern})$"))
+}
+
 /// Treat a cell as empty when it is null or blank after trimming.
 fn is_blank(table: &DataTable, row: usize, col: usize) -> bool {
     table
@@ -151,7 +158,7 @@ fn is_blank(table: &DataTable, row: usize, col: usize) -> bool {
 /// that reads as a plain one), else a date or time, else text.
 enum Class {
     Number(f64),
-    Time(chrono::NaiveDateTime),
+    Time,
     Text(String),
 }
 
@@ -164,8 +171,8 @@ fn classify(v: &CellValue) -> Class {
             if let Ok(n) = s.trim().parse::<f64>() {
                 return Class::Number(n);
             }
-            if let Some((dt, _)) = crate::data::time_calc::cell_to_datetime(v) {
-                return Class::Time(dt);
+            if crate::data::time_calc::cell_to_datetime(v).is_some() {
+                return Class::Time;
             }
             Class::Text(s)
         }
@@ -182,12 +189,16 @@ fn compare_holds(a: Option<&CellValue>, b: Option<&CellValue>, op: CondOp) -> bo
     let (Some(a), Some(b)) = (a, b) else {
         return true;
     };
-    let ord = match (classify(a), classify(b)) {
+    let by_class = || match (classify(a), classify(b)) {
         (Class::Number(x), Class::Number(y)) => x.partial_cmp(&y),
-        (Class::Time(x), Class::Time(y)) => Some(x.cmp(&y)),
+        (Class::Time, Class::Time) => {
+            crate::data::time_calc::cells_to_datetimes(a, b).map(|(x, y)| x.cmp(&y))
+        }
         (Class::Text(x), Class::Text(y)) => Some(x.cmp(&y)),
         _ => None,
     };
+    // Plain numbers by their digits: a float holds only about 16 of them.
+    let ord = cmp_decimal(a, b).or_else(by_class);
     let Some(ord) = ord else {
         return false;
     };
@@ -271,15 +282,15 @@ pub fn violations(table: &DataTable, rules: &[ValidationRule]) -> HashSet<(usize
                             crate::data::times::read_time_text(&s).map(|ns| ns as f64 / 1e9)
                         });
                         match n {
-                            Some(n) => {
+                            Some(n) if !n.is_nan() => {
                                 let below = min.is_some_and(|lo| n < lo);
                                 let above = max.is_some_and(|hi| n > hi);
                                 if below || above {
                                     out.insert((r, c));
                                 }
                             }
-                            // Non-numeric where a number is required.
-                            None => {
+                            // Not a number where one is required.
+                            _ => {
                                 out.insert((r, c));
                             }
                         }
@@ -287,9 +298,7 @@ pub fn violations(table: &DataTable, rules: &[ValidationRule]) -> HashSet<(usize
                 }
             }
             ValidationKind::Regex(pattern) => {
-                // Anchor so the whole cell must match (like a format rule).
-                let anchored = format!("^(?:{pattern})$");
-                let Ok(re) = regex::Regex::new(&anchored) else {
+                let Ok(re) = whole_cell(pattern) else {
                     continue; // invalid pattern disables the rule
                 };
                 for &c in &cols {

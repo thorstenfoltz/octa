@@ -9,7 +9,7 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use octa::data::cohort::{CohortSpec, Period, Show, collect, wide};
+use octa::data::cohort::{AS_ANSWER, CohortSpec, Period, Show, collect, wide};
 
 use crate::mcp::OctaMcpServer;
 
@@ -20,8 +20,9 @@ first row (`when`, a date or ISO text); each cell says how many of a cohort were
 periods later. `period`: day, week (Monday start), month (default), quarter, year. `show`: \
 share (default, percent of the cohort, period 0 is 100), count, or sum (adds `sum_column` per \
 cohort and period). Cells for periods the data does not reach yet are null. Rows without a \
-`who` or a readable date are left out and counted in `skipped`. Returns `{skipped, table}`; \
-columns `cohort`, `size`, `<period>_0`, `<period>_1`, ...";
+`who` or a readable date are left out and counted in `skipped`. Returns `{skipped, table}`, \
+plus `size_note` when the dates lie so far apart that the table is very large (often one \
+made-up date); columns `cohort`, `size`, `<period>_0`, `<period>_1`, ...";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct Params {
@@ -78,10 +79,15 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
     };
     let cells =
         collect(&table, &spec).map_err(|e| anyhow::anyhow!("{}", octa::i18n::t(e.key())))?;
-    Ok(json!({
+    let note = cells.size_note(AS_ANSWER).map_err(anyhow::Error::msg)?;
+    let mut out = json!({
         "skipped": cells.skipped,
         "table": table_to_json(&wide(&cells), ctx.resolve_row_cap(p.limit), ctx.cell_byte_cap),
-    }))
+    });
+    if let Some(note) = note {
+        out["size_note"] = json!(note);
+    }
+    Ok(out)
 }
 
 pub async fn handle(server: &OctaMcpServer, p: Params) -> Result<CallToolResult, McpError> {

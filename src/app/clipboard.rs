@@ -227,9 +227,6 @@ impl OctaApp {
                 let at = tab.table.col_count();
                 tab.table.insert_column(at, name, "Utf8".to_string());
             }
-            // ponytail: one insert_row per row, each rebuilding the edit
-            // overlay; a bulk append if pasting many thousand rows into a
-            // heavily edited table ever gets slow.
             while tab.table.row_count() < rows_needed {
                 tab.table.insert_row(tab.table.row_count());
             }

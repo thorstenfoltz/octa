@@ -64,8 +64,13 @@ impl FormatReader for SpssReader {
             rows.push(row);
         }
 
+        // -1, or nothing, when the writer did not know how many there would be.
+        let stated = meta.number_rows.and_then(|n| u64::try_from(n).ok());
         let mut table = DataTable {
             columns,
+            damage: (stated.and_then(|n| crate::formats::damage::rows(n, rows.len())))
+                .into_iter()
+                .collect(),
             rows,
             source_path: Some(path.to_string_lossy().to_string()),
             format_name: Some("SPSS".to_string()),

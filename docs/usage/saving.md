@@ -304,10 +304,12 @@ snapshot: it stays put when the cell changes in Excel.
   keeps the file agreeing with the screen. Rules before the first painted one
   stay live.
 
-One further difference is accepted rather than engineered around: an equality
-rule whose value looks like a number exports as a numeric comparison, while
-Octa compares equality as text. A cell holding `42.0` against a rule value of
-`42` can therefore colour in Excel but not in Octa.
+Excel takes an empty cell for 0, Octa does not. Where that would colour other
+cells, as with `less than 100`, the rule is written as a formula that leaves
+empty cells out.
+
+One further difference is accepted rather than engineered around: a number
+stored as text equals the number in Octa, but not in Excel.
 
 ## Write options
 

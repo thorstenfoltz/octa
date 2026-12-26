@@ -67,7 +67,7 @@ Worth knowing:
   everything is as you left it, so an unticked switch stays unticked.
 - **The two keys never mix.** Your TypeSafe key is never sent to your own
   server, and the other way round. Each has its own place in the system
-  keyring.
+  keyring, or in `settings.toml` as plain text when there is none.
 - **A wrong address stops the run.** Nothing falls back to TypeSafe AI.
 - **A server on this computer is asked directly**, even when your computer is
   set up to use a proxy.

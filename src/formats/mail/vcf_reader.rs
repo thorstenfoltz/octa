@@ -6,9 +6,10 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::content_line::{parse, unfold};
-use super::{Contact, MailBook, join, read_text, with_format};
+use super::{Contact, MailBook, join, read_book, with_format};
 use crate::data::DataTable;
 use crate::formats::FormatReader;
+use crate::formats::damage::Damage;
 
 pub struct VcfReader;
 
@@ -48,6 +49,7 @@ fn components(raw: &str) -> Vec<String> {
 pub fn parse_book(text: &str) -> MailBook {
     let mut book = MailBook::default();
     let mut card: Option<Contact> = None;
+    let mut lost = 0;
     let (mut emails, mut phones): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     for line in unfold(text) {
         let Some(p) = parse(&line) else {
@@ -56,6 +58,7 @@ pub fn parse_book(text: &str) -> MailBook {
         let is_card = p.value.trim().eq_ignore_ascii_case("VCARD");
         match p.name.as_str() {
             "BEGIN" if is_card => {
+                lost += usize::from(card.is_some());
                 card = Some(Contact::default());
                 emails.clear();
                 phones.clear();
@@ -107,6 +110,12 @@ pub fn parse_book(text: &str) -> MailBook {
             _ => {}
         }
     }
+    if lost > 0 {
+        book.damage.push(Damage::LeftOut(lost));
+    }
+    if card.is_some() {
+        book.damage.push(Damage::CutShort);
+    }
     book
 }
 
@@ -121,7 +130,7 @@ impl FormatReader for VcfReader {
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
         Ok(with_format(
-            parse_book(&read_text(path)?).single(),
+            read_book(path, parse_book)?.single(),
             self.name(),
         ))
     }

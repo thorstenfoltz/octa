@@ -10,7 +10,7 @@
 use crate::data::outliers::{OutlierMethod, detect_outliers};
 use crate::data::pii::scan_pii;
 use crate::data::summary::infer_column_type;
-use crate::data::{CellValue, ColumnInfo, DataTable};
+use crate::data::{CellValue, ColumnInfo, DataTable, on_every_core};
 use std::collections::HashSet;
 
 const MAX_EXACT_INT_F64: f64 = 9_007_199_254_740_992.0; // 2^53
@@ -308,11 +308,9 @@ pub fn build_quality_report(
     // Run PII detection once for all columns.
     let pii = scan_pii(table, PII_SAMPLE_ROWS);
 
-    // Report rows, each a Vec<CellValue> aligned with `ids`.
-    let mut report_rows: Vec<Vec<CellValue>> = Vec::with_capacity(col_count);
-    let mut scores: Vec<f64> = Vec::with_capacity(col_count);
-
-    for col in 0..col_count {
+    // Report rows, each a Vec<CellValue> aligned with `ids`, and their scores.
+    let every: Vec<usize> = (0..col_count).collect();
+    let rows = on_every_core(&every, |&col| {
         let info = &table.columns[col];
 
         // Gather this column's cells once.
@@ -400,9 +398,7 @@ pub fn build_quality_report(
             outlier_count,
             row_count,
         );
-        scores.push(score);
-
-        report_rows.push(vec![
+        let row = vec![
             CellValue::String(info.name.clone()),
             CellValue::String(info.data_type.clone()),
             num_cell(null_pct),
@@ -416,8 +412,10 @@ pub fn build_quality_report(
             CellValue::String(numbers.id().to_string()),
             CellValue::String(shape.id().to_string()),
             num_cell(score),
-        ]);
-    }
+        ];
+        (row, score)
+    });
+    let (report_rows, scores): (Vec<Vec<CellValue>>, Vec<f64>) = rows.into_iter().unzip();
 
     // Build columns, then infer each report column's type from its cells so
     // numeric columns render through the numeric path (mirrors summary.rs).

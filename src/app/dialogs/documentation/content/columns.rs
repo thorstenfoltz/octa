@@ -25,6 +25,10 @@ right-click one of the selected headers. With no column selected, the
 entry hides the columns of the selected cells. One column always stays
 visible.
 
+The arrow keys step over hidden columns, and a jump to a cell, for example
+from a search or a bookmark, scrolls as if they were not there. With cell line
+breaks on, long text in a hidden column does not make its row taller.
+
 ## Hide and show rows
 
 Right-click a row number or a cell and pick **Hide row**. To hide
@@ -97,7 +101,7 @@ is actually stored.
   or right in the table. Up is greyed out on the first column and down on
   the last. Disabled in read-only mode, like the drag handle.
 
-**Settings > Table > Column navigator position** picks which edge of the
+**Settings > Panels > Column navigator position** picks which edge of the
 window the panel docks to.
 "#;
 
@@ -462,7 +466,8 @@ Anonymise scrambles values for good, this keeps the way back.
 - Tick the columns. They share one key, so somebody who appears in two of them
   gets one code. Empty cells stay empty.
 - Choose where the key file goes and type a passphrase twice. **Remember**
-  keeps it in this computer's keyring.
+  keeps it in this computer's keyring, or in `settings.toml` as plain text when
+  there is none.
 - The code prefix is `TDZAFJ` unless you type another.
 
 The key file is written first, so there are never codes without a key. Ctrl+Z
@@ -504,8 +509,8 @@ Yellow, Green, Blue, Purple, Pink, Teal, Lime, Indigo, Brown, Grey.
 The **Edit > Mark** menu, and the **Mark** keyboard shortcut (default
 **Ctrl+M**), apply a single colour to the **whole current selection**: a row
 block, column block, multi-cell selection, or single cell. The shortcut uses
-the colour set under **Settings > Table > Default mark colour** (Yellow by
-default).
+the colour set under **Settings > Table View > Default mark colour** (Green
+by default).
 
 Mark precedence: cell > row > column. To clear a mark, right-click and choose
 **Clear Mark**.
@@ -535,7 +540,14 @@ The dialog holds a list of rules. Each rule has four parts:
 
 Tick **Aa** on a rule to make its text comparison case-sensitive. The
 comparison is numeric when both the cell and the value look like numbers
-(so `greater than 100` works as you'd expect), otherwise it compares text.
+(so `greater than 100` works as you'd expect and `equals 1000` finds
+`1000.0`), otherwise it compares text. A number with a zero in front is a
+code: `equals 7` does not find `007`.
+
+An empty cell is neither less nor greater than anything, as in SQL, so
+`less than 100` leaves cells without a value alone. `does not equal` and
+`does not contain` do match an empty cell. The same goes for filters and
+for conditional columns.
 
 ## How rules combine
 
@@ -577,8 +589,8 @@ column, or `(any column)` to check every cell) and a kind:
 - **IBAN**, **Card number**, **EAN / ISBN / UPC**, **VAT number (EU)**,
   **Email address** - the cell must be a correctly built ID of that kind:
   country, length and check digits for an IBAN, the check digit of a card
-  number or barcode, the country's shape and (where published) check digit
-  for a VAT number, the spelling of an email address. Spaces and dashes are
+  number or barcode, the country's shape and check digit for a VAT number (a
+  few kinds of number have none that is published, then the shape alone), the spelling of an email address. Spaces and dashes are
   fine; empty cells pass.
 - **Compare with column** - the cell must compare as chosen (equal, not
   equal, less than, at most, greater than, at least) with another column in
@@ -633,9 +645,10 @@ week. **Save rules...** writes them to a TOML file and **Load rules...** reads
 one back. Rules are stored by column name, not position, because a rules file
 outlives the table it was written from. A compare rule is written as
 kind "compare" with op (one of =, !=, <, <=, >, >=) and other_column; a pick
-rule as kind "one_of" with values. If a loaded file names a column this
-table does not have, the dialog says which ones rather than dropping them
-quietly: a rules file that half applies is worse than one that fails loudly.
+rule as kind "one_of" with values. If a loaded file holds rules that cannot run
+(a column this table does not have, a pattern that cannot be read, an unknown
+kind), the dialog says which ones and why rather than dropping them quietly. A
+misspelt word or a file with no rule at all is refused: a rules file that half applies is worse than one that fails loudly.
 The same file runs as `octa --check FILE --rules RULES.toml`, which exits 1 on
 any violation and on any rule that could not run, and as the `check_rules` MCP
 tool. A compare failure's report names both values, for example
@@ -834,19 +847,28 @@ The **Layout** option offers four shapes. Taking `city` with values `New York`,
 into every file whichever you pick. The choice is only about the names - but
 the names are not merely cosmetic.
 
-**Flat** is the only lossy one: the value goes through the tidy-up a SQL
+**Flat** is the lossy one: the value goes through the tidy-up a SQL
 identifier gets, so capitals fold to lower case and anything that is not a
 letter or digit becomes an underscore. `New York`, `new-york` and `NEW_YORK`
 all arrive as `new_york`, and the second and third become `new_york_2.csv` and
 `new_york_3.csv`. No rows are lost, but the name stops telling you which value
 is inside. Letters of every alphabet count as letters, so `Köln` and `Москва`
 become `köln.csv` and `москва.csv`. An empty value becomes `table.csv`, one
-starting with a digit gains a `t_` prefix.
+starting with a digit gains a `t_` prefix. In every layout a very long value is
+cut in the name, since a file system takes 255 bytes at most; the value inside
+the file stays whole.
 
-**The three folder layouts keep the value intact**, replacing only characters
-that cannot appear in a path. **Hive** (`column=value`) is what Spark, Athena,
-DuckDB and pandas expect from a partitioned dataset, so pick it when the files
-go into another tool; the **numbered** variants name the file `part-0001`
+**The three folder layouts keep the value intact.** **Folder per value** turns
+characters that cannot appear in a path into `_` and leaves out dots and spaces
+at the end, which Windows cannot open. So two values can end up with
+the same folder (`a/b` and `a_b`); it then holds a file for each: `data.csv` and
+`data_2.csv`, and the same goes for values that differ only in capitals. An
+empty text goes into `__empty__`.
+
+**Hive** (`column=value`) is what Spark, Athena, DuckDB and pandas expect from a
+partitioned dataset, so pick it when the files go into another tool. It writes
+such characters as those tools do, `a/b` as `a%2Fb`, so they read the value back
+exactly, and a missing value goes into `__HIVE_DEFAULT_PARTITION__`; the **numbered** variants name the file `part-0001`
 rather than after the value or `data`, which is what those tools write
 themselves and some pipelines expect.
 
@@ -955,6 +977,11 @@ Octa weighs two clues for every column:
 This is why fields with no give-away values, like names, gender or country,
 are still found from their header, while a plain number column like
 `salary` is left alone.
+
+Digits alone are not enough. A card number and an IBAN must pass their check
+digits, and digits count as a phone number when they are written like one
+(`+49 30 123456`, `(030) 12 34 56`) or when the header says phone. So amounts,
+coordinates, barcodes and order numbers stay out.
 
 ## Confidence
 

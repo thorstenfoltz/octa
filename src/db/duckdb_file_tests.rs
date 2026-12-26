@@ -36,6 +36,14 @@ fn lists_the_files_schemas_and_tables() {
     let mut c = connector(&sample_file(dir.path()), false);
     assert_eq!(c.list_schemas(None).unwrap(), vec!["archive", "main"]);
     assert_eq!(c.list_tables(None, "main").unwrap(), vec!["cheap", "items"]);
+    use crate::db::overview::TableKind;
+    assert_eq!(
+        c.list_tables_with_kind(None, "main").unwrap(),
+        vec![
+            ("cheap".to_string(), TableKind::View),
+            ("items".to_string(), TableKind::Table)
+        ]
+    );
 }
 
 #[test]
@@ -124,9 +132,11 @@ fn saving_a_row_keeps_its_nested_columns_exactly() {
         .unwrap()
         .execute_batch(
             "CREATE TABLE nest (id INTEGER PRIMARY KEY, vec FLOAT[2], words VARCHAR[],
-                 st STRUCT(x INTEGER, y VARCHAR), mp MAP(VARCHAR, INTEGER), label VARCHAR);
+                 st STRUCT(x INTEGER, y VARCHAR), mp MAP(VARCHAR, INTEGER), label VARCHAR,
+                 tz TIMETZ, bits BIT, big BIGNUM, many BIT[]);
              INSERT INTO nest VALUES (1, [0.5, 1.5], ['p', 'r,s', 'it''s', 'null', NULL],
-                 {'x': 1, 'y': 'a, b'}, MAP {'k=1': 2}, 'a');",
+                 {'x': 1, 'y': 'a, b'}, MAP {'k=1': 2}, 'a',
+                 '10:00:00+05', '101', 123456789012345678901234567890123456789012, ['0011']);",
         )
         .unwrap();
     let printed = |path: &Path| -> String {
@@ -134,7 +144,8 @@ fn saving_a_row_keeps_its_nested_columns_exactly() {
             .unwrap()
             .query_row(
                 "SELECT concat_ws(' | ', vec::VARCHAR, words::VARCHAR, st::VARCHAR, mp::VARCHAR, \
-                 typeof(vec), typeof(words)) FROM nest",
+                 tz::VARCHAR, bits::VARCHAR, big::VARCHAR, many::VARCHAR, \
+                 typeof(vec), typeof(words), typeof(tz), typeof(bits)) FROM nest",
                 [],
                 |r| r.get(0),
             )
@@ -156,6 +167,7 @@ fn saving_a_row_keeps_its_nested_columns_exactly() {
         row_tags: vec![Some(0)],
         original,
         original_columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+        is_view: false,
     });
     t.rows[0][5] = CellValue::String("b".into());
     let identity = RowIdentity::Key(vec!["id".into()]);
@@ -205,6 +217,7 @@ fn an_edited_tab_saves_back_and_a_blob_survives() {
         row_tags: vec![Some(0)],
         original,
         original_columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+        is_view: false,
     });
     t.rows[0][2] = CellValue::String("b".into());
     // A new row carries a blob through sql_literal.

@@ -364,20 +364,31 @@ impl CosmosConnector {
     }
 
     fn containers(&self, db: &str) -> Result<Vec<String>> {
-        let a = self.ok(
-            "GET",
+        self.listing(
             &format!("/dbs/{}/colls", seg(db)),
             "colls",
             &format!("dbs/{db}"),
-            None,
-            &[],
-        )?;
-        Ok(ids(&a.body["DocumentCollections"]))
+            "DocumentCollections",
+        )
     }
 
     fn databases(&self) -> Result<Vec<String>> {
-        let a = self.ok("GET", "/dbs", "dbs", "", None, &[])?;
-        Ok(ids(&a.body["Databases"]))
+        self.listing("/dbs", "dbs", "", "Databases")
+    }
+
+    /// The ids of a listing, every page of it: the service answers a page at
+    /// a time and says where to go on in `x-ms-continuation`.
+    fn listing(&self, path: &str, kind: &str, link: &str, array: &str) -> Result<Vec<String>> {
+        let mut all = super::rest::every_page(|token| {
+            let headers: Vec<(&str, String)> = token
+                .map(|t| ("x-ms-continuation", t.to_string()))
+                .into_iter()
+                .collect();
+            let a = self.ok("GET", path, kind, link, None, &headers)?;
+            Ok((ids(&a.body[array]), a.continuation))
+        })?;
+        all.sort();
+        Ok(all)
     }
 
     /// A query on a container, page by page, `each` until it says stop or

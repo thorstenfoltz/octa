@@ -290,3 +290,42 @@ fn small_and_large_exponents_read_exactly() {
         .collect();
     assert_eq!(got, [1.5e-300, 1.23e250, 2.2250738585072014e-308]);
 }
+
+/// One object per line under the name `.json`: read as lines, and a save into
+/// the same file keeps the lines. Written under another name it is JSON.
+#[test]
+fn a_json_file_of_lines_is_read_and_saved_as_lines() {
+    use octa::data::CellValue;
+    use octa::formats::FormatRegistry;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lines.json");
+    std::fs::write(
+        &path,
+        "{\"a\":1,\"n\":12345678901234567890}\r\n\n{\"a\":2}\n",
+    )
+    .unwrap();
+    let registry = FormatRegistry::new();
+    let json = registry.reader_for_path(&path).unwrap();
+    let mut t = json.read_file(&path).unwrap();
+    assert_eq!(t.row_count(), 2);
+    assert_eq!(t.get(1, 0), Some(&CellValue::Int(2)));
+    t.set(1, 0, CellValue::Int(3));
+    t.apply_edits();
+    json.write_file(&path, &t).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(text.contains("12345678901234567890"), "{text}");
+    assert_eq!(
+        json.read_file(&path).unwrap().get(1, 0),
+        Some(&CellValue::Int(3))
+    );
+
+    let other = dir.path().join("other.json");
+    json.write_file(&other, &t).unwrap();
+    assert!(std::fs::read_to_string(&other).unwrap().starts_with('['));
+
+    // A broken JSON file still says where it is broken.
+    std::fs::write(&path, "{\"a\": 1,\n \"b\": }").unwrap();
+    let err = format!("{:#}", json.read_file(&path).unwrap_err());
+    assert!(err.contains("line 2"), "{err}");
+}

@@ -14,7 +14,7 @@ source file's extension.
 ## How it works
 
 Octa writes one file per distinct value of `COL`, named after the value.
-Partitioning a sales table by `region` produces `North.csv`, `South.csv`,
+Partitioning a sales table by `region` produces `north.csv`, `south.csv`,
 and so on. A one-line summary is printed to stderr.
 
 ## Examples
@@ -97,9 +97,9 @@ octa --partition-by city --out-dir ./by-city --partition-layout hive sales.csv
 | Word             | On disk                                                    |
 |------------------|------------------------------------------------------------|
 | `flat` (default) | `new_york.csv`, `berlin.csv`, `sao_paulo.csv`              |
-| `folder`         | `New York/part-0001.csv`, `Berlin/part-0002.csv`           |
+| `folder`         | `New York/part-0001.csv`, `Berlin/part-0001.csv`           |
 | `hive`           | `city=New York/data.csv`, `city=Berlin/data.csv`           |
-| `hive-parts`     | `city=New York/part-0001.csv`, `city=Berlin/part-0002.csv` |
+| `hive-parts`     | `city=New York/part-0001.csv`, `city=Berlin/part-0001.csv` |
 
 **All four hold the same rows**, and all four can be reopened as one table
 with **File > Open table folder...**, because the partition column is written
@@ -108,9 +108,14 @@ loses information in them: it folds the value to lower case and turns
 anything that is not a letter or digit into an underscore, so `New York`,
 `new-york` and `NEW_YORK` all become `new_york`, with `_2` and `_3` appended
 to disambiguate. Letters of every alphabet stay: `Москва` becomes
-`москва.csv`. The three folder layouts keep the value as it
-is, replacing only characters that cannot appear in a path.
+`москва.csv`. `folder` keeps the value as it is, turns only characters that
+cannot appear in a path into `_`, and leaves out dots and spaces at the end.
 
 `hive` is what Spark, Athena, DuckDB and pandas expect from a partitioned
 dataset; the `-parts` variants use the `part-0001` file naming those tools
-write themselves.
+write themselves. Both write special characters as those tools do, `a/b` as
+`a%2Fb`, so the value is read back exactly, and put missing values into
+`__HIVE_DEFAULT_PARTITION__`.
+
+A very long value is cut in the name, because a file system takes 255 bytes at
+most. The value inside the file stays whole.

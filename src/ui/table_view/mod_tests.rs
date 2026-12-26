@@ -27,7 +27,7 @@ fn drag_target_matches_original_when_nothing_is_frozen() {
     for scroll_x in [0.0, 50.0, 173.0] {
         for rel_x in [-20.0, 0.0, 10.0, 99.0, 150.0, 250.0, 400.0, 1000.0] {
             assert_eq!(
-                drag_target_at_x(rel_x, &widths, 0, 0.0, scroll_x),
+                drag_target_at_x(rel_x, &widths, &HashSet::new(), 0, 0.0, scroll_x),
                 original_drag_target(rel_x, &widths, scroll_x),
                 "rel_x={rel_x} scroll_x={scroll_x}"
             );
@@ -39,16 +39,29 @@ fn drag_target_matches_original_when_nothing_is_frozen() {
 fn drag_target_resolves_frozen_band_positions_ignoring_scroll() {
     // Two frozen columns of 100 + 80 px; scrolled hard to the right.
     let widths = [100.0, 80.0, 120.0, 60.0];
+    let none = HashSet::new();
     let frozen_width = 180.0;
     let scroll = 500.0;
     // Inside the frozen band the scroll offset is irrelevant.
-    assert_eq!(drag_target_at_x(10.0, &widths, 2, frozen_width, scroll), 0);
-    assert_eq!(drag_target_at_x(120.0, &widths, 2, frozen_width, scroll), 1);
+    assert_eq!(
+        drag_target_at_x(10.0, &widths, &none, 2, frozen_width, scroll),
+        0
+    );
+    assert_eq!(
+        drag_target_at_x(120.0, &widths, &none, 2, frozen_width, scroll),
+        1
+    );
     // Just right of the band: content coordinate = rel - band + scroll.
     // rel_x 190 -> content 510 -> past both scrolled columns' midpoints.
-    assert_eq!(drag_target_at_x(190.0, &widths, 2, frozen_width, scroll), 3);
+    assert_eq!(
+        drag_target_at_x(190.0, &widths, &none, 2, frozen_width, scroll),
+        3
+    );
     // With no scroll, just right of the band is the first scrolled column.
-    assert_eq!(drag_target_at_x(190.0, &widths, 2, frozen_width, 0.0), 2);
+    assert_eq!(
+        drag_target_at_x(190.0, &widths, &none, 2, frozen_width, 0.0),
+        2
+    );
 }
 
 #[test]
@@ -70,11 +83,11 @@ fn scroll_col_into_view_is_unchanged_with_no_frozen_band() {
         ..Default::default()
     };
     // Viewport fits two columns beside the gutter; bring column 3 in.
-    scroll_col_into_view(&mut state, 3, 260.0, 1000.0, 0, 0.0);
+    scroll_col_into_view(&mut state, 3, &HashSet::new(), 260.0, 1000.0, 0, 0.0);
     // col 3 right edge = 400; window = 260 - 60 = 200 -> scroll_x = 200.
     assert_eq!(state.scroll_x, 200.0);
     // Scrolling back to column 0 returns to the origin.
-    scroll_col_into_view(&mut state, 0, 260.0, 1000.0, 0, 0.0);
+    scroll_col_into_view(&mut state, 0, &HashSet::new(), 260.0, 1000.0, 0, 0.0);
     assert_eq!(state.scroll_x, 0.0);
 }
 
@@ -87,12 +100,12 @@ fn scroll_col_into_view_accounts_for_the_frozen_band() {
     };
     // One frozen column: the scrollable window shrinks by its width and
     // offsets are measured from the first scrolled column.
-    scroll_col_into_view(&mut state, 3, 360.0, 1000.0, 1, 100.0);
+    scroll_col_into_view(&mut state, 3, &HashSet::new(), 360.0, 1000.0, 1, 100.0);
     // cols 1..3 left = 200, right = 300; window = 360 - 60 - 100 = 200
     // -> scroll_x = 300 - 200 = 100.
     assert_eq!(state.scroll_x, 100.0);
     // A frozen column never changes the scroll.
-    scroll_col_into_view(&mut state, 0, 360.0, 1000.0, 1, 100.0);
+    scroll_col_into_view(&mut state, 0, &HashSet::new(), 360.0, 1000.0, 1, 100.0);
     assert_eq!(state.scroll_x, 100.0);
 }
 
@@ -397,9 +410,44 @@ fn run_frame_at(
     search: Option<Search<'_>>,
     font_size: f32,
 ) -> egui::FullOutput {
-    let filtered: Vec<usize> = (0..table.rows.len()).collect();
+    let look = Look {
+        font_size,
+        ..Look::default()
+    };
+    run_frame_as(ctx, table, state, events, search, &look)
+}
+
+/// What the app decides about how the table is shown.
+struct Look {
+    font_size: f32,
+    hidden: HashSet<usize>,
+    /// The rows a filter leaves, in display order; `None` = all.
+    rows: Option<Vec<usize>>,
+    line_breaks: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            font_size: 13.0,
+            hidden: HashSet::new(),
+            rows: None,
+            line_breaks: false,
+        }
+    }
+}
+
+fn run_frame_as(
+    ctx: &egui::Context,
+    table: &mut DataTable,
+    state: &mut TableViewState,
+    events: Vec<egui::Event>,
+    search: Option<Search<'_>>,
+    look: &Look,
+) -> egui::FullOutput {
+    let all = || (0..table.rows.len()).collect();
+    let filtered: Vec<usize> = look.rows.clone().unwrap_or_else(all);
     let shortcuts = crate::ui::shortcuts::Shortcuts::default();
-    let empty_cols: HashSet<usize> = HashSet::new();
     let empty_filters: std::collections::HashMap<usize, HashSet<String>> =
         std::collections::HashMap::new();
     let empty_cells: HashSet<(usize, usize)> = HashSet::new();
@@ -421,8 +469,8 @@ fn run_frame_at(
             alternating_row_colors: false,
             negative_numbers_red: false,
             highlight_edits: false,
-            font_size,
-            cell_line_breaks: false,
+            font_size: look.font_size,
+            cell_line_breaks: look.line_breaks,
             show_invisibles: false,
             shape_detail: Default::default(),
             clickable_links: false,
@@ -436,7 +484,7 @@ fn run_frame_at(
             hide_rows_unavailable: None,
             rows_behind_unavailable: &|_, _, _| None,
             column_filters: &empty_filters,
-            hidden_columns: &empty_cols,
+            hidden_columns: &look.hidden,
             thousands_separators: false,
             separator_style: crate::data::num_format::SeparatorStyle::default(),
             column_number_formats: &formats,
@@ -679,6 +727,7 @@ fn offsets_with(overrides: &[(usize, f32)], rows: usize, base: f32) -> Vec<f32> 
                 font_size: 13.0,
                 base_row_height: base,
                 binary_display_mode: BinaryDisplayMode::Hex,
+                hidden_columns: &HashSet::new(),
                 wrap: false,
             },
             400.0,
@@ -932,6 +981,45 @@ fn a_short_column_hides_nothing() {
     assert_eq!(facet_hidden_count(&vf), 0, "nothing was left out");
 }
 
+/// Empty cells have their own line and count. Without it, unticking any value
+/// also hid the rows with an empty cell, and nothing said so.
+#[test]
+fn the_popup_lists_empty_cells() {
+    use crate::data::{CellValue, ColumnInfo, DataTable};
+
+    let mut t = DataTable::empty();
+    t.columns = vec![ColumnInfo {
+        name: "amount".into(),
+        data_type: "Int64".into(),
+    }];
+    t.rows = [Some(50), None, Some(150), None, Some(99)]
+        .map(|v| vec![v.map_or(CellValue::Null, CellValue::Int)])
+        .into();
+    let mut state = TableViewState {
+        facet_col: Some(0),
+        facet_needs_seed: true,
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    run_frame(&ctx, &mut t, &mut state, vec![]);
+    let out = run_frame(&ctx, &mut t, &mut state, vec![]);
+
+    assert_eq!(state.facet_rows[0], (String::new(), 2), "by count");
+    assert_eq!(state.facet_unique, 4, "50, 99, 150 and empty");
+    let painted = format!("{:?}", out.shapes);
+    assert!(painted.contains("(empty)  (2)"), "named, not a blank line");
+
+    state.facet_ticked.remove("50");
+    let result = facet_result(0, state.facet_ticked.clone(), state.facet_unique);
+    assert!(!result.cleared);
+    assert!(result.allowed.contains(""), "{:?}", result.allowed);
+
+    // A search lists what contains its text, which an empty cell does not.
+    state.facet_search = "9".into();
+    let out = run_frame(&ctx, &mut t, &mut state, vec![]);
+    assert!(!format!("{:?}", out.shapes).contains("(empty)"));
+}
+
 /// Applying every value is the same as no filter at all. Writing an
 /// all-inclusive allow-set instead would leave the column looking filtered
 /// (chip, header dot) while hiding nothing, so the popup reports it as a
@@ -1078,6 +1166,7 @@ fn line_breaks_measure_only_the_rows_in_view() {
                     font_size: 13.0,
                     base_row_height: base,
                     binary_display_mode: BinaryDisplayMode::Hex,
+                    hidden_columns: &HashSet::new(),
                     wrap: true,
                 },
                 400.0,
@@ -1371,5 +1460,316 @@ fn a_zoomed_header_keeps_its_three_lines_apart() {
             index.top() >= 0.0,
             "the header starts at the panel's top at {font_size}: {index:?}"
         );
+    }
+}
+
+/// The columns in view are the ones a walk over all of them would paint, at
+/// the same place, and only those.
+#[test]
+fn columns_in_view_are_the_ones_a_full_walk_paints() {
+    let widths: Vec<f32> = (0..400).map(|i| 60.0 + (i * 37 % 90) as f32).collect();
+    let hidden = HashSet::from([0, 5, 6, 200]);
+    let data = egui::Rangef::new(50.0, 900.0);
+    for frozen in [0, 2, 7] {
+        let band = frozen_band_width(&widths, &hidden, frozen);
+        for scroll_x in [0.0, 33.5, 4_000.0, 20_000.0, 1e9] {
+            let mut want = Vec::new();
+            let (mut fixed, mut moving) = (data.min, data.min + band - scroll_x);
+            for (i, w) in widths.iter().enumerate() {
+                if hidden.contains(&i) {
+                    continue;
+                }
+                let x = if i < frozen { &mut fixed } else { &mut moving };
+                let seen = *x + w > data.min + band && *x < data.max;
+                if i < frozen || seen {
+                    want.push((i, *x));
+                }
+                *x += w;
+            }
+            let got = columns_in_view(&widths, &hidden, frozen, data, scroll_x);
+            for (i, x) in &want {
+                let place = got.iter().find(|c| c.0 == *i).map(|c| c.1);
+                assert!(
+                    place.is_some_and(|p| (p - x).abs() < 0.1),
+                    "column {i} at {x}, not {place:?} (frozen {frozen}, scrolled {scroll_x})"
+                );
+            }
+            // At most one more on each side, for the handle on its edge.
+            assert!(
+                got.len() <= want.len() + 2,
+                "{} of {}",
+                got.len(),
+                want.len()
+            );
+        }
+    }
+}
+
+/// A million columns: a handful is drawn, and the last one sits at the right
+/// edge once scrolled there.
+#[test]
+fn a_million_columns_scroll_to_the_last_one() {
+    let widths = vec![101.0; 1_000_000];
+    let data = egui::Rangef::new(0.0, 1000.0);
+    let end = (widths.len() as f64 * 101.0 - 1000.0) as f32;
+    let got = columns_in_view(&widths, &HashSet::new(), 0, data, end);
+    assert!(got.len() < 13, "{}", got.len());
+    let (last, x) = *got.last().unwrap();
+    assert_eq!(last, 999_999);
+    assert!((x + 101.0 - 1000.0).abs() < 8.0, "{x}");
+}
+
+/// A jump to a cell brings that cell onto the screen, whatever is hidden,
+/// frozen, filtered or wrapped. The callers used to add up the widths on their
+/// own: hidden columns took the view too far, frozen ones covered the cell.
+#[test]
+fn a_cell_jumped_to_is_on_the_screen() {
+    let mut table = scrollable_table();
+    let backwards = || Some((0..400).rev().filter(|r| r % 3 != 1).collect());
+    for frozen in [0, 2] {
+        for hidden in [HashSet::new(), (3..8).collect(), HashSet::from([0, 1, 10])] {
+            for rows in [None, backwards()] {
+                for line_breaks in [false, true] {
+                    let ctx = egui::Context::default();
+                    let mut state = TableViewState {
+                        frozen_cols: frozen,
+                        ..Default::default()
+                    };
+                    let look = Look {
+                        hidden: hidden.clone(),
+                        rows: rows.clone(),
+                        line_breaks,
+                        ..Look::default()
+                    };
+                    let mut frame = |state: &mut TableViewState| {
+                        run_frame_as(&ctx, &mut table, state, vec![], None, &look)
+                    };
+                    frame(&mut state);
+                    for (row, col) in [(200, 11), (200, 2), (399, 9), (0, 8), (302, 11)] {
+                        if hidden.contains(&col) {
+                            continue;
+                        }
+                        state.show_cell(row, col);
+                        frame(&mut state);
+                        let out = frame(&mut state);
+                        let cell = format!("r{row}c{col}");
+                        let whole = out.shapes.iter().any(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text() == cell => {
+                                let text = t.galley.rect.translate(t.pos.to_vec2());
+                                s.clip_rect.contains_rect(text)
+                            }
+                            _ => false,
+                        });
+                        assert!(
+                            whole,
+                            "{cell} is not in view: {frozen} frozen, hidden {hidden:?}, \
+                             filtered {}, line breaks {line_breaks}",
+                            rows.is_some()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// With seven of twelve columns hidden the rest fits the window, so there is
+/// nothing to scroll sideways: not by the wheel, not by a jump.
+#[test]
+fn hidden_columns_leave_nothing_to_scroll_to() {
+    let ctx = egui::Context::default();
+    let mut table = scrollable_table();
+    let mut state = TableViewState::default();
+    let look = Look {
+        hidden: (2..9).collect(),
+        ..Look::default()
+    };
+    let right = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(-900.0, 0.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+    };
+    let over = egui::Event::PointerMoved(egui::pos2(300.0, 300.0));
+    run_frame_as(&ctx, &mut table, &mut state, vec![over], None, &look);
+    state.show_cell(0, 11);
+    for events in [vec![], vec![right], vec![], vec![]] {
+        run_frame_as(&ctx, &mut table, &mut state, events, None, &look);
+        assert_eq!(state.scroll_x, 0.0);
+    }
+}
+
+/// Left and right step over hidden columns. The selection used to land on one
+/// and vanish, and typing then changed a cell nobody saw.
+#[test]
+fn the_arrow_keys_step_over_hidden_columns() {
+    let ctx = egui::Context::default();
+    let mut table = scrollable_table();
+    let mut state = TableViewState::default();
+    let look = Look {
+        hidden: HashSet::from([0, 3, 4, 11]),
+        ..Look::default()
+    };
+    let press = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let none = egui::Modifiers::NONE;
+    let ctrl = egui::Modifiers::COMMAND;
+    let far = ctrl | egui::Modifiers::SHIFT;
+    let (left, right) = (egui::Key::ArrowLeft, egui::Key::ArrowRight);
+    state.selected_cell = Some((5, 2));
+    for (key, modifiers, col) in [
+        (right, none, 5),
+        (left, none, 2),
+        (left, none, 1),
+        (left, none, 1),
+        (right, far, 10),
+        (right, none, 10),
+        (left, far, 1),
+    ] {
+        let events = vec![press(key, modifiers)];
+        run_frame_as(&ctx, &mut table, &mut state, events, None, &look);
+        assert_eq!(state.selected_cell, Some((5, col)), "{key:?} {modifiers:?}");
+    }
+    // Growing a selection cell by cell, and column by column.
+    state.selected_cell = Some((5, 2));
+    let grow = || vec![press(right, ctrl)];
+    run_frame_as(&ctx, &mut table, &mut state, grow(), None, &look);
+    assert_eq!(state.selected_cells, HashSet::from([(5, 2), (5, 5)]));
+    state.selected_cells.clear();
+    state.selected_cols = HashSet::from([2]);
+    run_frame_as(&ctx, &mut table, &mut state, grow(), None, &look);
+    assert_eq!(state.selected_cols, HashSet::from([2, 5]));
+}
+
+/// A dragged column is dropped where the pointer is, not further left by the
+/// width of what is hidden in between.
+#[test]
+fn a_dragged_column_never_lands_on_a_hidden_one() {
+    let widths = [100.0; 8];
+    let hidden = HashSet::from([1, 2, 5]);
+    // On screen: 0 | 3 | 4 | 6 | 7, a hundred pixels each.
+    for (rel_x, want) in [(10.0, 0), (110.0, 3), (210.0, 4), (310.0, 6), (900.0, 7)] {
+        assert_eq!(drag_target_at_x(rel_x, &widths, &hidden, 0, 0.0, 0.0), want);
+    }
+    // Two frozen, one of them hidden: the band is one column wide.
+    assert_eq!(drag_target_at_x(10.0, &widths, &hidden, 2, 100.0, 300.0), 0);
+    assert_eq!(drag_target_at_x(110.0, &widths, &hidden, 2, 100.0, 0.0), 3);
+}
+
+/// Two hundred rows, the second column four lines high in every one.
+fn tall_table() -> DataTable {
+    let mut t = scrollable_table();
+    for (r, row) in t.rows.iter_mut().enumerate() {
+        row[1] = crate::data::CellValue::String(format!("{r}\nb\nc\nd"));
+    }
+    t
+}
+
+/// The row at the top of the view and how much of it is scrolled away.
+fn top_of_view(state: &TableViewState) -> (usize, f32) {
+    let row = row_at_offset(&state.row_y_offsets, state.scroll_y);
+    (row, state.scroll_y - state.row_y_offsets[row])
+}
+
+/// Text in a hidden column made its row tall for no reason anyone could see.
+#[test]
+fn a_hidden_column_does_not_make_rows_tall() {
+    let ctx = egui::Context::default();
+    let mut table = tall_table();
+    let mut state = TableViewState::default();
+    let mut look = Look {
+        line_breaks: true,
+        ..Look::default()
+    };
+    let mut height = |look: &Look| {
+        run_frame_as(&ctx, &mut table, &mut state, vec![], None, look);
+        state.row_y_offsets[1]
+    };
+    let tall = height(&look);
+    look.hidden = HashSet::from([1]);
+    assert_eq!(height(&look), 26.0, "one line");
+    look.hidden = HashSet::from([2]);
+    assert_eq!(height(&look), tall, "shown again, another one hidden");
+    look.hidden.clear();
+    assert_eq!(height(&look), tall);
+}
+
+/// Measuring the heights again, after an edit, a column resize or a hidden
+/// column, leaves the rows the user is looking at where they are. Rows above
+/// went back to one line each, and the view landed far further down.
+#[test]
+fn measuring_again_does_not_move_the_view() {
+    let ctx = egui::Context::default();
+    let mut table = tall_table();
+    let mut state = TableViewState::default();
+    let mut look = Look {
+        line_breaks: true,
+        ..Look::default()
+    };
+    // Down to about row 60, every row on the way measured.
+    for y in 0..12 {
+        state.scroll_y = y as f32 * 400.0;
+        run_frame_as(&ctx, &mut table, &mut state, vec![], None, &look);
+    }
+    let before = top_of_view(&state);
+    assert!(before.0 > 40 && before.1 > 1.0, "{before:?}");
+    for _ in 0..3 {
+        state.invalidate_row_heights();
+        run_frame_as(&ctx, &mut table, &mut state, vec![], None, &look);
+        let after = top_of_view(&state);
+        assert_eq!(after.0, before.0);
+        assert!((after.1 - before.1).abs() < 0.5, "{before:?} {after:?}");
+    }
+    look.hidden = HashSet::from([1]);
+    run_frame_as(&ctx, &mut table, &mut state, vec![], None, &look);
+    assert_eq!(top_of_view(&state).0, before.0, "hiding a column");
+    look.hidden.clear();
+    run_frame_as(&ctx, &mut table, &mut state, vec![], None, &look);
+    assert_eq!(top_of_view(&state).0, before.0, "showing it again");
+    look.line_breaks = false;
+    run_frame_as(&ctx, &mut table, &mut state, vec![], None, &look);
+    assert_eq!(state.scroll_y, before.0 as f32 * 26.0, "line breaks off");
+    look.line_breaks = true;
+    run_frame_as(&ctx, &mut table, &mut state, vec![], None, &look);
+    assert_eq!(top_of_view(&state), (before.0, 0.0), "and on");
+    // A filter that leaves fewer rows shows the end of what is left.
+    look.rows = Some((0..30).collect());
+    for _ in 0..3 {
+        run_frame_as(&ctx, &mut table, &mut state, vec![], None, &look);
+    }
+    assert!((5..30).contains(&top_of_view(&state).0));
+}
+
+/// In a split view every part keeps its own row, also when rows above it are
+/// measured for the first time in another part.
+#[test]
+fn measuring_again_moves_no_part_of_a_split_view() {
+    let ctx = egui::Context::default();
+    let mut table = tall_table();
+    let mut state = TableViewState::default();
+    state.set_split(true, false);
+    state.add_split_pane();
+    let look = Look {
+        line_breaks: true,
+        ..Look::default()
+    };
+    let mut frame = |state: &mut TableViewState| {
+        run_frame_as(&ctx, &mut table, state, vec![], None, &look);
+        let ys = std::iter::once(state.scroll_y).chain(state.pane_scroll.iter().map(|p| p.1));
+        ys.map(|y| row_at_offset(&state.row_y_offsets, y))
+            .collect::<Vec<_>>()
+    };
+    frame(&mut state);
+    state.scroll_y = state.row_y_offsets[20];
+    state.pane_scroll[0].1 = state.row_y_offsets[90];
+    state.pane_scroll[1].1 = state.row_y_offsets[50];
+    for _ in 0..3 {
+        assert_eq!(frame(&mut state), [20, 90, 50]);
+        state.invalidate_row_heights();
     }
 }

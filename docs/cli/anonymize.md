@@ -38,6 +38,8 @@ names the values are combined into one new column called `new_column` (default
 `hash_` and the column names, such as `hash_first_last`; a name already taken
 is refused). `output`
 is `in_place` (default, overwrite) or `new_columns` (keep originals, append).
+A word Octa does not know, such as `"lenght"` or `"output": "copy"`, is refused
+and nothing is written, so a typing mistake never leaves a column unmasked.
 
 ### Strategies
 

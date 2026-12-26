@@ -36,6 +36,9 @@ pub(crate) struct CleanupPanelState {
     /// True once a scan has completed, so an empty list can read as
     /// "nothing found" rather than "not scanned yet".
     pub(crate) scanned: bool,
+    /// Set by a scan that got to its end. One that was cancelled or broke has
+    /// not looked at everything, so an empty list proves nothing.
+    pub(crate) finished: Arc<AtomicBool>,
     /// True when the last scan hit the row cap.
     pub(crate) capped: bool,
     /// Suggestions the user dismissed this session, by list position at the
@@ -53,9 +56,23 @@ impl Default for CleanupPanelState {
             running: Arc::new(AtomicBool::new(false)),
             cancel: Arc::new(AtomicBool::new(false)),
             scanned: false,
+            finished: Arc::new(AtomicBool::new(false)),
             capped: false,
             ignored: Vec::new(),
             expanded: HashSet::new(),
+        }
+    }
+}
+
+impl CleanupPanelState {
+    /// The key of what an empty list means.
+    fn empty_text(&self) -> &'static str {
+        if self.running.load(Ordering::Acquire) {
+            "cleanup.scanning"
+        } else if self.finished.load(Ordering::Relaxed) {
+            "cleanup.none"
+        } else {
+            "cleanup.unfinished"
         }
     }
 }
@@ -75,6 +92,7 @@ impl OctaApp {
         self.cleanup_panel.expanded.clear();
         self.cleanup_panel.scanned = true;
         self.cleanup_panel.cancel.store(false, Ordering::Relaxed);
+        self.cleanup_panel.finished.store(false, Ordering::Relaxed);
         self.cleanup_panel.running.store(true, Ordering::Relaxed);
         if let Ok(mut slot) = self.cleanup_panel.results.lock() {
             slot.clear();
@@ -83,6 +101,7 @@ impl OctaApp {
         let results = Arc::clone(&self.cleanup_panel.results);
         let running = Arc::clone(&self.cleanup_panel.running);
         let cancel = Arc::clone(&self.cleanup_panel.cancel);
+        let finished = Arc::clone(&self.cleanup_panel.finished);
         let ctx = ctx.clone();
 
         // Detached on purpose: the thread owns its snapshot and only writes
@@ -98,6 +117,7 @@ impl OctaApp {
             if let Ok(mut slot) = results.lock() {
                 *slot = found;
             }
+            finished.store(!cancel.load(Ordering::Relaxed), Ordering::Relaxed);
             ctx.request_repaint();
         });
     }
@@ -173,7 +193,6 @@ impl OctaApp {
     }
 
     fn draw_cleanup_results(&mut self, ui: &mut egui::Ui) {
-        let running = self.cleanup_panel.running.load(Ordering::Relaxed);
         let found = match self.cleanup_panel.results.lock() {
             Ok(slot) => slot.clone(),
             Err(_) => Vec::new(),
@@ -181,11 +200,7 @@ impl OctaApp {
 
         if found.is_empty() {
             ui.add_space(8.0);
-            ui.label(if running {
-                t("cleanup.scanning")
-            } else {
-                t("cleanup.none")
-            });
+            ui.label(t(self.cleanup_panel.empty_text()));
             return;
         }
 
@@ -544,3 +559,7 @@ fn describe(s: &Suggestion) -> String {
     };
     t(key).replace("{n}", &s.detail)
 }
+
+#[cfg(test)]
+#[path = "cleanup_panel_tests.rs"]
+mod tests;

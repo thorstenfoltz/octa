@@ -91,7 +91,9 @@ pub fn build_azure_provider(
         account: account_name,
         key: key.filter(|_| !conn.anonymous),
     };
-    Ok(ObjectStoreProvider::new(store).with_versioning(versioning))
+    Ok(ObjectStoreProvider::new(store)
+        .with_versioning(versioning)
+        .with_store_name(conn.store_name()))
 }
 
 #[cfg(test)]

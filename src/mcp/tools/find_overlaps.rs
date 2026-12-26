@@ -18,7 +18,9 @@ pub const DESCRIPTION: &str = "Find rows whose time spans overlap: two bookings 
 person on two shifts. Each row runs from `start` to `end` (column names; default: the first two \
 date columns, and no `end` makes every row a point). With `lane`, overlaps are only looked for \
 among rows with the same value there. Spans that only touch (one ends as the next starts) do not \
-overlap. Returns `{overlap_count, lanes_with_overlaps, backwards_rows, overlaps}`; `overlaps` has \
+overlap. Returns `{overlap_count, lanes_with_overlaps, backwards_rows, unreadable_rows, \
+rows_without_start, overlaps}`: rows listed in `unreadable_rows` hold a start or end that is no \
+date and were left out, so they may overlap all the same; `overlaps` has \
 one row per pair with the lane and each side's 1-based row, label, start and end.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -74,6 +76,11 @@ pub fn run(ctx: &ToolContext, p: &Params) -> anyhow::Result<Value> {
         "backwards_rows".into(),
         Value::from(tl.bad_rows.iter().map(|r| r + 1).collect::<Vec<_>>()),
     );
+    out.insert(
+        "unreadable_rows".into(),
+        Value::from(tl.unreadable.iter().map(|r| r + 1).collect::<Vec<_>>()),
+    );
+    out.insert("rows_without_start".into(), Value::from(tl.skipped));
     out.insert(
         "overlaps".into(),
         table_to_json(

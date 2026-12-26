@@ -76,8 +76,8 @@ A toggle button beside the search box switches how matches are shown:
 - **Highlight**: every row stays visible and the matched text is
   highlighted in place, inside each cell that holds it.
 
-The default is set in **Settings -> Search result display**. The table view
-honours the toggle. Text and tree views (Jupyter notebooks, the JSON and YAML
+The default is set in **Settings > Search & text views > Search result
+display**. The table view honours the toggle. Text and tree views (Jupyter notebooks, the JSON and YAML
 trees, Markdown and the raw text editor) always highlight, because hiding free
 text or collapsing tree nodes makes no sense there.
 
@@ -231,8 +231,8 @@ column picker and a Find field, for when you want more room.
 
 ## What the list shows
 
-The 50 most common values, by count. When the column has more distinct
-values than that, the popup adds a search box and a line saying how
+The 50 most common values, by count. Empty cells are listed too, as
+**(empty)**. When the column has more distinct values than that, the popup adds a search box and a line saying how
 many are not shown.
 
 On a database tab that holds only part of its table, the list comes from
@@ -375,8 +375,8 @@ view.
 
 - **Marked rows** stay; unmarked rows are hidden.
 - **Marked columns** stay; unmarked columns are hidden.
-- **Marked cells** are handled per a setting (**Settings > Filter to marked:
-  cells**): keep the cell's row (the default), keep its column, or keep both.
+- **Marked cells** are handled per a setting (**Settings > Table View >
+  Filter to marked: cells**): keep the cell's row (the default), keep its column, or keep both.
 
 Filter to marked combines with the search box and column filters, exactly like
 every other filter - they all apply together. Turning it off restores any
@@ -419,6 +419,9 @@ of a command's name and press **Enter** to run it, or click anywhere on its row.
   column...**. Picking one opens that dialog. Every database engine is listed
   by its name as well (`mongodb`, `hana`, `snowflake`), beside **Settings**,
   where a connection to it is made.
+- Every entry of the menus is listed, except **Recent files**. The choices of
+  **Open as**, **Reopen as** and its **Character set** have a line each:
+  `open as csv` finds **Open as: CSV**.
 
 **Up** and **Down** move, **Enter** runs and **Escape** closes, while the search
 field has focus. The window is a dialog like any other: drag it, resize it, and

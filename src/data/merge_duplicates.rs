@@ -342,9 +342,7 @@ pub fn apply(table: &mut DataTable, plan: &MergePlan) {
     for (r, c, v) in &plan.cells {
         table.set(*r, *c, v.clone());
     }
-    for &r in &plan.remove {
-        table.delete_row(r);
-    }
+    table.delete_rows(&plan.remove);
     table.structural_changes = true;
 }
 

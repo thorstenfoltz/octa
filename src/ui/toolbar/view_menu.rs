@@ -87,7 +87,12 @@ pub(super) fn view_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut ToolbarAct
                 is_table,
                 "view_menu.table",
                 "view_menu.table_hint",
-                view_why(!has_notebook, "greyed.view_table_notebook"),
+                // A chart tab is its chart, and no entry here leads back to it.
+                if current_view_mode == ViewMode::Chart {
+                    Some(t("greyed.view_table_chart"))
+                } else {
+                    view_why(!has_notebook, "greyed.view_table_notebook")
+                },
             ) {
                 action.view_mode_changed = Some(ViewMode::Table);
                 ui.close();

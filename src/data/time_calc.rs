@@ -17,6 +17,7 @@ use chrono_tz::Tz;
 
 use crate::data::CellValue;
 use crate::data::date_infer::{DateLayout, DateTimeLayout};
+use crate::data::decimal::Exact;
 use crate::data::times::{NANOS_PER_DAY, NANOS_PER_SEC, TimeKind};
 
 /// A unit of time. Used both for durations (differences, conversions) and for
@@ -191,6 +192,12 @@ pub enum TzOutcome {
 /// Octa datetimes carry no zone (`Timestamp(Microsecond, None)`), which is why
 /// `from` has to be supplied rather than detected.
 pub fn convert_cell_timezone(v: &CellValue, from: Tz, to: Tz) -> TzOutcome {
+    if let CellValue::DateTime(s) | CellValue::String(s) = v
+        && let Some((utc, _)) = crate::data::date_infer::zoned_moment(s)
+    {
+        // It names its own offset, so nothing has to be assumed or refused.
+        return TzOutcome::Converted(to.from_utc_datetime(&utc).naive_local());
+    }
     let Some((naive, _had_time)) = cell_to_datetime(v) else {
         return TzOutcome::NotADateTime;
     };
@@ -340,8 +347,7 @@ pub fn evaluate_cell(op: TimeCalcOp, a: &CellValue, b: Option<&CellValue>) -> Op
                     (end - start) as f64 / unit.to_nanos()? as f64,
                 ));
             }
-            let (start, _) = cell_to_datetime(a)?;
-            let (end, _) = cell_to_datetime(b?)?;
+            let (start, end) = cells_to_datetimes(a, b?)?;
             Some(CellValue::Float(datetime_diff(start, end, unit)))
         }
         TimeCalcOp::DurationBetween { next_day } => {
@@ -354,8 +360,7 @@ pub fn evaluate_cell(op: TimeCalcOp, a: &CellValue, b: Option<&CellValue>) -> Op
                 };
                 return Some(CellValue::Duration(ns));
             }
-            let (start, _) = cell_to_datetime(a)?;
-            let (end, _) = cell_to_datetime(b?)?;
+            let (start, end) = cells_to_datetimes(a, b?)?;
             (end - start).num_nanoseconds().map(CellValue::Duration)
         }
         TimeCalcOp::AddDuration { amount } => {
@@ -448,20 +453,20 @@ pub fn evaluate_cell(op: TimeCalcOp, a: &CellValue, b: Option<&CellValue>) -> Op
 /// them. A genuinely formatted date string (non-numeric) fails the parse and
 /// is skipped, which is correct - it isn't an epoch number.
 fn cell_to_epoch(v: &CellValue, unit: UnixUnit) -> Option<i128> {
-    let factor = unit.factor_nanos();
-    match v {
-        CellValue::Int(i) => Some(*i as i128 * factor),
-        CellValue::Float(f) => Some((*f * factor as f64) as i128),
+    // By the digits the value shows: 1700000000.123 as a double times a
+    // thousand million is .122999808 seconds. NaN and infinity have none.
+    let value = match v {
+        CellValue::Int(i) => Exact::from_raw(i128::from(*i), 0),
+        CellValue::Float(f) => Exact::of_f64(*f)?,
         CellValue::String(s) | CellValue::DateTime(s) | CellValue::Date(s) => {
-            let t = s.trim();
-            if let Ok(i) = t.parse::<i64>() {
-                Some(i as i128 * factor)
-            } else {
-                Some((t.parse::<f64>().ok()? * factor as f64) as i128)
-            }
+            Exact::parse_scientific(s.trim())?
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    value
+        .checked_mul(Exact::from_raw(unit.factor_nanos(), 0))?
+        .round_to(0)
+        .raw_scaled(0)
 }
 
 fn is_time_unit(unit: TimeUnit) -> bool {
@@ -478,21 +483,30 @@ fn datetime_diff(start: NaiveDateTime, end: NaiveDateTime, unit: TimeUnit) -> f6
         TimeUnit::Months => months_between(start, end) as f64,
         TimeUnit::Years => months_between(start, end) as f64 / 12.0,
         _ => {
-            let millis = (end - start).num_milliseconds() as f64;
+            let span = end - start;
+            let millis = span.num_milliseconds();
             // Fixed units always have a millisecond factor.
-            millis / unit.to_millis().unwrap_or(1.0)
+            let per = unit.to_millis().unwrap_or(1.0);
+            // What is below a millisecond; 0 for nearly every value.
+            match span.subsec_nanos() % 1_000_000 {
+                0 => millis as f64 / per,
+                rest => {
+                    let nanos = i128::from(millis) * 1_000_000 + i128::from(rest);
+                    nanos as f64 / (per * 1_000_000.0)
+                }
+            }
         }
     }
 }
 
-/// Signed count of whole calendar months from `a` to `b`.
+/// Signed count of whole calendar months from `a` to `b`, the same number
+/// either way round. A month is whole once the day and the time are reached.
 fn months_between(a: NaiveDateTime, b: NaiveDateTime) -> i64 {
-    let mut months =
-        (b.year() as i64 - a.year() as i64) * 12 + (b.month() as i64 - a.month() as i64);
-    if b.day() < a.day() {
-        months -= 1;
+    if b < a {
+        return -months_between(b, a);
     }
-    months
+    let months = (b.year() as i64 - a.year() as i64) * 12 + (b.month() as i64 - a.month() as i64);
+    months - i64::from((b.day(), b.time()) < (a.day(), a.time()))
 }
 
 fn shift_datetime(dt: NaiveDateTime, unit: TimeUnit, amount: i64) -> Option<NaiveDateTime> {
@@ -563,6 +577,23 @@ pub(crate) fn cell_to_datetime(v: &CellValue) -> Option<(NaiveDateTime, bool)> {
     }
 }
 
+/// Two cells held against each other: by their clocks, or by the moment when
+/// both name their own offset, since the two passes of an hour a clock change
+/// repeats show the same clock an hour apart.
+pub(crate) fn cells_to_datetimes(
+    a: &CellValue,
+    b: &CellValue,
+) -> Option<(NaiveDateTime, NaiveDateTime)> {
+    let own = |v: &CellValue| match v {
+        CellValue::DateTime(s) | CellValue::String(s) => crate::data::date_infer::zoned_moment(s),
+        _ => None,
+    };
+    if let (Some((a, _)), Some((b, _))) = (own(a), own(b)) {
+        return Some((a, b));
+    }
+    Some((cell_to_datetime(a)?.0, cell_to_datetime(b)?.0))
+}
+
 fn parse_any(s: &str) -> Option<(NaiveDateTime, bool)> {
     let t = s.trim();
     const DT_FORMATS: &[&str] = &[
@@ -598,7 +629,7 @@ fn parse_any(s: &str) -> Option<(NaiveDateTime, bool)> {
             return Some((d.and_hms_opt(0, 0, 0)?, false));
         }
     }
-    None
+    crate::data::date_infer::own_clock(t).map(|clock| (clock, true))
 }
 
 /// A clock time, typed or as text not yet typed.

@@ -542,6 +542,20 @@ fn a_bad_call_is_told_the_shape_the_tool_takes() {
     );
 }
 
+/// A misspelt optional argument was dropped, and the model told the user it had
+/// done what it was asked.
+#[test]
+fn a_misspelt_argument_is_refused() {
+    let err = dispatch(
+        &sample_ctx(),
+        "read_table",
+        serde_json::json!({ "open_tab": "#1", "limt": 1 }),
+    )
+    .unwrap_err();
+    assert!(err.contains("`limt`") && err.contains("limit"), "{err}");
+    assert!(err.contains("Nothing was run"), "{err}");
+}
+
 /// Reporting success for an edit the tab then turns down is how a reply ends up
 /// claiming a column nobody can find.
 #[test]

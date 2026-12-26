@@ -14,6 +14,9 @@ known) row count.
   out which table to load.
 - "What's in this database?" prompts.
 
+Views of a SQLite, DuckDB or GeoPackage file are not listed, but a view's name
+works as the `table` argument of the other tools.
+
 ## Input schema
 
 | Parameter | Type   | Required? | Description      |

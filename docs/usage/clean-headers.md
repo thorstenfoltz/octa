@@ -9,7 +9,7 @@ identifiers (`first_name`, `e_mail_address`).
 
 Each header is trimmed, lowercased, and has spaces and punctuation replaced
 with single underscores; leading and trailing underscores are stripped.
-Duplicate results get a numeric suffix (`name`, `name_2`) so every column
+Duplicate results get the next free number (`name`, `name_2`) so every column
 keeps a distinct name. A header with no usable characters becomes `column`.
 
 It is **off by default**, so files load with their original headers unless

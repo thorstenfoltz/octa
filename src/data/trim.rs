@@ -9,7 +9,7 @@
 //! directly and does not push to the undo stack. The app gates it behind the
 //! `trim_whitespace_on_load` setting.
 
-use crate::data::{CellValue, DataTable};
+use crate::data::{CellValue, DataTable, unique_name};
 
 /// Sparse record of everything a trim pass changed, enough to undo it. Holds
 /// the pre-trim values only for the titles/cells that actually changed, so a
@@ -45,11 +45,13 @@ pub fn trim_string_columns_tracked(table: &mut DataTable) -> (Vec<String>, TrimU
     let mut undo = TrimUndo::default();
 
     // Column titles.
-    for (col_idx, col) in table.columns.iter_mut().enumerate() {
-        let trimmed = col.name.trim();
-        if trimmed.len() != col.name.len() {
-            undo.titles.push((col_idx, col.name.clone()));
-            col.name = trimmed.to_string();
+    for col_idx in 0..col_count {
+        let title = table.columns[col_idx].name.clone();
+        let trimmed = title.trim();
+        if trimmed.len() != title.len() {
+            let taken = |n: &str| table.columns.iter().any(|c| c.name == n);
+            table.columns[col_idx].name = unique_name(trimmed, taken);
+            undo.titles.push((col_idx, title));
             trimmed_cols[col_idx] = true;
         }
     }
@@ -134,23 +136,14 @@ pub fn clean_headers(table: &mut DataTable) -> Vec<String> {
 /// needs the renames to be undoable can route them through
 /// `DataTable::rename_column` instead of writing the titles directly.
 pub fn planned_header_names(table: &DataTable) -> Vec<String> {
-    use std::collections::HashMap;
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
     table
         .columns
         .iter()
         .map(|col| {
-            let base = snake_case(&col.name);
-            match seen.get_mut(&base) {
-                Some(count) => {
-                    *count += 1;
-                    format!("{base}_{count}")
-                }
-                None => {
-                    seen.insert(base.clone(), 1);
-                    base
-                }
-            }
+            let name = unique_name(&snake_case(&col.name), |n| seen.contains(n));
+            seen.insert(name.clone());
+            name
         })
         .collect()
 }

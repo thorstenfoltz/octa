@@ -74,8 +74,8 @@ const STAMPED: &[(&str, &str, &str)] = &[
 ];
 
 const SETTINGS_BACKUP: &str = "settings.toml.bak-";
-/// Copies of an unreadable `settings.toml` that stay.
-pub const SETTINGS_BACKUPS_KEPT: usize = 5;
+/// Copies of one unreadable file that stay.
+pub const BACKUPS_KEPT: usize = 5;
 
 const fn item(now: &'static str, was: &'static str) -> Item {
     Item { now, was }
@@ -217,7 +217,7 @@ pub fn migrate_in(root: &Path) -> MigrationReport {
 
 /// The library cache folder `settings.toml` names, if any.
 fn chosen_library_cache(root: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(root.join("settings.toml")).ok()?;
+    let text = crate::data::encoding::read_to_string_detected(&root.join("settings.toml")).ok()?;
     let table: toml::Table = toml::from_str(&text).ok()?;
     Some(table.get("library_cache_dir")?.as_str()?.into())
 }
@@ -256,33 +256,68 @@ fn shift(old: &Path, new: &Path, report: &mut MigrationReport) {
     }
 }
 
-/// Keep a copy of an unreadable `settings.toml` in `backups/`, and the newest
-/// [`SETTINGS_BACKUPS_KEPT`] of those copies. Returns the copy, which is the
-/// last one when nothing changed since: a file that stays unreadable is read at
-/// every start, and would push the older copies out.
-pub fn back_up_settings(root: &Path, unix: u64) -> std::io::Result<PathBuf> {
-    let settings = std::fs::read(root.join("settings.toml"))?;
+/// What `parse` makes of `path`, one of Octa's own files. `None` when there is
+/// no such file, or none that can be read: then a copy of it goes to
+/// `backups/`, because the next save writes over it.
+///
+/// The text is read in the charset it is in: one byte from an editor that
+/// saved Latin-1 once cost the whole file.
+pub fn read_own<T>(path: &Path, parse: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+    read_own_in(&root()?, path, parse)
+}
+
+fn read_own_in<T>(root: &Path, path: &Path, parse: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+    if !path.exists() {
+        return None;
+    }
+    let text = crate::data::encoding::read_to_string_detected(path).ok();
+    let read = text.and_then(|t| parse(&t));
+    if read.is_none() {
+        let kept = match back_up(root, path, unix_now()) {
+            Ok(copy) => format!("a copy is in {}", copy.display()),
+            Err(e) => format!("no copy could be made ({e})"),
+        };
+        eprintln!("octa: cannot read {}; {kept}", path.display());
+    }
+    read
+}
+
+/// Seconds since 1970, for the name of a copy.
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Keep a copy of an unreadable `file` in `backups/`, and the newest
+/// [`BACKUPS_KEPT`] of its copies. Returns the copy, which is the last one when
+/// nothing changed since: a file that stays unreadable is read at every start,
+/// and would push the older copies out.
+pub fn back_up(root: &Path, file: &Path, unix: u64) -> std::io::Result<PathBuf> {
+    let now = std::fs::read(file)?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let prefix = format!("{name}.bak-");
     let dir = root.join("backups");
     std::fs::create_dir_all(&dir)?;
     let mut kept: Vec<(u64, PathBuf)> = std::fs::read_dir(&dir)?
         .flatten()
         .filter_map(|e| {
             let name = e.file_name();
-            let at = name.to_str()?.strip_prefix(SETTINGS_BACKUP)?.parse().ok()?;
+            let at = name.to_str()?.strip_prefix(&prefix)?.parse().ok()?;
             Some((at, e.path()))
         })
         .collect();
     kept.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     if let Some((_, last)) = kept.first()
-        && std::fs::read(last).is_ok_and(|text| text == settings)
+        && std::fs::read(last).is_ok_and(|text| text == now)
     {
         return Ok(last.clone());
     }
-    let copy = dir.join(format!("{SETTINGS_BACKUP}{unix}"));
-    std::fs::copy(root.join("settings.toml"), &copy)?;
+    let copy = dir.join(format!("{prefix}{unix}"));
+    std::fs::copy(file, &copy)?;
     // It can hold passwords, as the file it copies can.
     crate::ui::settings::restrict_file_to_owner(&copy);
-    for (_, old) in kept.into_iter().skip(SETTINGS_BACKUPS_KEPT - 1) {
+    for (_, old) in kept.into_iter().skip(BACKUPS_KEPT - 1) {
         let _ = std::fs::remove_file(old);
     }
     Ok(copy)

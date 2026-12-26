@@ -1,32 +1,38 @@
 # sl: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite in okoli trideset drugih podatkovnih oblik takoj kot tabela. Razvrščanje, filtriranje, iskanje, urejanje in poizvedbe SQL, lokalno na lastnem računalniku."
+short = "Pregledovanje, urejanje in analiza tabel v več kot 50 zapisih, med njimi CSV, XLSX, Parquet, JSON in SQLite. Brezplačen odprtokoden program, brez računa in brez oblaka."
 
 long = """
-Octa odpre datoteke Parquet, CSV, XLSX, SQLite, DuckDB in JSON ter okoli trideset drugih podatkovnih oblik neposredno kot tabelo. Uvoz, nastavitev ali projektna datoteka niso potrebni.
+Octa je program za pregledovanje, urejanje in analizo tabel. Odpre datoteke CSV in XLSX, prav tako pa Parquet, JSON, SQLite, SAS in SPSS. Skupaj podpira več kot 50 zapisov, prebere pa tudi tabele iz dokumentov PDF.
 
-Tabelo je mogoče razvrščati, filtrirati in preiskovati; celice, stolpci in vrstice so uredljivi, vsako spremembo pa je mogoče razveljaviti. Vsaka odprta datoteka je v DuckDB na voljo kot tabela SQL, več datotek pa je mogoče združiti v eni poizvedbi. Dodani so grafikoni, statistika po stolpcih, zaznavanje podvojenih in odstopajočih vrednosti, vrtilne tabele in primerjava dveh datotek. Datoteke Parquet z milijoni vrstic se nalagajo v ozadju.
+Vrstice je mogoče razvrščati, filtrirati in preiskovati, vrednosti pa spreminjati kar v celici. Pri čiščenju podatkov Octa poišče podvojene vrstice, osamelce, manjkajoče vrednosti in stolpce z osebnimi podatki. Vgrajeni so grafikoni, vrtilne tabele, korelacije in napovedi, dve datoteki pa je mogoče tudi primerjati.
 
-Podatki v Amazon S3, Azure Blob Storage in Google Cloud Storage ali v bazah PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery in drugih se odprejo neposredno; dostop za pisanje je privzeto izklopljen. Izbirni pomočnik z umetno inteligenco odgovarja na vprašanja o podatkih v običajnem jeziku, z lastnim ključem API ali lokalnim modelom prek Ollame, in ostane neaktiven, dokler ni nastavljen.
+Kdor pozna SQL, lahko poizvedbe izvaja neposredno nad odprtimi datotekami, tudi nad več hkrati, denimo nad izvozom CSV in podatkovno bazo SQLite. Pri datotekah z milijoni vrstic se prve pokažejo takoj, preostale pa se naložijo v ozadju.
 
-Obdelava poteka lokalno, na lastnem računalniku, razen kadar uporabljena funkcija zahteva zunanji API. Vmesnik je na voljo v 35 jezikih. Octa je prosta programska oprema pod licenco MIT: https://github.com/thorstenfoltz/octa
+Octa se poveže z 22 sistemi podatkovnih baz, med drugim s PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks in BigQuery. Odpira tudi datoteke iz shramb Amazon S3, Azure Blob Storage in Google Cloud Storage.
+
+Na voljo je tudi pomočnik z umetno inteligenco, ki pa ni obvezen. Odgovarja na vprašanja o odprti tabeli in se vključi šele, ko je vnesen ključ API ali nastavljen lokalni model. Vse drugo deluje brez umetne inteligence.
+
+Octa teče na lastnem računalniku, ne potrebuje ne računa ne oblaka in ne zbira podatkov o uporabi. Podatki zapustijo računalnik le pri funkcijah, ki potrebujejo zunanjo storitev, na primer podatkovno bazo v oblaku ali spletni model umetne inteligence.
+
+Octa je brezplačna odprtokodna programska oprema z licenco MIT. Vmesnik je na voljo v slovenščini in še 34 jezikih. Izvorna koda je na GitHubu: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Okoli trideset oblik: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata in druge",
-  "DuckDB SQL neposredno nad vsako odprto datoteko, brez uvoza",
-  "Razvrščanje, filtriranje in iskanje z navadnim besedilom, nadomestnimi znaki ali regularnimi izrazi",
-  "Urejanje celic, stolpcev in vrstic s popolnim razveljavljanjem; v bazo gredo le spremembe",
-  "Grafikoni v lastnem zavihku, izvoz v PNG, SVG ali PDF",
-  "Primerjava dveh datotek vrstico za vrstico ali zapis za zapisom",
-  "Statistika po stolpcih, zaznavanje podvojenih in odstopajočih vrednosti, vrtilne tabele",
-  "Datoteke Parquet z milijoni vrstic se nalagajo v ozadju",
-  "Neposreden dostop do Amazon S3, Azure Blob Storage in Google Cloud Storage",
-  "Povezava s PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery in drugimi",
-  "Izbirni pomočnik z umetno inteligenco z lastnim ključem API ali lokalnim modelom",
-  "Tudi orodje ukazne vrstice in strežnik Model Context Protocol",
-  "Vmesnik v 35 jezikih",
-  "Prosta in odprtokodna programska oprema, licenca MIT",
+  "Več kot 50 zapisov, med njimi CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS in Stata",
+  "Primeren tudi za datoteke z milijoni vrstic",
+  "Razvrščanje, filtriranje in iskanje, po potrebi z nadomestnimi znaki ali regularnimi izrazi",
+  "Urejanje celic, vrstic in stolpcev neposredno v tabeli",
+  "Shranjevanje v izvirnem ali drugem zapisu, na primer CSV kot Parquet",
+  "Poizvedbe SQL nad odprtimi datotekami, tudi nad več hkrati",
+  "Iskanje podvojenih vrstic, osamelcev, manjkajočih vrednosti in osebnih podatkov",
+  "Izdelava grafikonov in shranjevanje v PNG, SVG ali PDF",
+  "Vrtilne tabele, statistika stolpcev, korelacije in napovedi",
+  "Primerjava dveh datotek z razlikami po vrsticah",
+  "Povezava z 22 podatkovnimi bazami, npr. PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks in BigQuery",
+  "Dostop do shramb Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP in WebDAV",
+  "Pomočnik z umetno inteligenco le po želji, z lastnim ključem API ali lokalnim modelom prek programa Ollama",
+  "Brezplačna odprtokodna programska oprema, brez računa, brez oblaka in brez telemetrije",
 ]
 
 [fields]

@@ -9,8 +9,8 @@ view.
 
 - **Marked rows** stay; unmarked rows are hidden.
 - **Marked columns** stay; unmarked columns are hidden.
-- **Marked cells** are handled per a setting (**Settings > Filter to marked:
-  cells**):
+- **Marked cells** are handled per a setting (**Settings > Table View >
+  Filter to marked: cells**):
     - *Keep rows* (the default): keep the marked cell's row.
     - *Keep columns*: keep the marked cell's column.
     - *Keep rows and columns*: keep both.

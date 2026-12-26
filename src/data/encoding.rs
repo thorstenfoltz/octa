@@ -179,6 +179,25 @@ impl Drop for ThreadWholeFileCheck {
 /// (GBK, Shift_JIS) passes a pair or two as UTF-8 by chance, never sixteen.
 const DAMAGED_UTF8_RUN: usize = 16;
 
+/// Lead bytes: one per valid multi-byte character.
+fn leads(valid: &[u8]) -> usize {
+    valid.iter().filter(|&&b| b >= 0xC0).count()
+}
+
+/// The character set of bytes that are not UTF-8 after `multibyte` characters
+/// that were.
+fn damaged(multibyte: usize, window: &[u8]) -> &'static Encoding {
+    if multibyte >= DAMAGED_UTF8_RUN {
+        return encoding_rs::UTF_8;
+    }
+    let g = guess(window);
+    if multibyte > 0 && g.is_single_byte() {
+        encoding_rs::UTF_8
+    } else {
+        g
+    }
+}
+
 /// The character set of the first `limit` bytes of a file when they are not
 /// UTF-8, `None` when they are. A UTF-8 BOM is UTF-8; a UTF-16 BOM is legacy.
 /// Otherwise the bytes are checked for UTF-8 in chunks (a sequence cut at a
@@ -208,19 +227,6 @@ pub fn legacy_charset(path: &Path, limit: u64) -> std::io::Result<Option<&'stati
     }
     let mut read = window.len() as u64;
     let mut multibyte = 0;
-    let damaged = |multibyte: usize, window: &[u8]| {
-        if multibyte >= DAMAGED_UTF8_RUN {
-            return encoding_rs::UTF_8;
-        }
-        let g = guess(window);
-        if multibyte > 0 && g.is_single_byte() {
-            encoding_rs::UTF_8
-        } else {
-            g
-        }
-    };
-    // Lead bytes: one per valid multi-byte character.
-    let leads = |valid: &[u8]| valid.iter().filter(|&&b| b >= 0xC0).count();
     let mut buf = vec![0u8; 1 << 16];
     loop {
         // Valid but for an incomplete last sequence: carry it over.
@@ -246,7 +252,8 @@ pub fn legacy_charset(path: &Path, limit: u64) -> std::io::Result<Option<&'stati
 
 /// `bytes` as text, in `forced` or else in the character set all of them are
 /// in (byte order mark or UTF-16's NULs, then UTF-8, then a markup file's
-/// declared set, then chardetng over everything). The byte order mark is
+/// declared set, then chardetng over everything, damaged UTF-8 staying UTF-8
+/// as in [`legacy_charset`]). The byte order mark is
 /// dropped. Returns the character set used: a byte order mark overrides
 /// `forced`, as `encoding_rs` does. Files go through [`refuse_utf32`] first.
 pub fn decode_with(bytes: &[u8], forced: Option<&'static Encoding>) -> (String, &'static Encoding) {
@@ -256,7 +263,8 @@ pub fn decode_with(bytes: &[u8], forced: Option<&'static Encoding>) -> (String, 
         } else if std::str::from_utf8(bytes).is_ok() {
             encoding_rs::UTF_8
         } else {
-            declared(bytes).unwrap_or_else(|| guess(bytes))
+            let good = std::str::from_utf8(bytes).map_or_else(|e| e.valid_up_to(), str::len);
+            declared(bytes).unwrap_or_else(|| damaged(leads(&bytes[..good]), bytes))
         }
     });
     let (text, used, _) = enc.decode(bytes);

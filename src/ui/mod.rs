@@ -24,5 +24,6 @@ pub mod theme;
 pub mod tiles;
 pub mod toolbar;
 pub mod tree_filter;
+pub mod view_mark;
 pub use charset_combo::charset_combo;
 pub use format_combo::{format_combo, format_combo_hinted};

@@ -83,11 +83,11 @@ pub fn map_validation(rule: &ValidationRule) -> Option<XlsxValidation> {
 /// case-insensitive (`cellIs` compiles to `=`, `containsText` to `SEARCH()`),
 /// so a case-sensitive native rule would colour more cells than Octa does.
 ///
-/// Accepted divergence: `Eq`/`Ne` export with a numeric operand when
-/// `rule.value` parses as a number, while Octa itself always compares those
-/// two operators as text. A cell whose text form differs from its numeric
-/// form (`"42.0"` against a rule value of `"42"`) can therefore colour
-/// differently in Excel. This is accepted rather than engineered around.
+/// `Eq`/`Ne` export with a numeric operand when `rule.value` parses as a number,
+/// as Octa compares them (`42` equals `42.0`).
+///
+/// Accepted divergence: a number stored as text equals the number in Octa and
+/// not in Excel.
 pub fn map_rule(rule: &CondRule) -> XlsxRule {
     let numeric = rule.value.trim().parse::<f64>().ok();
     match rule.op {
@@ -151,8 +151,8 @@ pub fn num_format_code(fmt: &NumberFormat, thousands: bool) -> String {
 
 /// Make a worksheet name Excel will accept, unique within one workbook.
 ///
-/// Excel's rules: at most 31 characters, none of `[ ] : * ? / \`, not empty,
-/// and unique. `taken` accumulates the names already used, so collisions are
+/// Excel's rules: at most 31 characters, none of `[ ] : * ? / \`, no `'` at
+/// either end, not empty, not `History`, and unique. `taken` accumulates the names already used, so collisions are
 /// numbered in input order and the caller does not have to track them.
 ///
 /// Length is counted in characters, not bytes: 31 CJK characters are 93 bytes,
@@ -160,6 +160,15 @@ pub fn num_format_code(fmt: &NumberFormat, thousands: bool) -> String {
 /// character.
 pub fn sanitize_sheet_name(raw: &str, taken: &mut Vec<String>) -> String {
     sanitize_sheet_name_with(raw, taken, |n| format!("_{n}"))
+}
+
+/// `name` with an apostrophe at its start or end as `_`: one there is what
+/// Excel quotes names with, and the writer refused the whole workbook.
+fn apostrophe_safe(name: &str) -> String {
+    let inner = name.trim_matches('\'');
+    let before = name.len() - name.trim_start_matches('\'').len();
+    let after = name.len() - before - inner.len();
+    format!("{}{inner}{}", "_".repeat(before), "_".repeat(after))
 }
 
 /// As [`sanitize_sheet_name`], numbering a repeat with `suffix(n)` (n from 2):
@@ -185,12 +194,14 @@ pub fn sanitize_sheet_name_with(
     } else {
         // Trimmed after the cut too: a cut at a space would leave one at the
         // end, which the writer trims, renaming the sheet behind our back.
-        cleaned
-            .chars()
-            .take(LIMIT)
-            .collect::<String>()
-            .trim_end()
-            .to_string()
+        let cut: String = cleaned.chars().take(LIMIT).collect();
+        apostrophe_safe(cut.trim_end())
+    };
+    // Excel keeps this name for its own list of changes.
+    let base = if base.eq_ignore_ascii_case("history") {
+        format!("{base}_")
+    } else {
+        base
     };
     let is_taken = |name: &str, taken: &[String]| {
         let lower = name.to_lowercase();

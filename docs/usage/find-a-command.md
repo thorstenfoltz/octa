@@ -24,6 +24,12 @@ the chart tab. Picking one opens that dialog. Every database engine is
 listed by its name as well (`mongodb`, `hana`, `snowflake`), beside
 **Settings**, where a connection to it is made.
 
+Every entry of the menus is listed. The choices of a submenu that offers
+formats have a line each: `open as csv` finds **Open as: CSV**, `reopen as json`
+finds **Reopen as: JSON** and `character set greek` reads the file again in that
+character set. **Recent files** is left out, since it holds files and no
+commands.
+
 The commands are named exactly as the menus name them. A command with no menu
 entry (Next tab, Jump to first row, Zoom in) has its own name, the same one
 **Settings > Shortcuts** shows.

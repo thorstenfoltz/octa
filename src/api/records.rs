@@ -5,7 +5,8 @@
 //! file and wrong for an API, where `{"meta": {...}, "results": [...]}` and
 //! `{"data": [...], "included": [...]}` both occur and the guess picks
 //! whichever key happens to come first. So a connection can name the array
-//! with a JSON pointer, and the dialog offers the candidates it found.
+//! with a JSON pointer, and the dialog offers the candidates it found. Without
+//! one, [`find_rows`] picks from the same candidates.
 
 use serde_json::Value;
 
@@ -36,17 +37,49 @@ pub fn records_at(v: &Value, pointer: &str) -> Option<Value> {
 /// this, so the user chooses rather than types.
 pub fn candidate_record_paths(v: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    walk(v, String::new(), 0, &mut out);
+    let holds_records = |arr: &[Value]| arr.iter().any(|e| matches!(e, Value::Object(_)));
+    walk(v, String::new(), 0, &holds_records, &mut out);
     out
 }
 
-fn walk(v: &Value, path: String, depth: usize, out: &mut Vec<String>) {
+/// Where the rows of a response are when nobody said: the outermost array of
+/// objects, the first of several. `None` leaves the response as it is, a plain
+/// array or a single record.
+///
+/// `in_pages`, the response is one page of many: then it is an envelope and no
+/// record, so its rows may sit deeper, and an empty array is a page without
+/// rows. Otherwise only the top level counts, as for a JSON file, or the phone
+/// numbers in one customer's address would be taken for the table.
+pub fn find_rows(v: &Value, in_pages: bool) -> Option<String> {
+    let depth = |p: &String| p.matches('/').count();
+    let outermost = |paths: Vec<String>| {
+        paths
+            .into_iter()
+            .min_by_key(depth)
+            .filter(|p| depth(p) == 1 || (in_pages && depth(p) > 1))
+    };
+    let found = outermost(candidate_record_paths(v));
+    if found.is_some() || !in_pages {
+        return found;
+    }
+    let mut empty = Vec::new();
+    walk(v, String::new(), 0, &<[Value]>::is_empty, &mut empty);
+    outermost(empty)
+}
+
+fn walk(
+    v: &Value,
+    path: String,
+    depth: usize,
+    wanted: &dyn Fn(&[Value]) -> bool,
+    out: &mut Vec<String>,
+) {
     if depth > MAX_DEPTH {
         return;
     }
     match v {
         Value::Array(arr) => {
-            if !arr.is_empty() && arr.iter().any(|e| matches!(e, Value::Object(_))) {
+            if wanted(arr) {
                 out.push(path.clone());
             }
         }
@@ -54,10 +87,18 @@ fn walk(v: &Value, path: String, depth: usize, out: &mut Vec<String>) {
             for (k, child) in map {
                 // `/` and `~` are escaped in a JSON pointer token.
                 let token = k.replace('~', "~0").replace('/', "~1");
-                walk(child, format!("{path}/{token}"), depth + 1, out);
+                walk(child, format!("{path}/{token}"), depth + 1, wanted, out);
             }
         }
         _ => {}
+    }
+}
+
+/// Whether `rows` end with the rows of `page`.
+pub fn ends_with(rows: &[Value], page: &Value) -> bool {
+    match page {
+        Value::Array(a) => rows.ends_with(a),
+        one => rows.last() == Some(one),
     }
 }
 

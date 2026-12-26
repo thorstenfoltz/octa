@@ -30,10 +30,17 @@ pub fn run(args: Args, format: OutputFormat) -> anyhow::Result<()> {
     let d =
         decompose(&series.points, kind, args.season).map_err(|e| anyhow::anyhow!(e.message()))?;
     write_table(&decomposition_table(&d, kind), format)?;
-    eprintln!(
-        "season length: {}, the pattern explains {:.0}% of the movement around the trend",
-        d.season,
-        d.strength * 100.0
-    );
+    match d.strength {
+        Some(strength) => eprintln!(
+            "season length: {}, the pattern explains {:.0}% of the movement around the trend",
+            d.season,
+            strength * 100.0
+        ),
+        None => eprintln!(
+            "season length: {}, fewer than three seasons: too few to say how much the pattern \
+             explains",
+            d.season
+        ),
+    }
     Ok(())
 }

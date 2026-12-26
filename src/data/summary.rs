@@ -23,7 +23,7 @@ use crate::data::date_infer::{cell_clock, clock_in, format_moment, zoned_moment}
 use crate::data::decimal::{Exact, break_tie};
 use crate::data::times::TimeKind;
 use crate::data::{CellValue, ColumnInfo, DataTable, is_numeric_data_type, timestamp_timezone};
-use crate::sql::quote_ident;
+use crate::sql::{SqlWorkspace, quote_ident};
 use strum::{EnumIter, IntoEnumIterator};
 
 /// One descriptive statistic shown as a column in the Summary tab.
@@ -267,7 +267,7 @@ pub(crate) fn infer_column_type<'a>(cells: impl IntoIterator<Item = &'a CellValu
 /// `snap.columns`. One `COUNT(DISTINCT col)` query; `None` per column if it
 /// can't be read. `COUNT(DISTINCT)` ignores nulls, so the result never exceeds
 /// the row count (unlike SUMMARIZE's approximate `approx_unique`).
-fn exact_distinct_counts(snap: &DataTable) -> Vec<Option<i64>> {
+fn exact_distinct_counts(ws: &mut SqlWorkspace, snap: &DataTable) -> Vec<Option<i64>> {
     let mut out = vec![None; snap.columns.len()];
     if snap.columns.is_empty() {
         return out;
@@ -279,7 +279,7 @@ fn exact_distinct_counts(snap: &DataTable) -> Vec<Option<i64>> {
         .map(|(i, c)| format!("COUNT(DISTINCT {}) AS d{i}", quote_ident(&c.name)))
         .collect();
     let query = format!("SELECT {} FROM data", selects.join(", "));
-    if let Ok(outcome) = crate::sql::run_query(snap, &query)
+    if let Ok(outcome) = ws.execute(&query)
         && outcome.table.row_count() >= 1
     {
         for (i, slot) in out.iter_mut().enumerate() {
@@ -305,7 +305,7 @@ struct ExtraAgg {
 /// DOUBLE))` yields `NULL` (rendered blank) on non-numeric columns instead of
 /// erroring; text length is measured over `CAST(.. AS VARCHAR)` so it works for
 /// any type. Returns all-default on query failure.
-fn extra_aggregates(snap: &DataTable) -> Vec<ExtraAgg> {
+fn extra_aggregates(ws: &mut SqlWorkspace, snap: &DataTable) -> Vec<ExtraAgg> {
     let mut out = vec![ExtraAgg::default(); snap.columns.len()];
     if snap.columns.is_empty() {
         return out;
@@ -316,7 +316,7 @@ fn extra_aggregates(snap: &DataTable) -> Vec<ExtraAgg> {
         .enumerate()
         .map(|(i, c)| {
             let q = quote_ident(&c.name);
-            // A number column sums in its own type, which `run_query` makes an
+            // A number column sums in its own type, which `loaded` makes an
             // exact decimal where the values allow; a cast to DOUBLE would add
             // 0.1 + 0.2 to 0.30000000000000004 again.
             let sum = if is_numeric_data_type(&c.data_type) {
@@ -332,7 +332,7 @@ fn extra_aggregates(snap: &DataTable) -> Vec<ExtraAgg> {
         })
         .collect();
     let query = format!("SELECT {} FROM data", selects.join(", "));
-    if let Ok(outcome) = crate::sql::run_query(snap, &query)
+    if let Ok(outcome) = ws.execute(&query)
         && outcome.table.row_count() >= 1
     {
         let parse_i64 = |c: usize| {
@@ -361,7 +361,7 @@ fn extra_aggregates(snap: &DataTable) -> Vec<ExtraAgg> {
 /// with `snap.columns`. One small `GROUP BY ... ORDER BY count DESC LIMIT 1`
 /// query per column; `(None, None)` per column on failure or an all-null
 /// column. Nulls are excluded from the mode.
-fn mode_values(snap: &DataTable) -> Vec<(Option<String>, Option<i64>)> {
+fn mode_values(ws: &mut SqlWorkspace, snap: &DataTable) -> Vec<(Option<String>, Option<i64>)> {
     let mut out = vec![(None, None); snap.columns.len()];
     for (i, c) in snap.columns.iter().enumerate() {
         let q = quote_ident(&c.name);
@@ -370,7 +370,7 @@ fn mode_values(snap: &DataTable) -> Vec<(Option<String>, Option<i64>)> {
             "SELECT CAST({q} AS VARCHAR) AS v, COUNT(*) AS n FROM data \
              WHERE {q} IS NOT NULL GROUP BY v ORDER BY n DESC, v LIMIT 1"
         );
-        if let Ok(outcome) = crate::sql::run_query(snap, &query)
+        if let Ok(outcome) = ws.execute(&query)
             && outcome.table.row_count() >= 1
         {
             let value = outcome.table.get(0, 0).map(|v| v.to_string());
@@ -446,11 +446,105 @@ fn stat_f64(v: &Option<CellValue>) -> Option<f64> {
     }
 }
 
+/// `snap` with every typed column that holds text retyped as text, or `None`
+/// when there is no such column.
+fn with_text_columns(snap: &DataTable) -> Option<DataTable> {
+    let holds_text: Vec<usize> = (0..snap.columns.len())
+        .filter(|&c| {
+            snap.columns[c].data_type != "Utf8"
+                && (0..snap.row_count())
+                    .any(|r| matches!(snap.get(r, c), Some(CellValue::String(_))))
+        })
+        .collect();
+    if holds_text.is_empty() {
+        return None;
+    }
+    let mut table = snap.clone();
+    for c in holds_text {
+        table.columns[c].data_type = "Utf8".to_string();
+    }
+    Some(table)
+}
+
+/// DuckDB's `SUMMARIZE` over `snap`, one row per column, for the Summary and the
+/// `profile` tool alike.
+///
+/// DuckDB averages a DATE in nanoseconds, which only reach from 1677 to 2262:
+/// one 9999-12-31 failed the whole statement. A TIMESTAMP has room, so dates go
+/// in as one and come back out as the days they are.
+pub fn summarize(snap: &DataTable) -> anyhow::Result<DataTable> {
+    summarize_in(&mut loaded(snap)?, snap)
+}
+
+/// `snap` as the table `data` of a workspace of its own, for every statistic
+/// to read. Each used to load the whole table again, a dozen times for a table
+/// of ten columns.
+fn loaded(snap: &DataTable) -> anyhow::Result<SqlWorkspace> {
+    let mut ws = SqlWorkspace::new()?;
+    ws.set_active_table_summing(snap)?;
+    Ok(ws)
+}
+
+fn summarize_in(ws: &mut SqlWorkspace, snap: &DataTable) -> anyhow::Result<DataTable> {
+    // Whether column `i` holds dates and nothing else (an edit can put text in).
+    let is_date = |i: usize, c: &ColumnInfo| {
+        c.data_type.starts_with("Date")
+            && (0..snap.row_count()).all(|r| {
+                matches!(
+                    snap.get(r, i),
+                    None | Some(CellValue::Null | CellValue::Date(_))
+                )
+            })
+    };
+    let dates: Vec<usize> = (0..snap.col_count())
+        .filter(|i| is_date(*i, &snap.columns[*i]))
+        .collect();
+    if dates.is_empty() {
+        return Ok(ws.execute("SUMMARIZE data")?.table);
+    }
+    let casts: Vec<String> = dates
+        .iter()
+        .map(|i| {
+            let q = quote_ident(&snap.columns[*i].name);
+            format!("CAST({q} AS TIMESTAMP) AS {q}")
+        })
+        .collect();
+    let query = format!(
+        "SUMMARIZE SELECT * REPLACE ({}) FROM data",
+        casts.join(", ")
+    );
+    let mut out = ws.execute(&query)?.table;
+    let field = |name: &str| out.columns.iter().position(|c| c.name == name);
+    let (type_at, edges) = (field("column_type"), [field("min"), field("max")]);
+    for i in dates {
+        let Some(row) = out.rows.get_mut(i) else {
+            continue;
+        };
+        if let Some(c) = type_at {
+            row[c] = CellValue::String("DATE".to_string());
+        }
+        for c in edges.into_iter().flatten() {
+            if let Some(day) = row[c].to_string().strip_suffix(" 00:00:00") {
+                row[c] = CellValue::String(day.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Gather the figures for the `active` statistics from `snap`. Runs a single
 /// `SUMMARIZE` plus one extra pass per statistic family that is switched on.
 pub fn column_stats(snap: &DataTable, active: &[SummaryStat]) -> anyhow::Result<Vec<ColumnStats>> {
-    let outcome = crate::sql::run_query(snap, "SUMMARIZE data")?;
-    let summ = outcome.table;
+    let summed = loaded(snap).and_then(|mut ws| Ok((summarize_in(&mut ws, snap)?, ws)));
+    let (summ, mut ws) = match summed {
+        Ok(done) => done,
+        // Text typed into a date or number column does not load as one. Such a
+        // column is summarised as the text it holds, once.
+        Err(e) => match with_text_columns(snap) {
+            Some(as_text) => return column_stats(&as_text, active),
+            None => return Err(e),
+        },
+    };
 
     let field_idx = |name: &str| summ.columns.iter().position(|c| c.name == name);
     let cell_str = |row: usize, name: &str| -> Option<String> {
@@ -463,7 +557,7 @@ pub fn column_stats(snap: &DataTable, active: &[SummaryStat]) -> anyhow::Result<
         .iter()
         .any(|s| matches!(s, SummaryStat::UniqueCount | SummaryStat::DistinctRatio));
     let exact_unique = if need_unique {
-        exact_distinct_counts(snap)
+        exact_distinct_counts(&mut ws, snap)
     } else {
         Vec::new()
     };
@@ -477,7 +571,7 @@ pub fn column_stats(snap: &DataTable, active: &[SummaryStat]) -> anyhow::Result<
         )
     });
     let extra = if need_extra {
-        extra_aggregates(snap)
+        extra_aggregates(&mut ws, snap)
     } else {
         Vec::new()
     };
@@ -487,7 +581,7 @@ pub fn column_stats(snap: &DataTable, active: &[SummaryStat]) -> anyhow::Result<
         .iter()
         .any(|s| matches!(s, SummaryStat::Mode | SummaryStat::ModeCount));
     let modes = if need_mode {
-        mode_values(snap)
+        mode_values(&mut ws, snap)
     } else {
         Vec::new()
     };
@@ -525,7 +619,7 @@ pub fn column_stats(snap: &DataTable, active: &[SummaryStat]) -> anyhow::Result<
             let (mode, mode_count) = modes.get(r).cloned().unwrap_or((None, None));
             let mut s = ColumnStats {
                 name: cell_str(r, "column_name").unwrap_or_default(),
-                // A float column is summed as a decimal (`run_query`), but it
+                // A float column is summed as a decimal (`loaded`), but it
                 // is a DOUBLE, and says so.
                 type_name: match snap.columns.get(r).map(|c| c.data_type.as_str()) {
                     Some("Float64") => "DOUBLE".to_string(),

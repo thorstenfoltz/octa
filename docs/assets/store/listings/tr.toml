@@ -1,32 +1,38 @@
 # tr: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite ve otuz kadar başka veri biçimi anında tablo olarak görüntülenir. Sıralama, filtreleme, arama, düzenleme ve SQL sorguları, yerel olarak kendi bilgisayarda."
+short = "CSV, XLSX, Parquet, JSON ve SQLite dahil 50'den fazla biçimdeki tabloları görüntüleme, düzenleme ve analiz programı. Ücretsiz ve açık kaynaklı, hesap ve bulut gerektirmez."
 
 long = """
-Octa, Parquet, CSV, XLSX, SQLite, DuckDB ve JSON dosyalarını ve otuz kadar başka veri biçimini doğrudan tablo olarak açar. İçe aktarma, kurulum ayarı veya proje dosyası gerekmez.
+Octa, tabloları görüntülemek, düzenlemek ve analiz etmek için geliştirilmiş bir programdır. CSV ve XLSX dosyalarının yanı sıra Parquet, JSON, SQLite, SAS ve SPSS dosyalarını da açar. Toplamda 50'den fazla biçimi destekler, PDF belgelerindeki tabloları da okuyabilir.
 
-Tablo sıralanabilir, filtrelenebilir ve aranabilir; hücreler, sütunlar ve satırlar düzenlenebilir, her değişiklik geri alınabilir. Açılan her dosya DuckDB'de SQL tablosu olarak kullanılabilir ve birden çok dosya tek sorguda birleştirilebilir. Buna grafikler, sütun istatistikleri, yinelenen ve aykırı değer tespiti, özet tablolar ve iki dosyanın karşılaştırılması eklenir. Milyonlarca satırlı Parquet dosyaları arka planda yüklenir.
+Satırlar sıralanıp filtrelenebilir, tabloda arama yapılabilir ve değerler doğrudan hücrede değiştirilebilir. Veriyi temizlerken Octa yinelenen satırları, aykırı değerleri, eksik değerleri ve kişisel veri içeren sütunları bulur. Grafikler, özet tablolar, korelasyonlar ve tahminler programın içindedir. İki dosya da birbiriyle karşılaştırılabilir.
 
-Amazon S3, Azure Blob Storage ve Google Cloud Storage'daki ya da PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery ve diğer veritabanlarındaki veriler doğrudan açılır; yazma erişimi varsayılan olarak kapalıdır. İsteğe bağlı yapay zeka asistanı, verilerle ilgili soruları günlük dille yanıtlar; kendi API anahtarı veya Ollama üzerinden yerel bir model kullanır ve yapılandırılana kadar devre dışı kalır.
+Açık dosyalarda SQL sorguları çalıştırılabilir. Sorgular birden fazla dosyayı da kapsayabilir, örneğin bir CSV dosyası ile bir SQLite veritabanını. Milyonlarca satırlık dosyalarda ilk satırlar hemen görünür, kalanı arka planda yüklenir.
 
-İşleme, kullanılan özellik harici bir API gerektirmedikçe yerel olarak, kendi bilgisayarda gerçekleşir. Arayüz 35 dilde sunulur. Octa, MIT lisanslı özgür yazılımdır: https://github.com/thorstenfoltz/octa
+Octa, aralarında PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks ve BigQuery'nin de bulunduğu 22 veritabanı sistemine bağlanır. Amazon S3, Azure Blob Storage ve Google Cloud Storage üzerindeki dosyaları da açar.
+
+Programda bir yapay zekâ asistanı da var, ancak kullanmak şart değil. Asistan, açık tabloyla ilgili soruları yanıtlar ve ancak bir API anahtarı veya yerel bir model tanımlandıktan sonra devreye girer. Diğer her şey yapay zekâ olmadan çalışır.
+
+Octa bilgisayarın kendisinde çalışır, hesap ya da bulut gerektirmez ve kullanım verisi toplamaz. Veriler yalnızca dış bir hizmete ihtiyaç duyan işlevlerde bilgisayardan çıkar. Buluttaki bir veritabanı veya internetteki bir yapay zekâ modeli buna örnektir.
+
+Octa, MIT lisanslı, ücretsiz ve açık kaynaklı bir yazılımdır. Arayüzü Türkçe ve 34 başka dilde sunulur. Kaynak kodu GitHub'dadır: https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "Otuz kadar biçim: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata ve diğerleri",
-  "Açık her dosya üzerinde doğrudan DuckDB SQL, içe aktarma olmadan",
-  "Düz metin, joker karakter veya düzenli ifadelerle sıralama, filtreleme ve arama",
-  "Hücre, sütun ve satır düzenleme, tamamen geri alınabilir; veritabanına yalnızca değişiklikler yazılır",
-  "Ayrı sekmede grafikler, PNG, SVG veya PDF olarak dışa aktarma",
-  "İki dosyayı satır satır veya kayıt kayıt karşılaştırma",
-  "Sütun istatistikleri, yinelenen ve aykırı değer tespiti, özet tablolar",
-  "Milyonlarca satırlı Parquet dosyaları arka planda yüklenir",
-  "Amazon S3, Azure Blob Storage ve Google Cloud Storage'a doğrudan erişim",
-  "PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery ve diğerlerine bağlantı",
-  "İsteğe bağlı yapay zeka asistanı, kendi API anahtarı veya yerel modelle",
-  "Ayrıca komut satırı aracı ve Model Context Protocol sunucusu",
-  "35 dilde arayüz",
-  "Özgür ve açık kaynaklı yazılım, MIT lisansı",
+  "CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS ve Stata dahil 50'den fazla biçim",
+  "Milyonlarca satırlık dosyalara uygun",
+  "Sıralama, filtreleme ve arama, istenirse joker karakterler veya düzenli ifadelerle",
+  "Hücre, satır ve sütunları doğrudan tabloda düzenleme",
+  "Özgün biçimde veya başka bir biçimde kaydetme, örneğin CSV'yi Parquet olarak",
+  "Açık dosyalarda SQL sorguları, birden fazla dosyada birlikte de",
+  "Yinelenen satırları, aykırı ve eksik değerleri, kişisel verileri bulma",
+  "Grafik oluşturma ve PNG, SVG veya PDF olarak kaydetme",
+  "Özet tablolar, sütun istatistikleri, korelasyonlar ve tahminler",
+  "İki dosyayı karşılaştırma, farkları satır satır gösterme",
+  "PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks ve BigQuery dahil 22 veritabanına bağlantı",
+  "Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP ve WebDAV erişimi",
+  "İsteğe bağlı yapay zekâ asistanı, kişisel API anahtarıyla veya Ollama üzerinden yerel modelle",
+  "Ücretsiz ve açık kaynaklı yazılım, hesap yok, bulut yok, telemetri yok",
 ]
 
 [fields]

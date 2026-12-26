@@ -4,6 +4,7 @@ use crate::data::{DataTable, SortSpec, TextOrder};
 use crate::i18n::t;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SortKey {
     pub column: String,
     #[serde(default)]
@@ -16,6 +17,7 @@ pub struct SortKey {
 
 /// Sort rows by one or more columns, first key first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Sort {
     pub by: Vec<SortKey>,
     /// Text in natural order (`file2` before `file10`). Recorded from the

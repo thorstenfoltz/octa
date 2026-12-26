@@ -1,9 +1,8 @@
 use crate::data::{CellValue, DataTable};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// One DataTable per distinct value of `col`. Null groups under "__null__".
 /// Where the partition files land.
 ///
 /// Two independent questions - is there a folder per value, and is the file
@@ -72,6 +71,19 @@ impl PartitionLayout {
     }
 }
 
+/// Longest value part of a file or folder name, in bytes. File systems stop at
+/// 255 for a whole name, and a part number, the `_2` of a repeat and the
+/// format's ending still follow.
+const MAX_NAME: usize = 200;
+/// Longest a whole folder name gets, `column=` included.
+const MAX_FOLDER: usize = 255;
+
+/// `s` cut to at most `max` bytes, never inside a character. A longer name is
+/// refused by the file system, which ended a split half way through.
+fn cut(s: &str, max: usize) -> &str {
+    &s[..s.floor_char_boundary(max)]
+}
+
 /// Replace only what cannot appear in a path component.
 ///
 /// Deliberately not `flat_stem`, which the flat layout uses for file stems:
@@ -96,7 +108,7 @@ fn flat_stem(value: &str) -> String {
         .chars()
         .flat_map(|c| if c.is_alphanumeric() { c } else { '_' }.to_lowercase())
         .collect();
-    let stem = folded.trim_matches('_');
+    let stem = cut(folded.trim_matches('_'), MAX_NAME).trim_end_matches('_');
     match stem.chars().next() {
         None => "table".to_string(),
         Some(c) if c.is_ascii_digit() => format!("t_{stem}"),
@@ -104,9 +116,63 @@ fn flat_stem(value: &str) -> String {
     }
 }
 
-/// `<col>=<value>` for one Hive partition directory.
+/// `value` as a folder's own name. A name of nothing but dots and spaces is no
+/// folder: `..` is the one above the output folder, and an empty one made the
+/// path start at the top of the disk. Dots and spaces at the end go, on every
+/// system: Windows makes the folder without them and then does not find the
+/// name it was given, which ended the split.
+fn folder_name(value: &str) -> String {
+    let name = path_safe(value);
+    let name = cut(&name, MAX_FOLDER);
+    let kept = name.trim_end_matches(['.', ' ']);
+    if name.is_empty() {
+        "__empty__".to_string()
+    } else if kept.is_empty() {
+        "_".repeat(name.chars().count())
+    } else {
+        kept.to_string()
+    }
+}
+
+/// What Hive names the folder of rows without a value. Spark, DuckDB, Athena
+/// and pandas read it as empty; `__null__` was a text to all of them.
+const HIVE_NULL: &str = "__HIVE_DEFAULT_PARTITION__";
+
+/// `<col>=<value>` for one Hive partition directory, percent-encoded the way
+/// Hive itself does it, so a reader gets `a/b` back and not `a_b`.
 pub fn hive_dir_name(col: &str, value: &str) -> String {
-    format!("{}={}", path_safe(col), path_safe(value))
+    let col = hive_escape(col, MAX_FOLDER / 2);
+    if value == NULL_KEY {
+        return format!("{col}={HIVE_NULL}");
+    }
+    let value = hive_escape(value, MAX_FOLDER - 1 - col.len());
+    format!("{col}={value}")
+}
+
+/// `s` with the characters Hive escapes as `%2F` and the like, plus those
+/// Windows refuses, at most `max` bytes long.
+fn hive_escape(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        // Windows drops a dot or space at the end of a name.
+        let last = chars.peek().is_none();
+        let escape = c.is_ascii_control()
+            || "\"#%'*/:<=>?\\{[]^|".contains(c)
+            || (last && matches!(c, '.' | ' '));
+        let piece = if escape {
+            format!("%{:02X}", c as u32)
+        } else {
+            c.to_string()
+        };
+        if out.len() + piece.len() > max {
+            break;
+        }
+        out += &piece;
+    }
+    // Only a cut leaves one here: the value's own last one is escaped above.
+    out.truncate(out.trim_end_matches(['.', ' ']).len());
+    out
 }
 
 /// The path one partition is written to, relative to the output folder, when
@@ -120,7 +186,7 @@ pub fn hive_dir_name(col: &str, value: &str) -> String {
 pub fn partition_path(layout: PartitionLayout, col_name: &str, value: &str, ext: &str) -> String {
     match layout {
         PartitionLayout::Flat => format!("{}.{ext}", flat_stem(value)),
-        PartitionLayout::Folder => format!("{}/part-0001.{ext}", path_safe(value)),
+        PartitionLayout::Folder => format!("{}/part-0001.{ext}", folder_name(value)),
         PartitionLayout::Hive => format!("{}/data.{ext}", hive_dir_name(col_name, value)),
         PartitionLayout::HiveParts => {
             format!("{}/part-0001.{ext}", hive_dir_name(col_name, value))
@@ -131,45 +197,37 @@ pub fn partition_path(layout: PartitionLayout, col_name: &str, value: &str, ext:
 /// Part `part` (1-based) of the file `base_rel` names, once a row or size
 /// limit splits it. Flat files keep their stem (`berlin_part_0001.csv`); the
 /// folder layouts number the files inside their folder (`part-0002.csv`),
-/// which also turns Hive's single `data.csv` into numbered parts.
+/// which also turns Hive's single `data.csv` into numbered parts. The `_2`
+/// [`unique_rel`] gave a second value in one folder stays (`part-0001_2.csv`).
 pub fn part_path(layout: PartitionLayout, base_rel: &str, ext: &str, part: usize) -> String {
+    let stem = base_rel
+        .strip_suffix(&format!(".{ext}"))
+        .unwrap_or(base_rel);
     match layout {
-        PartitionLayout::Flat => {
-            let stem = base_rel
-                .strip_suffix(&format!(".{ext}"))
-                .unwrap_or(base_rel);
-            format!("{stem}_part_{part:04}.{ext}")
-        }
+        PartitionLayout::Flat => format!("{stem}_part_{part:04}.{ext}"),
         _ => {
-            let dir = base_rel.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-            format!("{dir}/part-{part:04}.{ext}")
+            let (dir, file) = stem.rsplit_once('/').unwrap_or(("", stem));
+            let again = file
+                .strip_prefix("part-0001")
+                .or_else(|| file.strip_prefix("data"))
+                .unwrap_or_default();
+            format!("{dir}/part-{part:04}{again}.{ext}")
         }
     }
 }
 
-/// Disambiguate a `Flat` name that two different values sanitise down to.
+/// `rel`, or with `_2`, `_3`, ... before its ending when another value of this
+/// split already has that file.
 ///
-/// Only `Flat` needs this: it is the one layout whose naming is lossy, since
-/// `flat_stem` folds case and punctuation, so `New York`, `new-york`
-/// and `NEW_YORK` all arrive as `new_york`. The folder layouts keep the value
-/// path-safe but otherwise intact, so their names are already distinct.
-pub fn dedupe_flat_name(
-    layout: PartitionLayout,
-    rel: String,
-    ext: &str,
-    seen: &mut std::collections::HashMap<String, usize>,
-) -> String {
-    if layout != PartitionLayout::Flat {
-        return rel;
-    }
-    let stem = rel.trim_end_matches(&format!(".{ext}")).to_string();
-    let n = seen.entry(stem.clone()).or_insert(0);
-    *n += 1;
-    if *n == 1 {
-        rel
-    } else {
-        format!("{stem}_{n}.{ext}")
-    }
+/// Every layout needs it: `flat_stem` folds `New York` and `new-york` into
+/// `new_york`, `a/b` and `a_b` are both the plain folder `a_b`, and two long
+/// values can start alike. The later value once wrote over the earlier one. A
+/// folder keeps its name and gets a second file, because the name is what a
+/// reader of Hive folders takes the value from.
+pub fn unique_rel(rel: &str, ext: &str, seen: &mut HashSet<String>) -> String {
+    let ending = format!(".{ext}");
+    let stem = rel.strip_suffix(&ending).unwrap_or(rel);
+    crate::data::unique_file_name(stem, &ending, seen)
 }
 
 /// Row indices per distinct value of `col`, value-sorted; row order within a
@@ -212,7 +270,8 @@ fn take_rows(table: &DataTable, idxs: &[usize]) -> DataTable {
     out
 }
 
-/// Row order within a group is preserved; groups are returned value-sorted.
+/// One table per distinct value of `col`, null cells under `__null__`. Row
+/// order within a group is preserved; groups are returned value-sorted.
 pub fn partition_table(table: &DataTable, col: usize) -> Vec<(String, DataTable)> {
     group_rows(table, col)
         .into_iter()
@@ -244,7 +303,9 @@ pub fn sheet_name(value: &str, taken: &mut Vec<String>) -> String {
 
 /// `<source stem>_by_<column>.xlsx`: the one file a split into sheets writes.
 pub fn workbook_name(source_stem: &str, col_name: &str) -> String {
-    format!("{}_by_{}.xlsx", path_safe(source_stem), path_safe(col_name))
+    let (stem, col) = (path_safe(source_stem), path_safe(col_name));
+    let (stem, col) = (cut(&stem, MAX_NAME / 2), cut(&col, MAX_NAME / 2));
+    format!("{stem}_by_{col}.xlsx")
 }
 
 /// How many groups a split by `col` makes. The dialog's preview counts the
@@ -425,16 +486,16 @@ fn base_rel(
     value: Option<&str>,
     source_stem: &str,
     ext: &str,
-    seen: &mut HashMap<String, usize>,
+    seen: &mut HashSet<String>,
 ) -> (PartitionLayout, String) {
     match value {
         Some(v) => {
             let rel = partition_path(spec.layout, col_name, v, ext);
-            (spec.layout, dedupe_flat_name(spec.layout, rel, ext, seen))
+            (spec.layout, unique_rel(&rel, ext, seen))
         }
         None => (
             PartitionLayout::Flat,
-            format!("{}.{ext}", path_safe(source_stem)),
+            format!("{}.{ext}", cut(&path_safe(source_stem), MAX_NAME)),
         ),
     }
 }
@@ -449,8 +510,8 @@ pub fn preview_paths(
     source_stem: &str,
     ext: &str,
 ) -> Vec<String> {
-    let mut seen = HashMap::new();
-    let one = |value: Option<&str>, seen: &mut HashMap<String, usize>| {
+    let mut seen = HashSet::new();
+    let one = |value: Option<&str>, seen: &mut HashSet<String>| {
         let (layout, base) = base_rel(spec, col_name, value, source_stem, ext, seen);
         if spec.is_limited() {
             part_path(layout, &base, ext, 1)
@@ -535,7 +596,7 @@ pub fn write_split(
         None => vec![(None, (0..table.row_count()).collect())],
     };
 
-    let mut seen = HashMap::new();
+    let mut seen = HashSet::new();
     let mut out = SplitOutcome::default();
     for (value, idxs) in groups {
         let (layout, base) = base_rel(

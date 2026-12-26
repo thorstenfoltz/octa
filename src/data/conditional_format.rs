@@ -9,6 +9,7 @@
 //! edits it.
 
 use crate::data::MarkColor;
+use crate::data::decimal::same_number;
 use crate::data::times::read_time_text;
 
 /// Comparison operator for a conditional-formatting rule. Numeric operators
@@ -128,6 +129,9 @@ pub fn rule_matches(rule: &CondRule, cell: &str) -> bool {
     match rule.op {
         CondOp::Empty => cell.is_empty(),
         CondOp::NotEmpty => !cell.is_empty(),
+        // Nothing is known about an empty cell, so it is neither less nor more,
+        // as with NULL in SQL.
+        CondOp::Gt | CondOp::Lt | CondOp::Ge | CondOp::Le if cell.is_empty() => false,
         CondOp::Gt | CondOp::Lt | CondOp::Ge | CondOp::Le => {
             // Numeric comparison when both sides parse as f64, else string.
             match (cell.trim().parse::<f64>(), rule.value.trim().parse::<f64>()) {
@@ -165,9 +169,10 @@ pub fn rule_matches(rule: &CondRule, cell: &str) -> bool {
         }
         CondOp::Eq | CondOp::Ne | CondOp::Contains | CondOp::NotContains => {
             let (a, b) = norm(cell, &rule.value, rule.case_sensitive);
+            let equal = || a == b || same_number(&a, &b);
             match rule.op {
-                CondOp::Eq => a == b,
-                CondOp::Ne => a != b,
+                CondOp::Eq => equal(),
+                CondOp::Ne => !equal(),
                 CondOp::Contains => a.contains(&b),
                 CondOp::NotContains => !a.contains(&b),
                 _ => unreachable!(),

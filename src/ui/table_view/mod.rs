@@ -65,6 +65,8 @@ pub struct TableViewState {
     /// line breaks are taller still - so they name the row and `draw_table`
     /// does the arithmetic with the real measurements.
     pending_scroll_row: Option<usize>,
+    /// The cell [`Self::show_cell`] selected, until a frame has scrolled to it.
+    pending_show_cell: Option<(usize, usize)>,
     /// Horizontal scroll offset in pixels.
     scroll_x: f32,
     /// Column drag-and-drop state
@@ -115,6 +117,8 @@ pub struct TableViewState {
     /// Wrapped heights of the rows measured so far, by actual row; 0.0 for
     /// one not yet seen (see `layout::ensure_row_y_offsets`).
     measured_heights: Vec<f32>,
+    /// The hidden columns those heights leave out.
+    measured_without: HashSet<usize>,
     /// Generation counter - bumped on any change that could affect row heights.
     row_heights_generation: u64,
     /// Generation at which the cache was last built.
@@ -523,6 +527,8 @@ pub(super) struct PaintCtx<'a> {
     pub num_fmt: NumFmtCtx<'a>,
     pub frozen_cols: usize,
     pub frozen_width: f32,
+    /// The columns in view and their left edges, from [`columns_in_view`].
+    pub cols: &'a [(usize, f32)],
     pub show_row_numbers: bool,
     pub alternating_row_colors: bool,
     pub negative_numbers_red: bool,
@@ -721,6 +727,20 @@ pub fn facet_hidden_count(vf: &crate::data::value_frequency::ValueFrequency) -> 
     vf.unique_count.saturating_sub(vf.rows.len())
 }
 
+/// The popup's lines, most common first, and how many there are in the whole
+/// column. Empty cells are a line of their own (`""`): leaving them out would
+/// hide their rows as soon as any value is unticked.
+pub fn facet_rows(
+    vf: &crate::data::value_frequency::ValueFrequency,
+) -> (Vec<(String, usize)>, usize) {
+    let mut rows: Vec<_> = vf.rows.iter().map(|r| (r.label.clone(), r.count)).collect();
+    if vf.nulls > 0 {
+        let at = rows.partition_point(|(_, n)| *n > vf.nulls);
+        rows.insert(at, (String::new(), vf.nulls));
+    }
+    (rows, vf.unique_count + usize::from(vf.nulls > 0))
+}
+
 /// Turn a tick-set into a filter decision.
 ///
 /// Two selections mean "no filter" rather than a filter: **everything**
@@ -896,6 +916,8 @@ pub struct TableInteraction {
     /// no columns) was just clicked. Counted by the snow easter egg -
     /// three within 1.5s triggers a 5-second snowfall.
     pub welcome_logo_clicked: bool,
+    /// The mouse button is down on that logo.
+    pub welcome_logo_held: bool,
     /// The virtual scrollbar was dragged or clicked to this row of the whole
     /// file. Only ever set when `TableViewState::set_virtual_rows` is on, i.e.
     /// in large-file mode, where it means "page the window over this row".
@@ -1097,11 +1119,13 @@ pub fn draw_table(
                         tex.id(),
                         [logo_size, logo_size],
                     ))
-                    .sense(egui::Sense::click()),
+                    // A drag as well: egui forgets a click held for long.
+                    .sense(egui::Sense::click_and_drag()),
                 );
                 if resp.clicked() {
                     interaction.welcome_logo_clicked = true;
                 }
+                interaction.welcome_logo_held = resp.is_pointer_button_down_on();
                 interaction.welcome_logo_rect = Some(resp.rect);
             }
             ui.add_space(16.0);
@@ -1128,7 +1152,9 @@ pub fn draw_table(
     }
 
     let total_col_width: f32 = state.row_number_width
-        + state.col_widths.iter().sum::<f32>()
+        + shown_widths(&state.col_widths, hidden_columns)
+            .map(|(_, w)| f64::from(w))
+            .sum::<f64>() as f32
         + RESIZE_HANDLE_WIDTH
         + TRAILING_GAP;
     let row_count = filtered_rows.len();
@@ -1162,14 +1188,14 @@ pub fn draw_table(
                 font_size,
                 base_row_height: row_height,
                 binary_display_mode,
+                hidden_columns,
                 wrap: cell_line_breaks,
             },
             view_height,
         );
         state.row_y_offsets[row_count]
     } else {
-        state.row_y_offsets.clear();
-        state.measured_heights = Vec::new();
+        drop_row_y_offsets(state, row_height);
         row_count as f32 * row_height
     };
 
@@ -1192,6 +1218,22 @@ pub fn draw_table(
     };
     let total_content_height = header_h + 1.0 + total_data_height + horizontal_scrollbar_height;
 
+    let max_scroll_x = (total_col_width + vscroll_width - view_width).max(0.0);
+    if handles_input && let Some((row, col)) = state.pending_show_cell.take() {
+        if let Some(display_idx) = filtered_rows.iter().position(|&r| r == row) {
+            state.pending_scroll_row = Some(display_idx);
+        }
+        scroll_col_into_view(
+            state,
+            col,
+            hidden_columns,
+            view_width - vscroll_width,
+            max_scroll_x,
+            frozen_cols,
+            frozen_width,
+        );
+    }
+
     // A row someone else asked us to scroll onto, honoured now that the real
     // row height and viewport are known. Deliberately outside the keyboard
     // block below, which is skipped while a text field has focus: the request
@@ -1213,8 +1255,7 @@ pub fn draw_table(
             let scroll_delta = input.smooth_scroll_delta;
             state.scroll_y = (state.scroll_y - scroll_delta.y)
                 .clamp(0.0, (total_content_height - view_height).max(0.0));
-            state.scroll_x = (state.scroll_x - scroll_delta.x)
-                .clamp(0.0, (total_col_width + vscroll_width - view_width).max(0.0));
+            state.scroll_x = (state.scroll_x - scroll_delta.x).clamp(0.0, max_scroll_x);
         });
     }
 
@@ -1233,7 +1274,6 @@ pub fn draw_table(
         && (!any_text_edit_focused || crate::ui::shortcuts::command_firing())
     {
         let max_scroll_y = (total_content_height - view_height).max(0.0);
-        let max_scroll_x = (total_col_width + vscroll_width - view_width).max(0.0);
         let data_area_height =
             (view_height - header_h - 1.0 - horizontal_scrollbar_height).max(0.0);
         if advance && let Some((row, col)) = state.selected_cell {
@@ -1256,7 +1296,8 @@ pub fn draw_table(
                 data_area_height,
                 max_scroll_y,
                 max_scroll_x,
-                view_width,
+                view_width: view_width - vscroll_width,
+                hidden_columns,
                 frozen_cols,
                 frozen_width,
             },
@@ -1301,6 +1342,16 @@ pub fn draw_table(
 
     // --- Draw header ---
     let header_y = panel_rect.top();
+    let cols = columns_in_view(
+        &state.col_widths,
+        hidden_columns,
+        frozen_cols,
+        egui::Rangef::new(
+            panel_rect.left() + state.row_number_width,
+            panel_rect.right(),
+        ),
+        state.scroll_x,
+    );
     // One context for the header and every data row: the things that do not
     // change between them. Built here so both painters read identical values.
     let paint_cx = PaintCtx {
@@ -1316,6 +1367,7 @@ pub fn draw_table(
         num_fmt: num_fmt_ctx,
         frozen_cols,
         frozen_width,
+        cols: &cols,
         show_row_numbers,
         alternating_row_colors,
         negative_numbers_red,

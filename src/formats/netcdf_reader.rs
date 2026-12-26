@@ -1,6 +1,8 @@
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
+use std::fs::File;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 pub struct NetCdfReader;
@@ -15,11 +17,99 @@ impl FormatReader for NetCdfReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        read_netcdf3(path)
+        super::guarded("NetCDF", || read_netcdf3(path))
+    }
+}
+
+/// Walks a NetCDF-3 header. The library reserves room for as many entries as a
+/// count states before it reads the first, and a damaged count asks for more
+/// memory than there is, which ends the program.
+struct Header {
+    file: BufReader<File>,
+    /// Bytes after the ones read so far.
+    left: u64,
+}
+
+impl Header {
+    fn skip(&mut self, len: u64) -> Option<()> {
+        self.left = self.left.checked_sub(len)?;
+        self.file.seek_relative(i64::try_from(len).ok()?).ok()
+    }
+
+    fn number(&mut self) -> Option<u64> {
+        let mut bytes = [0; 4];
+        self.file.read_exact(&mut bytes).ok()?;
+        self.left = self.left.checked_sub(4)?;
+        Some(u64::from(u32::from_be_bytes(bytes)))
+    }
+
+    /// How many entries a list has; the smallest one takes 8 bytes.
+    fn count(&mut self) -> Option<u64> {
+        let count = self.number()?;
+        (count <= self.left / 8).then_some(count)
+    }
+
+    fn list(&mut self, entry: impl Fn(&mut Self) -> Option<()>) -> Option<()> {
+        let _kind = self.number()?;
+        (0..self.count()?).try_for_each(|_| entry(self))
+    }
+
+    fn name(&mut self) -> Option<()> {
+        let len = self.number()?;
+        self.skip(len.next_multiple_of(4))
+    }
+
+    fn attribute(&mut self) -> Option<()> {
+        self.name()?;
+        let size = match self.number()? {
+            1 | 2 => 1,
+            3 => 2,
+            4 | 5 => 4,
+            6 => 8,
+            _ => return None,
+        };
+        let len = self.number()?;
+        self.skip((len * size).next_multiple_of(4))
+    }
+
+    /// `None` for a header that states more than the file holds. What is no
+    /// NetCDF-3 file passes: the library says so in its own words.
+    fn check(&mut self) -> Option<()> {
+        let mut magic = [0; 4];
+        self.file.read_exact(&mut magic).ok()?;
+        self.left = self.left.checked_sub(4)?;
+        let place = match &magic {
+            b"CDF\x01" => 4,
+            b"CDF\x02" => 8,
+            _ => return Some(()),
+        };
+        let _rows = self.number()?;
+        self.list(|h| {
+            h.name()?;
+            h.skip(4)
+        })?;
+        self.list(Self::attribute)?;
+        self.list(|h| {
+            h.name()?;
+            let dims = h.number()?;
+            h.skip(dims * 4)?;
+            h.list(Self::attribute)?;
+            // Its type, its size and where its values stand.
+            h.skip(4 + 4 + place)
+        })
     }
 }
 
 fn read_netcdf3(path: &Path) -> Result<DataTable> {
+    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let size = file.metadata()?.len();
+    let mut header = Header {
+        file: BufReader::new(file),
+        left: size,
+    };
+    if header.check().is_none() {
+        bail!("the NetCDF file is damaged (its header does not add up)");
+    }
     // `netcdf3::ReadError` doesn't implement `std::error::Error` (snafu-based
     // upstream), so anyhow's `Context` extension methods don't kick in. Format
     // the error manually instead.
@@ -68,6 +158,10 @@ fn read_netcdf3(path: &Path) -> Result<DataTable> {
         .get_dim(&chosen_dim)
         .map(|d| d.size())
         .unwrap_or(0);
+    // Every row takes at least a byte of each of its variables.
+    if row_count as u64 > size {
+        bail!("the NetCDF file is damaged (it states {row_count} rows)");
+    }
 
     let mut columns: Vec<ColumnInfo> = Vec::with_capacity(chosen_vars.len());
     let mut column_data: Vec<Vec<CellValue>> = Vec::with_capacity(chosen_vars.len());

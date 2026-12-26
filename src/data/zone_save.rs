@@ -102,6 +102,7 @@ pub fn settle(
     }
     let cols = zoned_columns(&table.columns);
     if matches!(opts.save, ZoneSave::Ask | ZoneSave::Lose) {
+        cols.iter().for_each(|&c| to_clocks(table, c));
         return cols
             .iter()
             .map(|&c| table.columns[c].name.clone())
@@ -109,6 +110,40 @@ pub fn settle(
     }
     ZoneFix::new(opts.save, cols, &table.columns, &opts.column_ending).apply(table);
     Vec::new()
+}
+
+/// `cell` of a column in `zone` that names its own offset, as the clock
+/// alone. In the hour a clock change repeats a cell carries one, and a writer
+/// without zones then took the moment in UTC for the clock. `None` when it
+/// stays.
+fn clock_cell(cell: &CellValue, zone: &str) -> Option<CellValue> {
+    let CellValue::DateTime(s) = cell else {
+        return None;
+    };
+    let (utc, _) = date_infer::zoned_moment(s)?;
+    let clock = date_infer::clock_in(utc, zone);
+    // Its own spelling, as its neighbours are written.
+    let own =
+        clock_of(s).filter(|own| date_infer::read_iso(own).is_some_and(|r| r.moment == clock));
+    Some(CellValue::DateTime(
+        own.unwrap_or_else(|| date_infer::format_moment(clock)),
+    ))
+}
+
+/// Every cell of the zoned column `col`, pending edits too, as [`clock_cell`]
+/// leaves it.
+fn to_clocks(table: &mut DataTable, col: usize) {
+    let Some(zone) = timestamp_timezone(&table.columns[col].data_type).map(str::to_string) else {
+        return;
+    };
+    let rows = table.rows.iter_mut().filter_map(|row| row.get_mut(col));
+    let edits = table.edits.iter_mut();
+    let edits = edits.filter_map(|((_, c), cell)| (*c == col).then_some(cell));
+    for cell in rows.chain(edits) {
+        if let Some(clock) = clock_cell(cell, &zone) {
+            *cell = clock;
+        }
+    }
 }
 
 /// The columns that name a time zone, by index.
@@ -127,6 +162,9 @@ pub fn zoned_text(cell: &CellValue, data_type: &str) -> Option<CellValue> {
         return None;
     };
     let zone = timestamp_timezone(data_type)?;
+    if date_infer::zoned_moment(clock).is_some() {
+        return Some(CellValue::String(clock.clone()));
+    }
     let parse = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f").ok();
     let offset = parse(clock.trim())
         .and_then(|local| Some((local, date_infer::utc_of(local, zone)?)))
@@ -349,7 +387,7 @@ impl ZoneFix {
             let data_type = table.columns[col].data_type.clone();
             match self.way {
                 ZoneSave::Ask => continue,
-                ZoneSave::Lose => {}
+                ZoneSave::Lose => to_clocks(table, col),
                 ZoneSave::Text => {
                     for row in &mut table.rows {
                         if let Some(text) = row.get(col).and_then(|c| zoned_text(c, &data_type)) {
@@ -358,6 +396,7 @@ impl ZoneFix {
                     }
                 }
                 ZoneSave::Column => {
+                    to_clocks(table, col);
                     let zone = timestamp_timezone(&data_type).unwrap_or_default();
                     for row in &mut table.rows {
                         let cell = zone_cell(row.get(col), zone);
@@ -382,24 +421,32 @@ impl ZoneFix {
         }
         let start = table.undo_stack.len();
         self.offsets.apply_undoable(table);
+        let values = |table: &DataTable, col: usize| -> Vec<CellValue> {
+            (0..table.row_count())
+                .map(|r| table.get(r, col).cloned().unwrap_or(CellValue::Null))
+                .collect()
+        };
         for (i, &col) in self.cols.iter().enumerate() {
             let old_type = table.columns[col].data_type.clone();
-            let values: Vec<CellValue> = (0..table.row_count())
-                .map(|r| table.get(r, col).cloned().unwrap_or(CellValue::Null))
-                .collect();
+            let old_values = values(table, col);
+            to_clocks(table, col);
+            let new_values = values(table, col);
             table.columns[col].data_type = self.new_type();
             table.structural_changes = true;
             table.undo_stack.push(UndoAction::ConvertColumn {
                 col_idx: col,
                 old_type: old_type.clone(),
                 new_type: self.new_type(),
-                old_values: values.clone(),
-                new_values: values.clone(),
+                old_values,
+                new_values: new_values.clone(),
             });
             table.redo_stack.clear();
             if self.way == ZoneSave::Column {
                 let zone = timestamp_timezone(&old_type).unwrap_or_default();
-                let zones = values.iter().map(|v| zone_cell(Some(v), zone)).collect();
+                let zones = new_values
+                    .iter()
+                    .map(|v| zone_cell(Some(v), zone))
+                    .collect();
                 let end = table.columns.len();
                 table.insert_text_column(end, self.names[i].clone(), zones);
             }

@@ -16,6 +16,7 @@ pub mod vcf_reader;
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::TableInfo;
+use crate::formats::damage::Damage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -126,6 +127,8 @@ pub struct MailBook {
     pub tasks: Vec<Task>,
     pub notes: Vec<Note>,
     pub attachments: Vec<Attachment>,
+    /// What was wrong with the file, for every table of it.
+    pub damage: Vec<Damage>,
 }
 
 fn s(v: &str) -> CellValue {
@@ -151,8 +154,14 @@ pub(crate) fn with_format(mut t: DataTable, name: &str) -> DataTable {
 
 /// The file as text, in its character set: an old vCard or calendar export
 /// is often Windows-1252 or UTF-16.
-pub(crate) fn read_text(path: &std::path::Path) -> anyhow::Result<String> {
-    Ok(crate::data::encoding::read_to_string_detected(path)?)
+pub(crate) fn read_book(
+    path: &std::path::Path,
+    parse: impl FnOnce(&str) -> MailBook,
+) -> anyhow::Result<MailBook> {
+    let (text, bad) = crate::formats::damage::read_text(path)?;
+    let mut book = parse(&text);
+    book.damage.extend(bad);
+    Ok(book)
 }
 
 /// `a; b; c`, empties dropped: several values in one cell.
@@ -231,7 +240,13 @@ impl MailBook {
         Kind::ALL
             .into_iter()
             .find(|k| self.rows(*k) > 0)
-            .map_or_else(DataTable::empty, |k| self.build(k))
+            .map_or_else(
+                || DataTable {
+                    damage: self.damage.clone(),
+                    ..DataTable::empty()
+                },
+                |k| self.build(k),
+            )
     }
 
     fn build(&self, kind: Kind) -> DataTable {
@@ -410,6 +425,7 @@ impl MailBook {
                 })
                 .collect(),
             rows,
+            damage: self.damage.clone(),
             ..DataTable::empty()
         }
     }

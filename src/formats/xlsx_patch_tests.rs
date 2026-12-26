@@ -215,6 +215,12 @@ fn dates_become_serial_numbers_in_either_date_system() {
         serial(&CellValue::Time(43_200_000_000_000), false),
         Some(0.5)
     );
+    // Excel's calendar has a 29 February 1900; the days before it were a day off.
+    let first = |day: &str| serial(&CellValue::Date(day.into()), false);
+    assert_eq!(first("1899-12-31"), None);
+    assert_eq!(first("1900-01-01"), Some(1.0));
+    assert_eq!(first("1900-02-28"), Some(59.0));
+    assert_eq!(first("1900-03-01"), Some(61.0));
     let p = patch(vec![CellPatch {
         was_temporal: true,
         ..cell(1, 0, d.clone())

@@ -288,3 +288,38 @@ fn a_float32_is_its_shortest_number_and_narrows_back_to_itself() {
         assert_eq!((f32_number(f) as f32).to_bits(), bits, "{f:e}");
     }
 }
+
+/// The answer without writing the two cells is the answer of writing them.
+#[test]
+fn the_same_value_is_the_same_text() {
+    let text = |s: &str| CellValue::String(s.into());
+    let at = |s: &str| CellValue::DateTime(s.into());
+    let cells = [
+        CellValue::Null,
+        CellValue::Bool(true),
+        CellValue::Int(10),
+        CellValue::Int(-1),
+        CellValue::Float(10.0),
+        CellValue::Float(0.0),
+        CellValue::Float(-0.0),
+        CellValue::Float(f64::NAN),
+        CellValue::Float(0.1),
+        text(""),
+        text("10"),
+        text("10.0"),
+        text("10.00"),
+        text("true"),
+        text("2024-01-02 09:00:00"),
+        at("2024-01-02 09:00:00"),
+        at("2024-01-02 09:00:00.000"),
+        at("2024-01-02 10:00:00"),
+        CellValue::Date("2024-01-02".into()),
+        CellValue::Time(5),
+    ];
+    for (a, b) in cells.iter().flat_map(|a| cells.iter().map(move |b| (a, b))) {
+        for numbers in [false, true] {
+            let expected = compare_text(a, numbers) == compare_text(b, numbers);
+            assert_eq!(same_value(a, b, numbers), expected, "{a:?} {b:?} {numbers}");
+        }
+    }
+}

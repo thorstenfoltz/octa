@@ -168,6 +168,17 @@ impl SettingsDialog {
             });
             ui.end_row();
 
+            let hint = crate::i18n::t("settings_hint.library_direct_from");
+            ui.label(crate::i18n::t("settings.library_direct_from"))
+                .on_hover_text(&hint);
+            crate::ui::control_row::control_text_edit(
+                ui,
+                80.0,
+                egui::TextEdit::singleline(&mut self.library_direct_buf).hint_text("64"),
+            )
+            .on_hover_text(&hint);
+            ui.end_row();
+
             let hint = crate::i18n::t("settings_hint.library_cache_folder");
             ui.label(crate::i18n::t("settings.library_cache_folder"))
                 .on_hover_text(&hint);

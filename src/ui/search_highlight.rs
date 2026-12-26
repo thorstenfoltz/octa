@@ -104,22 +104,22 @@ pub fn cell_matches(
     col_count: usize,
     scope_col: Option<usize>,
 ) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
     // Honour a single-column search scope; otherwise scan every column.
     let (lo, hi) = match scope_col {
         Some(c) if c < col_count => (c, c + 1),
         _ => (0, col_count),
     };
-    for &row in rows {
-        for col in lo..hi {
-            if let Some(v) = table.get(row, col)
-                && matcher.matches(&v.to_string())
-            {
-                out.push((row, col));
-            }
-        }
-    }
-    out
+    let matching = |&(row, col): &(usize, usize)| {
+        (table.get(row, col)).is_some_and(|v| matcher.matches(&v.shown()))
+    };
+    let parts: Vec<&[usize]> = rows.chunks(16_384).collect();
+    crate::data::on_every_core(&parts, |part| {
+        (part.iter())
+            .flat_map(|&row| (lo..hi).map(move |col| (row, col)))
+            .filter(matching)
+            .collect::<Vec<_>>()
+    })
+    .concat()
 }
 
 #[cfg(test)]

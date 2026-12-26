@@ -50,6 +50,12 @@ p = 0.003` tells almost nobody anything, so the sentence comes first and the
 number stays underneath for anyone who wants it. `verdict` is `same` or
 `different` at the conventional p = 0.05.
 
+The sentence says which way the middle value moved and by how much. When the
+middle stayed and only the spread changed, it says that instead: "The second
+sample is spread 40% wider around the same middle value." Where the first middle
+value is next to zero, a percentage of it would mean nothing, so both middle
+values are named.
+
 For categories the headline names the category whose share moved most, which is
 the one worth acting on, and the table carries a `degrees_of_freedom` row too.
 

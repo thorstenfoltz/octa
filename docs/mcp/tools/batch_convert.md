@@ -35,6 +35,7 @@ refused for a chat profile without **Allow writes**.
       "status": "done",
       "rows": 1200,
       "error": null,
+      "damage": null,
       "time_zones_lost": [],
       "cells_left_empty": []
     },
@@ -44,6 +45,7 @@ refused for a chat profile without **Allow writes**.
       "status": "failed",
       "rows": null,
       "error": "unsupported encoding",
+      "damage": null,
       "time_zones_lost": [],
       "cells_left_empty": []
     }
@@ -51,7 +53,9 @@ refused for a chat profile without **Allow writes**.
 }
 ```
 
-`time_zones_lost` names the columns whose time zone an output does not hold,
+`damage` says what is wrong with an input that is damaged or cut short but still
+opened (see [Damaged files](../../usage/damaged-files.md)); the output then holds
+what could be read. `time_zones_lost` names the columns whose time zone an output does not hold,
 `cells_left_empty` the columns with
 [values it has no place for](../limits-and-truncation.md). Both are empty when
 nothing was lost.

@@ -7,6 +7,7 @@ use anyhow::Result;
 
 use super::{MailBook, mime, with_format};
 use crate::data::DataTable;
+use crate::formats::damage::Damage;
 use crate::formats::{FormatReader, TableInfo};
 
 pub struct EmlReader;
@@ -14,7 +15,9 @@ pub struct EmlReader;
 /// Attachment bytes are read only for the Attachments table itself.
 fn book(path: &Path, with_bytes: bool) -> Result<MailBook> {
     let mut book = MailBook::default();
-    mime::push_message(&mut book, &std::fs::read(path)?, "", with_bytes);
+    if !mime::push_message(&mut book, &std::fs::read(path)?, "", with_bytes) {
+        book.damage.push(Damage::CutShort);
+    }
     Ok(book)
 }
 

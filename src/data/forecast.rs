@@ -109,7 +109,7 @@ pub fn spacing(xs: &[f64], kind: XAxisKind) -> Result<Spacing, ForecastError> {
 }
 
 /// A chart's x as a moment, for the kinds that have a calendar.
-fn moment(x: f64, kind: XAxisKind) -> Option<NaiveDateTime> {
+pub(crate) fn moment(x: f64, kind: XAxisKind) -> Option<NaiveDateTime> {
     match kind {
         XAxisKind::Date => DateTime::from_timestamp(x.round() as i64 * 86_400, 0),
         XAxisKind::DateTime => DateTime::from_timestamp(x as i64, 0),
@@ -288,9 +288,11 @@ pub fn forecast(
         pts.drain(..pts.len() - MAX_FIT_POINTS);
     }
     let xs: Vec<f64> = pts.iter().map(|p| p[0]).collect();
-    let y: Vec<f64> = pts.iter().map(|p| p[1]).collect();
     let sp = spacing(&xs, kind)?;
     let wanted = season_override.unwrap_or(sp.season);
+    let y = crate::data::even_series::even_series(&pts, kind, &sp, wanted)
+        .ok_or(ForecastError::Uneven)?
+        .y;
     let m = if wanted >= 2 && y.len() >= 2 * wanted {
         wanted
     } else {

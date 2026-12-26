@@ -246,7 +246,7 @@ fn parse(cell: &CellValue) -> Option<NaiveDateTime> {
             return Some(dt);
         }
     }
-    None
+    crate::data::date_infer::own_clock(s)
 }
 
 /// The gaps of every time column, as the quality report's section table, or

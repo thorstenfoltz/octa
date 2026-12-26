@@ -169,7 +169,19 @@ impl AthenaConnector {
 
     /// Read a finished query's rows, following `NextToken` up to `cap`.
     fn results(&self, id: &str, cap: usize) -> Result<DataTable> {
-        let mut table = DataTable::empty();
+        super::batches::one_table(cap, |cap, size, sink| self.read(id, cap, size, sink))
+    }
+
+    /// Hand a finished query's rows to `sink` in batches of `size`, up to
+    /// `cap` rows, following `NextToken`.
+    fn read(
+        &self,
+        id: &str,
+        cap: usize,
+        size: usize,
+        sink: super::batches::Sink<'_>,
+    ) -> Result<()> {
+        let mut table = super::batches::Batches::new(cap, size, sink);
         let mut token: Option<String> = None;
         // Athena repeats the column names as the first row of the first page
         // of a SELECT result; every later page is data only.
@@ -203,8 +215,8 @@ impl AthenaConnector {
                     if first_page && i == 0 && is_header_row(row, &table.columns) {
                         continue;
                     }
-                    if table.rows.len() >= cap {
-                        return Ok(table);
+                    if table.done() {
+                        break;
                     }
                     let data = row["Data"].as_array();
                     table.rows.push(
@@ -219,25 +231,43 @@ impl AthenaConnector {
                 }
             }
             first_page = false;
+            table.settle()?;
             match page["NextToken"].as_str() {
-                Some(t) => token = Some(t.to_string()),
-                None => return Ok(table),
+                Some(t) if !table.done() => token = Some(t.to_string()),
+                _ => return table.finish(),
             }
         }
     }
 
-    /// The first column of every row of `sql`, for catalogue listings that go
-    /// through a query rather than a list API.
-    fn names(&self, list: Value, key: &str) -> Vec<String> {
-        list.as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|i| i[key].as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
+    /// Every item of a paged Glue catalogue listing (`array` in each answer),
+    /// following `NextToken`: Athena answers 50 at a time, so reading one
+    /// page left the rest of a larger database out of the tree.
+    fn list_items(&self, action: &str, body: Value, array: &str) -> Result<Vec<Value>> {
+        super::rest::every_page(|token| {
+            let mut body = body.clone();
+            if let Some(t) = token {
+                body["NextToken"] = json!(t);
+            }
+            Ok(page_of(&self.call(action, &body)?, array))
+        })
     }
+}
+
+/// One answer of a Glue catalogue listing: its `array` items and the token
+/// of the next page.
+fn page_of(answer: &Value, array: &str) -> (Vec<Value>, Option<String>) {
+    (
+        answer[array].as_array().cloned().unwrap_or_default(),
+        answer["NextToken"].as_str().map(str::to_string),
+    )
+}
+
+/// The `key` text of every listed item.
+fn names(items: &[Value], key: &str) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|i| i[key].as_str().map(str::to_string))
+        .collect()
 }
 
 /// `Status.State` of a `GetQueryExecution` response.
@@ -294,16 +324,39 @@ impl DbConnector for AthenaConnector {
     }
 
     fn list_schemas(&mut self, _catalog: Option<&str>) -> Result<Vec<String>> {
-        let v = self.call("ListDatabases", &json!({ "CatalogName": DEFAULT_CATALOG }))?;
-        Ok(self.names(v["DatabaseList"].clone(), "Name"))
+        let items = self.list_items(
+            "ListDatabases",
+            json!({ "CatalogName": DEFAULT_CATALOG }),
+            "DatabaseList",
+        )?;
+        Ok(names(&items, "Name"))
     }
 
-    fn list_tables(&mut self, _catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
-        let v = self.call(
+    fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(super::overview::names_only(
+            self.list_tables_with_kind(catalog, schema)?,
+        ))
+    }
+
+    /// `TableType` is `VIRTUAL_VIEW` for a view.
+    fn list_tables_with_kind(
+        &mut self,
+        _catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, super::overview::TableKind)>> {
+        let items = self.list_items(
             "ListTableMetadata",
-            &json!({ "CatalogName": DEFAULT_CATALOG, "DatabaseName": schema }),
+            json!({ "CatalogName": DEFAULT_CATALOG, "DatabaseName": schema }),
+            "TableMetadataList",
         )?;
-        Ok(self.names(v["TableMetadataList"].clone(), "Name"))
+        Ok(items
+            .iter()
+            .filter_map(|i| {
+                let name = i["Name"].as_str()?.to_string();
+                let kind = i["TableType"].as_str().unwrap_or("");
+                Some((name, super::overview::TableKind::of_type(kind)))
+            })
+            .collect())
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {
@@ -311,11 +364,24 @@ impl DbConnector for AthenaConnector {
         self.results(&id, crate::formats::initial_load_rows())
     }
 
+    fn fetch_batches(
+        &mut self,
+        sql: &str,
+        batch_rows: usize,
+        sink: &mut dyn FnMut(DataTable) -> Result<()>,
+    ) -> Result<()> {
+        // One run, its result read page by page: Athena bills every run by
+        // the data it scans, and a run per page scanned the table each time.
+        let id = self.run_to_completion(sql)?;
+        super::batches::every_batch(batch_rows, sink, |cap, size, sink| {
+            self.read(&id, cap, size, sink)
+        })
+    }
+
     fn execute(&mut self, sql: &str) -> Result<u64> {
         // Athena has no client transactions: the shared write skeleton's
         // BEGIN / COMMIT are no-ops, as on the other query services.
-        let head = sql.trim_start().to_ascii_uppercase();
-        if head.starts_with("BEGIN") || head.starts_with("COMMIT") || head.starts_with("ROLLBACK") {
+        if super::is_transaction_control(sql) {
             return Ok(0);
         }
         self.run_to_completion(sql)?;

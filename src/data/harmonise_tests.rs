@@ -271,3 +271,26 @@ fn an_input_is_never_harmonised_over_itself() {
         report.items[0].status
     );
 }
+
+/// With capitals ignored, `ID` and `id` are one column. Keeping either would
+/// lose the other one's values without a word.
+#[test]
+fn columns_that_differ_only_in_capitals_are_refused_when_those_are_ignored() {
+    let both = vec![col("ID", "Int64"), col("id", "Int64")];
+    let one = vec![col("id", "Int64")];
+    let mut opts = opts();
+    let status = |files: &[ColumnInfo], target: &[ColumnInfo], opts: &HarmoniseOptions| {
+        let files = vec![("a.csv".to_string(), files.to_vec())];
+        plan_harmonise(&files, target, opts).actions[0]
+            .status
+            .clone()
+    };
+    assert_eq!(status(&both, &both, &opts), FileStatus::AlreadyMatches);
+    opts.ignore_case = true;
+    for (files, target) in [(&both, &one), (&one, &both)] {
+        let FileStatus::Refused(why) = status(files, target, &opts) else {
+            panic!("not refused");
+        };
+        assert!(why.contains("ID") && why.contains("id"), "{why}");
+    }
+}

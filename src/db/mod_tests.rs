@@ -24,7 +24,7 @@ fn conn(allow_writes: bool) -> DbConnection {
         athena_workgroup: None,
         athena_output_location: None,
         datetimeoffset_as_timestamp: false,
-        billing_project: None,
+        also_show: Vec::new(),
         srv: false,
         auth_database: None,
         ssh: None,
@@ -568,4 +568,34 @@ fn a_write_inside_the_page_wrapper_is_refused() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("Allow writes"), "{err}");
+}
+
+/// `UPDATE "\u{fc}ber"` has a letter of two bytes where the check used to cut the
+/// text, and that was a panic on four engines.
+#[test]
+fn transaction_words_are_found_in_any_text() {
+    for sql in [
+        "BEGIN",
+        "  begin transaction",
+        "Begin Work ;",
+        "Commit;",
+        "ROLLBACK",
+        "rollback\n transaction;",
+    ] {
+        assert!(is_transaction_control(sql), "{sql}");
+    }
+    for sql in [
+        // A script. Swallowed, it reads as done and nothing ran.
+        "BEGIN UPDATE t SET a = 1; END",
+        "BEGIN\n  INSERT INTO t VALUES (1);\nEND;",
+        "BEGIN TRANSACTION; UPDATE t SET a = 1; COMMIT",
+        "COMMITS",
+        "UPDATE \"\u{fc}ber\" SET a = 1",
+        "UPDATE \u{dc}bersicht SET a = 1",
+        "DROP \u{65e5}\u{672c}",
+        "\u{20ac}",
+        "",
+    ] {
+        assert!(!is_transaction_control(sql), "{sql}");
+    }
 }

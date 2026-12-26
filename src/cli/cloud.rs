@@ -149,7 +149,8 @@ pub fn put(local: PathBuf, url: String) -> Result<()> {
     if cloud::is_prefix(&loc.key) {
         bail!("{url} names a folder; --to needs the full destination key");
     }
-    let len = cloud::upload_file(provider.as_ref(), &local, &loc.key)?;
+    let parallel = cloud::parallel_for_urls(&[&url], &AppSettings::load());
+    let len = cloud::upload_file(provider.as_ref(), &local, &loc.key, parallel)?;
     eprintln!("uploaded {len} bytes to {url}");
     Ok(())
 }
@@ -159,7 +160,6 @@ pub fn transfer(from: String, to: String, move_it: bool) -> Result<()> {
     let settings = AppSettings::load();
     let (src, src_loc) = cloud::provider_for_url(&from, &settings)?;
     let (dst, dst_loc) = cloud::provider_for_url(&to, &settings)?;
-    let same_store = src_loc.kind == dst_loc.kind && src_loc.bucket == dst_loc.bucket;
     let op = if move_it {
         cloud::ops::move_
     } else {
@@ -170,7 +170,6 @@ pub fn transfer(from: String, to: String, move_it: bool) -> Result<()> {
         &src_loc.key,
         dst.as_ref(),
         &dst_loc.key,
-        same_store,
         cloud::parallel_for_urls(&[&from, &to], &settings),
     )?;
     let verb = if move_it { "moved" } else { "copied" };
@@ -186,7 +185,11 @@ pub fn transfer(from: String, to: String, move_it: bool) -> Result<()> {
     } else {
         String::new()
     };
-    eprintln!("{verb} {} object(s){size} ({how})", report.objects);
+    let skipped = match report.skipped {
+        0 => String::new(),
+        n => format!(", {n} already there unchanged"),
+    };
+    eprintln!("{verb} {} object(s){size} ({how}){skipped}", report.objects);
     Ok(())
 }
 

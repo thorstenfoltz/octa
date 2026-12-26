@@ -9,8 +9,8 @@
 use anyhow::{Context, Result};
 use futures_util::{StreamExt, TryStreamExt};
 use sqlx_exasol::{
-    AssertSqlSafe, Column, ConnectOptions, ExaConnectOptions, ExaConnection, ExaRow, Row, TypeInfo,
-    query,
+    AssertSqlSafe, Column, ConnectOptions, ExaColumn, ExaConnectOptions, ExaConnection, ExaRow,
+    Executor, Row, SqlSafeStr, Statement, TypeInfo, query,
 };
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
@@ -83,10 +83,21 @@ impl ExasolConnector {
         };
         let rows: Vec<ExaRow> = runtime()
             .block_on(
-                query::<sqlx_exasol::Exasol>(AssertSqlSafe(wrapped)).fetch_all(&mut self.conn),
+                query::<sqlx_exasol::Exasol>(AssertSqlSafe(wrapped.clone()))
+                    .fetch_all(&mut self.conn),
             )
             .with_context(|| format!("querying '{}'", self.conn_label))?;
-        Ok(rows_to_table(&rows))
+        if !rows.is_empty() {
+            return Ok(rows_to_table(&rows));
+        }
+        // The driver names columns on the rows only. The prepared statement
+        // knows them without any.
+        let statement = runtime()
+            .block_on(self.conn.prepare(AssertSqlSafe(wrapped).into_sql_str()))
+            .with_context(|| format!("querying '{}'", self.conn_label))?;
+        let mut table = DataTable::empty();
+        table.columns = statement.columns().iter().map(|c| described(c).0).collect();
+        Ok(table)
     }
 
     /// The single-column text results of a catalogue query.
@@ -112,12 +123,25 @@ impl DbConnector for ExasolConnector {
         self.catalogue("SELECT SCHEMA_NAME FROM EXA_SCHEMAS ORDER BY SCHEMA_NAME")
     }
 
-    fn list_tables(&mut self, _catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
-        let esc = schema.replace('\'', "''");
-        self.catalogue(&format!(
-            "SELECT TABLE_NAME FROM EXA_ALL_TABLES \
-             WHERE TABLE_SCHEMA = '{esc}' ORDER BY TABLE_NAME"
+    fn list_tables(&mut self, catalog: Option<&str>, schema: &str) -> Result<Vec<String>> {
+        Ok(super::overview::names_only(
+            self.list_tables_with_kind(catalog, schema)?,
         ))
+    }
+
+    /// Tables and views: `EXA_ALL_TABLES` alone left every view out.
+    fn list_tables_with_kind(
+        &mut self,
+        _catalog: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<(String, super::overview::TableKind)>> {
+        let esc = schema.replace('\'', "''");
+        let t = self.run_select(&format!(
+            "SELECT TABLE_NAME, 'TABLE' FROM EXA_ALL_TABLES WHERE TABLE_SCHEMA = '{esc}' \
+             UNION ALL SELECT VIEW_NAME, 'VIEW' FROM EXA_ALL_VIEWS WHERE VIEW_SCHEMA = '{esc}' \
+             ORDER BY 1"
+        ))?;
+        Ok(super::overview::named_kinds(&t))
     }
 
     fn query(&mut self, sql: &str) -> Result<DataTable> {
@@ -156,13 +180,7 @@ impl DbConnector for ExasolConnector {
         // Exasol has no `BEGIN` statement (transactions are implicit); swallow
         // it so the shared write_table_generic driver works. COMMIT/ROLLBACK
         // are real and pass through.
-        // `get` rather than a byte slice: `[..5]` panics when the statement
-        // opens with a multi-byte character.
-        if sql
-            .trim_start()
-            .get(..5)
-            .is_some_and(|head| head.eq_ignore_ascii_case("BEGIN"))
-        {
+        if super::begins_transaction(sql) {
             return Ok(0);
         }
         let res = runtime()
@@ -201,26 +219,23 @@ impl DbConnector for ExasolConnector {
     }
 }
 
+/// A column as Octa names it, and how its values are decoded.
+fn described(c: &ExaColumn) -> (ColumnInfo, Cat) {
+    let cat = categorise(c.type_info().name());
+    let info = ColumnInfo {
+        name: c.name().to_string(),
+        data_type: cat.arrow().to_string(),
+    };
+    (info, cat)
+}
+
 /// Map sqlx `ExaRow`s to a [`DataTable`], decoding each column by its type.
 fn rows_to_table(rows: &[ExaRow]) -> DataTable {
     let mut table = DataTable::empty();
     let Some(first) = rows.first() else {
         return table;
     };
-    let cats: Vec<(ColumnInfo, Cat)> = first
-        .columns()
-        .iter()
-        .map(|c| {
-            let cat = categorise(c.type_info().name());
-            (
-                ColumnInfo {
-                    name: c.name().to_string(),
-                    data_type: cat.arrow().to_string(),
-                },
-                cat,
-            )
-        })
-        .collect();
+    let cats: Vec<(ColumnInfo, Cat)> = first.columns().iter().map(described).collect();
     table.rows = rows
         .iter()
         .map(|row| {

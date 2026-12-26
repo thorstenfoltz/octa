@@ -6,7 +6,7 @@
 //! rows where *both* values are present and finite are used; a pair with fewer
 //! than two such rows, or with zero variance in either column, yields `None`.
 
-use super::{CellValue, ColumnInfo, DataTable};
+use super::{CellValue, ColumnInfo, DataTable, on_every_core};
 
 /// Correlation method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,15 +114,14 @@ pub fn correlation_matrix(table: &DataTable, method: CorrMethod) -> CorrMatrix {
 
     let n = cols.len();
     let mut matrix = vec![vec![None; n]; n];
-    for i in 0..n {
+    let pairs: Vec<(usize, usize)> = (0..n).flat_map(|i| (i..n).map(move |j| (i, j))).collect();
+    let found = on_every_core(&pairs, |&(i, j)| correlate(&data[i], &data[j], method));
+    for ((i, j), r) in pairs.into_iter().zip(found) {
         // Exactly 1 for a column with any spread (None without): the formula
         // gives cov / (sqrt(v) * sqrt(v)), which rounds to 0.9999999999999999.
-        matrix[i][i] = correlate(&data[i], &data[i], method).map(|_| 1.0);
-        for j in (i + 1)..n {
-            let r = correlate(&data[i], &data[j], method);
-            matrix[i][j] = r;
-            matrix[j][i] = r;
-        }
+        let r = if i == j { r.map(|_| 1.0) } else { r };
+        matrix[i][j] = r;
+        matrix[j][i] = r;
     }
 
     CorrMatrix {
@@ -157,7 +156,17 @@ fn correlate(a: &[Option<f64>], b: &[Option<f64>], method: CorrMethod) -> Option
     }
 }
 
+/// Whether every value is the same. The mean of a thousand 0.1 is not quite
+/// 0.1, so a spread worked out from it is not 0, and two columns that never
+/// change were a perfect -1.
+pub(crate) fn all_equal(values: &[f64]) -> bool {
+    values.iter().all(|v| *v == values[0])
+}
+
 fn pearson(xs: &[f64], ys: &[f64]) -> Option<f64> {
+    if all_equal(xs) || all_equal(ys) {
+        return None;
+    }
     let n = xs.len() as f64;
     let mean_x = xs.iter().sum::<f64>() / n;
     let mean_y = ys.iter().sum::<f64>() / n;

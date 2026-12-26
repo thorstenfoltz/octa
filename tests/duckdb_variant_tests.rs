@@ -264,6 +264,22 @@ fn queries_show_it_as_text() {
         .unwrap()
         .table;
     assert_eq!(texts(&ns, "t"), ["12:34:56.123456789"]);
+
+    // And for what it hands over as something else.
+    let odd = ws
+        .execute(
+            "SELECT '10:00:00+05'::TIMETZ AS tz, '101'::BIT AS b, 5::BIGNUM AS n, ['01'::BIT] AS l",
+        )
+        .unwrap()
+        .table;
+    for (name, text) in [
+        ("tz", "10:00:00+05"),
+        ("b", "101"),
+        ("n", "5"),
+        ("l", "[01]"),
+    ] {
+        assert_eq!(texts(&odd, name), [text], "{name}");
+    }
 }
 
 #[test]
@@ -321,7 +337,12 @@ fn a_returning_statement_is_not_run_twice() {
         true,
     );
     let mut c = octa::db::connect(&conn, None, None).unwrap();
+    // A BIT is read the driver's way where the statement cannot be wrapped: that
+    // worked before, so it is no reason to refuse it.
+    c.query("INSERT INTO t (id) VALUES (13) RETURNING '1'::BIT AS b")
+        .unwrap();
     for (id, sql) in [
+        (13, "SELECT 1"),
         (
             9,
             "INSERT INTO t (id, v) VALUES (9, 9::VARIANT) RETURNING v",
@@ -376,6 +397,7 @@ fn a_connection_tab_saves_around_it() {
                 .map(|(i, r)| (i as i64, r))
                 .collect(),
             original_columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+            is_view: false,
         });
         t
     };
@@ -496,6 +518,7 @@ fn a_column_is_locked_by_its_type_and_its_table() {
         row_tags: vec![Some(0)],
         original: [(0, vec![CellValue::Null; 4])].into(),
         original_columns: (0..4).map(|i| format!("c{i}")).collect(),
+        is_view: false,
     });
     let locked: Vec<bool> = (0..5).map(|c| t.column_is_locked(c)).collect();
     assert_eq!(locked, [true, true, false, false, false]);

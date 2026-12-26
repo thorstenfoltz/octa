@@ -217,7 +217,9 @@ fn subtree_matches(
                     || subtree_matches(listings, conn_id, &child(n), needle)
             })
         }
-        Some(DbListState::Tables(names)) => names.iter().any(|n| tree_filter::matches(n, needle)),
+        Some(DbListState::Tables(names, _)) => {
+            names.iter().any(|n| tree_filter::matches(n, needle))
+        }
         Some(DbListState::Loading)
         | Some(DbListState::Error(_))
         | Some(DbListState::NeedsSignIn(_))
@@ -445,7 +447,7 @@ fn draw_level(ui: &mut egui::Ui, cx: TreeCtx<'_>, path: &str, action: &mut DbTre
                 }
             }
         }
-        Some(DbListState::Tables(_)) => {}
+        Some(DbListState::Tables(..)) => {}
     }
 }
 
@@ -474,15 +476,17 @@ fn draw_tables(
         Some(DbListState::Error(msg)) => error_row(ui, indent, msg),
         Some(DbListState::NeedsSignIn(msg)) => sign_in_row(ui, cx, msg, action),
         Some(DbListState::Catalogs(_)) | Some(DbListState::Schemas(_)) => {}
-        Some(DbListState::Tables(tables)) => {
+        Some(DbListState::Tables(tables, views)) => {
             for table in tables {
                 if filter.is_some_and(|n| !tree_filter::matches(table, n)) {
                     continue;
                 }
                 let resp = indented(ui, indent, |ui| {
-                    ui.add(egui::Label::new(table).sense(egui::Sense::click()))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(octa::i18n::t("db.open_hint"))
+                    octa::ui::view_mark::marked(ui, views.contains(table), |ui| {
+                        ui.add(egui::Label::new(table).sense(egui::Sense::click()))
+                    })
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(octa::i18n::t("db.open_hint"))
                 });
                 if resp.clicked() {
                     action.open = Some((

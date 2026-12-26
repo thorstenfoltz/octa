@@ -215,7 +215,8 @@ pub fn detect_outliers(
                 let mean = vals.iter().map(|(_, v)| v).sum::<f64>() / n;
                 let var = vals.iter().map(|(_, v)| (v - mean).powi(2)).sum::<f64>() / n;
                 let sd = var.sqrt();
-                if sd == 0.0 {
+                // The mean of equal values can be a last digit off them.
+                if sd == 0.0 || vals.iter().all(|(_, v)| *v == vals[0].1) {
                     continue;
                 }
                 for (r, v) in &vals {

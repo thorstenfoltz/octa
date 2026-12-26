@@ -61,14 +61,18 @@ pub trait CloudProvider: Send + Sync {
         let _ = stop;
         self.list_recursive(prefix, cap)
     }
-    /// Whether the object `key` is there. Object stores ask for it alone;
-    /// the default lists its folder, one request on a file server.
-    fn exists(&self, key: &str) -> Result<bool> {
+    /// The object `key`, `None` when it is not there. Object stores and SFTP
+    /// ask for it alone; the default lists its folder.
+    fn find(&self, key: &str) -> Result<Option<ObjectEntry>> {
         let parent = key.rfind('/').map_or("", |i| &key[..=i]);
         Ok(self
             .list(parent)?
-            .iter()
-            .any(|e| !e.is_prefix && e.key == key))
+            .into_iter()
+            .find(|e| !e.is_prefix && e.key == key))
+    }
+    /// Whether the object `key` is there.
+    fn exists(&self, key: &str) -> Result<bool> {
+        Ok(self.find(key)?.is_some())
     }
     /// Download an object's full bytes.
     fn get(&self, key: &str) -> Result<Vec<u8>>;
@@ -82,10 +86,34 @@ pub trait CloudProvider: Send + Sync {
     /// this process. Overwrites `to`.
     fn copy(&self, from: &str, to: &str) -> Result<()>;
 
+    /// [`Self::copy`] for one object that may be big: a store that copies a
+    /// big object in parts runs `parallel` of them at a time (S3 over 5 GiB,
+    /// see `s3_copy`). Every other store copies as usual.
+    fn copy_in_parts(&self, from: &str, to: &str, parallel: usize) -> Result<()> {
+        let _ = parallel;
+        self.copy(from, to)
+    }
+
     /// Whether [`Self::copy`] runs on the server. SFTP has no copy, so its
     /// `copy` streams the bytes through Octa and says no here.
     fn copies_on_server(&self) -> bool {
         true
+    }
+
+    /// The store this provider reaches, as [`CloudConnection::store_name`]
+    /// names it. Two providers with the same name copy between each other on
+    /// the server; `None` (a provider built without a connection) is never
+    /// taken for another store, so a copy from it streams.
+    ///
+    /// [`CloudConnection::store_name`]: super::CloudConnection::store_name
+    fn store_name(&self) -> Option<&str> {
+        None
+    }
+
+    /// This provider as an `object_store` one, for a copy between two stores
+    /// of one provider that the provider runs (`server_copy`).
+    fn as_object_store(&self) -> Option<&ObjectStoreProvider> {
+        None
     }
 
     /// Move `from` to `to` inside this store, overwriting `to`. The default is
@@ -117,6 +145,18 @@ pub trait CloudProvider: Send + Sync {
     /// mode streaming exists to avoid.
     fn put_streaming(&self, key: &str) -> Result<Box<dyn CloudUpload + '_>>;
 
+    /// [`Self::put_streaming`] with up to `parallel` blocks on their way at
+    /// once. Only a multipart upload can send parts side by side; a file
+    /// server writes its file in order, so the default ignores the number.
+    fn put_streaming_parallel(
+        &self,
+        key: &str,
+        parallel: usize,
+    ) -> Result<Box<dyn CloudUpload + '_>> {
+        let _ = parallel;
+        self.put_streaming(key)
+    }
+
     /// The stored versions of `key`, newest first. Only a bucket with
     /// versioning on keeps any; every other store says so.
     fn versions(&self, key: &str) -> Result<Vec<ObjectVersion>> {
@@ -133,8 +173,7 @@ pub trait CloudProvider: Send + Sync {
 }
 
 /// An in-progress streaming upload. Dropping one without calling
-/// [`CloudUpload::finish`] abandons it; backends that charge for orphaned
-/// multipart parts (S3, GCS) clean them up on their own lifecycle rules.
+/// [`CloudUpload::finish`] abandons it, and the parts sent are removed.
 pub trait CloudUpload {
     /// Append one block. Blocks should be at least 5 MiB for S3-compatible
     /// stores, which is what [`COPY_CHUNK_BYTES`] is sized for.
@@ -152,19 +191,29 @@ pub const COPY_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 /// to a multipart upload on the destination.
 ///
 /// For a copy *within* one store call [`CloudProvider::copy`] instead; that is
-/// server-side and moves no bytes at all.
+/// server-side and moves no bytes at all. Up to `parallel` blocks are uploaded
+/// while the next is read.
 pub fn copy_across(
     src: &dyn CloudProvider,
     src_key: &str,
     dst: &dyn CloudProvider,
     dst_key: &str,
+    parallel: usize,
+    watch: &super::ops::Watch,
 ) -> Result<()> {
-    let mut upload = dst.put_streaming(dst_key)?;
+    let mut upload = dst.put_streaming_parallel(dst_key, parallel)?;
     // Re-block the source stream to COPY_CHUNK_BYTES: a provider may hand us
     // whatever chunk size its transport produced, and S3 rejects non-final
     // parts under 5 MiB.
     let mut pending: Vec<u8> = Vec::with_capacity(COPY_CHUNK_BYTES);
+    let mut stopped = false;
     let mut sink = |chunk: &[u8]| -> Result<()> {
+        if watch.stopping() {
+            // The upload is given up when it is dropped unfinished.
+            stopped = true;
+            return Err(super::ops::Stopped.into());
+        }
+        watch.add_bytes(chunk.len() as u64);
         pending.extend_from_slice(chunk);
         while pending.len() >= COPY_CHUNK_BYTES {
             let rest = pending.split_off(COPY_CHUNK_BYTES);
@@ -173,8 +222,11 @@ pub fn copy_across(
         }
         Ok(())
     };
-    src.get_streaming(src_key, &mut sink)
-        .with_context(|| format!("copying {src_key} to {dst_key}"))?;
+    let read = src.get_streaming(src_key, &mut sink);
+    if stopped {
+        return Err(super::ops::Stopped.into());
+    }
+    read.with_context(|| format!("copying {src_key} to {dst_key}"))?;
     if !pending.is_empty() {
         upload.write_chunk(pending)?;
     }
@@ -182,13 +234,18 @@ pub fn copy_across(
 }
 
 /// Upload the local file at `path` to `key`, in [`COPY_CHUNK_BYTES`] blocks,
-/// so a file as big as the table it holds never has to fit in memory.
-/// Returns the bytes sent.
-pub fn upload_file(dst: &dyn CloudProvider, path: &std::path::Path, key: &str) -> Result<u64> {
+/// so a file as big as the table it holds never has to fit in memory, up to
+/// `parallel` blocks at once. Returns the bytes sent.
+pub fn upload_file(
+    dst: &dyn CloudProvider,
+    path: &std::path::Path,
+    key: &str,
+    parallel: usize,
+) -> Result<u64> {
     use std::io::Read;
     let mut file =
         std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
-    let mut upload = dst.put_streaming(key)?;
+    let mut upload = dst.put_streaming_parallel(key, parallel)?;
     let mut sent = 0u64;
     loop {
         let mut block = Vec::with_capacity(COPY_CHUNK_BYTES);
@@ -242,9 +299,11 @@ pub(crate) fn walk_recursive(
 /// A [`CloudProvider`] backed by any `object_store` implementation
 /// (S3/Azure/GCS in production, InMemory/LocalFileSystem in tests).
 pub struct ObjectStoreProvider {
-    store: Arc<dyn ObjectStore>,
+    pub(super) store: Arc<dyn ObjectStore>,
     /// How to list versions; `None` for stores that keep none.
-    versioning: Option<Versioning>,
+    pub(super) versioning: Option<Versioning>,
+    /// See [`CloudProvider::store_name`].
+    store_name: Option<String>,
 }
 
 impl ObjectStoreProvider {
@@ -252,6 +311,7 @@ impl ObjectStoreProvider {
         Self {
             store,
             versioning: None,
+            store_name: None,
         }
     }
 
@@ -259,6 +319,41 @@ impl ObjectStoreProvider {
         self.versioning = Some(v);
         self
     }
+
+    /// Where a signed S3 bucket is, for a copy over 5 GiB. `None` for every
+    /// other store and for a public (unsigned) S3 connection.
+    pub(crate) fn s3_target(&self) -> Option<super::s3_copy::Target<'_>> {
+        match &self.versioning {
+            Some(Versioning::S3 {
+                store: Some(store),
+                base,
+                region,
+                bucket,
+            }) => Some(super::s3_copy::Target {
+                store,
+                base,
+                region,
+                bucket,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Name the store this provider reaches, see [`CloudProvider::store_name`].
+    pub fn with_store_name(mut self, name: String) -> Self {
+        self.store_name = Some(name);
+        self
+    }
+}
+
+/// A key as `object_store` addresses it. `ObjPath::from` percent-encodes
+/// every byte outside ASCII and characters such as `%` or `{`, so an upload
+/// of `Übersicht.csv` became an object named `%C3%9Cbersicht.csv` and an
+/// object listed as `dst ä.bin` could not be read (both seen against a real
+/// S3 server). `ObjPath::parse` takes the key as written; only a key it
+/// refuses (an empty segment, `.` or `..`, a control character) is encoded.
+pub(crate) fn obj_path(key: &str) -> ObjPath {
+    ObjPath::parse(key).unwrap_or_else(|_| ObjPath::from(key))
 }
 
 /// Last path segment of a `/`-delimited key (folder or file name).
@@ -271,11 +366,15 @@ fn last_segment(key: &str) -> String {
 }
 
 impl CloudProvider for ObjectStoreProvider {
+    fn store_name(&self) -> Option<&str> {
+        self.store_name.as_deref()
+    }
+
     fn list(&self, prefix: &str) -> Result<Vec<ObjectEntry>> {
         let p = if prefix.is_empty() {
             None
         } else {
-            Some(ObjPath::from(prefix))
+            Some(obj_path(prefix))
         };
         let result = runtime()
             .block_on(self.store.list_with_delimiter(p.as_ref()))
@@ -323,7 +422,7 @@ impl CloudProvider for ObjectStoreProvider {
         let p = if prefix.is_empty() {
             None
         } else {
-            Some(ObjPath::from(prefix))
+            Some(obj_path(prefix))
         };
         runtime()
             .block_on(async {
@@ -350,7 +449,7 @@ impl CloudProvider for ObjectStoreProvider {
     }
 
     fn get(&self, key: &str) -> Result<Vec<u8>> {
-        let path = ObjPath::from(key);
+        let path = obj_path(key);
         let bytes = runtime()
             .block_on(async {
                 let res = self.store.get(&path).await?;
@@ -360,16 +459,24 @@ impl CloudProvider for ObjectStoreProvider {
         Ok(bytes.to_vec())
     }
 
-    fn exists(&self, key: &str) -> Result<bool> {
-        match runtime().block_on(self.store.head(&ObjPath::from(key))) {
-            Ok(_) => Ok(true),
-            Err(object_store::Error::NotFound { .. }) => Ok(false),
+    fn find(&self, key: &str) -> Result<Option<ObjectEntry>> {
+        match runtime().block_on(self.store.head(&obj_path(key))) {
+            Ok(meta) => Ok(Some(ObjectEntry {
+                name: last_segment(key),
+                key: key.to_string(),
+                is_prefix: false,
+                size: Some(meta.size),
+                modified: Some(meta.last_modified),
+                etag: meta.e_tag,
+                version: meta.version,
+            })),
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(e) => Err(e).with_context(|| format!("looking up cloud object {key}")),
         }
     }
 
     fn put(&self, key: &str, bytes: Vec<u8>) -> Result<()> {
-        let path = ObjPath::from(key);
+        let path = obj_path(key);
         runtime()
             .block_on(self.store.put(&path, PutPayload::from(bytes)))
             .with_context(|| format!("uploading cloud object {key}"))?;
@@ -377,7 +484,7 @@ impl CloudProvider for ObjectStoreProvider {
     }
 
     fn delete(&self, key: &str) -> Result<()> {
-        let path = ObjPath::from(key);
+        let path = obj_path(key);
         match runtime().block_on(self.store.delete(&path)) {
             // The trait's promise: a missing key is not an error. S3 already
             // answers so; WebDAV says 404.
@@ -387,11 +494,32 @@ impl CloudProvider for ObjectStoreProvider {
     }
 
     fn copy(&self, from: &str, to: &str) -> Result<()> {
-        let (from_p, to_p) = (ObjPath::from(from), ObjPath::from(to));
-        runtime()
+        self.copy_in_parts(from, to, 1)
+    }
+
+    /// The plain copy first: it is one request, and S3 refuses it only for a
+    /// source over 5 GiB, so only a failure costs the extra HEAD that tells.
+    fn copy_in_parts(&self, from: &str, to: &str, parallel: usize) -> Result<()> {
+        let (from_p, to_p) = (obj_path(from), obj_path(to));
+        let plain = runtime()
             .block_on(self.store.copy(&from_p, &to_p))
-            .with_context(|| format!("copying cloud object {from} to {to}"))?;
-        Ok(())
+            .with_context(|| format!("copying cloud object {from} to {to}"));
+        let Err(refused) = plain else {
+            return Ok(());
+        };
+        let Some(target) = self.s3_target() else {
+            return Err(refused);
+        };
+        let size = match runtime().block_on(self.store.head(&from_p)) {
+            Ok(meta) if meta.size > super::s3_copy::SINGLE_COPY_MAX => meta.size,
+            _ => return Err(refused),
+        };
+        let part = super::s3_copy::part_size(size);
+        super::s3_copy::copy(&target, target.bucket, from, to, size, part, parallel)
+    }
+
+    fn as_object_store(&self) -> Option<&ObjectStoreProvider> {
+        Some(self)
     }
 
     fn get_streaming(
@@ -400,7 +528,7 @@ impl CloudProvider for ObjectStoreProvider {
         on_chunk: &mut dyn FnMut(&[u8]) -> Result<()>,
     ) -> Result<()> {
         use futures_util::TryStreamExt;
-        let path = ObjPath::from(key);
+        let path = obj_path(key);
         let rt = runtime();
         // One `block_on` per await, never one around the whole loop: `on_chunk`
         // is free to block on the runtime itself (a cross-cloud copy writes
@@ -434,7 +562,7 @@ impl CloudProvider for ObjectStoreProvider {
         if self.versioning.is_none() {
             anyhow::bail!(NO_VERSIONS);
         }
-        let path = ObjPath::from(key);
+        let path = obj_path(key);
         let opts = object_store::GetOptions {
             version: Some(id.to_string()),
             ..Default::default()
@@ -446,36 +574,87 @@ impl CloudProvider for ObjectStoreProvider {
     }
 
     fn put_streaming(&self, key: &str) -> Result<Box<dyn CloudUpload + '_>> {
-        let path = ObjPath::from(key);
+        self.put_streaming_parallel(key, 1)
+    }
+
+    fn put_streaming_parallel(
+        &self,
+        key: &str,
+        parallel: usize,
+    ) -> Result<Box<dyn CloudUpload + '_>> {
+        let path = obj_path(key);
         let upload = runtime()
             .block_on(self.store.put_multipart(&path))
             .with_context(|| format!("starting a multipart upload to {key}"))?;
         Ok(Box::new(MultipartCloudUpload {
             upload,
             key: key.to_string(),
+            parallel: parallel.max(1),
+            parts: std::collections::VecDeque::new(),
+            finished: false,
         }))
     }
 }
 
 /// Streaming upload backed by `object_store`'s multipart API. Each
-/// `write_chunk` is one part; `finish` completes the upload.
+/// `write_chunk` is one part, sent in the background with at most `parallel`
+/// on their way (each part's number is fixed when it is handed over, so the
+/// order they arrive in does not matter); `finish` waits for them and
+/// completes the upload. Dropped before that worked (a part failed, the source
+/// broke off, the completion was refused), it gives the upload up: S3 would
+/// otherwise keep the parts sent, and bill them, until a lifecycle rule
+/// removes them.
 struct MultipartCloudUpload {
     upload: Box<dyn object_store::MultipartUpload>,
     key: String,
+    parallel: usize,
+    parts: std::collections::VecDeque<tokio::task::JoinHandle<object_store::Result<()>>>,
+    finished: bool,
+}
+
+impl MultipartCloudUpload {
+    /// Wait for the oldest part on its way.
+    fn wait_one(&mut self) -> Result<()> {
+        let Some(part) = self.parts.pop_front() else {
+            return Ok(());
+        };
+        runtime()
+            .block_on(part)
+            .context("a part upload stopped")?
+            .with_context(|| format!("uploading a part of {}", self.key))
+    }
+}
+
+impl Drop for MultipartCloudUpload {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        for part in self.parts.drain(..) {
+            part.abort();
+        }
+        let _ = runtime().block_on(self.upload.abort());
+    }
 }
 
 impl CloudUpload for MultipartCloudUpload {
     fn write_chunk(&mut self, bytes: Vec<u8>) -> Result<()> {
-        runtime()
-            .block_on(self.upload.put_part(PutPayload::from(bytes)))
-            .with_context(|| format!("uploading a part of {}", self.key))?;
+        while self.parts.len() >= self.parallel {
+            self.wait_one()?;
+        }
+        let part = self.upload.put_part(PutPayload::from(bytes));
+        self.parts.push_back(runtime().spawn(part));
         Ok(())
     }
 
     fn finish(mut self: Box<Self>) -> Result<()> {
+        while !self.parts.is_empty() {
+            self.wait_one()?;
+        }
         runtime()
             .block_on(self.upload.complete())
             .with_context(|| format!("completing the upload of {}", self.key))?;
+        self.finished = true;
         Ok(())
     }
 }

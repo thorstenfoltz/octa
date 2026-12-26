@@ -41,7 +41,7 @@ default **Ctrl+M**, remappable) applies a single colour to the
 - A single cell → cell mark.
 
 The colour used by the shortcut is set under
-[**Settings → Table → Default mark colour**](../reference/settings.md#table-view)
+[**Settings → Table View → Default mark colour**](../reference/settings.md#table-view)
 (Green by default). Change it there if you want **Ctrl+M** to
 default to Red, etc.
 
@@ -82,6 +82,6 @@ Colour marks are tracked by [undo / redo](editing.md#undo-redo).
 
 ## See also
 
-- [Settings → Table → Default mark colour](../reference/settings.md#table-view)
+- [Settings → Table View → Default mark colour](../reference/settings.md#table-view)
   sets the default colour for the Mark shortcut.
 - [Editing](editing.md) covers the broader edit semantics.

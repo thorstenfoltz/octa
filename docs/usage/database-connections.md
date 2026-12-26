@@ -141,7 +141,8 @@ all: they authenticate with a token, a private key, a browser sign-in, or
 ambient cloud credentials. What each method needs:
 
 - **Password**: a username and password. Stored in the system keyring,
-  never in `settings.toml`. Offered by most engines but not all (BigQuery,
+  or in `settings.toml` as plain text when there is none. The same goes for
+  every other secret of a connection. Offered by most engines but not all (BigQuery,
   for example, has no password mode).
 - **AWS IAM (RDS)**: a token minted per connection via the aws CLI
   (`aws rds generate-db-auth-token`). Sign in first with
@@ -294,8 +295,9 @@ in:
 - **Private key file**: the path to your key, for example
   `~/.ssh/id_ed25519`. Give the private key, not the `.pub` one. If it is
   encrypted, its passphrase goes in the field below and is kept in your system
-  keyring, in an entry separate from the database password.
-- **Password**: your account password on the bastion, also kept in the keyring.
+  keyring (or `settings.toml`, as plain text, when there is none), in an entry
+  separate from the database password.
+- **Password**: your account password on the bastion, kept the same way.
   Many hardened bastions refuse passwords outright and want a key.
 
 Octa opens the SSH connection when you first use the database connection, binds
@@ -826,17 +828,21 @@ left to roll back.
 
 #### Oracle limitations
 
-The Oracle driver is young, and three of its gaps are visible from Octa.
-All three are the driver's, not the server's:
+The Oracle driver is young, and four of its gaps are visible from Octa.
+All four are the driver's, not the server's:
 
-- **A result stops at 100 rows.** The driver reads the first batch the
-  server sends and never asks for the next one, so opening a table, a
-  query in the SQL panel, an export and a copy each see at most 100 rows
-  of an Oracle result, and nothing says the rest is missing. The
-  relationship map's column list is cut the same way on a schema with more
-  than 100 columns in all. `SELECT COUNT(*)` tells you how many rows there
-  really are.
-
+- **Very wide rows can be refused.** One answer of the server has to fit
+  into 64 KB (less if the server is set up so). Octa asks for as few rows at
+  a time as that takes, so a table with long text columns reads more slowly.
+  A single row over the limit, or wide rows together with a `CLOB` or
+  `BLOB` column, end in an error. Leave some of the columns out then. A
+  result is never cut short without an error.
+- **One large append can be refused.** Appending a big open table with
+  **Save to database** is one transaction, and Oracle hangs up after about
+  300 statements, which is reached at some 2 MB of text. Nothing is written
+  then. Save the table as a file and use **Load into database**, or copy it
+  from another connection: both write in smaller steps, and so do
+  **Create new** and **Replace**.
 - **A rejected statement ends the connection.** Oracle itself keeps the
   session alive after an error, but the driver loses it, and reports its
   own generic text instead of the `ORA-` code and message. Octa
@@ -930,31 +936,30 @@ offers Microsoft Entra (Azure AD), OAuth client credentials (M2M) and
 
 ### Google BigQuery
 
-| Field           | Value                                     |
-|-----------------|-------------------------------------------|
-| Engine          | Google BigQuery                           |
-| Host            | (not used)                                |
-| Port            | `443`                                     |
-| Database        | `my-gcp-project` (the GCP **project id**) |
-| Billing project | (empty: the Database project)             |
-| Username        | (not used)                                |
-| Authentication  | Application Default Credentials           |
+| Field              | Value                                          |
+|--------------------|------------------------------------------------|
+| Engine             | Google BigQuery                                |
+| Host               | (not used)                                     |
+| Port               | `443`                                          |
+| Database           | `my-gcp-project` (your own GCP **project id**) |
+| Also show projects | (empty, or `bigquery-public-data`)             |
+| Username           | (not used)                                     |
+| Authentication     | Application Default Credentials                |
 
 Sign in first with `gcloud auth application-default login`. The Database
-field is the project the sidebar opens on; it can browse other projects your
-credentials can access.
+field is your own project. BigQuery runs every query, a plain `SELECT` too,
+as a job, and Octa runs every job in the Database project, which pays for
+it, also a query on another project's data. The sidebar lists every project
+your credentials belong to, with the Database project among them.
 
-**Billing project.** BigQuery runs every query, a plain `SELECT` too, as a
-job, and a job runs in a project that pays for it. Octa runs it in
-**Billing project**, or in the Database project while that field is empty.
-They differ for a **public dataset**: anyone may read
-`bigquery-public-data`, but nobody except Google may run a job there, so a
-connection with only that in Database fails with "User does not have
-bigquery.jobs.create permission in project bigquery-public-data". Put
-`bigquery-public-data` in Database and a project of your own in Billing
-project: the sidebar then lists the public project beside yours (Google's own
-project list leaves it out), with every dataset, and queries run and are billed
-in your project.
+**Also show projects.** Google lists only the projects you are a member of,
+so a **public dataset** such as `bigquery-public-data` is missing from the
+tree. Name it under **Also show projects** (several separated by commas) and
+the tree lists it beside yours, with every dataset. Anyone may read
+`bigquery-public-data`, but nobody except Google may run a job there, so it
+never goes in Database: a connection with only that in Database fails with
+"User does not have bigquery.jobs.create permission in project
+bigquery-public-data". A query on it runs and is billed in your project.
 
 ```sql
 SELECT word, SUM(word_count) AS n
@@ -962,7 +967,11 @@ FROM `bigquery-public-data.samples.shakespeare`
 GROUP BY word ORDER BY n DESC LIMIT 10
 ```
 
-From the command line, `--add-connection` takes it as `billing_project=`.
+From the command line, `--add-connection` takes it as `also_show=`, several
+separated by `;`. A connection saved before 0.23.2 with a **Billing project**
+is moved over when Octa starts: the billing project becomes Database and the
+project that was in Database goes under Also show projects, so it reaches the
+same data. `billing_project=` on the command line is read the same way.
 
 ### MongoDB
 
@@ -990,7 +999,7 @@ mapped port works. Leave the username empty for a server without sign-in.
 **What you see.** A database is a schema in the sidebar and a collection a
 table (`admin`, `local`, `config` and `system.*` collections are left out).
 A collection opens in the **JSON view**, showing the documents as they are.
-**View > Table** shows one column per top-level field: a nested object or
+**View > Table view** shows one column per top-level field: a nested object or
 array is JSON text in its cell, an ObjectId its 24 hex digits, a
 `Decimal128` an exact decimal. A tab holds the first
 [Live database page size](../reference/settings.md#performance) documents (100,000 by
@@ -1168,7 +1177,7 @@ CLI, as for Athena. OpenSearch Serverless is not supported.
 **What you see.** Everything sits under one schema, `main`: the indices,
 aliases and data streams, without the hidden ones (a name starting with a
 dot). An index opens in the **JSON view**, one document per entry with its
-`_id` first; **View > Table** shows one column per top-level field, as for
+`_id` first; **View > Table view** shows one column per top-level field, as for
 MongoDB, and **Load all rows** is greyed for the same reason. A tab reads up
 to 10,000 documents with a plain search and pages through the index with a
 scroll past that. **Show metadata...** lists the fields of the index mapping
@@ -1241,7 +1250,7 @@ key id as the username and the secret access key as the password. DynamoDB
 Local accepts any key.
 
 **What you see.** The tables sit under one schema, `main`. A table opens in
-the **JSON view** with its key attributes first; **View > Table** shows one
+the **JSON view** with its key attributes first; **View > Table view** shows one
 column per top-level attribute. Numbers keep every digit (a number a float
 would round reads as text), sets read as arrays, binary values as base64
 text. A tab reads with Scan, and **Load all rows** is greyed. DynamoDB bills
@@ -1292,7 +1301,7 @@ show: it is given with `az cosmosdb sql role assignment create`. Entra
 sign-in has not been tried against a real account yet.
 
 **What you see.** A database is a schema and a container a table. A
-container opens in the **JSON view**; **View > Table** shows one column per
+container opens in the **JSON view**; **View > Table view** shows one column per
 top-level property. The fields Cosmos DB adds to every document (`_rid`,
 `_self`, `_etag`, `_attachments`) are left out; `_ts`, the time of the last
 change, stays. **Load all rows** is greyed. Cosmos DB bills every read in
@@ -1334,7 +1343,7 @@ the emulator needs none. Firestore in Datastore mode is not supported.
 **What you see.** The project's databases are the schemas (`(default)` is the
 usual one) and their top-level collections the tables; subcollections are not
 listed. A collection opens in the **JSON view**, documents in the order of
-their ids, with the id as `_id` first. **View > Table** shows one column per
+their ids, with the id as `_id` first. **View > Table view** shows one column per
 top-level field: timestamps as text, references as their path, geo points as
 an object with latitude and longitude, bytes as base64 text. **Load all
 rows** is greyed. Firestore bills by documents read. **Show metadata...**

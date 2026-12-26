@@ -121,3 +121,44 @@ fn every_place_is_a_real_key() {
         assert_ne!(crate::i18n::t(k), k, "{a:?}: {k} does not resolve");
     }
 }
+
+/// Pressed and let go within one frame, as a quick tap is while a big table
+/// draws: the frame ends without Ctrl, but the key went down with it.
+#[test]
+fn a_quick_tap_fires_and_belongs_to_the_modifiers_it_was_pressed_with() {
+    let key = |key, pressed, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    let (ctrl, none) = (egui::Modifiers::COMMAND, egui::Modifiers::NONE);
+    let fires = |combo: KeyCombo, mut events: Vec<egui::Event>, held| {
+        let ctx = egui::Context::default();
+        events.push(egui::Event::ModifiersChanged(held));
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut fired = false;
+        let mut out = ctx.run_ui(input, |ui| fired = ui.input(|i| combo.triggered(i)));
+        out.textures_delta.clear();
+        fired
+    };
+    let k = KeyCombo::ctrl(egui::Key::K);
+    let tap = vec![
+        key(egui::Key::K, true, ctrl),
+        key(egui::Key::K, false, none),
+    ];
+    assert!(
+        fires(k, tap, none),
+        "Ctrl was let go before the frame ended"
+    );
+
+    // F2, then Ctrl down for something else: still a plain F2.
+    let f2 = KeyCombo::plain(egui::Key::F2);
+    assert!(fires(f2, vec![key(egui::Key::F2, true, none)], ctrl));
+    let ctrl_f2 = KeyCombo::ctrl(egui::Key::F2);
+    assert!(!fires(ctrl_f2, vec![key(egui::Key::F2, true, none)], ctrl));
+}

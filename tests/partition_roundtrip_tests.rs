@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use octa::data::partition::{PartitionLayout, dedupe_flat_name, partition_path, partition_table};
+use octa::data::partition::{PartitionLayout, partition_path, partition_table, unique_rel};
 use octa::data::{CellValue, ColumnInfo, DataTable};
 use octa::formats::FormatRegistry;
 use octa::formats::lakehouse_reader::{LakehouseKind, PartsFamily, detect, read_dir_report};
@@ -38,12 +38,16 @@ fn source() -> DataTable {
 
 /// Write the source out in one layout, exactly as `apply_partition` does.
 fn write_layout(dir: &Path, layout: PartitionLayout) {
+    write_table(&source(), dir, layout);
+}
+
+fn write_table(table: &DataTable, dir: &Path, layout: PartitionLayout) {
     let registry = FormatRegistry::new();
     let reader = registry.reader_for_path(Path::new("x.csv")).unwrap();
-    let mut seen = std::collections::HashMap::new();
-    for (value, group) in partition_table(&source(), 0) {
+    let mut seen = std::collections::HashSet::new();
+    for (value, group) in partition_table(table, 0) {
         let rel = partition_path(layout, "city", &value, "csv");
-        let rel = dedupe_flat_name(layout, rel, "csv", &mut seen);
+        let rel = unique_rel(&rel, "csv", &mut seen);
         let path = dir.join(&rel);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
@@ -55,6 +59,46 @@ fn write_layout(dir: &Path, layout: PartitionLayout) {
 fn read_back(dir: &Path) -> DataTable {
     let kind = detect(dir).unwrap_or(LakehouseKind::Parts(PartsFamily::Delimited));
     read_dir_report(dir, kind).unwrap().0
+}
+
+/// Hive folders give every value back as it was, an empty cell included. `a/b`
+/// came back as `a_b` and an empty cell as the text `__null__`.
+#[test]
+fn hive_folders_give_every_value_back() {
+    let values = [
+        Some("a/b"),
+        Some("a_b"),
+        Some("50%"),
+        Some("k=v"),
+        Some("Köln"),
+        Some("Inc."),
+        Some("x y"),
+        None,
+    ];
+    let mut t = source();
+    t.rows = values
+        .iter()
+        .map(|v| {
+            let cell = v.map_or(CellValue::Null, |v| CellValue::String(v.into()));
+            vec![cell, CellValue::Int(1)]
+        })
+        .collect();
+    for layout in [PartitionLayout::Hive, PartitionLayout::HiveParts] {
+        let dir = tempfile::tempdir().unwrap();
+        write_table(&t, dir.path(), layout);
+        let back = read_back(dir.path());
+        let col = back.columns.iter().position(|c| c.name == "city").unwrap();
+        let mut got: Vec<Option<String>> = (0..back.row_count())
+            .map(|r| match back.get(r, col) {
+                Some(CellValue::Null) | None => None,
+                Some(v) => Some(v.to_string()),
+            })
+            .collect();
+        got.sort();
+        let mut want: Vec<Option<String>> = values.iter().map(|v| v.map(str::to_string)).collect();
+        want.sort();
+        assert_eq!(got, want, "{layout:?}");
+    }
 }
 
 /// Every layout holds the same rows and every one comes back as a single

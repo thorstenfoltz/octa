@@ -3,7 +3,7 @@
 A docked panel listing every pending (unsaved) cell edit in the active
 table: the row and column, the value before, and the value after.
 
-Open it via **View > Edit audit trail**. The shortcut is unbound by
+Open it via **Edit > Edit audit trail**. The shortcut is unbound by
 default (every clipboard-safe Ctrl+Shift letter is already taken); bind
 one under **Settings > Shortcuts** if you use it often.
 
@@ -49,7 +49,7 @@ key falls back to exactly the same template, with the same note.
 
 ## Where the panel docks
 
-**Settings > Table > Edit audit trail position** picks which edge of
+**Settings > Panels > Edit audit trail position** picks which edge of
 the window the panel docks to (left, right, top or bottom). It is
 resizable within the window like the SQL panel, the Assistant panel and
 the Column Navigator.

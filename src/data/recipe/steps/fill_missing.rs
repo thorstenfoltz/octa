@@ -7,6 +7,7 @@ use crate::i18n::t;
 /// Fill empty cells. `strategy` is `mean`, `median`, `mode`, `previous`,
 /// `next` or `value` (with `value` set).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FillMissing {
     pub column: String,
     pub strategy: String,

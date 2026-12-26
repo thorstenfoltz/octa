@@ -17,6 +17,7 @@ fn finished_run(partial: &[bool]) -> OctaApp {
         .iter()
         .enumerate()
         .map(|(i, partial)| BatchItem {
+            damage: None,
             input: PathBuf::from(format!("/in/{i}.csv")),
             output: PathBuf::from(format!("/out/{i}.tsv")),
             status: BatchStatus::Done { rows: 3 },

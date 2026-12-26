@@ -9,6 +9,7 @@ use crate::i18n::t;
 /// Change a column's type. `to` is `text`, `integer`, `float`, `boolean`,
 /// `date`, `datetime`, `time` or `duration`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChangeType {
     pub column: String,
     pub to: String,

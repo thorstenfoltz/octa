@@ -1144,6 +1144,11 @@ impl Ctx<'_> {
             landed.held.push((view.to_string(), copy));
             Ok(())
         };
+        let bucket = Bucket {
+            conn: &bound,
+            creds: &creds,
+            hmac: self.env.cloud_hmac.get(connection),
+        };
         if !folder {
             let registry = FormatRegistry::new();
             let objects: Vec<crate::cloud::ObjectEntry> = provider
@@ -1155,12 +1160,18 @@ impl Ctx<'_> {
                 .iter()
                 .find(|e| e.key == key)
                 .ok_or_else(|| anyhow!(crate::i18n::t("library.object_gone")))?;
-            return fetch(
-                entry,
-                &quote_ident(&self.lib.name),
-                &self.lib.name.clone(),
+            let (view, shown) = (quote_ident(&self.lib.name), self.lib.name.clone());
+            if self.read_in_bucket(
+                &bucket,
+                &[(entry, [].as_slice())],
+                None,
+                &view,
+                &shown,
                 landed,
-            );
+            )? {
+                return Ok(());
+            }
+            return fetch(entry, &view, &shown, landed);
         }
         let mode = self.lib.subfolders;
         let (listed, files) = cloud_tree(
@@ -1177,11 +1188,24 @@ impl Ctx<'_> {
             }
             landed.skipped += planned.skipped;
             match &planned.source {
-                Source::File(i) => fetch(&listed[*i], &view, &shown, landed)?,
+                Source::File(i) => {
+                    let one = [(&listed[*i], [].as_slice())];
+                    if !self.read_in_bucket(&bucket, &one, None, &view, &shown, landed)? {
+                        fetch(&listed[*i], &view, &shown, landed)?;
+                    }
+                }
                 Source::Union {
                     files: idx,
                     columns,
                 } => {
+                    let all: Vec<(&crate::cloud::ObjectEntry, &[Literal])> = idx
+                        .iter()
+                        .zip(columns)
+                        .map(|(i, c)| (&listed[*i], c.as_slice()))
+                        .collect();
+                    if self.read_in_bucket(&bucket, &all, Some(&parent), &view, &shown, landed)? {
+                        continue;
+                    }
                     let mut parts = Vec::with_capacity(idx.len());
                     for (n, i) in idx.iter().enumerate() {
                         let copy = copy_of(&listed[*i], &shown, landed)?;
@@ -1213,6 +1237,133 @@ impl Ctx<'_> {
         }
         landed.members = Some(tree::members(&plan));
         Ok(())
+    }
+
+    /// Read `files` (one object, or with `union_below` several as one table)
+    /// in the bucket, only the part the query needs, and make `view` over the
+    /// copy. `false` when they are to be downloaded instead: too small, all
+    /// of it needed, already here, a store DuckDB cannot reach, or the read
+    /// failed (DuckDB's add-on could not be installed, say).
+    fn read_in_bucket(
+        &self,
+        bucket: &Bucket<'_>,
+        files: &[(&crate::cloud::ObjectEntry, &[Literal])],
+        union_below: Option<&str>,
+        view: &str,
+        shown: &str,
+        landed: &mut LibraryLanded,
+    ) -> Result<bool> {
+        let Some(tree) = self.tree else {
+            return Ok(false);
+        };
+        let written: Vec<String> = shown.split('.').map(str::to_string).collect();
+        let need = super::pushdown::need(&tree.borrow(), &written);
+        let entries: Vec<&crate::cloud::ObjectEntry> = files.iter().map(|(e, _)| *e).collect();
+        if !super::direct::wants_part(&need)
+            || !super::direct::large_parquet(&entries, self.env.direct_from)
+            || entries.iter().all(|e| self.has_whole(e))
+        {
+            return Ok(false);
+        }
+        // The storage side is the same as for a Delta table: DuckDB's own
+        // Parquet reader over httpfs or azure.
+        let url = |key: &str| super::lake::lake_url(tree::Lake::Delta, bucket.conn, key);
+        let Ok(scope) = url(union_below.unwrap_or(&entries[0].key)) else {
+            return Ok(false);
+        };
+        let Ok(secrets) = super::lake::secret_sql(
+            tree::Lake::Delta,
+            bucket.conn,
+            bucket.creds,
+            bucket.hmac,
+            &scope,
+        ) else {
+            return Ok(false);
+        };
+        self.say(crate::i18n::t("library.connecting").replace("{name}", shown));
+        let mut read = || -> Result<Option<CachedCopy>> {
+            let mut parts = Vec::with_capacity(files.len());
+            for (e, columns) in files {
+                parts.push(UnionPart {
+                    read: UnionRead::Parquet(url(&e.key)?.replace('\'', "''")),
+                    columns: columns.to_vec(),
+                });
+            }
+            let mut c = super::lake::LakeConnector::open_parquet(
+                &secrets,
+                &super::lake::storage_extensions(bucket.conn, Some(bucket.creds)),
+                |conn| Ok(format!("({})", union_sql(conn, &parts)?)),
+            )?;
+            let all = c.columns()?;
+            let schema = Some("main".to_string());
+            let (request, select) =
+                self.narrowed(&mut c, None, &schema, "lake", "main.lake", &written);
+            let Some((request, select)) = super::direct::request_for(request, select, &need, &all)
+            else {
+                return Ok(None);
+            };
+            if super::direct::first_rows_only(&request) {
+                c.one_block_at_a_time()?;
+            }
+            let member = match union_below {
+                Some(_) => format!("parts\u{1f}{shown}\u{1f}{scope}"),
+                // The key a download has, so either serves the other.
+                None => entries[0].key.clone(),
+            };
+            let stamp = match union_below {
+                Some(_) => super::direct::stamp_of(
+                    entries.iter().map(|e| (e.key.as_str(), entry_stamp(e))),
+                ),
+                None => entry_stamp(entries[0]),
+            };
+            let want = Want {
+                key: CopyKey {
+                    library_id: self.lib.id.clone(),
+                    member,
+                },
+                request,
+                stamp,
+                ext: "parquet".into(),
+                shown: shown.to_string(),
+            };
+            // No row cap: a downloaded file has none either.
+            let copy = self.cached(want, landed, |out| {
+                c.copy_to(&select, out, self.stop)?;
+                Ok(false)
+            })?;
+            Ok(Some(copy))
+        };
+        let copy = match read() {
+            Ok(Some(copy)) => copy,
+            Ok(None) => return Ok(false),
+            Err(_) if self.stop.load(Ordering::Relaxed) => bail!("stopped"),
+            Err(e) => {
+                tracing::debug!("library: not read in the bucket, downloading instead: {e:#}");
+                return Ok(false);
+            }
+        };
+        create_view(self.conn, view, &read_parquet(&copy.file.path))?;
+        landed.held.push((view.to_string(), copy));
+        Ok(true)
+    }
+
+    /// Whether the cache holds all of `entry` as it is now.
+    fn has_whole(&self, entry: &crate::cloud::ObjectEntry) -> bool {
+        let key = CopyKey {
+            library_id: self.lib.id.clone(),
+            member: entry.key.clone(),
+        };
+        LibraryCache::global()
+            .covering(&key, &Request::default())
+            .is_some_and(|copy| {
+                !should_refetch(
+                    copy.stamp.as_deref(),
+                    entry_stamp(entry).as_deref(),
+                    copy.fetched_at,
+                    now_unix(),
+                    self.env.reuse_minutes,
+                )
+            })
     }
 
     /// The copy `want` describes: reused when one covers it and its source
@@ -1779,6 +1930,13 @@ pub fn walk_local(dir: &Path, mode: Subfolders, stop: &AtomicBool) -> Result<Vec
     Ok(out)
 }
 
+/// A cloud connection as DuckDB is told about it.
+struct Bucket<'a> {
+    conn: &'a crate::cloud::CloudConnection,
+    creds: &'a crate::cloud::ProviderCreds,
+    hmac: Option<&'a (String, String)>,
+}
+
 /// A Delta, Iceberg or Lance table to fetch: where it is, how to reach it,
 /// and the view it becomes.
 struct LakeRead<'a> {
@@ -2048,6 +2206,11 @@ fn scannable(path: &Path) -> Option<ScanKind> {
         .then(|| ScanKind::for_path(named))
         .flatten()
         .filter(|kind| inner.is_none() || *kind != ScanKind::Parquet)
+}
+
+/// Whether an object of this name is a Parquet file as DuckDB reads it.
+pub(super) fn is_plain_parquet(name: &str) -> bool {
+    matches!(scannable(Path::new(name)), Some(ScanKind::Parquet))
 }
 
 /// The extension a downloaded copy keeps, so DuckDB and Octa still know what

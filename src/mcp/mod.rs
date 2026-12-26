@@ -26,14 +26,18 @@
 //! via the tool's `limit` parameter and respond with `truncated` /
 //! `cell_truncated` flags so the model can re-query for more.
 
+pub mod arguments;
 pub mod tool_groups;
 pub mod tools;
 
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, Implementation, ProtocolVersion, ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ProtocolVersion,
+    ServerCapabilities, ServerConfig,
 };
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::stdio;
 use rmcp::{ErrorData as McpError, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 
@@ -240,8 +244,9 @@ the account name)."
 `from` ending in `/` copies the whole folder recursively and recreates its shape under `to`. \
 Source and destination may be different buckets, accounts or providers (S3 -> GCS works); a copy \
 inside one bucket is server-side, a copy across buckets is streamed in blocks so object size does \
-not drive memory. The source is never modified. Refuses to copy a folder into itself, and refuses \
-more than 10,000 objects in one call."
+not drive memory. The source is never modified. Refuses to copy a folder into itself. A folder copy \
+leaves out objects already at the destination unchanged (same size, written after the source last \
+changed) and counts them in `skipped`, so calling it again after a failure goes on where it stopped."
     )]
     async fn copy_object(
         &self,
@@ -254,9 +259,9 @@ more than 10,000 objects in one call."
         description = "Move a cloud object, or every object under a prefix, to another location: \
 a copy followed by deleting the source. `from` and `to` are cloud URLs; a `from` ending in `/` \
 moves the whole folder recursively. Works across buckets, accounts and providers. Object stores \
-have no rename, so this is genuinely copy-then-delete: the delete only runs after every copy \
-succeeded. Refuses more than 10,000 objects in one call. Use `copy_object` when the source should \
-survive."
+have no rename, so this is genuinely copy-then-delete: each object is \
+deleted at the source only once it has arrived. Called again after a failure it moves the rest. \
+Use `copy_object` when the source should survive."
     )]
     async fn move_object(
         &self,
@@ -269,7 +274,7 @@ survive."
         description = "Delete a cloud object, or every object under a prefix. `url` is a cloud \
 URL; ending it in `/` deletes the whole folder recursively, which additionally requires \
 `recursive: true`. **This cannot be undone** unless the bucket has versioning on. Deleting a key \
-that does not exist is not an error. Refuses more than 10,000 objects in one call. Prefer \
+that does not exist is not an error. Prefer \
 `move_object` to an archive prefix when the data might still be wanted."
     )]
     async fn delete_object(
@@ -311,8 +316,8 @@ cannot be used. Read-only; connects to nothing. A query that names a library rea
     #[tool(
         description = "List the schemas and tables of a saved live-database connection (see \
 `list_db_connections` for the names). Pass `schema` to list only that schema's tables. Returns \
-`tables` as an array of `{schema, table}`. Query a listed table with `query_db` (e.g. SELECT * \
-FROM schema.table). Read-only."
+`tables` as an array of `{schema, table}`; a view also carries `kind: \"view\"`. Query a listed \
+table with `query_db` (e.g. SELECT * FROM schema.table). Read-only."
     )]
     async fn list_db_tables(
         &self,
@@ -470,9 +475,11 @@ to the source's. Returns `{rows_copied, created}`."
 
     #[tool(
         description = "Export the tables of one schema of a saved live-database connection (see \
-`list_db_connections`) into a folder, one file per table. `format` is `parquet` (default), \
+`list_db_connections`) into a folder, one file per table. `out_dir` is a folder here or a \
+cloud folder (`s3://bucket/exports/`, `az://`, `gs://`), into which each file is uploaded once \
+complete. `format` is `parquet` (default), \
 `csv`, `tsv` or `jsonl`; `tables` limits it to some tables (default: all of the schema). Each \
-table is read page by page, so its size does not matter. Existing files are skipped unless \
+table is read with one query as its rows arrive, so its size does not matter. Existing files are skipped unless \
 `overwrite`; one failed table does not stop the rest. Returns `{written, skipped, failed, \
 rows, items}`. Pass `catalog` on Snowflake, Databricks and BigQuery."
     )]
@@ -731,11 +738,12 @@ one distinct value. Pass `unlimited: true` to scan the full file."
 
     #[tool(
         description = "Check a table's values against a TOML rules file and report which rules \
-failed. Rules name their columns, and each supports one check: `not_null`, `unique`, `range` \
-(min/max), `regex` (pattern) or `max_length`. The response carries `passed`, one entry per failing \
-rule with its failure count and up to three offending values, and `unknown` for rules naming \
-columns the table does not have. A rule that cannot run counts as a failure, never as a pass. Use \
-it to verify an extract before trusting it; the same file works from the command line as `octa \
+failed. Rules name their columns, and each makes one check: `not_null`, `unique`, `range` \
+(min/max), `regex` (pattern), `max_length`, `compare` (op, other_column), `one_of` (values), or an \
+ID check (`iban`, `card_number`, `gtin`, `vat_id`, `email`). The response carries `passed`, one \
+entry per failing rule with its failure count and up to three offending values, and `unknown` with \
+the reason for every rule that could not run (no such column, unknown kind, broken pattern, \
+missing setting). Such a rule counts as a failure, never as a pass. Use it to verify an extract before trusting it; the same file works from the command line as `octa \
 --check FILE --rules RULES`."
     )]
     async fn check_rules(
@@ -966,7 +974,8 @@ are used. Returns `{columns, matrix}` where `matrix[i][j]` correlates `columns[i
 the same population. Numeric columns use a two-sample Kolmogorov-Smirnov test (the whole shape, \
 not just the mean); anything else is compared as categories with a chi-square test of \
 homogeneity. Point `path_b` / `open_tab_b` at a second source, or omit them to compare two \
-columns of the same table. Returns a plain-language `headline` plus `verdict` (`same` or \
+columns of the same table. Returns a plain-language `headline` (which way the middle value moved, \
+or how much wider or narrower the spread is) plus `verdict` (`same` or \
 `different` at p = 0.05), the test, its statistic and p-value. Reports `{skipped: na_<reason>}` \
 when the test does not apply."
     )]
@@ -1405,6 +1414,28 @@ are default anonymise-column rules (full SHA-256 hash) ready to pass to the `ano
 // (which would rebuild the route table on every tool call).
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for OctaMcpServer {
+    /// Every call comes through here, so a misspelt argument is refused for
+    /// every tool, new ones included.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        if let (Some(args), Some(tool)) = (&request.arguments, self.tool_router.get(&request.name))
+            && let Some(problem) = arguments::unknown_argument(
+                &serde_json::Value::Object(args.clone()),
+                &serde_json::Value::Object((*tool.input_schema).clone()),
+            )
+        {
+            return Ok(
+                CallToolResult::error(vec![rmcp::model::ContentBlock::text(problem)]).into(),
+            );
+        }
+        self.tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await
+    }
+
     fn get_info(&self) -> ServerConfig {
         let row_limit_str = self
             .default_row_limit

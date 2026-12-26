@@ -55,8 +55,11 @@ pub fn build_s3_provider(
         store: (!conn.anonymous).then(|| store.clone()),
         base,
         region,
+        bucket: conn.bucket.clone(),
     };
-    Ok(ObjectStoreProvider::new(store).with_versioning(versioning))
+    Ok(ObjectStoreProvider::new(store)
+        .with_versioning(versioning)
+        .with_store_name(conn.store_name()))
 }
 
 #[cfg(test)]

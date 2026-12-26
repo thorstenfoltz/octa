@@ -30,6 +30,7 @@ fn env(libraries: Vec<Library>, db: Vec<DbConnection>) -> LibraryEnv {
         row_cap: usize::MAX,
         reuse_minutes: 0,
         list_cap: usize::MAX,
+        direct_from: u64::MAX,
         parquet: Default::default(),
         gui: false,
         connect: None,
@@ -813,17 +814,15 @@ fn a_job_runs_what_reads_the_servers_answer_and_hands_it_back() {
     let sql = "SELECT g, count(*) AS n FROM wh.orders GROUP BY g ORDER BY g";
     let ws = SqlWorkspace::new().unwrap();
     let prepare = Prepare::new(e, sql).unwrap();
-    let (job, _) = ws
-        .run_job(
-            None,
-            Some(prepare),
-            Some(crate::sql::JobQuery {
-                sql: sql.to_string(),
-                page_rows: 100,
-                slot: 7,
-            }),
-        )
-        .unwrap();
+    let (job, _) = ws.run_job(
+        None,
+        Some(prepare),
+        Some(crate::sql::JobQuery {
+            sql: sql.to_string(),
+            page_rows: 100,
+            slot: 7,
+        }),
+    );
     let done = job();
     let ran = done.ran.expect("rewritten");
     assert!(ran.contains("__octa_push_"), "{ran}");

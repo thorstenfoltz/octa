@@ -150,8 +150,13 @@ const TEXT_WIDTH: usize = 2045;
 fn variable_type_for_column(table: &DataTable, col: usize) -> Result<VariableType> {
     let ColumnInfo { name, data_type } = &table.columns[col];
     let cells = || (0..table.row_count()).filter_map(|r| table.get(r, col));
+    // The two number types with decimals keep their top values for missing too.
+    let floats_all = |fit: fn(f64) -> bool| {
+        cells().all(|c| !matches!(c, CellValue::Float(f) if f.is_finite() && !fit(*f)))
+    };
     if (data_type == "Boolean" || crate::data::is_numeric_data_type(data_type))
         && super::fits_floats(table, col)
+        && floats_all(|f| f < 2f64.powi(1023))
     {
         let whole = cells().all(|c| !matches!(c, CellValue::Float(_)));
         let within = |min: i64, max: i64| {
@@ -167,7 +172,11 @@ fn variable_type_for_column(table: &DataTable, col: usize) -> Result<VariableTyp
             0 if within(-127, 100) => VariableType::Byte,
             0..=1 if within(-32_767, 32_740) => VariableType::Int,
             0..=2 if within(-2_147_483_647, 2_147_483_620) => VariableType::Long,
-            _ if matches!(data_type.as_str(), "Float16" | "Float32") => VariableType::Float,
+            _ if matches!(data_type.as_str(), "Float16" | "Float32")
+                && floats_all(|f| f.abs() < 2f64.powi(127)) =>
+            {
+                VariableType::Float
+            }
             _ => VariableType::Double,
         });
     }
@@ -411,8 +420,8 @@ impl Clock {
         };
         let midnight = STATA_EPOCH.and_time(chrono::NaiveTime::MIN);
         match self {
-            Clock::Days => STATA_EPOCH
-                .checked_add_signed(chrono::Duration::days(count as i64))
+            Clock::Days => chrono::Duration::try_days(count as i64)
+                .and_then(|days| STATA_EPOCH.checked_add_signed(days))
                 .map_or_else(
                     || value.clone(),
                     |d| CellValue::Date(d.format("%Y-%m-%d").to_string()),

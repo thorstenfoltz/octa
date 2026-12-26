@@ -19,6 +19,7 @@ use crate::data::DataTable;
 use crate::data::folder_compare::FileEntry;
 use crate::data::folder_compare::scan::{FolderSource, Root, cloud_prefix, list};
 use crate::db::{Charge, DbConnection, DbConnector, DbEngine};
+use crate::formats::damage;
 use crate::i18n::t;
 use crate::ui::settings::AppSettings;
 use crate::ui::status_bar::{format_number, human_size};
@@ -882,17 +883,30 @@ pub fn each_file(
                 let status = match r {
                     None => Status::Failed(t("run.read_crashed")),
                     Some(Err(err)) => Status::Failed(format!("{err:#}")),
-                    Some(Ok(tables)) => match work(&FileRef { folder, entry: e }, tables) {
-                        Ok(None) => Status::Done,
-                        Ok(Some(note)) => Status::Partly(note),
-                        Err(err) => Status::Failed(format!("{err:#}")),
-                    },
+                    Some(Ok(tables)) => {
+                        // A damaged file was read as far as it goes.
+                        let damage = tables.iter().find_map(|(_, t)| damage::note(t));
+                        match work(&FileRef { folder, entry: e }, tables) {
+                            Ok(note) => match (damage, note) {
+                                (None, None) => Status::Done,
+                                (Some(damage), Some(note)) => {
+                                    Status::Partly(format!("{damage} {note}"))
+                                }
+                                (damage, note) => {
+                                    Status::Partly(damage.or(note).unwrap_or_default())
+                                }
+                            },
+                            Err(err) => Status::Failed(format!("{err:#}")),
+                        }
+                    }
                 };
                 done += 1;
                 out.push(at(&e.rel_path, status));
             }
         }
     }
+    // Said per file above.
+    crate::formats::partial_reads::take_damage();
     progress(done, total, "");
     out
 }

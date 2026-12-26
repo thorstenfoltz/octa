@@ -141,9 +141,15 @@ impl KeyCombo {
     ///
     /// Always false while the Settings dialog is recording a new binding: the
     /// key press belongs to the grid then, not to whatever currently owns it.
+    ///
+    /// Asks which modifiers each press came with, not which are down when the
+    /// frame ends: a quick Ctrl+K during a slow frame has let go of Ctrl by
+    /// then.
     pub fn triggered(&self, input: &egui::InputState) -> bool {
-        self.key
-            .is_some_and(|key| self.matches(key, input.modifiers) && input.key_pressed(key))
+        input.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                if self.matches(*key, *modifiers))
+        })
     }
 
     /// Whether a press of `key` with `m` held is this combination, by the
@@ -516,6 +522,9 @@ pub enum ShortcutAction {
     /// Export the open database table's schema to files. Also the
     /// Databases sidebar's schema menu **Export tables...**.
     OpenDbExport,
+    /// Load the cloud file of the active tab into a database table. Also the
+    /// Cloud sidebar's file menu **Load into database...**.
+    LoadIntoDatabase,
     OpenTestData,
     /// Open the Report dialog. Also **File -> Report...**.
     OpenReport,
@@ -697,6 +706,9 @@ pub enum ShortcutAction {
     /// Open the "Report AI content" dialog. Also
     /// **Help -> Report AI content...**.
     OpenAiReport,
+    /// Open the window with this computer's IPv4 and IPv6 addresses. Also
+    /// **Help -> My IP address...** and a button beside Test connection.
+    OpenMyAddress,
     /// Toggle the cloud-storage sidebar. Also **File -> Cloud/SFTP connections**.
     ToggleCloudBrowser,
     /// Toggle the databases sidebar. Also **File -> Databases**.
@@ -729,6 +741,67 @@ pub enum ShortcutAction {
     ChooseRecipeKey,
     /// View -> Tab memory... (what each open tab is holding).
     OpenTabMemory,
+    // The commands below are menu entries and nothing else: picking one, or a
+    // key bound to it, makes the menu's own choice
+    // (`app::toolbar_handler::commands`).
+    /// Columns -> Insert column...
+    InsertColumn,
+    /// Columns -> Delete columns...
+    DeleteColumns,
+    /// Columns -> Detect dates
+    DetectDates,
+    /// Columns -> Fix duplicate names...
+    FixDuplicateNames,
+    /// Columns -> Move column left / right
+    MoveColumnLeft,
+    MoveColumnRight,
+    /// Columns -> Sort columns A -> Z / Z -> A
+    SortColumnsAsc,
+    SortColumnsDesc,
+    /// Columns -> Show hidden columns
+    ShowHiddenColumns,
+    /// Edit -> Move row up / down
+    MoveRowUp,
+    MoveRowDown,
+    /// Edit -> Parse in new tab -> Cell / Row / Column / Whole table
+    ParseCell,
+    ParseRow,
+    ParseColumn,
+    ParseTable,
+    /// Edit -> Sort rows: by the selected cell's column
+    SortRowsAsc,
+    SortRowsDesc,
+    /// Edit -> Mark -> Clear / Clear all marks
+    ClearMark,
+    ClearAllMarks,
+    /// Edit -> First row is header
+    FirstRowIsHeader,
+    /// Edit -> Discard all edits
+    DiscardEdits,
+    /// View -> the views, each by its own name
+    ViewTable,
+    ViewRaw,
+    ViewMarkdown,
+    ViewNotebook,
+    ViewEpub,
+    ViewMap,
+    ViewRecord,
+    ViewTimeline,
+    ViewJsonTree,
+    ViewYamlTree,
+    /// View -> Compare with...
+    CompareWith,
+    /// View -> Show invisible characters
+    ToggleInvisibles,
+    /// File -> Close directory
+    CloseDirectory,
+    /// Help -> Check for updates..., or Updates in the Microsoft Store... in
+    /// a copy from there: the menu shows one of the two, in the same place.
+    CheckForUpdates,
+    /// Help -> Export debug report
+    ExportDebugReport,
+    /// Help -> About...
+    ShowAbout,
     /// A caret on the line above, in the Raw, Markdown and SQL editors.
     /// Handled by `view_modes::multi_cursor`, not `handle_shortcuts`; so are
     /// the two below.
@@ -860,6 +933,7 @@ impl ShortcutAction {
             Self::OpenGitCompare => "Compare with git version...",
             Self::ExplainFile => "Explain this file",
             Self::OpenAiReport => "Report AI content...",
+            Self::OpenMyAddress => "My IP address...",
             Self::ToggleCloudBrowser => "Toggle cloud panel",
             Self::ToggleDbBrowser => "Toggle databases panel",
             Self::ToggleSplitView => "Split view",
@@ -872,6 +946,7 @@ impl ShortcutAction {
             Self::OpenFileVersions => "Earlier versions...",
             Self::ClearRecentFiles => "Clear recent files",
             Self::OpenDbExport => "Export database tables...",
+            Self::LoadIntoDatabase => "Load into database...",
             Self::OpenTestData => "Generate test data...",
             Self::OpenReport => "Report...",
             Self::OpenSepa => "SEPA transfer file...",
@@ -929,6 +1004,43 @@ impl ShortcutAction {
             Self::ApplyRecipe => "Apply recipe...",
             Self::ChooseRecipeKey => "Choose recipe ID column...",
             Self::OpenTabMemory => "Tab memory...",
+            Self::InsertColumn => "Insert column...",
+            Self::DeleteColumns => "Delete columns...",
+            Self::DetectDates => "Detect dates",
+            Self::FixDuplicateNames => "Fix duplicate names...",
+            Self::MoveColumnLeft => "Move column left",
+            Self::MoveColumnRight => "Move column right",
+            Self::SortColumnsAsc => "Sort columns A -> Z",
+            Self::SortColumnsDesc => "Sort columns Z -> A",
+            Self::ShowHiddenColumns => "Show hidden columns",
+            Self::MoveRowUp => "Move row up",
+            Self::MoveRowDown => "Move row down",
+            Self::ParseCell => "Parse in new tab: Cell...",
+            Self::ParseRow => "Parse in new tab: Row...",
+            Self::ParseColumn => "Parse in new tab: Column...",
+            Self::ParseTable => "Parse in new tab: Whole table...",
+            Self::SortRowsAsc => "Sort rows A -> Z",
+            Self::SortRowsDesc => "Sort rows Z -> A",
+            Self::ClearMark => "Clear mark",
+            Self::ClearAllMarks => "Clear all marks",
+            Self::FirstRowIsHeader => "First row is header",
+            Self::DiscardEdits => "Discard all edits",
+            Self::ViewTable => "Table view",
+            Self::ViewRaw => "Raw text",
+            Self::ViewMarkdown => "Markdown view",
+            Self::ViewNotebook => "Notebook view",
+            Self::ViewEpub => "EPUB reader",
+            Self::ViewMap => "Map view",
+            Self::ViewRecord => "Record view",
+            Self::ViewTimeline => "Timeline",
+            Self::ViewJsonTree => "JSON tree",
+            Self::ViewYamlTree => "YAML tree",
+            Self::CompareWith => "Compare with...",
+            Self::ToggleInvisibles => "Show invisible characters",
+            Self::CloseDirectory => "Close directory",
+            Self::CheckForUpdates => "Check for updates...",
+            Self::ExportDebugReport => "Export debug report",
+            Self::ShowAbout => "About...",
             Self::AddCaretAbove => "Add a caret above",
             Self::AddCaretBelow => "Add a caret below",
             Self::CaretsAtLineEnds => "A caret at the end of each line",
@@ -1098,6 +1210,43 @@ impl ShortcutAction {
             Self::ApplyRecipe => KeyCombo::UNBOUND,
             Self::ChooseRecipeKey => KeyCombo::UNBOUND,
             Self::OpenTabMemory => KeyCombo::UNBOUND,
+            Self::InsertColumn
+            | Self::DeleteColumns
+            | Self::DetectDates
+            | Self::FixDuplicateNames
+            | Self::MoveColumnLeft
+            | Self::MoveColumnRight
+            | Self::SortColumnsAsc
+            | Self::SortColumnsDesc
+            | Self::ShowHiddenColumns
+            | Self::MoveRowUp
+            | Self::MoveRowDown
+            | Self::ParseCell
+            | Self::ParseRow
+            | Self::ParseColumn
+            | Self::ParseTable
+            | Self::SortRowsAsc
+            | Self::SortRowsDesc
+            | Self::ClearMark
+            | Self::ClearAllMarks
+            | Self::FirstRowIsHeader
+            | Self::DiscardEdits
+            | Self::ViewTable
+            | Self::ViewRaw
+            | Self::ViewMarkdown
+            | Self::ViewNotebook
+            | Self::ViewEpub
+            | Self::ViewMap
+            | Self::ViewRecord
+            | Self::ViewTimeline
+            | Self::ViewJsonTree
+            | Self::ViewYamlTree
+            | Self::CompareWith
+            | Self::ToggleInvisibles
+            | Self::CloseDirectory
+            | Self::CheckForUpdates
+            | Self::ExportDebugReport
+            | Self::ShowAbout => KeyCombo::UNBOUND,
             // VS Code's keys on Linux. Not Ctrl+Alt+Up/Down: GNOME switches
             // workspaces on those.
             Self::AddCaretAbove => KeyCombo::shift_alt(Key::ArrowUp),
@@ -1133,6 +1282,7 @@ impl ShortcutAction {
             | Self::OpenGitCompare
             | Self::ExplainFile
             | Self::OpenAiReport
+            | Self::OpenMyAddress
             | Self::ToggleCloudBrowser
             | Self::ToggleDbBrowser
             | Self::ToggleSplitView
@@ -1161,6 +1311,7 @@ impl ShortcutAction {
             Self::OpenFileVersions => KeyCombo::UNBOUND,
             Self::ClearRecentFiles => KeyCombo::UNBOUND,
             Self::OpenDbExport => KeyCombo::UNBOUND,
+            Self::LoadIntoDatabase => KeyCombo::UNBOUND,
             Self::Libraries => KeyCombo::UNBOUND,
             Self::OpenTestData => KeyCombo::UNBOUND,
             Self::OpenReport => KeyCombo::UNBOUND,
@@ -1269,7 +1420,8 @@ impl ShortcutAction {
             | Self::QuitApp
             | Self::ExportPdf
             | Self::ClearRecentFiles
-            | Self::OpenDirectory => G::File,
+            | Self::OpenDirectory
+            | Self::CloseDirectory => G::File,
             Self::NextTab
             | Self::PrevTab
             | Self::RenameActiveTab
@@ -1305,9 +1457,22 @@ impl ShortcutAction {
             | Self::DuplicateRow
             | Self::DeleteRow
             | Self::Undo
-            | Self::Redo => G::Editing,
+            | Self::Redo
+            | Self::InsertColumn
+            | Self::DeleteColumns
+            | Self::DetectDates
+            | Self::MoveColumnLeft
+            | Self::MoveColumnRight
+            | Self::SortColumnsAsc
+            | Self::SortColumnsDesc
+            | Self::MoveRowUp
+            | Self::MoveRowDown
+            | Self::SortRowsAsc
+            | Self::SortRowsDesc
+            | Self::FirstRowIsHeader
+            | Self::DiscardEdits => G::Editing,
             Self::Copy | Self::Cut | Self::Paste => G::Clipboard,
-            Self::Mark | Self::FilterToMarked => G::Marking,
+            Self::Mark | Self::FilterToMarked | Self::ClearMark | Self::ClearAllMarks => G::Marking,
             Self::AddBookmark => G::Navigation,
             Self::UppercaseSelection | Self::LowercaseSelection => G::TextCase,
             Self::ZoomIn | Self::ZoomOut | Self::ZoomReset => G::Zoom,
@@ -1331,6 +1496,19 @@ impl ShortcutAction {
             | Self::AddSplitPane
             | Self::RemoveSplitPane
             | Self::ToggleColumnNavigator
+            | Self::ShowHiddenColumns
+            | Self::ViewTable
+            | Self::ViewRaw
+            | Self::ViewMarkdown
+            | Self::ViewNotebook
+            | Self::ViewEpub
+            | Self::ViewMap
+            | Self::ViewRecord
+            | Self::ViewTimeline
+            | Self::ViewJsonTree
+            | Self::ViewYamlTree
+            | Self::CompareWith
+            | Self::ToggleInvisibles
             | Self::FindCommand => G::View,
             Self::ToggleEditAudit
             | Self::ToggleRecipePanel
@@ -1389,6 +1567,7 @@ impl ShortcutAction {
             | Self::OpenMergeVersions
             | Self::OpenFileVersions
             | Self::OpenDbExport
+            | Self::LoadIntoDatabase
             | Self::Libraries
             | Self::OpenTestData
             | Self::OpenReport
@@ -1431,7 +1610,16 @@ impl ShortcutAction {
             | Self::OpenTimeCalc
             | Self::OpenGitCompare
             | Self::ExplainFile
-            | Self::OpenAiReport => G::Dialogs,
+            | Self::OpenAiReport
+            | Self::OpenMyAddress
+            | Self::FixDuplicateNames
+            | Self::ParseCell
+            | Self::ParseRow
+            | Self::ParseColumn
+            | Self::ParseTable
+            | Self::CheckForUpdates
+            | Self::ExportDebugReport
+            | Self::ShowAbout => G::Dialogs,
         }
     }
 }
@@ -1584,6 +1772,7 @@ impl ShortcutAction {
             Self::OpenGitCompare => "view_menu.compare_git",
             Self::ExplainFile => "chat.explain",
             Self::OpenAiReport => "ai_report.menu",
+            Self::OpenMyAddress => "my_address.menu",
             Self::ToggleCloudBrowser => "file_menu.cloud_connections",
             Self::ToggleDbBrowser => "file_menu.databases",
             Self::ToggleSplitView => "view_menu.split",
@@ -1595,6 +1784,7 @@ impl ShortcutAction {
             Self::OpenMergeVersions => "file_menu.merge_versions",
             Self::OpenFileVersions => "file_menu.versions",
             Self::OpenDbExport => "command.open_db_export",
+            Self::LoadIntoDatabase => "cloud.load_into_db",
             Self::OpenTestData => "testdata.menu",
             Self::OpenReport => "file_menu.report",
             Self::OpenSepa => "sepa.menu",
@@ -1649,6 +1839,45 @@ impl ShortcutAction {
             Self::ApplyRecipe => "edit_menu.apply_recipe",
             Self::ChooseRecipeKey => "recipe.choose_key",
             Self::OpenTabMemory => "tabmem.menu",
+            Self::InsertColumn => "toolbar.insert_column",
+            Self::DeleteColumns => "header.delete_columns",
+            Self::DetectDates => "detect_dates.menu",
+            Self::FixDuplicateNames => "edit_menu.fix_duplicate_cols",
+            Self::MoveColumnLeft => "edit_menu.move_col_left",
+            Self::MoveColumnRight => "edit_menu.move_col_right",
+            Self::SortColumnsAsc => "edit_menu.sort_cols_asc",
+            Self::SortColumnsDesc => "edit_menu.sort_cols_desc",
+            Self::ShowHiddenColumns => "edit_menu.show_hidden_columns",
+            Self::MoveRowUp => "edit_menu.move_row_up",
+            Self::MoveRowDown => "edit_menu.move_row_down",
+            Self::SortRowsAsc => "command.sort_rows_asc",
+            Self::SortRowsDesc => "command.sort_rows_desc",
+            Self::ClearMark => "command.clear_mark",
+            Self::ClearAllMarks => "edit_menu.clear_all_marks",
+            Self::FirstRowIsHeader => "edit_menu.first_row_is_header",
+            Self::DiscardEdits => "edit_menu.discard_all_edits",
+            Self::ViewTable => "view_menu.table",
+            Self::ViewRaw => "view_menu.raw",
+            Self::ViewMarkdown => "view_menu.markdown",
+            Self::ViewNotebook => "view_menu.notebook",
+            Self::ViewEpub => "view_menu.epub",
+            Self::ViewMap => "view_menu.map",
+            Self::ViewRecord => "view_menu.record",
+            Self::ViewTimeline => "view_menu.timeline",
+            Self::ViewJsonTree => "view_menu.json_tree",
+            Self::ViewYamlTree => "view_menu.yaml_tree",
+            Self::CompareWith => "view_menu.compare_with",
+            Self::ToggleInvisibles => "view_menu.show_invisibles",
+            Self::CloseDirectory => "file_menu.close_directory",
+            Self::CheckForUpdates if crate::platform::is_store_packaged() => {
+                "help_menu.store_updates"
+            }
+            Self::CheckForUpdates => "help_menu.check_updates",
+            Self::ExportDebugReport => "diagnostics.menu_export",
+            Self::ShowAbout => "help_menu.about",
+            Self::ParseCell | Self::ParseRow | Self::ParseColumn | Self::ParseTable => {
+                "edit_menu.parse_in_new_tab"
+            }
             Self::AddCaretAbove => "command.add_caret_above",
             Self::AddCaretBelow => "command.add_caret_below",
             Self::CaretsAtLineEnds => "command.carets_at_line_ends",
@@ -1657,7 +1886,17 @@ impl ShortcutAction {
 
     /// The command's name in the user's language.
     pub fn display_name(self) -> String {
-        crate::i18n::t(self.name_key())
+        let name = crate::i18n::t(self.name_key());
+        // The four choices of one submenu, each needing its name to be told
+        // from the others.
+        let choice = match self {
+            Self::ParseCell => "edit_menu.scope_cell",
+            Self::ParseRow => "edit_menu.scope_row",
+            Self::ParseColumn => "edit_menu.scope_column",
+            Self::ParseTable => "edit_menu.scope_table",
+            _ => return name,
+        };
+        format!("{name}: {}", crate::i18n::t(choice))
     }
 
     /// Where the command lives: the top menu holding it (a `menu.*` key),
@@ -1690,7 +1929,8 @@ impl ShortcutAction {
             | Self::OpenReport
             | Self::OpenSepa
             | Self::OpenHarmonise
-            | Self::OpenTableFolder => "menu.file",
+            | Self::OpenTableFolder
+            | Self::CloseDirectory => "menu.file",
             Self::DeleteRow
             | Self::InsertRowBelow
             | Self::Mark
@@ -1708,7 +1948,19 @@ impl ShortcutAction {
             | Self::FillSeries
             | Self::ToggleEditAudit
             | Self::ToggleRecipePanel
-            | Self::ApplyRecipe => "menu.edit",
+            | Self::ApplyRecipe
+            | Self::MoveRowUp
+            | Self::MoveRowDown
+            | Self::ParseCell
+            | Self::ParseRow
+            | Self::ParseColumn
+            | Self::ParseTable
+            | Self::SortRowsAsc
+            | Self::SortRowsDesc
+            | Self::ClearMark
+            | Self::ClearAllMarks
+            | Self::FirstRowIsHeader
+            | Self::DiscardEdits => "menu.edit",
             Self::OpenColumnFilter
             | Self::OpenConditionalFormat
             | Self::OpenConditionalColumn
@@ -1722,7 +1974,16 @@ impl ShortcutAction {
             | Self::OpenRetypeColumn
             | Self::OpenRenameColumns
             | Self::HideSelectedColumns
-            | Self::ToggleColumnNavigator => "menu.columns",
+            | Self::ToggleColumnNavigator
+            | Self::InsertColumn
+            | Self::DeleteColumns
+            | Self::DetectDates
+            | Self::FixDuplicateNames
+            | Self::MoveColumnLeft
+            | Self::MoveColumnRight
+            | Self::SortColumnsAsc
+            | Self::SortColumnsDesc
+            | Self::ShowHiddenColumns => "menu.columns",
             Self::FindDuplicates
             | Self::OpenFuzzyDuplicates
             | Self::OpenTransform
@@ -1776,7 +2037,13 @@ impl ShortcutAction {
             | Self::OpenPii
             | Self::OpenPiiMap
             | Self::OpenQualityReport => "menu.analyse",
-            Self::OpenSettings | Self::OpenDocumentation | Self::OpenAiReport => "menu.help",
+            Self::OpenSettings
+            | Self::OpenDocumentation
+            | Self::OpenAiReport
+            | Self::OpenMyAddress
+            | Self::CheckForUpdates
+            | Self::ExportDebugReport
+            | Self::ShowAbout => "menu.help",
             Self::FocusSearch | Self::ToggleFindReplace | Self::MultiSearch | Self::FindCommand => {
                 "menu.search"
             }
@@ -1796,7 +2063,19 @@ impl ShortcutAction {
             | Self::TileSideBySide
             | Self::TileStacked
             | Self::TileGrid
-            | Self::Untile => "menu.view",
+            | Self::Untile
+            | Self::ViewTable
+            | Self::ViewRaw
+            | Self::ViewMarkdown
+            | Self::ViewNotebook
+            | Self::ViewEpub
+            | Self::ViewMap
+            | Self::ViewRecord
+            | Self::ViewTimeline
+            | Self::ViewJsonTree
+            | Self::ViewYamlTree
+            | Self::CompareWith
+            | Self::ToggleInvisibles => "menu.view",
             _ => self.group().i18n_key(),
         }
     }

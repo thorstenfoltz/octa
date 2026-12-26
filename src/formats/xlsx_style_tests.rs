@@ -195,6 +195,17 @@ fn sheet_names_obey_excel_rules() {
     assert_eq!(sanitize_sheet_name(&long, &mut taken).chars().count(), 31);
     // Empty becomes a default rather than an invalid workbook.
     assert_eq!(sanitize_sheet_name("   ", &mut taken), "Sheet");
+    // An apostrophe is fine inside a name and refused at either end.
+    assert_eq!(sanitize_sheet_name("'70s hits'", &mut taken), "_70s hits_");
+    assert_eq!(
+        sanitize_sheet_name("Rock 'n' Roll", &mut taken),
+        "Rock 'n' Roll"
+    );
+    assert_eq!(sanitize_sheet_name("''", &mut taken), "__");
+    assert_eq!(sanitize_sheet_name("history", &mut taken), "history_");
+    // A cut can put one at the end.
+    let cut_at_one = format!("{}'s", "x".repeat(30));
+    assert!(sanitize_sheet_name(&cut_at_one, &mut taken).ends_with("x_"));
     // Collisions are numbered in input order.
     assert_eq!(sanitize_sheet_name("Sales", &mut taken), "Sales_2");
     assert_eq!(sanitize_sheet_name("Sales", &mut taken), "Sales_3");

@@ -41,8 +41,9 @@ format left out and named on standard error. A URL or cloud object is downloaded
 file and read as usual. Cloud credentials come from a saved cloud
 connection covering the URL, otherwise from the ambient chain (`AWS_*`
 environment variables, a cached SSO session, `az login`, Google
-application default credentials). Cloud objects are read-only here:
-output still goes to a local path. See *Pipelines* and *Reading from a
+application default credentials). Output goes to a local path. Only
+*--cloud-put*, *--cloud-copy*, *--cloud-move* and *--db-export-tables* with a
+cloud *--out-dir* write to the cloud. See *Pipelines* and *Reading from a
 URL* under EXAMPLES.
 
 *octa --help* prints the flag list, and *octa --help-all* adds worked
@@ -921,8 +922,9 @@ min = 0
     Key column(s), comma-separated or repeated.
 
   *--merge-prefer* _N_;;
-    Settle every conflict in favour of version _N_ (1 = the first file
-    given to *--merge*).
+    Settle the conflicts in favour of version _N_ (1 = the first file
+    given to *--merge*). One about a row or column that version does not
+    have stays open.
 
   *--merge-out* _FILE_;;
     Write the result to _FILE_ instead of stdout.
@@ -1177,7 +1179,8 @@ by the group:
   listed.
 
 *--db-tables* *--db* _CONNECTION_ [*--db-catalog* _NAME_]::
-  List every schema and table of the connection as a two-column table.
+  List every schema and table of the connection, with a last column
+  _kind_ that says table or view.
   On Trino, Snowflake, Databricks and BigQuery, which have a catalog
   level above the schema, the catalogs themselves are listed unless
   *--db-catalog* names one.
@@ -1275,10 +1278,14 @@ by the group:
 *--db-export* _SCHEMA_ *--db* _CONNECTION_ *--out-dir* _DIR_ [*--to* _EXT_] [*--db-export-tables* _T1_,_T2_] [*--overwrite*]::
   Export the tables of _SCHEMA_ into *--out-dir*, one file per table
   named after it. *--to* picks *parquet* (default), *csv*, *tsv* or
-  *jsonl*. Each table is read page by page, so its size does not
+  *jsonl*. Each table is read with one query, its rows written as they arrive, so its size does not
   matter. A file that is already there is skipped unless *--overwrite*.
   One failed table does not stop the rest; the exit code is 1 if any
   failed. On a three-level engine name the catalog with *--db-catalog*.
+  *--out-dir* may be a cloud folder (`s3://bucket/exports/`, `az://`,
+  `gs://`, `sftp://`): each file is written locally first and uploaded
+  once complete, with the credentials any cloud address on the command
+  line uses.
 
   *--db-export-tables* _T1_,_T2_;;
     Tables to export, comma separated. Default: every table of the
@@ -1331,13 +1338,16 @@ the ambient chain.
   *--to* URL. Within one bucket the backend copies server-side (an SFTP
   server streams, having no copy of its own); across buckets, accounts or
   providers the object is streamed in blocks, so object size does not
-  drive memory. At most 10,000 objects per run. With *--version-id* it
+  drive memory. Run again, a folder copy leaves out the objects that
+  already arrived unchanged (same size, written after the source last
+  changed), so a stopped one goes on where it stopped. With *--version-id* it
   copies that stored version of one file; onto the file's own URL that
   restores it, and the bucket keeps the replaced content as a version.
 
 *--cloud-move* _URL_ *--to* _URL_::
   Like *--cloud-copy*, then delete the source. Object stores have no
-  rename. The delete runs only after every copy succeeded.
+  rename. In a folder each object is deleted at the source as soon as it
+  has arrived, so a stopped move, run again, goes on with the rest.
 
 *--cloud-delete* _URL_ [*--recursive*]::
   Delete a cloud object, or a whole prefix with *--recursive*. Cannot be
@@ -1401,10 +1411,12 @@ the ambient chain.
   instead of host, which then only names the certificate). MongoDB also
   takes srv (true for a mongodb+srv address, as MongoDB Atlas gives it;
   host is then the seed list name and port is not used) and authsource
-  (the database the user was created in, default admin). BigQuery also
-  takes billing_project (the project queries run in and are billed to;
-  default the database project, which a public dataset such as
-  bigquery-public-data cannot be). Elasticsearch, OpenSearch and
+  (the database the user was created in, default admin). On BigQuery
+  database is your own project, which runs every query and pays for it;
+  BigQuery also takes also_show (more projects for the tree, such as
+  bigquery-public-data, several separated by ;). The older
+  billing_project is still read: that project becomes database and the
+  given database goes under also_show. Elasticsearch, OpenSearch and
   ClickHouse also take password_over_http (true to send the password or API key over a
   plain http:// address to another computer, on a network you trust;
   refused otherwise). A spec value
@@ -1676,7 +1688,7 @@ row groups fall back to a DuckDB-backed reader automatically.
 
 *--encoding* _NAME_::
   Character set of every CSV, TSV, text or fixed-width file written by
-  *--convert*, *--batch-convert*, *--harmonise* and *--db-export*:
+  *--convert*, *--batch-convert*, *--harmonise-schema* and *--db-export*:
   *utf-8* (the default), *utf-8-bom* (UTF-8 for Excel), *utf-16le*, *utf-16be* (big-endian), *windows-1252*, *iso-8859-15*, *windows-1250*, *windows-1251*, *windows-1253*, *windows-1254*, *windows-1257*, *shift_jis*, *gb18030*, *big5*, *euc-kr*, or any other WHATWG label. Omitted, the character set saved in
   *Settings -> Saving files -> Write options* is used, or UTF-8 when
   nothing is saved. Tables printed to standard output stay UTF-8. When
@@ -2191,7 +2203,8 @@ not restricted: reading from `localhost:8000` is a normal thing to ask for.
   The text recognition models, once downloaded.
 
 `__<settings folder>__/backups/`::
-  Copies of a settings.toml that could not be read, the newest five.
+  Copies of a settings.toml, or another of Octa's own files, that could not be
+  read, the newest five of each.
 
 == See also
 

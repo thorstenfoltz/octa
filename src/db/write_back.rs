@@ -270,15 +270,12 @@ impl DbWriteBackReport {
     /// the database computes), and rows whose server row is gone leave the
     /// tab. Call it with the edits applied, before re-baselining.
     pub fn apply_to(&self, table: &mut DataTable, columns: &[String]) {
-        let row_of = |t: &DataTable, tag: i64| {
-            t.db_meta
-                .as_ref()?
-                .row_tags
-                .iter()
-                .position(|x| *x == Some(tag))
-        };
+        let place: HashMap<i64, usize> = (table.db_meta.iter())
+            .flat_map(|meta| meta.row_tags.iter().enumerate())
+            .filter_map(|(r, tag)| Some(((*tag)?, r)))
+            .collect();
         for (tag, row) in &self.merged {
-            let Some(r) = row_of(table, *tag) else {
+            let Some(&r) = place.get(tag) else {
                 continue;
             };
             for (name, v) in columns.iter().zip(row) {
@@ -287,12 +284,15 @@ impl DbWriteBackReport {
                 }
             }
         }
-        for &tag in &self.gone {
-            if let Some(r) = row_of(table, tag) {
-                table.delete_row(r);
-                // The server dropped it, not the user: nothing to undo.
-                table.undo_stack.pop();
-            }
+        let gone: Vec<usize> = (self.gone.iter())
+            .filter_map(|tag| place.get(tag).copied())
+            .collect();
+        if !gone.is_empty() {
+            table.delete_rows(&gone);
+            // The server dropped them, not the user: nothing to undo. Nor does
+            // the rest of the history hold, which names rows by place.
+            table.undo_stack.clear();
+            table.redo_stack.clear();
         }
     }
 }

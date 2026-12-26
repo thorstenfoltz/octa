@@ -199,3 +199,38 @@ fn an_empty_search_replaces_nothing() {
     let m = RowMatcher::with_options("", SearchMode::Plain, false, false);
     assert_eq!(m.replace_all("abc", "x"), "abc");
 }
+
+/// The short way for plain letters finds what lower-casing the text finds.
+#[test]
+fn a_plain_search_ignores_case_in_any_text() {
+    let texts = [
+        "",
+        "Foo",
+        "a FOO b",
+        "F\u{f6}o",
+        "\u{130}x",
+        "\u{212a}",
+        "k",
+        "stra\u{df}e",
+        "STRASSE",
+    ];
+    for query in [
+        "",
+        "foo",
+        "FOO",
+        "o",
+        "\u{f6}",
+        "\u{d6}",
+        "k",
+        "\u{212a}",
+        "\u{df}",
+        "ss",
+        "longer than any text",
+    ] {
+        let m = RowMatcher::new(query, SearchMode::Plain);
+        for text in texts {
+            let expected = text.to_lowercase().contains(&query.to_lowercase());
+            assert_eq!(m.matches(text), expected, "{query:?} in {text:?}");
+        }
+    }
+}

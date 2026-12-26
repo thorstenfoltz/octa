@@ -169,6 +169,14 @@ impl DbConnector for LabelledConnector {
         let r = self.inner.list_tables(catalog, schema);
         self.label(r)
     }
+    fn list_tables_with_kind(
+        &mut self,
+        catalog: Option<&str>,
+        schema: &str,
+    ) -> anyhow::Result<Vec<(String, super::overview::TableKind)>> {
+        let r = self.inner.list_tables_with_kind(catalog, schema);
+        self.label(r)
+    }
     fn query(&mut self, sql: &str) -> anyhow::Result<DataTable> {
         // Every engine marks its DECIMAL columns; here they get their width.
         let r = self.inner.query(sql).map(|mut t| {

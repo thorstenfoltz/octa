@@ -15,9 +15,14 @@ octa --detect-pii FILE [--pii-sample N] [-f tsv|json|csv]
 Each column is scored on two clues: its **header** (email, name, gender,
 country, birthdate, ip, ...) and its **values** (email, phone, IP, credit
 card, IBAN, SSN, date, postal-code shapes). A strong value pattern alone, or
-a matching header alone, reaches 0.5; together they score highest. So name,
+a matching header alone, reaches 0.6; together they score highest. So name,
 gender and country columns are caught from the header, while a plain number
 column like `salary` is left alone.
+
+Digits alone are not enough. A card number and an IBAN must pass their check
+digits, and digits count as a phone number when they are written like one
+(`+49 30 123456`, `(030) 12 34 56`) or when the header says phone. So amounts,
+coordinates, barcodes and order numbers stay out.
 
 ## Output
 

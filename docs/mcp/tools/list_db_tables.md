@@ -21,15 +21,18 @@ Read-only, and kept when the server runs with `--mcp-read-only`.
 ```json
 {
   "connection": "prod",
-  "engine": "PostgreSQL",
-  "schemas": ["public", "reporting"],
+  "kind": "tables",
+  "count": 3,
   "tables": [
     { "schema": "public", "table": "customers" },
     { "schema": "public", "table": "orders" },
-    { "schema": "reporting", "table": "daily_sales" }
+    { "schema": "reporting", "table": "daily_sales", "kind": "view" }
   ]
 }
 ```
+
+A view, materialised or not, carries `kind: "view"`. An entry without `kind`
+is a table.
 
 A schema the server refuses to list (BigQuery refuses a few unlinked
 datasets of `bigquery-public-data`) leaves the others listed and is named in

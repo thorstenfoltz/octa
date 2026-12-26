@@ -95,7 +95,9 @@ Both offer the same formats:
 
 Pick **JSON** for that `.log` and it parses as JSON, tree view and all,
 exactly as though the file had been named `.json`. Log files that hold one
-JSON object per line want **JSON Lines** instead.
+JSON object per line want **JSON Lines** instead. A `.json` file with one
+object per line needs no choice: Octa opens it as JSON Lines and saves it that
+way again.
 
 This changes only how Octa reads the file. Nothing on disk is renamed or
 rewritten. Reopening re-reads from disk, so any unsaved edits in that tab

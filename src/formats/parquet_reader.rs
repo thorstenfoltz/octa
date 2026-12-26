@@ -1,5 +1,6 @@
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
+use crate::formats::damage::{self, Damage};
 use anyhow::{Result, anyhow};
 use arrow::array::*;
 use arrow::datatypes::{
@@ -73,10 +74,8 @@ impl FormatReader for ParquetReader {
     /// natively, which is the same case `read_file` hands to DuckDB (a file
     /// with more than 32,767 row groups).
     fn read_schema(&self, path: &Path) -> Result<Vec<ColumnInfo>> {
-        let Ok(builder) = File::open(path)
-            .map_err(anyhow::Error::from)
-            .and_then(|f| ParquetRecordBatchReaderBuilder::try_new(f).map_err(anyhow::Error::from))
-        else {
+        let footer = || Ok(ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?);
+        let Ok(builder) = super::guarded("Parquet", footer) else {
             return Ok(self.read_file(path)?.columns);
         };
         let schema = builder.schema();
@@ -128,10 +127,17 @@ impl FormatReader for ParquetReader {
     /// without that hard cap. Wraps a second failure with an actionable
     /// recompact hint.
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        match read_via_arrow(path) {
+        match super::guarded("Parquet", || read_via_arrow(path)) {
             Ok(table) => Ok(table),
             Err(arrow_err) => match read_via_duckdb(path) {
-                Ok(table) => Ok(table),
+                // DuckDB does not compare the checksums, which is why it reads
+                // on where they do not match.
+                Ok(mut table) => {
+                    if format!("{arrow_err:#}").contains("CRC checksum mismatch") {
+                        table.damage.push(Damage::Checksum);
+                    }
+                    Ok(table)
+                }
                 Err(duck_err) => Err(anyhow!(
                     "Parquet read failed via both arrow and DuckDB.\n  \
                      arrow error: {arrow_err:#}\n  \
@@ -240,7 +246,7 @@ fn read_via_arrow(path: &Path) -> Result<DataTable> {
     let truncated = total_file_rows > max_rows;
     let variants = variant_cells(path, builder.parquet_schema().root_schema(), 0, max_rows);
 
-    let reader = builder.with_batch_size(8192).build()?;
+    let mut reader = builder.with_batch_size(8192).with_limit(max_rows).build()?;
 
     // Pandas writes its row-index as a regular column (`__index_level_0__`
     // by default, or a named column listed under the schema's `pandas`
@@ -270,33 +276,39 @@ fn read_via_arrow(path: &Path) -> Result<DataTable> {
         })
         .collect();
 
+    // Writing the cells takes longer than decoding them: every core has a batch,
+    // and a round of them at a time keeps the file from being held twice.
+    const ROUND: usize = 64;
     let mut rows: Vec<Vec<CellValue>> = Vec::new();
-    let mut loaded = 0usize;
-
-    'outer: for batch_result in reader {
-        let batch = batch_result?;
-        let num_rows = batch.num_rows();
-
-        for row_idx in 0..num_rows {
-            if loaded >= max_rows {
-                break 'outer;
-            }
-            let mut row = Vec::with_capacity(keep_indices.len());
-            for &col_idx in &keep_indices {
-                let array = batch.column(col_idx);
-                let value = match variants.get(&col_idx) {
-                    Some(cells) => cells.get(loaded).cloned().unwrap_or(CellValue::Null),
-                    None => arrow_value_to_cell(array, row_idx),
-                };
-                row.push(value);
-            }
-            rows.push(row);
-            loaded += 1;
+    loop {
+        let mut first = rows.len();
+        let mut round = Vec::with_capacity(ROUND);
+        for batch in reader.by_ref().take(ROUND) {
+            let batch = batch?;
+            let start = first;
+            first += batch.num_rows();
+            round.push((start, batch));
         }
+        if round.is_empty() {
+            break;
+        }
+        rows.extend(
+            crate::data::on_every_core(&round, |(start, batch)| {
+                batch_rows(batch, &keep_indices, |col, row| {
+                    let cells = variants.get(&col)?;
+                    Some(cells.get(start + row).cloned().unwrap_or(CellValue::Null))
+                })
+            })
+            .into_iter()
+            .flatten(),
+        );
     }
 
     let mut table = DataTable {
         columns,
+        damage: damage::rows(total_file_rows.min(max_rows) as u64, rows.len())
+            .into_iter()
+            .collect(),
         rows,
         source_path: Some(path.to_string_lossy().to_string()),
         format_name: Some("Parquet".to_string()),
@@ -309,6 +321,20 @@ fn read_via_arrow(path: &Path) -> Result<DataTable> {
     };
     crate::data::times::settle_interval_columns(&mut table);
     Ok(table)
+}
+
+/// The rows of a batch, its columns `keep` only. `known` gives the cells Arrow
+/// does not hold.
+fn batch_rows(
+    batch: &arrow::record_batch::RecordBatch,
+    keep: &[usize],
+    known: impl Fn(usize, usize) -> Option<CellValue>,
+) -> Vec<Vec<CellValue>> {
+    let cell =
+        |col, row| known(col, row).unwrap_or_else(|| arrow_value_to_cell(batch.column(col), row));
+    (0..batch.num_rows())
+        .map(|row| keep.iter().map(|&col| cell(col, row)).collect())
+        .collect()
 }
 
 /// DuckDB-backed fallback. DuckDB's parquet reader has no i16 row-group
@@ -390,18 +416,11 @@ fn read_via_duckdb(path: &Path) -> Result<DataTable> {
             (cols, keep)
         };
 
-    let mut rows: Vec<Vec<CellValue>> = Vec::new();
-    for batch in &batches {
-        let num_rows = batch.num_rows();
-        for row_idx in 0..num_rows {
-            let mut row = Vec::with_capacity(keep_indices.len());
-            for &col_idx in &keep_indices {
-                let array = batch.column(col_idx);
-                row.push(arrow_value_to_cell(array, row_idx));
-            }
-            rows.push(row);
-        }
-    }
+    let rows: Vec<Vec<CellValue>> =
+        crate::data::on_every_core(&batches, |b| batch_rows(b, &keep_indices, |_, _| None))
+            .into_iter()
+            .flatten()
+            .collect();
 
     // The DuckDB path uses LIMIT, so we can't know the full file row count
     // cheaply. Setting total_rows = None means the UI won't show a stale

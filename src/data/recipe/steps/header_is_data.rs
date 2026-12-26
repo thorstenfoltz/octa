@@ -5,6 +5,7 @@ use crate::i18n::t;
 
 /// Turn the column names into the first row (a file without a header).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HeaderIsData {
     /// As [`super::UseHeaderRows::dates`].
     #[serde(default = "super::dates_by_default")]

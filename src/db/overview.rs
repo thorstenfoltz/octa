@@ -37,6 +37,37 @@ impl TableKind {
             Self::Table
         }
     }
+
+    /// The kind a catalogue's own type word says: `VIEW`, `MATERIALIZED
+    /// VIEW`, ClickHouse's `MaterializedView`, Athena's `VIRTUAL_VIEW` are
+    /// views, anything else (`BASE TABLE`, `FOREIGN`, `EXTERNAL_TABLE`) a
+    /// table.
+    pub(crate) fn of_type(s: &str) -> Self {
+        if s.to_ascii_uppercase().contains("VIEW") {
+            Self::View
+        } else {
+            Self::Table
+        }
+    }
+}
+
+/// A listing's name and type columns (the first two) as names with kinds.
+pub(crate) fn named_kinds(t: &crate::data::DataTable) -> Vec<(String, TableKind)> {
+    t.rows
+        .iter()
+        .filter_map(|r| {
+            let name = r.first()?.to_string();
+            let kind = r
+                .get(1)
+                .map_or(TableKind::Table, |c| TableKind::of_type(&c.to_string()));
+            (!name.is_empty()).then_some((name, kind))
+        })
+        .collect()
+}
+
+/// The names of a [`DbConnector::list_tables_with_kind`] answer.
+pub(crate) fn names_only(listed: Vec<(String, TableKind)>) -> Vec<String> {
+    listed.into_iter().map(|(n, _)| n).collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]

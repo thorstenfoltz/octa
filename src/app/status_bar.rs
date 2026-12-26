@@ -28,6 +28,8 @@ impl OctaApp {
         let update_busy = matches!(*self.update_state.lock().unwrap(), UpdateState::Updating);
         if let Some(job) = self.busy_db_job() {
             Some(job.hint.clone())
+        } else if let Some(read) = self.busy_api_read() {
+            Some(read.hint.clone())
         } else if let Some(progress) = self.union_progress.as_ref() {
             // Union: cloud listing/download and the local read phase all
             // report through one progress object, so the spinner spans them.
@@ -44,7 +46,9 @@ impl OctaApp {
             Some(octa::i18n::t("dialog.ud_checking"))
         } else if self.db_write_back_job.is_some() {
             Some(octa::i18n::t("db.writing_back"))
-        } else if !self.pending_loads.is_empty() {
+        } else if !self.pending_loads.is_empty()
+            || self.tabs.iter().any(|t| t.compare_loading.is_some())
+        {
             Some(octa::i18n::t("msg.busy_loading_file"))
         } else if let Some(job) = &self.large_open_job {
             Some(octa::i18n::t("largefile.converting").replace("{name}", &job.name))
@@ -75,6 +79,16 @@ impl OctaApp {
         }
     }
 
+    /// Stop the job the status bar names, the database read first, as in
+    /// [`Self::status_busy_hint`].
+    pub(crate) fn cancel_busy_job(&mut self) {
+        if self.busy_db_job().is_some() {
+            self.cancel_db_load();
+        } else {
+            self.cancel_api_read();
+        }
+    }
+
     pub(crate) fn render_status_bar(
         &mut self,
         parent_ui: &mut egui::Ui,
@@ -87,13 +101,16 @@ impl OctaApp {
             .inner_margin(egui::Margin::symmetric(4, 2))
             .stroke(egui::Stroke::new(1.0_f32, status_colors.border_subtle));
 
-        // The only busy job that offers a Cancel, because it is the only one
-        // that can be stopped: a warehouse read can take minutes, and the
-        // connector hands out a thread-safe cancel closure for it. The button
-        // waits for that closure rather than appearing with the spinner, so
-        // it is never shown while connecting, nor at all on Oracle, which has
-        // no cancel to give.
-        let db_load_cancellable = self.busy_db_job().is_some_and(|j| j.can_cancel());
+        // The busy jobs that offer a Cancel, because they can be stopped: a
+        // warehouse read can take minutes, and the connector hands out a
+        // thread-safe cancel closure for it. The button waits for that closure
+        // rather than appearing with the spinner, so it is never shown while
+        // connecting, nor at all on Oracle, which has no cancel to give. An
+        // endpoint is read page by page and can stop after any of them.
+        let busy_cancellable = match self.busy_db_job() {
+            Some(job) => job.can_cancel(),
+            None => self.busy_api_read().is_some(),
+        };
         let busy_hint = self.status_busy_hint();
         let busy = busy_hint.is_some();
 
@@ -135,7 +152,7 @@ impl OctaApp {
                         },
                         busy,
                         busy_hint: busy_hint.as_deref(),
-                        busy_cancellable: db_load_cancellable,
+                        busy_cancellable,
                         column_filter_count,
                         first_filtered_col,
                         hidden_row_count,
@@ -158,7 +175,7 @@ impl OctaApp {
         }
 
         if status_action.cancel_busy {
-            self.cancel_db_load();
+            self.cancel_busy_job();
         }
 
         if let Some(percent) = status_action.zoom_to {
@@ -173,16 +190,7 @@ impl OctaApp {
         }
 
         if let Some((row, col)) = status_action.navigate_to {
-            let tab = &mut self.tabs[self.active_tab];
-            tab.table_state.selected_cell = Some((row, col));
-            tab.table_state.selected_rows.clear();
-            tab.table_state.selected_cols.clear();
-            // Auto-scroll to the target cell
-            let row_height =
-                (self.settings.font_size * self.zoom_percent as f32 / 100.0 * 2.0).max(26.0);
-            tab.table_state.set_scroll_y(row as f32 * row_height);
-            let col_left: f32 = tab.table_state.col_widths[..col].iter().sum();
-            tab.table_state.set_scroll_x(col_left);
+            self.tabs[self.active_tab].table_state.show_cell(row, col);
         }
 
         if status_action.kraken_summoned {

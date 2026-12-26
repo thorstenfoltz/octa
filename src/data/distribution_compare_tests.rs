@@ -179,3 +179,34 @@ fn two_duration_samples_compare_as_numbers() {
         other => panic!("expected a comparison, got {other:?}"),
     }
 }
+
+fn headline(a: &[f64], b: &[f64]) -> Headline {
+    match run(&cells(a), &cells(b)) {
+        Outcome::Compared(c) => c.headline,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Same middle, wider spread: read "The second sample skews 0% lower."
+#[test]
+fn a_wider_spread_around_the_same_middle_says_so() {
+    let (narrow, wide) = (ramp(401, 90.0, 20.05), ramp(401, 50.0, 100.25));
+    let wider = headline(&narrow, &wide);
+    assert_eq!(wider.id(), "wider");
+    assert_eq!(
+        wider.sentence(),
+        "The second sample is spread 400% wider around the same middle value."
+    );
+    assert_eq!(headline(&wide, &narrow).id(), "narrower");
+}
+
+/// Balances around zero: a percentage of 0.1 is no news about 7.
+#[test]
+fn a_median_next_to_zero_gives_both_middles_and_no_percentage() {
+    let moved = headline(&ramp(200, -9.9, 20.0), &ramp(200, -2.9, 20.0));
+    assert_eq!(moved.id(), "higher");
+    assert_eq!(
+        moved.sentence(),
+        "The middle value of the second sample is 7.05, the first one's is 0.05."
+    );
+}

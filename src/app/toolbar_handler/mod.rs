@@ -10,6 +10,7 @@ use super::state::OctaApp;
 // One dispatch file per menu, mirroring `ui::toolbar`'s eight menu files.
 mod analyse;
 mod columns;
+mod commands;
 mod data;
 mod edit;
 mod file;
@@ -25,6 +26,15 @@ const HANDLE_LAYER: &str = "octa_window_resize_handles";
 /// horizontal scrollbar lives in. One definition, used both for the panel itself
 /// and to keep the window resize-grab strips clear of it.
 const TOOLBAR_H: f32 = TOOLBAR_ROW_H + ui::toolbar::SCROLL_BAR_STRIP;
+
+/// Why **View > Reopen as > Character set** cannot run: text files only.
+pub(crate) fn charset_reopen_block(table: &octa::data::DataTable) -> Option<String> {
+    match (&table.source_path, &table.format_name) {
+        (None, _) => Some(octa::i18n::t("greyed.need_file")),
+        (Some(_), Some(f)) if octa::formats::charset::reopens_in_charset(f) => None,
+        (Some(_), _) => Some(octa::i18n::t("reopen.charset_text_only")),
+    }
+}
 
 impl OctaApp {
     /// Paint invisible resize-grab strips along the window edges and corners
@@ -240,8 +250,6 @@ impl OctaApp {
                 } else {
                     tab.search_nav.current.min(match_count - 1) + 1
                 };
-                let search_col_names: Vec<String> =
-                    tab.table.columns.iter().map(|c| c.name.clone()).collect();
                 // Library-safe shape for the toolbar's Bookmarks dropdown
                 // (the `Bookmark` type lives in the binary-side `app` module).
                 let bookmark_tuples: Vec<(String, usize, Option<usize>)> = tab
@@ -284,12 +292,7 @@ impl OctaApp {
                         octa::i18n::t("greyed.documents_first_page")
                             .replace("{engine}", c.engine.label())
                     });
-                // View > Reopen as > Character set: text files only.
-                let charset_reopen_why = match (&tab.table.source_path, &tab.table.format_name) {
-                    (None, _) => Some(octa::i18n::t("greyed.need_file")),
-                    (Some(_), Some(f)) if octa::formats::charset::reopens_in_charset(f) => None,
-                    (Some(_), _) => Some(octa::i18n::t("reopen.charset_text_only")),
-                };
+                let charset_reopen_why = charset_reopen_block(&tab.table);
                 let hash_on_server = crate::app::db_view::server_conn(
                     tab,
                     self.settings.db_pushdown,
@@ -382,7 +385,7 @@ impl OctaApp {
                     case_sensitive: &mut tab.search_case_sensitive,
                     whole_word: &mut tab.search_whole_word,
                     scope_col: &mut tab.search_scope_col,
-                    column_names: &search_col_names,
+                    columns: &tab.table.columns,
                     ask: ask_controls,
                     history: &self.search_history,
                     result_mode: &mut self.search_result_mode,
@@ -411,6 +414,7 @@ impl OctaApp {
     /// cycling rainbow palette. Leaving Rainbow invalidates these textures
     /// elsewhere so the user's icon comes back on the next rebuild.
     fn ensure_logo_textures(&mut self, ctx: &egui::Context) {
+        self.update_octopus_look(ctx);
         if self.logo_texture.is_some() && self.welcome_logo_texture.is_some() {
             return;
         }
@@ -441,6 +445,10 @@ impl OctaApp {
             }
         }
         if self.welcome_logo_texture.is_none() {
+            let svg = self.eggs.look.dress(svg_src);
+            let Ok(tree) = resvg::usvg::Tree::from_str(&svg, &opt) else {
+                return;
+            };
             let render_size = 512u32;
             let size = tree.size();
             let sx = render_size as f32 / size.width();
@@ -464,7 +472,11 @@ impl OctaApp {
         }
     }
 
-    fn dispatch_toolbar_action(&mut self, ctx: &egui::Context, action: ui::toolbar::ToolbarAction) {
+    pub(crate) fn dispatch_toolbar_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: ui::toolbar::ToolbarAction,
+    ) {
         self.dispatch_file_menu(ctx, &action);
         if action.toggle_theme {
             let was_rainbow = self.theme_mode.is_rainbow();

@@ -15,7 +15,7 @@
 //! sniff-based routing later) to use this reader.
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -23,6 +23,7 @@ use chrono::{DateTime, NaiveDateTime, Utc};
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
+use crate::formats::damage::Damage;
 
 pub struct ArchiveReader;
 
@@ -50,8 +51,23 @@ impl FormatReader for ArchiveReader {
             ArchiveKind::Tar => read_tar_entries(path, false)?,
             ArchiveKind::Tgz => read_tar_entries(path, true)?,
         };
-        Ok(build_table(entries, path, kind))
+        let mut table = build_table(entries, path, kind);
+        if kind == ArchiveKind::Tar && !has_end_mark(path) {
+            table.damage.push(Damage::CutShort);
+        }
+        Ok(table)
     }
+}
+
+/// A tar ends in blocks of zeros. One cut between two entries only lists
+/// fewer of them; a compressed one fails on its own checksum.
+fn has_end_mark(path: &Path) -> bool {
+    let mut last = [1u8; 512];
+    let read = File::open(path).and_then(|mut f| {
+        f.seek(SeekFrom::End(-512))?;
+        f.read_exact(&mut last)
+    });
+    read.is_ok() && last == [0; 512]
 }
 
 /// Kind of archive - drives which reader codepath fires.

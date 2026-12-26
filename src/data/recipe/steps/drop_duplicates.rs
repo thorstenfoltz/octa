@@ -7,6 +7,7 @@ use crate::i18n::t;
 /// Drop repeated rows. Empty `columns` compares whole rows. `keep` is
 /// `first` or `last`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DropDuplicates {
     #[serde(default)]
     pub columns: Vec<String>,
@@ -41,10 +42,7 @@ impl DropDuplicates {
             "last" => KeepWhich::Last,
             other => anyhow::bail!("keep must be `first` or `last`, not `{other}`"),
         };
-        // Highest index first, so the indices still ahead stay valid.
-        for r in dedupe_dropped_indices(table, &keys, keep) {
-            table.delete_row(r);
-        }
+        table.delete_rows(&dedupe_dropped_indices(table, &keys, keep));
         table.structural_changes = true;
         Ok(())
     }

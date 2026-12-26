@@ -453,3 +453,50 @@ fn zip_entry(bytes: &[u8], name: &str) -> Vec<u8> {
     file.read_to_end(&mut out).expect("read zip entry");
     out
 }
+
+/// Excel takes an empty cell for 0, so a plain `< 100` would colour cells that
+/// Octa leaves alone. Where 0 makes no difference the plain rule stays.
+#[test]
+fn an_empty_cell_gets_the_same_colour_in_excel_as_in_octa() {
+    let rules = |op: CondOp, value: &str| {
+        let mut t = table();
+        t.rows[1][1] = CellValue::Null;
+        let mut style = styled();
+        style.conditional[0].op = op;
+        style.conditional[0].value = value.into();
+        let opts = WriteOptions {
+            xlsx: XlsxOptions {
+                include_formatting: true,
+                ..XlsxOptions::default()
+            },
+            style: Some(style),
+            ..WriteOptions::default()
+        };
+        let sheet = zip_entry(&write(&t, &opts), "xl/worksheets/sheet1.xml");
+        let sheet = String::from_utf8(sheet).unwrap();
+        let from = sheet.find("<cfRule").expect("a live rule");
+        let to = sheet[from..].find("</cfRule>").unwrap();
+        sheet[from..from + to].to_string()
+    };
+    for (op, value, formula) in [
+        (CondOp::Lt, "100", "AND(B2&lt;&gt;\"\",B2&lt;100)"),
+        (CondOp::Le, "0", "AND(B2&lt;&gt;\"\",B2&lt;=0)"),
+        (CondOp::Gt, "-2.5", "AND(B2&lt;&gt;\"\",B2&gt;-2.5)"),
+        (CondOp::Ge, "0", "AND(B2&lt;&gt;\"\",B2&gt;=0)"),
+        (CondOp::Eq, "0", "AND(B2&lt;&gt;\"\",B2=0)"),
+        (CondOp::Ne, "0", "OR(B2=\"\",B2&lt;&gt;0)"),
+    ] {
+        let got = rules(op, value);
+        assert!(got.contains("type=\"expression\""), "{op:?} {value}: {got}");
+        assert!(got.contains(formula), "{op:?} {value}: {got}");
+    }
+    for (op, value) in [
+        (CondOp::Gt, "1000"),
+        (CondOp::Lt, "-5"),
+        (CondOp::Eq, "7"),
+        (CondOp::Ne, "7"),
+    ] {
+        let got = rules(op, value);
+        assert!(got.contains("type=\"cellIs\""), "{op:?} {value}: {got}");
+    }
+}

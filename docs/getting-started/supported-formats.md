@@ -16,13 +16,13 @@ sentence on what the format is for. An opened `.xls` or `.xlsb` is saved as
 
 | Format                        | Extensions                                         | Read | Write |
 |-------------------------------|----------------------------------------------------|:----:|:-----:|
-| **Parquet**                   | `.parquet`                                         |  ✅   |   ✅   |
-| **CSV / TSV**                 | `.csv`, `.tsv`                                     |  ✅   |   ✅   |
+| **Parquet**                   | `.parquet`, `.parq`, `.pq`                         |  ✅   |   ✅   |
+| **CSV / TSV**                 | `.csv`, `.tsv`, `.tab`                             |  ✅   |   ✅   |
 | **JSON**                      | `.json`                                            |  ✅   |  ✅ †  |
 | **JSON Lines**                | `.jsonl`, `.ndjson`                                |  ✅   |  ✅ †  |
 | **Excel**                     | `.xlsx`, `.xls`, `.xlsm`, `.xlsb`, `.xlm`          |  ✅   |  ✅ *  |
 | **ODS**                       | `.ods`                                             |  ✅   |   ✅   |
-| **Arrow IPC / Feather**       | `.arrow`, `.feather`                               |  ✅   |   ✅   |
+| **Arrow IPC / Feather**       | `.arrow`, `.feather`, `.ipc`                       |  ✅   |   ✅   |
 | **Avro**                      | `.avro`                                            |  ✅   |   ✅   |
 | **ORC**                       | `.orc`                                             |  ✅   |   ✅   |
 | **HDF5**                      | `.h5`, `.hdf5`, `.hdf`                             |  ✅   |   ❌   |
@@ -705,7 +705,7 @@ extensions include:
 
 - **Python** `.py`, `.pyw`, `.pyi`
 - **Rust** `.rs`
-- **Shell** `.sh`, `.bash`, `.zsh`, `.fish`
+- **Shell** `.sh`, `.bash`, `.zsh`, `.fish`, `.bat`, `.ps1`
 - **C / C++** `.c`, `.cpp`, `.cc`, `.cxx`, `.h`, `.hpp`, `.hxx`
 - **Go** `.go`
 - **JS / TS / Web** `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`,
@@ -719,8 +719,8 @@ extensions include:
   recognises them by name, opens them with syntax highlighting, and shows them
   in the sidebar file browser.
 - **Misc** `.tex`, `.dart`, `.ex`, `.exs`, and the plain-text /
-  config set (`.txt`, `.ini`, `.cfg`, `.conf`, `.env`, ...). A `.log` that
-  is not a log in a known format opens as plain text too; see
+  config set (`.txt`, `.ini`, `.cfg`, `.conf`, `.properties`, `.env`,
+  `.editorconfig`, `.gitignore`, `.dockerignore`). A `.log` that is not a log in a known format opens as plain text too; see
   [Log files](../usage/log-files.md).
 
 Any other unknown extension still opens through the plain-text reader,
@@ -771,7 +771,8 @@ which then streams in like any CSV: the first rows at once, the rest in
 batches as you scroll. Fixed-width and text files are decoded in memory,
 as they are read whole anyway. A UTF-8 file with a few damaged bytes
 opens as UTF-8, those bytes shown as the replacement character (a
-question mark in a diamond).
+question mark in a diamond), and a banner says so. That holds for every text
+format, see [Damaged files](../usage/damaged-files.md).
 
 When the guess is wrong, **View > Reopen as > Character set** reads the
 file again in the one you pick: UTF-8, UTF-16, Western European
@@ -884,8 +885,13 @@ available tables with row counts and schemas, so you can pick one
 to load, or tick several to open each in its own tab. Single-table
 databases auto-load without the picker. From
 the MCP or CLI side, [`list_tables`](../mcp/tools/list_tables.md)
-gives you the same enumeration, and every result-bearing MCP tool
+lists the tables, and every result-bearing MCP tool
 accepts a `table` argument to pick one.
+
+The picker lists the **views** of a SQLite, DuckDB or GeoPackage file too,
+after its tables and marked with a dimmed **view**. A view opens read-only.
+`list_tables` leaves views out, but a view's name works as the `table`
+argument and as `--table` on the command line.
 
 ### Excel multi-sheet workbooks
 

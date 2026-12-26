@@ -13,6 +13,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 
@@ -121,10 +122,29 @@ connection (an az:// URL cannot carry the account name)"
 /// temp directory, the same trick the archive viewer uses.
 pub fn fetch_url_to_temp(url: &str, settings: &AppSettings) -> Result<PathBuf> {
     let (provider, loc) = provider_for_url(url, settings)?;
-    let bytes = provider
-        .get(&loc.key)
-        .with_context(|| format!("downloading {url}"))?;
-    let ext = std::path::Path::new(&loc.key)
+    download_to_temp(provider.as_ref(), &loc.key, &loc.key)
+        .with_context(|| format!("downloading {url}"))
+}
+
+/// `key` into a kept temp file named like `name` (its extension, so the
+/// registry finds the reader), written block by block as it arrives: a big
+/// object never sits in memory whole. Kept (`tmp.keep()`) so streaming
+/// readers can go on reading after this returns; the OS clears its temp
+/// folder.
+pub fn download_to_temp(provider: &dyn CloudProvider, key: &str, name: &str) -> Result<PathBuf> {
+    let never = AtomicBool::new(false);
+    download_until(provider, key, name, &never)?.context("the download was stopped")
+}
+
+/// [`download_to_temp`], given up between two blocks once `stop` is set: then
+/// `None`, and nothing is left behind.
+pub fn download_until(
+    provider: &dyn CloudProvider,
+    key: &str,
+    name: &str,
+    stop: &AtomicBool,
+) -> Result<Option<PathBuf>> {
+    let ext = std::path::Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("bin");
@@ -132,10 +152,22 @@ pub fn fetch_url_to_temp(url: &str, settings: &AppSettings) -> Result<PathBuf> {
         .prefix("octa-cloud-")
         .suffix(&format!(".{ext}"))
         .tempfile()?;
-    tmp.as_file().write_all(&bytes)?;
+    let mut file = std::io::BufWriter::new(tmp.as_file());
+    let mut stopped = false;
+    let read = provider.get_streaming(key, &mut |chunk| {
+        stopped = stop.load(Ordering::Relaxed);
+        anyhow::ensure!(!stopped, "stopped");
+        Ok(file.write_all(chunk)?)
+    });
+    if stopped {
+        return Ok(None);
+    }
+    read?;
+    file.flush()?;
+    drop(file);
     let path = tmp.path().to_path_buf();
     let _ = tmp.keep();
-    Ok(path)
+    Ok(Some(path))
 }
 
 /// True for a plain HTTP(S) URL.

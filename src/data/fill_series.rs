@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chrono::{Datelike, Duration, Months, NaiveDate, NaiveDateTime, Weekday};
 
 use crate::data::CellValue;
+use crate::data::date_infer::own_clock;
+use crate::data::decimal::Exact;
 use crate::data::number_gaps::split_counter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -99,41 +101,27 @@ fn blank(c: &CellValue) -> bool {
     }
 }
 
-fn decimals(s: &str) -> usize {
-    s.split_once(['.', ',']).map_or(0, |(_, d)| d.len())
+/// A number with every digit it is written with.
+fn parse_num(s: &str) -> Option<Exact> {
+    Exact::parse_scientific(&s.trim().replace(',', "."))
 }
 
-/// A number and how many decimals it was written with.
-fn parse_num(s: &str) -> Option<(f64, usize)> {
-    let t = s.trim();
-    let v = t
-        .parse::<f64>()
-        .or_else(|_| t.replace(',', ".").parse::<f64>())
-        .ok()?;
-    Some((v, decimals(t)))
-}
-
-fn cell_num(c: &CellValue) -> Option<(f64, usize)> {
+fn cell_num(c: &CellValue) -> Option<Exact> {
     match c {
-        CellValue::Int(i) => Some((*i as f64, 0)),
-        CellValue::Float(f) => Some((*f, decimals(&f.to_string()))),
+        CellValue::Int(i) => Some(Exact::from_raw(i128::from(*i), 0)),
+        CellValue::Float(f) => Exact::of_f64(*f),
         _ => None,
     }
 }
 
-fn fmt_num(v: f64, dec: usize) -> String {
-    let s = format!("{v:.dec$}");
-    if s.trim_start_matches('-')
-        .chars()
-        .all(|c| c == '0' || c == '.')
-    {
-        format!("{:.dec$}", 0.0)
-    } else {
-        s
-    }
+/// How far apart two numbers are, as the step field shows it.
+fn step_between(a: Exact, b: Option<Exact>) -> String {
+    b.and_then(|b| b.checked_sub(a))
+        .map_or_else(|| "1".into(), Exact::text)
 }
 
-/// A date or timestamp in ISO form, and whether it carried a time.
+/// A date or timestamp in ISO form, and whether it carried a time. A `DateTime`
+/// cell in an hour a clock change repeats names its offset; its clock counts.
 fn date_of(c: &CellValue) -> Option<(NaiveDateTime, bool)> {
     let s = match c {
         CellValue::Date(s) | CellValue::DateTime(s) | CellValue::String(s) => s.trim(),
@@ -151,12 +139,15 @@ fn date_of(c: &CellValue) -> Option<(NaiveDateTime, bool)> {
             return Some((t, true));
         }
     }
-    None
+    match c {
+        CellValue::DateTime(_) => Some((own_clock(s)?, true)),
+        _ => None,
+    }
 }
 
 fn fmt_date(t: NaiveDateTime, with_time: bool) -> String {
     if with_time {
-        t.format("%Y-%m-%d %H:%M:%S").to_string()
+        t.format("%Y-%m-%d %H:%M:%S%.f").to_string()
     } else {
         t.format("%Y-%m-%d").to_string()
     }
@@ -184,11 +175,8 @@ pub fn guess(cells: &[CellValue]) -> FillSpec {
         };
     };
     let b = lead.get(1).copied();
-    if let Some((x, xd)) = cell_num(a) {
-        let step = match b.and_then(cell_num) {
-            Some((y, yd)) => fmt_num(y - x, xd.max(yd)),
-            None => "1".into(),
-        };
+    if let Some(x) = cell_num(a) {
+        let step = step_between(x, b.and_then(cell_num));
         return FillSpec {
             kind: FillKind::Numbers,
             start: a.to_string(),
@@ -244,13 +232,12 @@ pub fn guess(cells: &[CellValue]) -> FillSpec {
                 };
             }
         }
-        if let Some((x, xd)) = parse_num(t) {
-            let step = match b {
-                Some(CellValue::String(n)) => {
-                    parse_num(n).map_or("1".into(), |(y, yd)| fmt_num(y - x, xd.max(yd)))
-                }
-                _ => "1".into(),
+        if let Some(x) = parse_num(t) {
+            let next = match b {
+                Some(CellValue::String(n)) => parse_num(n),
+                _ => None,
             };
+            let step = step_between(x, next);
             return FillSpec {
                 kind: FillKind::Numbers,
                 start: t.to_string(),
@@ -299,12 +286,16 @@ fn next_workdays(mut d: NaiveDateTime, k: i64) -> Option<NaiveDateTime> {
 pub fn values(spec: &FillSpec, own: &[CellValue], n: usize) -> Result<Vec<String>, FillError> {
     match spec.kind {
         FillKind::Numbers => {
-            let (start, sd) = parse_num(&spec.start).ok_or(FillError::BadStart)?;
-            let (step, td) = parse_num(&spec.step).ok_or(FillError::BadStep)?;
-            let dec = sd.max(td);
-            Ok((0..n)
-                .map(|i| fmt_num(start + step * i as f64, dec))
-                .collect())
+            let start = parse_num(&spec.start).ok_or(FillError::BadStart)?;
+            let step = parse_num(&spec.step).ok_or(FillError::BadStep)?;
+            (0..n)
+                .map(|i| {
+                    step.checked_mul(Exact::from_raw(i as i128, 0))
+                        .and_then(|k| start.checked_add(k))
+                        .map(Exact::text)
+                        .ok_or(FillError::TooFar)
+                })
+                .collect()
         }
         FillKind::Counter => {
             let c = split_counter(spec.start.trim()).ok_or(FillError::BadStart)?;
@@ -326,8 +317,16 @@ pub fn values(spec: &FillSpec, own: &[CellValue], n: usize) -> Result<Vec<String
                 .collect()
         }
         FillKind::Dates => {
-            let (start, with_time) =
-                date_of(&CellValue::String(spec.start.clone())).ok_or(FillError::BadStart)?;
+            let typed = CellValue::String(spec.start.trim().to_string());
+            let plain = date_of(&typed);
+            // The one clock that is not enough to name the start again.
+            let keep_start = plain.is_none();
+            let (start, with_time) = plain
+                .or_else(|| {
+                    own.iter().find(|c| matches!(c, CellValue::DateTime(_)))?;
+                    date_of(&CellValue::DateTime(typed.to_string()))
+                })
+                .ok_or(FillError::BadStart)?;
             let step: i64 = spec.step.trim().parse().map_err(|_| FillError::BadStep)?;
             let mut out = Vec::with_capacity(n);
             let mut work = start;
@@ -353,7 +352,11 @@ pub fn values(spec: &FillSpec, own: &[CellValue], n: usize) -> Result<Vec<String
                         .and_then(|k| add_months(start, k)),
                 }
                 .ok_or(FillError::TooFar)?;
-                out.push(fmt_date(t, with_time));
+                out.push(if keep_start && t == start {
+                    typed.to_string()
+                } else {
+                    fmt_date(t, with_time)
+                });
             }
             Ok(out)
         }

@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use crate::data::schema_drift::FileSchema;
 use crate::data::times::same_type;
+use crate::data::union::twins;
 use crate::data::{ColumnInfo, DataTable};
 
 /// How a harmonisation run is configured.
@@ -195,6 +196,19 @@ pub fn plan_harmonise(
                     status: FileStatus::Refused(format!(
                         "two inputs would collide on the output name {file_name}"
                     )),
+                };
+            }
+
+            // One of the two would be lost without showing up as dropped.
+            if opts.ignore_case
+                && let Some(why) = twins(columns.iter()).or_else(|| twins(target.iter()))
+            {
+                return FileAction {
+                    input,
+                    output,
+                    ops: Vec::new(),
+                    dropped: Vec::new(),
+                    status: FileStatus::Refused(why),
                 };
             }
 

@@ -67,9 +67,7 @@ pub fn use_header_rows(
         .collect();
     let names = combined_names(&header, table.col_count());
     let start = table.undo_stack.len();
-    for r in (0..=last).rev() {
-        table.delete_row(r);
-    }
+    table.delete_rows(&(0..=last).collect::<Vec<_>>());
     for (i, name) in names.into_iter().enumerate() {
         table.rename_column(i, name);
     }

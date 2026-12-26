@@ -159,11 +159,13 @@ column = "customer"
 descending = false
 ```
 
-A sort step records `natural = true` when **Settings -> Table -> Sort text**
+A sort step records `natural = true` when **Settings -> Table View -> Sort text**
 was Natural at the time, and replays that way on any machine; without it the
 step sorts letter by letter, as older recipes do.
 
-Each `[[steps]]` block is one step, run from top to bottom. You can
+Each `[[steps]]` block is one step, run from top to bottom. A setting Octa
+does not know is refused with its name, so a typing mistake never changes what a
+step does without a word. You can
 edit the file by hand: change a column name, delete a block, reorder
 them. The step names are `rename`, `delete_columns`, `change_type`,
 `sort`, `drop_duplicates`, `merge_duplicates` (see below), `fill_missing`,

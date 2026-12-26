@@ -2,7 +2,65 @@
 //! sibling tab and load it into the active tab's `compare_*` fields, then switch
 //! into `ViewMode::Compare`. Split out of `file_io/mod.rs`.
 
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
 use crate::app::state::OctaApp;
+use octa::data::DataTable;
+use octa::formats::damage;
+
+/// A right-hand file being read on a worker, held by the tab it is for.
+pub(crate) struct RightLoad {
+    /// The right side this read is for: it lands only while the tab still
+    /// names it, so a read overtaken by another right side is dropped.
+    path: PathBuf,
+    /// The i18n key of the banner shown when the file does not read.
+    failed_key: &'static str,
+    rx: mpsc::Receiver<RightSide>,
+}
+
+/// What the worker read: the table (`None` when no reader takes the file)
+/// and, within the raw-view size cap, the text.
+pub(crate) struct RightSide {
+    table: anyhow::Result<Option<DataTable>>,
+    raw: Option<String>,
+}
+
+/// Read a right-hand file the way the left side was read: a `.gz` / `.zst`
+/// by what it holds, the text in the character set its table found.
+fn read_right_side(path: &Path, max_decompressed: u64, raw_max: Option<u64>) -> RightSide {
+    let decompressed;
+    let path = match octa::formats::compression::detect_codec(path) {
+        Some(codec) => {
+            match octa::formats::compression::decompress_to_temp(path, codec, max_decompressed) {
+                Ok(tmp) => {
+                    decompressed = tmp;
+                    decompressed.path()
+                }
+                Err(e) => {
+                    return RightSide {
+                        table: Err(e),
+                        raw: None,
+                    };
+                }
+            }
+        }
+        None => path,
+    };
+    let registry = octa::formats::FormatRegistry::new();
+    let reader = registry.reader_for_path(path);
+    let table = reader.map(|r| r.read_file(path)).transpose();
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let raw = if raw_max.is_none_or(|max| size <= max) {
+        match &table {
+            Ok(Some(t)) => super::raw_text(path, t),
+            _ => super::raw_text_as(path, None, reader.map(|r| r.name())),
+        }
+    } else {
+        None
+    };
+    RightSide { table, raw }
+}
 
 impl OctaApp {
     /// Trigger the "Compare with..." flow: pick a right-side file and load
@@ -27,86 +85,109 @@ impl OctaApp {
     }
 
     /// Compare the active tab with the file at `path`: the second half of
-    /// "Compare with...", also used by File -> Earlier versions. A `.gz` /
-    /// `.zst` file is compared by what it holds.
-    pub(crate) fn begin_compare_with_path(&mut self, path: std::path::PathBuf) {
-        let _decompressed;
-        let path = match octa::formats::compression::detect_codec(&path) {
-            Some(codec) => {
-                let cap = self.settings.max_decompressed();
-                match octa::formats::compression::decompress_to_temp(&path, codec, cap) {
-                    Ok(tmp) => {
-                        let inner = tmp.path().to_path_buf();
-                        _decompressed = tmp;
-                        inner
-                    }
-                    Err(e) => {
-                        self.status_message = Some((format!("{e:#}"), std::time::Instant::now()));
-                        return;
-                    }
-                }
-            }
-            None => path,
-        };
+    /// "Compare with...", also used by File -> Earlier versions and the
+    /// folder comparison. A `.gz` / `.zst` file is compared by what it holds.
+    pub(crate) fn begin_compare_with_path(&mut self, path: PathBuf) {
+        self.start_right_side(path, None, "msg.compare_right_failed");
+    }
 
-        // Best-effort raw text load, gated by the configurable raw-view size
-        // cap (read before the mutable tab borrow below).
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let raw_allowed = self.settings.raw_view_allows(size);
+    /// Switch the active tab into the Compare view and read `path` as its
+    /// right side on a worker: two 20 MB Parquet files froze the window while
+    /// the right one was read here. `keep` is a temporary file the read needs,
+    /// dropped by the worker when it is done.
+    fn start_right_side(
+        &mut self,
+        path: PathBuf,
+        keep: Option<tempfile::NamedTempFile>,
+        failed_key: &'static str,
+    ) {
+        let max_decompressed = self.settings.max_decompressed();
+        let raw_max = (!self.settings.raw_view_max_bytes_unlimited)
+            .then_some(self.settings.raw_view_max_bytes as u64);
+        let (tx, rx) = mpsc::channel();
+        let task = self
+            .long_tasks
+            .start(octa::i18n::t("msg.busy_loading_file"));
+        let worker_path = path.clone();
+        std::thread::spawn(move || {
+            let _task = task;
+            let side = read_right_side(&worker_path, max_decompressed, raw_max);
+            drop(keep);
+            let _ = tx.send(side);
+        });
 
         let tab = &mut self.tabs[self.active_tab];
         tab.compare_error = None;
         tab.compare_right_path = Some(path.clone());
         tab.compare_right_label = None;
-
-        // Best-effort DataTable load via the registry. Failures fall
-        // through with `compare_right_table = None` - the row-diff
-        // renderer surfaces a friendly message in that case.
+        tab.compare_right_table = None;
+        tab.compare_right_raw = None;
         tab.compare_cache = None;
-        tab.compare_right_table = match self.registry.reader_for_path(&path) {
-            Some(r) => match r.read_file(&path) {
-                Ok(t) => Some(Box::new(t)),
-                Err(e) => {
-                    tab.compare_error = Some(
-                        octa::i18n::t("msg.compare_right_failed")
-                            .replace("{error}", &format!("{e:#}")),
-                    );
-                    None
-                }
-            },
-            None => None,
-        };
-        // After the table: the text is read in the character set it found.
-        tab.compare_right_raw = if raw_allowed {
-            match tab.compare_right_table.as_deref() {
-                Some(t) => super::raw_text(&path, t),
-                None => super::raw_text_as(
-                    &path,
-                    None,
-                    self.registry.reader_for_path(&path).map(|r| r.name()),
-                ),
-            }
-        } else {
-            None
-        };
-
         // Reset column picks so the user starts from "hash every column"
         // until they pick. Without this, stale picks from a previous
         // compare would silently leak in.
         tab.compare_columns_left.clear();
         tab.compare_columns_right.clear();
-
-        // Pick a sensible default sub-mode: TextDiff only makes sense when
-        // both sides have raw text content. For two binary tabular files
-        // (Parquet vs Parquet, etc.) jump straight to RowHashDiff so the
-        // user doesn't see an empty diff and have to manually flip.
-        let both_have_text = tab.raw_content.is_some() && tab.compare_right_raw.is_some();
-        tab.compare_mode = if both_have_text {
-            octa::data::CompareMode::TextDiff
-        } else {
-            octa::data::CompareMode::RowHashDiff
-        };
+        tab.compare_loading = Some(RightLoad {
+            path,
+            failed_key,
+            rx,
+        });
         tab.view_mode = octa::data::ViewMode::Compare;
+    }
+
+    /// Land every right-hand file whose read finished. Keeps repainting while
+    /// one runs, so the spinner turns and the result shows the moment it is in.
+    pub(crate) fn drive_compare_loads(&mut self, ctx: &eframe::egui::Context) {
+        let mut waiting = false;
+        for tab in &mut self.tabs {
+            let Some(load) = &tab.compare_loading else {
+                continue;
+            };
+            let side = match load.rx.try_recv() {
+                Ok(side) => side,
+                Err(mpsc::TryRecvError::Empty) => {
+                    waiting = true;
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => RightSide {
+                    table: Err(anyhow::anyhow!(octa::i18n::t("gui.worker_stopped"))),
+                    raw: None,
+                },
+            };
+            let Some(load) = tab.compare_loading.take() else {
+                continue;
+            };
+            if tab.compare_right_path.as_ref() != Some(&load.path) {
+                continue;
+            }
+            tab.compare_right_table = match side.table {
+                Ok(table) => {
+                    if let Some(note) = table.as_ref().and_then(damage::note) {
+                        tab.parse_error_banner = Some(note);
+                    }
+                    table.map(Box::new)
+                }
+                Err(e) => {
+                    let e = damage::explained(e);
+                    tab.compare_error =
+                        Some(octa::i18n::t(load.failed_key).replace("{error}", &format!("{e:#}")));
+                    None
+                }
+            };
+            tab.compare_right_raw = side.raw;
+            // TextDiff only makes sense when both sides have text. For two
+            // binary tabular files (Parquet vs Parquet, etc.) jump straight
+            // to RowHashDiff so the user doesn't see an empty diff.
+            tab.compare_mode = if tab.raw_content.is_some() && tab.compare_right_raw.is_some() {
+                octa::data::CompareMode::TextDiff
+            } else {
+                octa::data::CompareMode::RowHashDiff
+            };
+        }
+        if waiting {
+            ctx.request_repaint();
+        }
     }
 
     /// Build and open the git revision-picker for the active tab. Surfaces a
@@ -200,52 +281,7 @@ impl OctaApp {
             }
         };
         let path = tmp.path().to_path_buf();
-        let size = bytes.len() as u64;
-        let raw_allowed = self.settings.raw_view_allows(size);
-
-        let tab = &mut self.tabs[self.active_tab];
-        tab.compare_error = None;
-        tab.compare_right_path = Some(path.clone());
-        tab.compare_right_label = None;
-        tab.compare_cache = None;
-        tab.compare_right_table = match self.registry.reader_for_path(&path) {
-            Some(r) => match r.read_file(&path) {
-                Ok(t) => Some(Box::new(t)),
-                Err(e) => {
-                    tab.compare_error = Some(
-                        octa::i18n::t("msg.git_version_failed")
-                            .replace("{error}", &format!("{e:#}")),
-                    );
-                    None
-                }
-            },
-            None => None,
-        };
-        // After the table: the text is read in the character set it found.
-        tab.compare_right_raw = if raw_allowed {
-            match tab.compare_right_table.as_deref() {
-                Some(t) => super::raw_text(&path, t),
-                None => super::raw_text_as(
-                    &path,
-                    None,
-                    self.registry.reader_for_path(&path).map(|r| r.name()),
-                ),
-            }
-        } else {
-            None
-        };
-        tab.compare_columns_left.clear();
-        tab.compare_columns_right.clear();
-        let both_have_text = tab.raw_content.is_some() && tab.compare_right_raw.is_some();
-        tab.compare_mode = if both_have_text {
-            octa::data::CompareMode::TextDiff
-        } else {
-            octa::data::CompareMode::RowHashDiff
-        };
-        tab.view_mode = octa::data::ViewMode::Compare;
-        // The table was cloned into `compare_right_table` and the raw text
-        // copied, so the temp file can drop now.
-        drop(tmp);
+        self.start_right_side(path, Some(tmp), "msg.git_version_failed");
         self.status_message = Some((
             format!("{}: {label}", octa::i18n::t("dialog.gitcmp_title")),
             std::time::Instant::now(),
@@ -339,6 +375,8 @@ impl OctaApp {
         tab.compare_right_raw = right_raw;
         tab.compare_cache = None;
         tab.compare_right_table = Some(Box::new(right_table));
+        // A file still being read for this tab must not land over the copy.
+        tab.compare_loading = None;
         tab.compare_columns_left.clear();
         tab.compare_columns_right.clear();
         let both_have_text = left_has_text && tab.compare_right_raw.is_some();

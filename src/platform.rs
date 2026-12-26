@@ -346,6 +346,58 @@ fn hide_console(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// Bytes of memory a large result may still take, `None` when the system does
+/// not say. Asking for more than there is ends the whole program, so a table
+/// that can grow without bound is measured against this before it is made.
+#[cfg(target_os = "linux")]
+pub fn free_memory() -> Option<u64> {
+    let free = available(&std::fs::read_to_string("/proc/meminfo").ok()?)?;
+    // A container may be allowed less than the machine has ("max" = as much).
+    // Its own use is no help: it counts cached files, which can be given back.
+    let limit = std::fs::read_to_string("/sys/fs/cgroup/memory.max").ok();
+    let limit = limit.and_then(|max| max.trim().parse().ok());
+    Some(free.min(limit.unwrap_or(u64::MAX)))
+}
+
+/// `MemAvailable` of `/proc/meminfo`, in bytes: free memory plus what the
+/// system gives back when asked.
+#[cfg(target_os = "linux")]
+fn available(meminfo: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"))?;
+    let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    kib.checked_mul(1024)
+}
+
+/// See the Linux one. All memory of the machine: macOS writes what does not fit
+/// to disk instead of refusing it, and has no plain figure for what is left.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn free_memory() -> Option<u64> {
+    // SAFETY: `sysconf` takes a constant and touches no memory of ours.
+    let (pages, size) = unsafe {
+        (
+            libc::sysconf(libc::_SC_PHYS_PAGES),
+            libc::sysconf(libc::_SC_PAGESIZE),
+        )
+    };
+    u64::try_from(pages)
+        .ok()?
+        .checked_mul(u64::try_from(size).ok()?)
+}
+
+/// See the Linux one.
+#[cfg(windows)]
+pub fn free_memory() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: a struct of plain numbers, for which all zeros is a valid value.
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: `status` is a live MEMORYSTATUSEX that names its own length.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    (ok != 0).then_some(status.ullAvailPhys)
+}
+
 #[cfg(test)]
 #[path = "platform_tests.rs"]
 mod tests;

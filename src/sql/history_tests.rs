@@ -94,7 +94,7 @@ fn a_per_source_history_file_is_flattened_newest_first() {
         "db:prod": [{"query":"SELECT a","at_unix":10}],
         "file:/x.csv": [{"query":"SELECT b","at_unix":30},{"query":"SELECT c","at_unix":5}]
     }"#;
-    let e = parse(old);
+    let e = parse(old).unwrap();
     let got: Vec<(&str, &str)> = e
         .iter()
         .map(|e| (e.query.as_str(), e.source.as_str()))
@@ -109,7 +109,7 @@ fn a_per_source_history_file_is_flattened_newest_first() {
     );
     // And the new shape reads back as written.
     let text = serde_json::to_string(&e).unwrap();
-    assert_eq!(parse(&text), e);
+    assert_eq!(parse(&text), Some(e));
 }
 
 #[test]
@@ -133,6 +133,6 @@ fn a_file_in_any_order_loads_newest_first() {
     let mut mid = entry("SELECT mid", 1);
     mid.at_unix = 200;
     let text = serde_json::to_string(&vec![old, new, mid]).unwrap();
-    let loaded: Vec<String> = parse(&text).into_iter().map(|e| e.query).collect();
+    let loaded: Vec<String> = parse(&text).unwrap().into_iter().map(|e| e.query).collect();
     assert_eq!(loaded, ["SELECT new", "SELECT mid", "SELECT old"]);
 }

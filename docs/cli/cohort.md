@@ -24,6 +24,12 @@ Output columns: `cohort`, `size`, then `<period>_0`, `<period>_1`, ... A
 cell for a period the data does not reach yet is empty. Rows with no who or
 no readable date are left out, and their number is printed on stderr.
 
+Every period between the first and the last date is a column. A table that takes
+more than about half a gigabyte of memory is printed with a warning on stderr
+that names both dates and the number of columns: a made-up `9999-12-31` among
+real dates is the usual cause. One that does not fit in the free memory is
+refused with the same dates and exit code 1.
+
 ## Example
 
 ```

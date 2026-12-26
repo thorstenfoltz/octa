@@ -23,15 +23,19 @@ fn run_typed<P>(
 where
     P: serde::de::DeserializeOwned + schemars::JsonSchema,
 {
+    let shape = serde_json::to_value(schemars::schema_for!(P)).unwrap_or(Value::Null);
+    let unknown = crate::mcp::arguments::unknown_argument(&args, &shape);
     // The shape goes with the error: "missing field" alone gives a model nothing
     // to correct, and it retries the same guess until the turn runs out.
     let p: P = serde_json::from_value(args).map_err(|e| {
-        let shape = serde_json::to_value(schemars::schema_for!(P)).unwrap_or(Value::Null);
         format!(
             "invalid arguments: {e}. Nothing was run. The tool takes: {}",
             normalize_schema(shape)
         )
     })?;
+    if let Some(problem) = unknown {
+        return Err(problem);
+    }
     f(ctx, &p).map_err(|e| format!("{e:#}"))
 }
 

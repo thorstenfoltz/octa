@@ -8,15 +8,18 @@ use super::CellValue;
 /// Empty cells are left out and repeats are listed once, in first-seen order.
 /// Numbers go in bare when every value is a number; as soon as one is not, all
 /// of them are quoted, so a text column holding `007` keeps its leading zero
-/// and the list stays one type. Quotes inside a value are doubled.
+/// and the list stays one type. `NaN` and infinity count as none: SQL reads
+/// them only in quotes. Quotes inside a value are doubled.
 pub fn sql_in_list<'a>(values: impl IntoIterator<Item = &'a CellValue>) -> Option<String> {
     let values: Vec<&CellValue> = values
         .into_iter()
         .filter(|v| !matches!(v, CellValue::Null))
         .collect();
-    let all_numbers = values
-        .iter()
-        .all(|v| matches!(v, CellValue::Int(_) | CellValue::Float(_)));
+    let all_numbers = values.iter().all(|v| match v {
+        CellValue::Int(_) => true,
+        CellValue::Float(f) => f.is_finite(),
+        _ => false,
+    });
     let mut seen = std::collections::HashSet::new();
     let items: Vec<String> = values
         .iter()

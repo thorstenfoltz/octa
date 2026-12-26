@@ -447,8 +447,7 @@ impl OctaApp {
             return Vec::new();
         }
         let saved: SessionFile = session_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| toml::from_str(&s).ok())
+            .and_then(|p| octa::config_paths::read_own(&p, |s| toml::from_str(s).ok()))
             .unwrap_or_default();
         self.pending_layout = Some(saved.layout).filter(|l| *l != SessionLayout::default());
         self.pending_editors = saved.sql_editors;

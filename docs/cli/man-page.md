@@ -49,8 +49,9 @@ object is downloaded to a
 temporary file and read as usual. Cloud credentials come from a saved
 cloud connection covering the URL, otherwise from the ambient chain
 (`AWS_*` environment variables, a cached SSO session, `az login`,
-Google application default credentials). Cloud objects are read-only
-here: output still goes to a local path. See
+Google application default credentials). Output goes to a local path.
+Only `--cloud-put`, `--cloud-copy`, `--cloud-move` and
+`--db-export-tables` with a cloud `--out-dir` write to the cloud. See
 [Pipelines](#pipelines) and [Reading from a URL](#reading-from-a-url)
 under Examples.
 
@@ -980,8 +981,9 @@ options that belong to it alone. Options several actions share (`-f`,
     :   Key column(s), comma-separated or repeated.
 
     `--merge-prefer N`
-    :   Settle every conflict in favour of version *N* (1 = the first
-        file given to `--merge`).
+    :   Settle the conflicts in favour of version *N* (1 = the first
+        file given to `--merge`). One about a row or column that version
+        does not have stays open.
 
     `--merge-out FILE`
     :   Write the result to *FILE* instead of stdout.
@@ -1252,8 +1254,8 @@ These actions work on a saved database connection, managed in
     catalogs themselves are listed.
 
 `--db-tables --db CONNECTION [--db-catalog NAME]`
-:   List every schema and table of the connection as a two-column
-    table. On Trino, Snowflake, Databricks and BigQuery, which have a
+:   List every schema and table of the connection, with a last column
+    `kind` that says `table` or `view`. On Trino, Snowflake, Databricks and BigQuery, which have a
     catalog level above the schema, the catalogs themselves are listed
     unless `--db-catalog` names one.
 
@@ -1353,11 +1355,14 @@ These actions work on a saved database connection, managed in
 `--db-export SCHEMA --db CONNECTION --out-dir DIR [--to EXT] [--db-export-tables T1,T2] [--overwrite]`
 :   Export the tables of *SCHEMA* into `--out-dir`, one file per table
     named after it. `--to` picks `parquet` (default), `csv`, `tsv` or
-    `jsonl`. Each table is read page by page, so its size does not
+    `jsonl`. Each table is read with one query, its rows written as they arrive, so its size does not
     matter. A file that is already there is skipped unless
     `--overwrite`. One failed table does not stop the rest; the exit
     code is 1 if any failed. On a three-level engine name the catalog
-    with `--db-catalog`.
+    with `--db-catalog`. `--out-dir` may be a cloud folder
+    (`s3://bucket/exports/`, `az://`, `gs://`, `sftp://`): each file is
+    written locally first and uploaded once complete, with the
+    credentials any cloud address on the command line uses.
 
     `--db-export-tables T1,T2`
     :   Tables to export, comma separated. Default: every table of the
@@ -1413,14 +1418,17 @@ URL, else the ambient chain. See [Cloud CLI](cloud.md).
     the `--to` URL. Within one bucket the backend copies server-side (an
     SFTP server streams, having no copy of its own); across buckets,
     accounts or providers the object is streamed in blocks, so object
-    size does not drive memory. At most 10,000 objects per run. With
+    size does not drive memory. Run again, a folder copy leaves out the
+    objects that already arrived unchanged (same size, written after the
+    source last changed), so a stopped one goes on where it stopped. With
     `--version-id` it copies that stored version of one file; onto the
     file's own URL that restores it, and the bucket keeps the replaced
     content as a version.
 
 `--cloud-move URL --to URL`
 :   Like `--cloud-copy`, then delete the source. Object stores have no
-    rename. The delete runs only after every copy succeeded.
+    rename. In a folder each object is deleted at the source as soon as
+    it has arrived, so a stopped move, run again, goes on with the rest.
 
 `--cloud-delete URL [--recursive]`
 :   Delete a cloud object, or a whole prefix with `--recursive`. Cannot
@@ -1483,10 +1491,12 @@ URL, else the ambient chain. See [Cloud CLI](cloud.md).
     certificate). MongoDB also takes `srv` (`true` for a `mongodb+srv`
     address, as MongoDB Atlas gives it; `host` is then the seed list
     name and `port` is not used) and `authsource` (the database the
-    user was created in, default `admin`). BigQuery also takes
-    `billing_project` (the project queries run in and are billed to;
-    default the `database` project, which a public dataset such as
-    `bigquery-public-data` cannot be). Elasticsearch, OpenSearch and
+    user was created in, default `admin`). On BigQuery `database` is
+    your own project, which runs every query and pays for it; BigQuery
+    also takes `also_show` (more projects for the tree, such as
+    `bigquery-public-data`, several separated by `;`). The older
+    `billing_project` is still read: that project becomes `database`
+    and the given `database` goes under `also_show`. Elasticsearch, OpenSearch and
     ClickHouse also take `password_over_http` (`true` to send the password or API
     key over a plain `http://` address to another computer, on a network
     you trust; refused otherwise). A spec value cannot hold a
@@ -1763,7 +1773,7 @@ library, or `--test-library` runs. See [Libraries](../usage/libraries.md).
 
 `--encoding NAME`
 :   Character set of every CSV, TSV, text or fixed-width file written by
-    `--convert`, `--batch-convert`, `--harmonise` and `--db-export`:
+    `--convert`, `--batch-convert`, `--harmonise-schema` and `--db-export`:
     `utf-8` (the default), `utf-8-bom` (UTF-8 for Excel), `utf-16le`, `utf-16be` (big-endian), `windows-1252`, `iso-8859-15`, `windows-1250`, `windows-1251`, `windows-1253`, `windows-1254`, `windows-1257`, `shift_jis`, `gb18030`, `big5`, `euc-kr`, or any other WHATWG label. Omitted, the character set saved in
     **Settings -> Saving files -> Write options** is used, or UTF-8 when
     nothing is saved. Tables printed to standard output stay UTF-8. When
@@ -2252,7 +2262,8 @@ for.
 :   The text recognition models, once downloaded.
 
 `<settings folder>/backups/`
-:   Copies of a settings.toml that could not be read, the newest five.
+:   Copies of a settings.toml, or another of Octa's own files, that could not be
+    read, the newest five of each.
 
 ## See Also
 

@@ -33,6 +33,7 @@ use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
 use crate::data::{CellValue, ColumnInfo, DataTable};
 
+use super::damage::{self, Damage};
 use super::{FormatReader, TableInfo};
 
 pub struct HtmlReader;
@@ -62,9 +63,10 @@ impl FormatReader for HtmlReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let tables = parse_tables(&read_lossy(path)?);
-        match tables.into_iter().next() {
-            Some(t) => Ok(to_data_table(&t)),
+        let (html, bad) = damage::read_text(path)?;
+        let tables = parse_tables(&html);
+        match tables.first() {
+            Some(t) => damage::marked(Ok(to_data_table(t)), cut_at(&html, 0, &tables).or(bad)),
             None => anyhow::bail!(
                 "{} has no <table> in it. Reopen it as Text (View -> Reopen as) to see the \
                  page itself.",
@@ -97,10 +99,14 @@ impl FormatReader for HtmlReader {
     }
 
     fn read_table(&self, path: &Path, table: &str) -> Result<DataTable> {
-        let tables = parse_tables(&read_lossy(path)?);
+        let (html, bad) = damage::read_text(path)?;
+        let tables = parse_tables(&html);
         let names = table_names(&tables);
         match names.iter().position(|n| n == table) {
-            Some(i) => Ok(to_data_table(&tables[i])),
+            Some(i) => {
+                let damage = cut_at(&html, i, &tables).or(bad);
+                damage::marked(Ok(to_data_table(&tables[i])), damage)
+            }
             None => anyhow::bail!("{} has no table called '{table}'", path.display()),
         }
     }
@@ -160,6 +166,17 @@ pub(crate) fn shorten(caption: &str) -> String {
         Some(i) if i > MAX / 3 => cut[..i].to_string(),
         _ => cut,
     }
+}
+
+/// Whether the page stops inside table `i`: only the last one can be cut. A
+/// page that is all there closes its tables or, after a slip, at least itself.
+fn cut_at(html: &str, i: usize, tables: &[HtmlTable]) -> Option<Damage> {
+    let page = html.to_ascii_lowercase();
+    let after = page.rfind("<table").map_or("", |at| &page[at..]);
+    let cut = i + 1 == tables.len()
+        && page.matches("<table").count() > page.matches("</table").count()
+        && !["</html", "</body"].iter().any(|end| after.contains(end));
+    cut.then_some(Damage::CutShort)
 }
 
 /// Every outermost `<table>` in the document, in document order.

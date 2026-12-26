@@ -82,7 +82,7 @@ one small pass per column, so a minimal Summary stays a single query.
 
 Numeric statistics are stored as real numbers, not text, so they follow
 the same display settings as the main table and right-align like numbers.
-When **thousand separators** are switched on (**Settings -> Display**),
+When **thousand separators** are switched on (**Settings -> Table View**),
 figures like `sum`, `total_rows`, and the counts are grouped
 (`1,234,567`), and the chosen English / European style sets the grouping
 and decimal marks. A numeric column's `min` / `max` / `mode` group too; a

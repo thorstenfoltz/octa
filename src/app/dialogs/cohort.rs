@@ -9,6 +9,7 @@ use std::time::Instant;
 use eframe::egui;
 use egui::RichText;
 
+use octa::data::DataTable;
 use octa::data::cohort::{self, Cells, CohortSpec, Period, Show};
 use octa::i18n::t;
 use octa::ui::control_row::{control_grid, control_row};
@@ -17,7 +18,7 @@ use octa::ui::settings::{
     DialogSize, center_on_first_show, dialog_header, remember_dialog_rect, size_dialog_window,
 };
 
-use super::super::pushdown::{ServerTask, TaskPoll};
+use super::super::pushdown::{ServerTask, TaskPoll, spawn_local_task};
 use super::super::rows_behind::{DrillSource, DrillSpec};
 use super::super::state::{OctaApp, TabState};
 use super::timeseries::time_column_order;
@@ -33,8 +34,49 @@ pub(crate) struct CohortState {
     pub(crate) heatmap: bool,
     /// The server run, while it is going, and the tab it counts.
     pub(crate) task: Option<(ServerTask<Cells>, DrillSource)>,
+    /// Counted, but large: the dialog asks before it makes the table.
+    ask: Option<(Counted, String)>,
+    /// The table being made, on a worker.
+    making: Option<(ServerTask<Made>, DrillSource, Option<String>)>,
     pub(crate) error: Option<String>,
     size: DialogSize,
+}
+
+/// What a run counted, with its drill source and note, before any table.
+type Counted = (Cells, DrillSource, Option<String>);
+/// The counted cells, their table and, when asked for, the heatmap's rows.
+pub(crate) type Made = (Cells, DataTable, Option<DataTable>);
+
+pub(crate) fn make(cells: Cells, heatmap: bool) -> Made {
+    let wide = cohort::wide(&cells);
+    let long = heatmap.then(|| cohort::long_from_wide(&wide));
+    (cells, wide, long)
+}
+
+impl CohortState {
+    /// A run has counted its cells: make the table, ask first when it is
+    /// large, or say why there is no room for it.
+    fn counted(&mut self, counted: Counted, chart_max: usize) {
+        match counted.0.size_note(cohort::ONCE) {
+            Ok(None) => self.start_making(counted, chart_max),
+            Ok(Some(note)) => self.ask = Some((counted, note)),
+            Err(no_room) => self.error = Some(no_room),
+        }
+    }
+
+    /// A heatmap with more periods or cohorts than a chart takes would open as
+    /// an empty tab, after several times the memory of the table: it is left
+    /// out and the status line says so.
+    fn start_making(&mut self, (cells, drill, mut note): Counted, chart_max: usize) {
+        let shown = cells.sizes.len().max(cells.periods() as usize) <= chart_max;
+        let heatmap = self.heatmap && shown;
+        if self.heatmap && !shown {
+            let left_out = t("cohort.no_heatmap").replace("{n}", &chart_max.to_string());
+            note = Some(note.map_or(left_out.clone(), |n| format!("{n} {left_out}")));
+        }
+        let task = spawn_local_task(move || make(cells, heatmap));
+        self.making = Some((task, drill, note));
+    }
 }
 
 /// Whether a column's declared type is a date or a timestamp.
@@ -75,8 +117,7 @@ impl OctaApp {
     /// Open the cohort table (and its heatmap) as new tabs.
     pub(crate) fn open_cohort_result(
         &mut self,
-        cells: &Cells,
-        heatmap: bool,
+        (cells, table, long): Made,
         note: Option<String>,
         mut drill: DrillSource,
     ) {
@@ -84,7 +125,6 @@ impl OctaApp {
         if let DrillSpec::Cohort { cohorts, .. } = &mut drill.spec {
             *cohorts = cells.sizes.keys().copied().collect();
         }
-        let table = cohort::wide(cells);
         let periods = table.col_count().saturating_sub(2);
         let mut tab = TabState::new(self.settings.default_search_mode);
         tab.table_state.header_tooltips = [t("cohort.hint_cohort"), t("cohort.hint_size")]
@@ -95,7 +135,6 @@ impl OctaApp {
         tab.table = table;
         tab.filter_dirty = true;
         tab.drill = Some(drill);
-        let long = heatmap.then(|| cohort::long_from_wide(&tab.table));
         self.tabs.push(tab);
         let result_idx = self.tabs.len() - 1;
         if let Some(long) = long {
@@ -130,6 +169,18 @@ impl OctaApp {
     }
 }
 
+/// The answer of a worker that is done. A failure goes into `error`, which the
+/// run emptied when it started.
+fn finished<T>(task: &ServerTask<T>, ctx: &egui::Context, error: &mut Option<String>) -> Option<T> {
+    match task.poll() {
+        TaskPoll::Pending => ctx.request_repaint(),
+        TaskPoll::Ready(answer) => return Some(answer),
+        TaskPoll::Failed(e) => *error = Some(e),
+        TaskPoll::Cancelled => *error = Some(t("pushdown.cancelled")),
+    }
+    None
+}
+
 pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     let Some(mut st) = app.cohort_dialog.take() else {
         return;
@@ -151,40 +202,33 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
         .is_some_and(|c| is_date_type(&table.columns[c].data_type));
     let partial = tab.source_has_more();
 
-    // A server run that finished since the last frame.
-    let mut finished: Option<(Cells, DrillSource)> = None;
-    if let Some((task, drill)) = &st.task {
-        let done = match task.poll() {
-            TaskPoll::Pending => {
-                ctx.request_repaint();
-                false
-            }
-            TaskPoll::Ready(cells) => {
-                finished = Some((cells, drill.clone()));
-                true
-            }
-            TaskPoll::Failed(e) => {
-                st.error = Some(e);
-                true
-            }
-            TaskPoll::Cancelled => {
-                st.error = Some(t("pushdown.cancelled"));
-                true
-            }
-        };
-        if done {
-            st.task = None;
+    let chart_max = app.settings.chart_max_categories;
+    // A server run that finished since the last frame, then a table that did.
+    if let Some((task, drill)) = st.task.take() {
+        if let Some(cells) = finished(&task, ctx, &mut st.error) {
+            st.counted((cells, drill, None), chart_max);
+        } else if st.error.is_none() {
+            st.task = Some((task, drill));
         }
     }
-    if let Some((cells, drill)) = finished {
-        app.open_cohort_result(&cells, st.heatmap, None, drill);
-        return;
+    if let Some((task, drill, note)) = st.making.take() {
+        if let Some(made) = finished(&task, ctx, &mut st.error) {
+            app.open_cohort_result(made, note, drill);
+            return;
+        }
+        if st.error.is_none() {
+            st.making = Some((task, drill, note));
+        }
     }
 
-    let running = st.task.is_some();
+    let running = st.task.is_some() || st.making.is_some();
     let need_sum = st.show == Show::Sum && st.sum_col.is_none();
     let why_not: Option<String> = if running {
-        Some(t("cohort.running"))
+        Some(t(if st.task.is_some() {
+            "cohort.running"
+        } else {
+            "cohort.making"
+        }))
     } else if st.who.is_none() || st.when.is_none() {
         Some(t("cohort.run_why"))
     } else if need_sum {
@@ -195,6 +239,8 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
 
     let mut close = false;
     let mut run = false;
+    let mut anyway = false;
+    let mut back = false;
     let dialog_id = egui::Id::new("octa_cohort_dialog");
     let size_key = dialog_id.with("octa_dlg_size");
     let mut size = ctx.data_mut(|d| d.get_temp::<DialogSize>(size_key).unwrap_or(st.size));
@@ -230,6 +276,17 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(0, 8)))
             .show(ui, |ui| {
                 control_row(ui, |ui| {
+                    if st.ask.is_some() {
+                        anyway = ui
+                            .button(t("cohort.make_anyway"))
+                            .on_hover_text(t("cohort.make_anyway_hint"))
+                            .clicked();
+                        back = ui
+                            .button(t("common.cancel"))
+                            .on_hover_text(t("cohort.back_hint"))
+                            .clicked();
+                        return;
+                    }
                     let b = ui.add_enabled(why_not.is_none(), egui::Button::new(t("cohort.run")));
                     if b.clicked() {
                         run = true;
@@ -256,6 +313,10 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
+            if let Some((_, question)) = &st.ask {
+                octa::ui::message::selectable_message(ui, ui.visuals().text_color(), question);
+                return;
+            }
             if server.is_some() {
                 let key = if when_is_date {
                     "cohort.on_server"
@@ -343,8 +404,16 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
     st.size = size;
     ctx.data_mut(|d| d.insert_temp(size_key, size));
 
+    if back {
+        st.ask = None;
+    }
+    if anyway && let Some((counted, _)) = st.ask.take() {
+        st.start_making(counted, chart_max);
+        ctx.request_repaint();
+    }
     if run && let (Some(w), Some(c)) = (st.who, st.when) {
         st.error = None;
+        ctx.request_repaint();
         let tab = &app.tabs[app.active_tab];
         let drill = |server| {
             let spec = DrillSpec::Cohort {
@@ -399,8 +468,7 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
                     Ok(cells) => {
                         let note = partial.then(|| t("cohort.loaded_note"));
                         let drill = drill(None);
-                        app.open_cohort_result(&cells, st.heatmap, note, drill);
-                        return;
+                        st.counted((cells, drill, note), chart_max);
                     }
                     Err(e) => st.error = Some(t(e.key())),
                 }
@@ -411,3 +479,7 @@ pub(crate) fn render_cohort_dialog(app: &mut OctaApp, ctx: &egui::Context) {
         app.cohort_dialog = Some(st);
     }
 }
+
+#[cfg(test)]
+#[path = "cohort_tests.rs"]
+mod tests;

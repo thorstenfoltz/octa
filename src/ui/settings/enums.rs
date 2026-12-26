@@ -417,7 +417,8 @@ impl ChatProviderKind {
             Self::Anthropic => "claude-haiku-5-5",
             Self::OpenAi => "gpt-6.1-terra",
             Self::OpenAiCompatible => "deepseek/deepseek-v4-flash",
-            Self::Gemini => "gemini-3.8-flash",
+            // The price of 3.8 Flash from 2027-01-01 on, and free tier too.
+            Self::Gemini => "gemini-helium",
             Self::XAi => "grok-4.7",
             Self::Mistral => "mistral-small-2603",
             Self::DeepSeek => "deepseek-flash",
@@ -461,19 +462,26 @@ impl ChatProviderKind {
                 "claude-fable-5-2",
                 "claude-fable-5-1",
                 "claude-fable-5",
+                "claude-opus-5-6",
                 "claude-opus-5-5",
                 "claude-opus-5",
                 "claude-opus-4-8",
                 "claude-opus-4-7",
+                "claude-sonnet-5-6",
                 "claude-sonnet-5-5",
                 "claude-sonnet-5",
                 "claude-haiku-5-5",
                 "claude-haiku-4-5-20251001",
             ],
-            // From OpenAI's API changelog: 6.1 Terra (Oct 26 2026), 6.1 Sol
-            // (Sep 29), 6 Sol + 6 Luna (Sep 22), 6 Astra (Sep 3), the 5.6
-            // trio (Jul 9), 5.5 (Apr 24).
+            // From OpenAI's API changelog: 6.3 Astra (Dec 11 2026), 6.2 Astra
+            // + 6.2 Sol (Nov 17), 6.1 Terra (Oct 26), 6.1 Sol (Sep 29), 6 Sol
+            // + 6 Luna (Sep 22), 6 Astra (Sep 3), the 5.6 trio (Jul 9), 5.5
+            // (Apr 24). The cyber, health and life science variants are for
+            // approved organisations only.
             Self::OpenAi => &[
+                "gpt-6.3-astra",
+                "gpt-6.2-astra",
+                "gpt-6.2-sol",
                 "gpt-6.1-terra",
                 "gpt-6.1-sol",
                 "gpt-6-sol",
@@ -484,11 +492,14 @@ impl ChatProviderKind {
                 "gpt-5.6-luna",
                 "gpt-5.5",
             ],
-            // From the Gemini API release notes: 4 Argon (GA Oct 13 2026),
-            // 3.8 Flash (Sep 2), 3.6 Flash + 3.5 Flash-Lite (Jul 21), 3.1 Pro
-            // preview (Feb 19).
+            // From the Gemini API release notes: Helium (GA Dec 18 2026), Neon
+            // (Nov 18), Hydrogen (Nov 12), Carbon (Nov 10), 3.8 Flash (Sep 2),
+            // 3.6 Flash + 3.5 Flash-Lite (Jul 21), 3.1 Pro preview (Feb 19).
             Self::Gemini => &[
-                "gemini-4-argon",
+                "gemini-helium",
+                "gemini-4-neon",
+                "gemini-4-hydrogen",
+                "gemini-4-carbon",
                 "gemini-3.8-flash",
                 "gemini-3.6-flash",
                 "gemini-3.5-flash-lite",
@@ -501,16 +512,24 @@ impl ChatProviderKind {
             // dropdown stays free text. Ollama is dynamic (`/api/tags`).
             // Open-weight means OpenRouter names a Hugging Face repo for it.
             //
-            // Newest first like every other list here, which for nine
+            // Newest first like every other list here, which for ten
             // different vendors means by release date rather than by version
-            // number: K3.1 Pro (Oct 23 2026), M3.1 Flash (Oct 19), Nemotron
+            // number: Muse Glimmer 1.5 (Dec 18 2026), Mistral 5 Flash + Nano
+            // (Dec 17), v4.1 Flash of Dec 14, Qwen4 35B (Dec 4), GLM-5.4
+            // (Dec 2), K3.1 Pro (Oct 23), M3.1 Flash (Oct 19), Nemotron
             // 3.5 Super VL + Muse Spark Open (Oct 15), v4.1 Flash (Sep 10),
-            // GLM-5.3 (Aug 18), Qwen3.8 27B (Aug 14), Qwen3.8 2.4T (Aug 12),
+            // GLM-5.3 (Aug 18), Qwen3.8 27B (Aug 14),
             // v4 Flash (Jul 31, GA after an April preview), K3 (Jul 16),
             // GLM-5.2 (Jun 13), K2.7 Code (Jun 12), M3 (Jun 1), Nemotron 3
             // (Apr 28), v4 Pro (Apr 24), Gemma 4 (Apr 2), gpt-oss (Aug 2025).
             // OpenRouter's own names, so the OpenRouter profile shows them too.
             Self::OpenAiCompatible | Self::OpenRouter => &[
+                "meta/muse-glimmer-1.5",
+                "mistralai/mistral-5-flash",
+                "mistralai/mistral-5-nano",
+                "deepseek/deepseek-v4.1-flash-1214",
+                "qwen/qwen4-35b-a3b",
+                "z-ai/glm-5.4",
                 "moonshotai/kimi-k3.1-pro",
                 "minimax/minimax-m3.1-flash",
                 "nvidia/nemotron-3.5-super-vl",
@@ -518,7 +537,6 @@ impl ChatProviderKind {
                 "deepseek/deepseek-v4.1-flash",
                 "z-ai/glm-5.3",
                 "qwen/qwen3.8-27b",
-                "qwen/qwen3.8-2.4t-a95b",
                 "deepseek/deepseek-v4-flash",
                 "moonshotai/kimi-k3",
                 "z-ai/glm-5.2",
@@ -529,16 +547,18 @@ impl ChatProviderKind {
                 "google/gemma-4-31b-it",
                 "openai/gpt-oss-120b",
             ],
-            // Each vendor's own model page, read on 2026-11-24. The pages of
+            // Each vendor's own model page, read on 2026-12-25. The pages of
             // xAI and Z.ai give no dates, so those two go by version.
             Self::XAi => &["grok-4.7", "grok-4.6", "grok-4.5", "grok-4.3"],
-            // By Mistral's version column: 26.10, 26.04, 26.03.
+            // From Mistral's model pages: 5 Flash + 5 Nano (Dec 17 2026,
+            // public previews), Large 4 (Oct 5), Small 4 (Mar 16).
             Self::Mistral => &[
+                "mistral-5-flash",
+                "mistral-5-nano",
                 "mistral-large-4-0",
-                "mistral-medium-3-5",
                 "mistral-small-2603",
             ],
-            // V4.1 Flash of 17 October behind the first, V4 Pro of 13 August
+            // V4.1 Flash of 14 December behind the first, V4 Pro of 13 August
             // behind the second.
             Self::DeepSeek => &["deepseek-flash", "deepseek-v4-pro"],
             // Chat models only. The first three are previews.
@@ -548,12 +568,14 @@ impl ChatProviderKind {
                 "minimaxai/minimax-m2.7",
                 "openai/gpt-oss-120b",
                 "openai/gpt-oss-20b",
-                "llama-3.3-70b-versatile",
-                "llama-3.1-8b-instant",
             ],
+            // K3.2 Flash is announced, but Moonshot's own API does not serve
+            // it yet.
             Self::Moonshot => &["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"],
             Self::ZAi => &[
+                "glm-5.4",
                 "glm-5.3",
+                "glm-5.3-flashx",
                 "glm-5.3-flash",
                 "glm-5.2",
                 "glm-5.1",
@@ -578,6 +600,7 @@ impl ChatProviderKind {
             Self::Anthropic => &["claude-sonnet-4-6"],
             Self::OpenAi => &["gpt-5.5-pro", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.2"],
             Self::Gemini => &[
+                "gemini-4-argon",
                 "gemini-3.7-flash",
                 "gemini-3.5-flash",
                 "gemini-2.5-pro",
@@ -586,14 +609,14 @@ impl ChatProviderKind {
                 "gemini-2.5-flash",
             ],
             // Hosted only: Alibaba publishes no weights for the Plus tier.
-            Self::OpenAiCompatible => &["qwen/qwen3.7-plus"],
-            Self::XAi
-            | Self::Mistral
-            | Self::DeepSeek
-            | Self::OpenRouter
-            | Self::Groq
-            | Self::Moonshot
-            | Self::ZAi => &[],
+            // OpenRouter stops serving the 2.4T on 2027-01-19.
+            Self::OpenAiCompatible => &["qwen/qwen3.8-2.4t-a95b", "qwen/qwen3.7-plus"],
+            Self::OpenRouter => &["qwen/qwen3.8-2.4t-a95b"],
+            // Gone on 2027-04-30, Mistral names Large 4 instead.
+            Self::Mistral => &["mistral-medium-3-5"],
+            // Shut down on 2026-08-16 for everyone without a contract.
+            Self::Groq => &["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+            Self::XAi | Self::DeepSeek | Self::Moonshot | Self::ZAi => &[],
             Self::Ollama | Self::CopilotCli | Self::CodexCli | Self::ClaudeCli => &[],
         }
     }

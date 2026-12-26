@@ -1,7 +1,7 @@
 use crate::data::{CellValue, ColumnInfo, DataTable};
 use crate::formats::FormatReader;
 use anyhow::{Context, Result};
-use sas7bdat::{CellValue as SasCell, ColumnMeta, Dataset, LogicalType};
+use sas7bdat::{CellValue as SasCell, ColumnMeta, Dataset, LogicalType, SasDate, SasDateTime};
 use std::path::Path;
 
 pub struct SasFormatReader;
@@ -31,10 +31,12 @@ impl FormatReader for SasFormatReader {
             })
             .collect();
 
+        let kinds: Vec<LogicalType> = dataset.columns().iter().map(|c| c.logical_type).collect();
         let mut rows: Vec<Vec<CellValue>> = Vec::new();
         dataset
             .visit_rows(|row| {
-                rows.push(row.iter().map(sas_cell_to_octa).collect());
+                let cells = row.iter().zip(&kinds);
+                rows.push(cells.map(|(v, kind)| sas_cell_to_octa(v, *kind)).collect());
                 Ok(std::ops::ControlFlow::Continue(()))
             })
             .map_err(sas_err)
@@ -86,8 +88,22 @@ fn logical_type_name(t: LogicalType) -> &'static str {
     }
 }
 
-fn sas_cell_to_octa(value: &SasCell<'_>) -> CellValue {
+/// `kind` is the column's type: a date or time that is no whole number comes as
+/// the bare count SAS stores, and was shown as that number.
+fn sas_cell_to_octa(value: &SasCell<'_>, kind: LogicalType) -> CellValue {
     match value {
+        SasCell::Float64(days) if kind == LogicalType::Date => CellValue::Date(format_unix_secs(
+            (days.floor() as i64)
+                .saturating_sub(i64::from(SasDate::DAYS_SAS_TO_UNIX))
+                .saturating_mul(86_400),
+            "%Y-%m-%d",
+        )),
+        SasCell::Float64(secs) if kind == LogicalType::DateTime => {
+            moment_cell(secs - SasDateTime::SECONDS_SAS_TO_UNIX as f64, 1_000_000)
+        }
+        SasCell::Float64(secs) if kind == LogicalType::Time => {
+            CellValue::Duration(((secs * 1e6).round() as i64).saturating_mul(1_000))
+        }
         SasCell::Null => CellValue::Null,
         SasCell::Int32(i) => CellValue::Int(i64::from(*i)),
         SasCell::Int64(i) => CellValue::Int(*i),
@@ -124,8 +140,11 @@ pub(crate) fn narrow_time_columns(table: &mut DataTable) {
 
 /// A date and time held as a float of seconds since 1970, with the fraction it
 /// has: to the nearest of `per_second` parts, since a float is seldom exactly
-/// on one. For SAS transport, QVD and RDS; a `.sas7bdat` gives whole seconds.
+/// on one. Milliseconds where they say the same float: near the year 9999 a float
+/// steps by 30 microseconds, and `.999` came out as `.999008`.
 pub(crate) fn moment_cell(unix_secs: f64, per_second: i64) -> CellValue {
+    let whole_millis = (unix_secs * 1e3).round() / 1e3 == unix_secs;
+    let per_second = if whole_millis { 1_000 } else { per_second };
     let parts = (unix_secs * per_second as f64).round() as i64;
     let (secs, nanos) = crate::formats::parquet_reader::epoch_split(parts, per_second);
     CellValue::DateTime(chrono::DateTime::from_timestamp(secs, nanos).map_or_else(

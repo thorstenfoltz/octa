@@ -55,3 +55,13 @@ fn a_tool_installed_as_cmd_is_started_by_that_name() {
     // Not there at all: the bare name, so the error is "not found".
     assert_eq!(windows_tool_name("gcloud", &dirs), "gcloud");
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn free_memory_is_read_in_bytes() {
+    let info = "MemTotal:  100 kB\nMemFree: 10 kB\nMemAvailable:   45527488 kB\n";
+    assert_eq!(available(info), Some(45_527_488 * 1024));
+    assert_eq!(available("MemTotal: 100 kB\n"), None);
+    let free = free_memory().unwrap();
+    assert!(free > 10_000_000, "{free}");
+}

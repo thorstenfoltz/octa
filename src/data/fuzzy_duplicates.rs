@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::data::DataTable;
+use crate::data::{DataTable, on_every_core};
 
 /// How two cell strings are scored for similarity (0.0..=1.0).
 #[derive(
@@ -120,14 +120,56 @@ pub fn normalize(s: &str, opts: &NormalizeOpts) -> String {
     out
 }
 
-/// Levenshtein edit distance (two-row DP) over chars.
+/// Levenshtein edit distance over chars.
 pub(crate) fn levenshtein(a: &[char], b: &[char]) -> usize {
-    if a.is_empty() {
-        return b.len();
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if short.is_empty() {
+        return long.len();
     }
-    if b.is_empty() {
-        return a.len();
+    if short.len() > 64 {
+        return levenshtein_long(short, long);
     }
+    // Myers' bit-parallel form: one column of the table at a time, a bit for
+    // each char of `short`, which is what makes a scan of millions of pairs
+    // possible.
+    let mut ascii = [0u64; 128];
+    for (i, &c) in short.iter().enumerate() {
+        if c.is_ascii() {
+            ascii[c as usize] |= 1 << i;
+        }
+    }
+    let places = |c: char| {
+        if c.is_ascii() {
+            return ascii[c as usize];
+        }
+        (short.iter().enumerate())
+            .filter(|(_, s)| **s == c)
+            .fold(0, |bits, (i, _)| bits | 1 << i)
+    };
+    let last = 1u64 << (short.len() - 1);
+    let (mut up, mut down) = (!0u64, 0u64);
+    let mut distance = short.len();
+    for &c in long {
+        let same = places(c);
+        let vertical = same | down;
+        let across = ((same & up).wrapping_add(up) ^ up) | same;
+        let more = down | !(across | up);
+        let less = up & across;
+        if more & last != 0 {
+            distance += 1;
+        }
+        if less & last != 0 {
+            distance -= 1;
+        }
+        let more = more << 1 | 1;
+        up = less << 1 | !(vertical | more);
+        down = more & vertical;
+    }
+    distance
+}
+
+/// [`levenshtein`] of any length, by the two-row table.
+fn levenshtein_long(a: &[char], b: &[char]) -> usize {
     let mut prev: Vec<usize> = (0..=b.len()).collect();
     let mut cur = vec![0usize; b.len() + 1];
     for (i, &ca) in a.iter().enumerate() {
@@ -142,29 +184,24 @@ pub(crate) fn levenshtein(a: &[char], b: &[char]) -> usize {
 }
 
 /// `1 - lev / max_len`. Two empty strings count as identical (1.0).
-fn edit_ratio(a: &str, b: &str) -> f64 {
-    let ca: Vec<char> = a.chars().collect();
-    let cb: Vec<char> = b.chars().collect();
-    let max_len = ca.len().max(cb.len());
+fn edit_ratio(a: &[char], b: &[char]) -> f64 {
+    let max_len = a.len().max(b.len());
     if max_len == 0 {
         return 1.0;
     }
-    let d = levenshtein(&ca, &cb);
-    1.0 - (d as f64 / max_len as f64)
+    1.0 - (levenshtein(a, b) as f64 / max_len as f64)
 }
 
 /// Jaro-Winkler similarity.
-fn jaro_winkler(a: &str, b: &str) -> f64 {
-    let ca: Vec<char> = a.chars().collect();
-    let cb: Vec<char> = b.chars().collect();
-    let jaro = jaro(&ca, &cb);
+fn jaro_winkler(a: &[char], b: &[char]) -> f64 {
     // Winkler boost for a common prefix (up to 4 chars), p = 0.1.
-    let prefix = ca
-        .iter()
-        .zip(cb.iter())
-        .take(4)
+    let prefix = (a.iter().zip(b).take(4))
         .take_while(|(x, y)| x == y)
         .count();
+    winkler(jaro(a, b), prefix)
+}
+
+fn winkler(jaro: f64, prefix: usize) -> f64 {
     jaro + (prefix as f64) * 0.1 * (1.0 - jaro)
 }
 
@@ -214,35 +251,101 @@ fn jaro(a: &[char], b: &[char]) -> f64 {
     (m / a.len() as f64 + m / b.len() as f64 + (m - t) / m) / 3.0
 }
 
-/// Jaccard similarity of whitespace-split word sets.
-fn token_set(a: &str, b: &str) -> f64 {
-    use std::collections::HashSet;
-    let sa: HashSet<&str> = a.split_whitespace().collect();
-    let sb: HashSet<&str> = b.split_whitespace().collect();
-    if sa.is_empty() && sb.is_empty() {
+/// Jaccard similarity of two word sets, each sorted and without repeats.
+fn token_set(a: &[String], b: &[String]) -> f64 {
+    if a.is_empty() && b.is_empty() {
         return 1.0;
     }
-    let inter = sa.intersection(&sb).count();
-    let union = sa.union(&sb).count();
-    if union == 0 {
-        return 1.0;
+    let (mut i, mut j, mut inter) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => (i, j, inter) = (i + 1, j + 1, inter + 1),
+        }
     }
-    inter as f64 / union as f64
+    inter as f64 / (a.len() + b.len() - inter) as f64
 }
 
-/// Similarity of two already-normalised strings under `method`.
+/// A normalised value taken apart the way a method compares it, once for all
+/// the comparisons it takes part in.
+pub(crate) enum Prepared {
+    Chars(Vec<char>),
+    /// Sorted, without repeats.
+    Words(Vec<String>),
+}
+
+pub(crate) fn prepare(method: SimilarityMethod, text: &str) -> Prepared {
+    match method {
+        SimilarityMethod::EditRatio | SimilarityMethod::JaroWinkler => {
+            Prepared::Chars(text.chars().collect())
+        }
+        SimilarityMethod::TokenSet => {
+            let mut words: Vec<String> = text.split_whitespace().map(String::from).collect();
+            words.sort_unstable();
+            words.dedup();
+            Prepared::Words(words)
+        }
+    }
+}
+
+fn similarity_of(method: SimilarityMethod, a: &Prepared, b: &Prepared) -> f64 {
+    match (a, b) {
+        (Prepared::Chars(a), Prepared::Chars(b)) if method == SimilarityMethod::JaroWinkler => {
+            jaro_winkler(a, b)
+        }
+        (Prepared::Chars(a), Prepared::Chars(b)) => edit_ratio(a, b),
+        (Prepared::Words(a), Prepared::Words(b)) => token_set(a, b),
+        _ => 0.0,
+    }
+}
+
+/// The most [`similarity_of`] can say, from the lengths alone.
+fn similarity_at_most(method: SimilarityMethod, a: &Prepared, b: &Prepared) -> f64 {
+    let (a, b) = match (a, b) {
+        (Prepared::Chars(a), Prepared::Chars(b)) => (a.len(), b.len()),
+        (Prepared::Words(a), Prepared::Words(b)) => (a.len(), b.len()),
+        _ => return 1.0,
+    };
+    if a == b {
+        return 1.0;
+    }
+    let share = a.min(b) as f64 / a.max(b) as f64;
+    match method {
+        SimilarityMethod::EditRatio | SimilarityMethod::TokenSet => share,
+        SimilarityMethod::JaroWinkler => winkler((share + 2.0) / 3.0, 4),
+    }
+}
+
+/// The average similarity of two rows over their columns, `None` when it is
+/// below `threshold`.
+pub(crate) fn row_similarity(
+    method: SimilarityMethod,
+    a: &[Prepared],
+    b: &[Prepared],
+    threshold: f64,
+) -> Option<f64> {
+    let average = |measure: fn(SimilarityMethod, &Prepared, &Prepared) -> f64| {
+        let sum: f64 = a.iter().zip(b).map(|(a, b)| measure(method, a, b)).sum();
+        sum / a.len().max(1) as f64
+    };
+    // Most pairs are of too different a length to reach it. The margin is for
+    // the last digit of the two averages.
+    if average(similarity_at_most) < threshold - 1e-9 {
+        return None;
+    }
+    let score = average(similarity_of);
+    (score >= threshold).then_some(score)
+}
+
 /// Score two strings in `0.0..=1.0` under `method`.
 ///
-/// Public because the fuzzy **join** compares across two tables using exactly
-/// the measures the fuzzy **duplicate** scan uses within one. Two
-/// implementations of "how similar are these" would eventually disagree, and a
-/// user would have no way to tell which one they were looking at.
+/// The fuzzy **join** compares across two tables using exactly the measures
+/// the fuzzy **duplicate** scan uses within one. Two implementations of "how
+/// similar are these" would eventually disagree, and a user would have no way
+/// to tell which one they were looking at.
 pub fn similarity(method: SimilarityMethod, a: &str, b: &str) -> f64 {
-    match method {
-        SimilarityMethod::EditRatio => edit_ratio(a, b),
-        SimilarityMethod::JaroWinkler => jaro_winkler(a, b),
-        SimilarityMethod::TokenSet => token_set(a, b),
-    }
+    similarity_of(method, &prepare(method, a), &prepare(method, b))
 }
 
 /// Disjoint-set (union-find) over row indices `0..n`.
@@ -306,13 +409,13 @@ pub fn find_fuzzy_duplicates(
     }
 
     // Pre-normalise every key cell once.
-    let norm: Vec<Vec<String>> = (0..compared_rows)
+    let norm: Vec<Vec<Prepared>> = (0..compared_rows)
         .map(|r| {
             key_cols
                 .iter()
                 .map(|&c| {
                     let raw = table.get(r, c).map(|v| v.to_string()).unwrap_or_default();
-                    normalize(&raw, &cfg.normalize)
+                    prepare(cfg.method, &normalize(&raw, &cfg.normalize))
                 })
                 .collect()
         })
@@ -339,25 +442,25 @@ pub fn find_fuzzy_duplicates(
     let mut edge_scores: Vec<f64> = Vec::new();
     let mut edges: Vec<(usize, usize)> = Vec::new();
 
-    'outer: for block in &blocks {
-        for (i, &ra) in block.iter().enumerate() {
-            if cancel.load(Ordering::Relaxed) {
-                break 'outer;
-            }
-            for &rb in &block[i + 1..] {
-                let sum: f64 = norm[ra]
-                    .iter()
-                    .zip(norm[rb].iter())
-                    .map(|(a, b)| similarity(cfg.method, a, b))
-                    .sum();
-                let avg = sum / key_cols.len() as f64;
-                if avg >= cfg.threshold {
-                    uf.union(ra, rb);
-                    edges.push((ra, rb));
-                    edge_scores.push(avg);
-                }
-            }
+    // Each row against the rows after it in its block.
+    let jobs: Vec<(usize, &[usize])> = (blocks.iter())
+        .flat_map(|block| (block.iter().enumerate()).map(|(i, &row)| (row, &block[i + 1..])))
+        .collect();
+    let found = on_every_core(&jobs, |&(ra, others)| {
+        if cancel.load(Ordering::Relaxed) {
+            return Vec::new();
         }
+        (others.iter())
+            .filter_map(|&rb| {
+                let score = row_similarity(cfg.method, &norm[ra], &norm[rb], cfg.threshold)?;
+                Some((ra, rb, score))
+            })
+            .collect()
+    });
+    for (ra, rb, score) in found.into_iter().flatten() {
+        uf.union(ra, rb);
+        edges.push((ra, rb));
+        edge_scores.push(score);
     }
 
     // Derive cluster membership from every row that participated in an edge,

@@ -1,32 +1,38 @@
 # ko: written natively in a neutral register, no direct address; not a translation of the English.
 
-short = "Parquet, CSV, XLSX, SQLite를 비롯한 약 30가지 데이터 형식을 즉시 표로 표시합니다. 정렬, 필터, 검색, 편집, SQL 쿼리를 로컬 컴퓨터에서 처리합니다."
+short = "CSV, XLSX, Parquet, JSON, SQLite 등 50가지가 넘는 형식의 표를 보고 편집하고 분석하는 프로그램. 계정과 클라우드가 필요 없는 무료 오픈소스 소프트웨어."
 
 long = """
-Octa는 Parquet, CSV, XLSX, SQLite, DuckDB, JSON 파일과 약 30가지 데이터 형식을 바로 표로 엽니다. 가져오기, 초기 설정, 프로젝트 파일이 필요 없습니다.
+Octa는 표 형식의 데이터를 보고, 편집하고, 분석하는 데스크톱 프로그램입니다. CSV와 XLSX는 물론 Parquet, JSON, SQLite, SAS, SPSS까지 50가지가 넘는 형식을 지원하며, PDF 문서에 들어 있는 표도 읽어 옵니다.
 
-표는 정렬, 필터, 검색이 가능하고 셀, 열, 행을 편집할 수 있으며 모든 변경은 실행 취소할 수 있습니다. 열려 있는 파일은 DuckDB의 SQL 테이블로 사용할 수 있고, 여러 파일을 하나의 쿼리로 조인할 수 있습니다. 여기에 차트, 열별 통계, 중복과 이상값 탐지, 피벗 테이블, 두 파일 비교 기능이 더해집니다. 수백만 행의 Parquet 파일은 백그라운드에서 불러옵니다.
+정렬, 필터, 검색을 지원하고 값은 셀에서 바로 수정할 수 있습니다. 데이터를 정리할 때는 중복 행, 이상치, 누락된 값, 개인정보가 들어 있는 열을 찾아 줍니다. 차트, 피벗 테이블, 상관관계, 예측 기능이 기본으로 들어 있고 두 파일을 비교할 수도 있습니다.
 
-Amazon S3, Azure Blob Storage, Google Cloud Storage의 데이터와 PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery 등 데이터베이스도 직접 열 수 있습니다. 쓰기 권한은 기본적으로 꺼져 있습니다. 선택 사항인 AI 어시스턴트는 본인의 API 키 또는 Ollama를 통한 로컬 모델로 데이터에 관한 질문에 일상 언어로 답하며, 설정하기 전까지는 동작하지 않습니다.
+열어 둔 파일에 SQL 쿼리를 실행할 수 있으며, CSV 파일과 SQLite 데이터베이스처럼 여러 파일을 함께 조회하는 것도 가능합니다. 수백만 행짜리 파일도 앞부분이 바로 표시되고 나머지는 백그라운드에서 불러옵니다.
 
-처리는 사용하는 기능이 외부 API를 필요로 하는 경우를 제외하고 로컬 컴퓨터에서 이루어집니다. 인터페이스는 35개 언어를 지원합니다. Octa는 MIT 라이선스의 자유 소프트웨어입니다: https://github.com/thorstenfoltz/octa
+PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks, BigQuery를 비롯한 22종의 데이터베이스에 연결되며, Amazon S3, Azure Blob Storage, Google Cloud Storage에 있는 파일도 열 수 있습니다.
+
+AI 어시스턴트도 있지만 꼭 써야 하는 것은 아닙니다. 열려 있는 표에 관한 질문에 답하는 기능으로, API 키나 로컬 모델을 설정하기 전에는 작동하지 않습니다. 나머지 기능은 모두 AI 없이 쓸 수 있습니다.
+
+Octa는 PC에서 직접 실행되므로 계정이나 클라우드가 필요 없고, 사용 정보도 수집하지 않습니다. 클라우드 데이터베이스나 온라인 AI 모델처럼 외부 서비스가 필요한 기능을 쓸 때만 데이터가 PC 밖으로 나갑니다.
+
+MIT 라이선스로 배포되는 무료 오픈소스 소프트웨어이며, 한국어를 포함해 35개 언어를 지원합니다. 소스 코드는 GitHub에 공개되어 있습니다. https://github.com/thorstenfoltz/octa
 """
 
 features = [
-  "약 30가지 형식: Parquet, CSV, XLSX, SQLite, DuckDB, JSON, Arrow, Avro, ORC, SAS, SPSS, Stata 등",
-  "열린 파일에 가져오기 없이 바로 DuckDB SQL 실행",
-  "일반 텍스트, 와일드카드, 정규식으로 정렬, 필터, 검색",
-  "셀, 열, 행 편집은 모두 실행 취소 가능. 데이터베이스에는 변경 사항만 기록",
-  "전용 탭의 차트를 PNG, SVG, PDF로 내보내기",
-  "두 파일을 줄 단위 또는 레코드 단위로 비교",
-  "열별 통계, 중복과 이상값 탐지, 피벗 테이블",
-  "수백만 행의 Parquet 파일을 백그라운드에서 불러오기",
-  "Amazon S3, Azure Blob Storage, Google Cloud Storage에 직접 접근",
-  "PostgreSQL, MySQL, SQL Server, Snowflake, BigQuery 등에 연결",
-  "선택 사항인 AI 어시스턴트, 본인의 API 키 또는 로컬 모델 사용",
-  "명령줄 도구와 Model Context Protocol 서버 포함",
-  "35개 언어 인터페이스",
-  "자유 오픈소스 소프트웨어, MIT 라이선스",
+  "CSV, XLSX, ODS, JSON, XML, Parquet, SQLite, DuckDB, SAS, SPSS, Stata 등 50가지가 넘는 형식 지원",
+  "수백만 행 규모의 파일에도 적합",
+  "정렬, 필터, 검색 지원, 필요하면 와일드카드와 정규식도 사용 가능",
+  "표에서 셀, 행, 열을 바로 편집",
+  "원래 형식은 물론 다른 형식으로도 저장, 예를 들어 CSV를 Parquet으로",
+  "열어 둔 파일에 SQL 쿼리 실행, 여러 파일을 함께 조회 가능",
+  "중복 행, 이상치, 누락된 값, 개인정보 찾기",
+  "차트를 만들어 PNG, SVG, PDF로 저장",
+  "피벗 테이블, 열 통계, 상관관계, 예측",
+  "두 파일을 비교해 차이를 행 단위로 표시",
+  "PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Databricks, BigQuery 등 22종의 데이터베이스 연결",
+  "Amazon S3, Azure Blob Storage, Google Cloud Storage, SFTP, WebDAV 지원",
+  "원할 때만 쓰는 AI 어시스턴트, 개인 API 키 또는 Ollama 로컬 모델 사용",
+  "무료 오픈소스 소프트웨어, 계정 없음, 클라우드 없음, 사용 정보 수집 없음",
 ]
 
 [fields]

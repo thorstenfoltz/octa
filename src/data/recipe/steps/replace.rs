@@ -10,6 +10,7 @@ use crate::i18n::t;
 /// Find and replace inside one column. `mode` is `plain`, `wildcard` or
 /// `regex`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Replace {
     pub column: String,
     pub find: String,

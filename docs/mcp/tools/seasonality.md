@@ -20,7 +20,6 @@ Read-only, so it stays available under `--mcp-read-only`.
 | `y`        | string | Column of numbers to split.                               |
 | `season`   | number | Season length in points. Default: read from the spacing.  |
 | `limit`    | number | At most this many points in the answer; `0` for all.      |
-| `limit`    | number | At most this many points in the answer; `0` for all.      |
 
 ## Response shape
 
@@ -29,7 +28,7 @@ For `monthly_sales.csv` with `x: "month"`, `y: "sales"` (two of the 48 rows):
 ```json
 {
   "season": 12,
-  "strength": 0.996,
+  "strength": 0.995,
   "decomposition": {
     "schema": [
       { "name": "x", "type": "Date32" },
@@ -50,8 +49,10 @@ For `monthly_sales.csv` with `x: "month"`, `y: "sales"` (two of the 48 rows):
 ```
 
 `strength` is the share of the movement around the trend that the pattern
-explains, 0 to 1. `trend` and `rest` are null for the first and last half
-season. Yearly data and plain numbers name no season, so pass `season` for
+explains, 0 to 1. It is null with fewer than three full seasons, because two
+seasons always match their own average well. `trend` and `rest` are null for the
+first and last half season. A missing month or day is fine: the other points
+keep their place in the season. Yearly data and plain numbers name no season, so pass `season` for
 those. Fewer than two full seasons, or uneven x values, are refused with the
 reason; bucket uneven data first with `resample_timeseries`.
 

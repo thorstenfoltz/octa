@@ -27,7 +27,9 @@ and lower case in column names** to merge `Amount` and `amount` into one
 column; the first spelling encountered names the result, so the output is
 named the way one of the real sources spells it. The same option is
 `--union-ignore-case` on the command line and `ignore_case` on the
-`union_tables` assistant tool.
+`union_tables` assistant tool. A table that holds both `ID` and `id` is refused
+then, since only one of the two could be kept. Rename one, or leave the column
+out.
 
 Apply opens the combined result in a new tab, leaving the sources
 untouched.

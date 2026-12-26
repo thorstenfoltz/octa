@@ -200,8 +200,8 @@ pub struct SearchControls<'a> {
     pub case_sensitive: &'a mut bool,
     pub whole_word: &'a mut bool,
     pub scope_col: &'a mut Option<usize>,
-    /// Column names for the scope dropdown, in table order.
-    pub column_names: &'a [String],
+    /// The table's columns, for the names in the scope dropdown.
+    pub columns: &'a [crate::data::ColumnInfo],
     pub ask: AskControls<'a>,
     /// Recent queries, most recent first, for the history dropdown.
     pub history: &'a [String],
@@ -356,6 +356,8 @@ pub struct ToolbarAction {
     pub show_about: bool,
     /// Open the "Report AI content" dialog from the Help menu.
     pub show_ai_report: bool,
+    /// **Help -> My IP address...**.
+    pub show_my_address: bool,
     pub check_for_updates: bool,
     /// Open Octa's page in the Microsoft Store (Store copies only).
     pub open_store_page: bool,

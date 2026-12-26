@@ -165,17 +165,10 @@ pub fn first_digit(v: f64) -> Option<u32> {
     if !v.is_finite() || v == 0.0 {
         return None;
     }
-    // Divide down (or up) into [1, 10) rather than formatting the number:
-    // `format!` would round 9.999 to "10" and hand back a 1.
-    let mut x = v;
-    while x >= 10.0 {
-        x /= 10.0;
-    }
-    while x < 1.0 {
-        x *= 10.0;
-    }
-    let d = x as u32;
-    (1..=9).contains(&d).then_some(d)
+    // `{:e}` without a precision writes the shortest digits that read back as
+    // the same number, so 9.999 stays 9.999. Multiplying by ten step by step
+    // loses a little each time: 0.0003 came out as 2.9999999999999996.
+    format!("{v:e}").chars().next()?.to_digit(10)
 }
 
 /// Run the test over one column's cells.

@@ -1,5 +1,7 @@
 use crate::data::{CellValue, DataTable};
 use crate::formats::FormatReader;
+use crate::formats::damage;
+use crate::formats::json_reader::json_to_table;
 use anyhow::Result;
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
@@ -18,10 +20,10 @@ impl FormatReader for YamlReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let content = crate::data::encoding::read_to_string_detected(path)?;
+        let (content, bad) = damage::read_text(path)?;
         let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(&content)?;
         let json_value = yaml_to_json(&value);
-        crate::formats::json_reader::json_to_table(json_value, path, "YAML")
+        damage::marked(json_to_table(json_value, path, "YAML"), bad)
     }
 
     fn supports_write(&self) -> bool {

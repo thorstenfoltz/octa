@@ -221,6 +221,7 @@ impl OctaApp {
                                 self.draw_tab(ui, &ctx, idx, &colors, &mut action);
                             }
 
+                            self.hold_tabs(&ctx, &action.rects);
                             self.finish_tab_drag(ui, &ctx, &colors, &mut action);
 
                             // "+" button to add new empty tab (opens editor)

@@ -28,11 +28,12 @@ impl FormatReader for GpxReader {
     }
 
     fn read_file(&self, path: &Path) -> Result<DataTable> {
-        let raw = crate::data::encoding::read_to_string_detected(path)
+        let (raw, bad) = crate::formats::damage::read_text(path)
             .with_context(|| format!("reading GPX {}", path.display()))?;
         let mut table =
             read_str(&raw).with_context(|| format!("parsing GPX {}", path.display()))?;
         table.source_path = Some(path.to_string_lossy().to_string());
+        table.damage.extend(bad);
         Ok(table)
     }
 }

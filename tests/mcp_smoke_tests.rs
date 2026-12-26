@@ -1425,6 +1425,22 @@ fn check_rules_reports_a_failing_rule() {
             .any(|r| r["rule"] == "unique" && r["column"] == "order_id"),
         "no unique failure named: {payload}"
     );
+
+    // A rule that cannot run is no pass, and says why.
+    let broken = dir.path().join("broken.toml");
+    std::fs::write(
+        &broken,
+        "[[rule]]\ncolumn = \"order_id\"\nkind = \"regex\"\npattern = \"(\"\n",
+    )
+    .unwrap();
+    let payload = call_payload(&server.ok_request(
+        3,
+        "tools/call",
+        json!({ "name": "check_rules", "arguments": { "path": data, "rules_path": broken } }),
+    ));
+    assert_eq!(payload["passed"], false, "{payload}");
+    let why = payload["unknown"][0].as_str().unwrap();
+    assert!(why.contains("pattern that cannot be read"), "{payload}");
 }
 
 /// `check_rules` runs a one_of rule from the file.
@@ -1899,7 +1915,8 @@ fn find_overlaps_detects_the_date_columns_and_reports_pairs() {
     let f = dir.path().join("book.csv");
     std::fs::write(
         &f,
-        "room,start,end\nA,2026-01-01 09:00,2026-01-01 10:30\nA,2026-01-01 10:00,2026-01-01 11:00\n",
+        "room,start,end\nA,2026-01-01 09:00,2026-01-01 10:30\nA,2026-01-01 10:00,2026-01-01 11:00\n\
+         B,2026-01-03 09:00,tbd\n",
     )
     .unwrap();
 
@@ -1910,10 +1927,13 @@ fn find_overlaps_detects_the_date_columns_and_reports_pairs() {
         "tools/call",
         json!({
             "name": "find_overlaps",
-            "arguments": { "path": f.to_string_lossy(), "lane": "room" },
+            "arguments": {
+                "path": f.to_string_lossy(), "lane": "room", "start": "start", "end": "end"
+            },
         }),
     ));
     assert_eq!(payload["overlap_count"], 1, "{payload}");
+    assert_eq!(payload["unreadable_rows"], json!([3]), "{payload}");
     assert_eq!(payload["overlaps"]["row_count"], 1, "{payload}");
 }
 
@@ -2080,7 +2100,8 @@ fn seasonality_returns_one_row_per_point() {
     ));
     assert_eq!(payload["season"], 12, "{payload}");
     assert_eq!(payload["decomposition"]["row_count"], 24, "{payload}");
-    assert!(payload["strength"].as_f64().unwrap() > 0.9, "{payload}");
+    // Two seasons always match their own average, so no figure.
+    assert!(payload["strength"].is_null(), "{payload}");
 }
 
 /// `forecast` over the wire: one row per requested period.
@@ -2229,7 +2250,8 @@ fn a_saved_duckdb_file_is_listed_and_queried() {
     duckdb::Connection::open(&db)
         .unwrap()
         .execute_batch(
-            "CREATE TABLE items (id INTEGER, name VARCHAR); INSERT INTO items VALUES (1, 'pen');",
+            "CREATE TABLE items (id INTEGER, name VARCHAR); INSERT INTO items VALUES (1, 'pen');
+             CREATE VIEW pens AS SELECT * FROM items;",
         )
         .unwrap();
     let config = dir.path().join("config");
@@ -2265,6 +2287,19 @@ fn a_saved_duckdb_file_is_listed_and_queried() {
         }),
     ));
     assert_eq!(rows["rows"][0][0], "pen", "{rows}");
+
+    let tables = call_payload(&server.ok_request(
+        4,
+        "tools/call",
+        json!({ "name": "list_db_tables", "arguments": { "connection": "shop" } }),
+    ));
+    assert_eq!(
+        tables["tables"],
+        json!([
+            { "schema": "main", "table": "items" },
+            { "schema": "main", "table": "pens", "kind": "view" },
+        ])
+    );
 }
 
 /// Times over the wire: `schema` names Time and Duration, `read_table`
@@ -2354,6 +2389,7 @@ fn cohort_table_returns_one_row_per_cohort() {
     ));
     assert_eq!(payload["table"]["row_count"], 2, "{payload}");
     assert_eq!(payload["skipped"], 0, "{payload}");
+    assert_eq!(payload["size_note"], Value::Null, "{payload}");
 }
 
 /// `funnel` over the wire: one row per step.
@@ -3227,4 +3263,413 @@ fn a_write_that_leaves_a_value_empty_says_so() {
         1,
         "{answer}"
     );
+}
+
+// --- Every tool, whatever the data and whatever the arguments ---
+
+/// The tools as `tools/list` gives them, so a new one is covered by itself.
+fn listed_tools(server: &mut Server) -> Vec<Value> {
+    server.handshake();
+    let listed = server.ok_request(2, "tools/list", json!({}));
+    listed["tools"].as_array().expect("tools").clone()
+}
+
+fn refusal(msg: &Value) -> String {
+    assert_call_failed(msg, "the call");
+    msg.to_string()
+}
+
+/// A misspelt argument was dropped without a word: `add_columns` instead of
+/// `add_column` reported success and added nothing.
+#[test]
+fn every_tool_names_an_argument_it_does_not_know() {
+    let dir = fixture_dir();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    let mut asked = 0;
+    for (i, tool) in listed_tools(&mut server).iter().enumerate() {
+        let takes = tool["inputSchema"]["properties"].as_object();
+        // Some clients send a dummy argument to a tool that takes none.
+        if takes.is_none_or(|p| p.is_empty()) {
+            continue;
+        }
+        let msg = server.request(
+            100 + i as i64,
+            "tools/call",
+            json!({ "name": tool["name"], "arguments": { "no_such_argument": 1 } }),
+        );
+        let said = refusal(&msg);
+        assert!(
+            said.contains("no_such_argument"),
+            "{}: {said}",
+            tool["name"]
+        );
+        asked += 1;
+    }
+    assert!(asked > 60, "only {asked} tools were asked");
+}
+
+#[test]
+fn a_misspelt_argument_inside_another_is_named_too() {
+    let dir = fixture_dir();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let path = dir.path().join("a.csv");
+    let before = std::fs::read_to_string(&path).unwrap();
+    for (id, tool, args, wrong) in [
+        (
+            2,
+            "edit_table",
+            json!({ "path": path, "insert_rows": [{ "att": 0, "values": [9, "x", 1] }] }),
+            "att",
+        ),
+        (
+            3,
+            "read_table",
+            json!({ "path": path, "sort": [{ "column": "id", "descendin": true }] }),
+            "descendin",
+        ),
+        (
+            4,
+            "run_sql",
+            json!({ "path": path, "querry": "SELECT 1", "query": "SELECT 1" }),
+            "querry",
+        ),
+    ] {
+        let msg = server.request(id, "tools/call", json!({ "name": tool, "arguments": args }));
+        let said = refusal(&msg);
+        assert!(said.contains(&format!("`{wrong}`")), "{tool}: {said}");
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn edit_table_keeps_the_order_of_the_rows_it_inserts() {
+    let dir = fixture_dir();
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    server.handshake();
+    let path = dir.path().join("a.csv");
+    let row = |id: i64| json!({ "at": 1, "values": [id, "Oslo", id] });
+    let result = server.ok_request(
+        2,
+        "tools/call",
+        json!({
+            "name": "edit_table",
+            "arguments": { "path": path, "insert_rows": [row(10), row(11), row(12)] },
+        }),
+    );
+    assert_eq!(call_payload(&result)["rows_inserted"], json!(3));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let ids: Vec<&str> = text
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split(',').next())
+        .collect();
+    assert_eq!(ids, ["1", "10", "11", "12", "2", "3"]);
+}
+
+/// Values that have broken something once: letters of several bytes, NaN and
+/// infinity, the ends of the number and date ranges, a clock hour that happens
+/// twice, empty cells and an empty list. `name` for CSV and Parquet, `name_b`
+/// with half the rows.
+fn difficult_files(dir: &std::path::Path) -> [std::path::PathBuf; 3] {
+    let sql = "CREATE TABLE t AS SELECT * FROM (VALUES
+ (1,'Ömer','€5',DATE '2024-01-01',TIMESTAMP '2024-01-01 10:00:00',1.5::DOUBLE,9223372036854775807,1.10::DECIMAL(18,2),true,TIME '10:00:00',[1,2],'a'),
+ (2,'','5€',DATE '0001-01-01',TIMESTAMP '0001-01-01 00:00:00','NaN'::DOUBLE,(-9223372036854775808)::BIGINT,-99999999.99,false,TIME '23:59:59.999999',[],'日本'),
+ (3,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+ (4,'é','-',DATE '9999-12-31',TIMESTAMP '9999-12-31 23:59:59.999999','Infinity'::DOUBLE,0,0,true,TIME '00:00:00',[NULL],'🙂'),
+ (5,'Москва','12,5 €',DATE '2024-02-29',TIMESTAMP '2024-10-27 02:30:00','-Infinity'::DOUBLE,1,0.01,false,TIME '12:00:00',[3],'e'||chr(769)),
+ (6,'日本','£1,200',DATE '2024-12-31',TIMESTAMP '2024-03-31 02:30:00',1.7976931348623157e308,-1,99999999.99,NULL,TIME '01:02:03',[4],' '),
+ (7,'ß','½',DATE '2023-06-15',TIMESTAMP '2023-06-15 12:00:00.123456',-1.7976931348623157e308,42,5.55,true,TIME '08:30:00',[5],'%'),
+ (8,'Ömer','€5',DATE '2024-01-01',TIMESTAMP '2024-01-01 10:00:00',5e-324,42,1.10,true,TIME '10:00:00',[1,2],'İ')
+) v(id, \"näme\", \"preis €\", datum, zeit, wert, \"größe\", betrag, ok, uhr, liste, x);";
+    let at = |name: &str| dir.join(name);
+    let files = [at("odd.parquet"), at("odd.csv"), at("odd_b.csv")];
+    let copy = |what: &str, to: &std::path::Path| {
+        format!(
+            "COPY ({what}) TO '{}';",
+            to.display().to_string().replace('\'', "''")
+        )
+    };
+    let conn = duckdb::Connection::open_in_memory().unwrap();
+    conn.execute_batch(sql).unwrap();
+    let plain = "SELECT * EXCLUDE (liste) FROM t";
+    conn.execute_batch(&copy("FROM t", &files[0])).unwrap();
+    conn.execute_batch(&copy(plain, &files[1])).unwrap();
+    conn.execute_batch(&copy(&format!("{plain} WHERE id < 5"), &files[2]))
+        .unwrap();
+    files
+}
+
+/// Tools that need a server, a saved connection, a network or another program.
+/// They are checked where those exist.
+const NOT_ON_FILES: &[&str] = &[
+    "classify_rows",
+    "copy_db_table",
+    "copy_object",
+    "database_overview",
+    "db_relationships",
+    "delete_object",
+    "export_db_tables",
+    "list_api_connections",
+    "list_db_connections",
+    "list_db_tables",
+    "list_libraries",
+    "list_objects",
+    "move_object",
+    "personal_data_map",
+    "query_api",
+    "query_db",
+    "reference_data",
+    "search_sources",
+    "sync_sql",
+    "write_db_table",
+];
+
+/// What to send for the argument `name` of `tool`: one entry per call worth
+/// making. `None` when this test does not know the argument.
+fn values_for(tool: &str, name: &str, column: &str, at: &Places) -> Option<Vec<Value>> {
+    let one = |v: Value| Some(vec![v]);
+    let file = json!(at.table);
+    let both = json!([{ "path": at.table }, { "path": at.other }]);
+    match name {
+        "path" | "path_a" | "input" => one(match tool {
+            "schema_drift" => json!(at.folder),
+            "write_table" => json!(at.out("csv")),
+            _ => file,
+        }),
+        "path_b" | "child_path" => one(json!(at.other)),
+        "paths" | "inputs" => one(json!([at.table, at.other])),
+        "folders" => one(json!([at.folder, at.folder])),
+        "dir" => one(json!(at.folder)),
+        "sources" | "versions" => one(both),
+        "points" => one(json!({ "path": at.table })),
+        "layers" => one(json!([{ "path": at.other }])),
+        "out_dir" => one(json!(at.out("dir"))),
+        "output" if tool == "anonymize" => Some(vec![json!("in_place"), json!("new_columns")]),
+        "output" | "output_path" => one(json!(at.out("csv"))),
+        "out_path" => one(json!(at.out(match tool {
+            "create_report" => "html",
+            "sepa_transfer" => "xml",
+            _ => "xlsx",
+        }))),
+        "recipe_path" | "rules_path" | "schema_path" | "key_file" => one(json!(at.other)),
+        // Whole numbers one after another, as a series needs them.
+        "x" if tool == "seasonality" => one(json!("id")),
+        "order" if tool != "calculate_column" => None,
+        "on" | "value" if tool == "pivot" => one(json!(if name == "on" { column } else { "id" })),
+        "on" if tool == "fuzzy_join" => one(json!([format!("{column}={column}")])),
+        "merge" => one(json!(true)),
+        "column" | "who" | "when" | "parent_column" | "child_column" | "left_column"
+        | "right_column" | "x" | "y" | "time_col" | "customer" | "date" | "amount"
+        | "order_col" | "value_col" | "event" | "iban" | "value" | "order" | "start" | "end"
+        | "newest_by" | "sum_column"
+            if !(tool == "fill_missing" && name == "value") =>
+        {
+            one(json!(column))
+        }
+        "name" => one(json!("näme")),
+        // From year 1 to 9999: years, as months are 120,000 columns to write out.
+        "period" if tool == "cohort_table" => one(json!("year")),
+        "columns" if tool == "write_table" => one(json!([{ "name": column, "type": "Utf8" }])),
+        "columns" | "key_columns" | "on" | "value_cols" | "group" => one(json!([column])),
+        "to" => one(json!(if tool == "batch_convert" { "csv" } else { "kg" })),
+        "query" if tool == "run_sql" => {
+            one(json!(format!("SELECT * FROM data ORDER BY \"{column}\"")))
+        }
+        "query" => one(json!("€")),
+        "strategy" => Some(
+            [
+                "mean",
+                "median",
+                "most_common",
+                "forward",
+                "backward",
+                "linear",
+            ]
+            .map(|s| json!(s))
+            .to_vec(),
+        ),
+        "steps" => one(json!(["Ömer", "日本"])),
+        "window" if tool == "rolling_window" => one(json!(3)),
+        "season" if tool == "seasonality" => one(json!(2)),
+        "debtor_name" => one(json!("Ömer €")),
+        "debtor_iban" => one(json!("DE89370400440532013000")),
+        "rules" => Some(
+            ["hash", "partial_mask", "redact", "fake"]
+                .map(|how| json!([{ "columns": column, "strategy": { "type": how } }]))
+                .to_vec(),
+        ),
+        "sheets" => one(json!([{ "name": "Größe", "path": at.table }])),
+        "cast" => one(json!([{ "column": column, "type": "Float64" }])),
+        _ => None,
+    }
+}
+
+/// The words an argument may be, when its shape is a list of them.
+fn names_of(shape: &Value, schema: &Value) -> Option<Vec<Value>> {
+    let definition = shape["$ref"].as_str()?.rsplit('/').next()?;
+    let shape = &schema["$defs"][definition];
+    let words = |s: &Value| match (s["enum"].as_array(), s.get("const")) {
+        (Some(words), _) => words.clone(),
+        (None, Some(word)) => vec![word.clone()],
+        (None, None) => Vec::new(),
+    };
+    let mut names = words(shape);
+    names.extend(
+        shape["oneOf"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(words),
+    );
+    (!names.is_empty()).then_some(names)
+}
+
+/// Where the files of one call are, and where it may write.
+struct Places {
+    table: std::path::PathBuf,
+    other: std::path::PathBuf,
+    folder: std::path::PathBuf,
+    call: usize,
+}
+
+impl Places {
+    fn out(&self, ext: &str) -> std::path::PathBuf {
+        self.folder.join(format!("out_{}.{ext}", self.call))
+    }
+}
+
+/// Every tool that works on files, with every column of a difficult table: it
+/// may refuse, it may not panic, stop the server or never answer. A panic in
+/// one tool was how `€5` ended the Clean-up scan and closed the app.
+#[test]
+fn no_tool_panics_on_a_difficult_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let [parquet, csv, other] = difficult_files(dir.path());
+    let mut server = Server::start(&dir.path().join("config"), &[]);
+    let tools = listed_tools(&mut server);
+    drop(server);
+
+    let mut calls: Vec<(String, Value)> = Vec::new();
+    for tool in &tools {
+        let name = tool["name"].as_str().unwrap();
+        if NOT_ON_FILES.contains(&name) {
+            continue;
+        }
+        let schema = &tool["inputSchema"];
+        let props = schema["properties"].as_object().unwrap();
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .map(|r| r.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        for table in [&parquet, &csv] {
+            let columns = [
+                "id",
+                "näme",
+                "preis €",
+                "datum",
+                "zeit",
+                "wert",
+                "größe",
+                "betrag",
+                "ok",
+                "uhr",
+                "x",
+            ];
+            for column in columns {
+                let at = Places {
+                    table: table.clone(),
+                    other: other.clone(),
+                    folder: dir.path().to_path_buf(),
+                    call: calls.len(),
+                };
+                let mut variants = vec![serde_json::Map::new()];
+                for (arg, shape) in props {
+                    let kinds = names_of(shape, schema);
+                    let values = match (kinds, values_for(name, arg, column, &at)) {
+                        (_, Some(v)) => v,
+                        (Some(kinds), None) if required.contains(&arg.as_str()) => kinds,
+                        (_, None) => {
+                            assert!(
+                                !required.contains(&arg.as_str()),
+                                "teach `values_for` the argument `{arg}` of `{name}`"
+                            );
+                            continue;
+                        }
+                    };
+                    variants = values
+                        .iter()
+                        .flat_map(|v| {
+                            variants.iter().map(|m| {
+                                let mut m = m.clone();
+                                m.insert(arg.clone(), v.clone());
+                                m
+                            })
+                        })
+                        .collect();
+                }
+                calls.extend(variants.into_iter().map(|m| (name.to_string(), json!(m))));
+            }
+        }
+    }
+    // A tool without a column argument would be asked the same thing again.
+    let mut seen = std::collections::HashSet::new();
+    calls.retain(|(name, args)| {
+        let mut args = args.clone();
+        for out in ["out_dir", "output", "output_path", "out_path"] {
+            args.as_object_mut().unwrap().remove(out);
+        }
+        seen.insert(format!("{name}{args}"))
+    });
+
+    const WORKERS: usize = 4;
+    let answered: Vec<(String, bool)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|w| {
+                let (calls, dir) = (&calls, dir.path());
+                s.spawn(move || {
+                    let mut server = Server::start(&dir.join(format!("config{w}")), &[]);
+                    server.handshake();
+                    let mut answered = Vec::new();
+                    for (i, (name, args)) in calls.iter().enumerate().skip(w).step_by(WORKERS) {
+                        let call = json!({ "name": name, "arguments": args });
+                        let msg = server.request(100 + i as i64, "tools/call", call);
+                        assert!(
+                            !server.stderr().contains("panicked at"),
+                            "{name} {args}\n{}",
+                            server.stderr()
+                        );
+                        let refused =
+                            msg.get("error").is_some() || msg["result"]["isError"] == json!(true);
+                        answered.push((name.clone(), !refused));
+                    }
+                    answered
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+
+    // A sweep of refusals proves nothing: each tool has to have done its work
+    // at least once, but for those that need a file of their own kind.
+    let own_kind = [
+        "apply_recipe",
+        "cell_history",
+        "check_rules",
+        "pseudonymize",
+        "restore_values",
+        "sepa_transfer",
+        "spatial_join",
+        "validate_against_schema",
+    ];
+    let mut idle: Vec<&str> = answered.iter().map(|a| a.0.as_str()).collect();
+    idle.sort_unstable();
+    idle.dedup();
+    idle.retain(|name| {
+        !own_kind.contains(name) && !answered.iter().any(|(n, worked)| n == name && *worked)
+    });
+    assert!(idle.is_empty(), "never got past their arguments: {idle:?}");
 }

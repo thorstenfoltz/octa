@@ -22,6 +22,7 @@ use anyhow::{Context, Result, bail};
 use duckdb::Connection;
 
 use crate::data::conditional_format::CondOp;
+use crate::data::decimal::{Exact, same_number};
 use crate::data::times::read_time_text;
 use crate::data::value_frequency::{ValueFrequency, ValueFrequencyRow};
 use crate::data::{CellValue, ColumnInfo, DataTable};
@@ -477,7 +478,8 @@ impl LargeTable {
             value.to_lowercase()
         });
         let cmp = |sym: &str| {
-            let text = format!("{folded} {sym} {lit}");
+            // An empty cell is neither less nor more.
+            let text = format!("({d} <> '' AND {folded} {sym} {lit})");
             let Ok(b) = value.trim().parse::<f64>() else {
                 return text;
             };
@@ -490,6 +492,21 @@ impl LargeTable {
                 format!("NOT isnan({n}) AND {n} {sym} CAST('{b:?}' AS DOUBLE)")
             };
             format!("CASE WHEN {n} IS NOT NULL THEN {number} ELSE {text} END")
+        };
+        // The same text, or the same number: `same_number` spelled in SQL, by
+        // cutting the zeros at the end of a fraction off both.
+        let equal = {
+            let text = format!("{folded} = {lit}");
+            let shortest = Exact::parse(value.trim())
+                .filter(|_| same_number(value, value))
+                .map(|n| sql_str(&n.shortest_text()));
+            shortest.map_or(text.clone(), |n| {
+                let cell = format!("trim({d})");
+                format!(
+                    "({text} OR (regexp_full_match({cell}, '-?[0-9]+([.][0-9]+)?') AND \
+                     regexp_replace({cell}, '([.][0-9]*[1-9])0+$|[.]0+$', '\\1') = {n}))"
+                )
+            })
         };
         // A time or interval cell compares as an amount of time when the
         // value reads as one (`> 08:30`), as `rule_matches` does with the
@@ -510,8 +527,8 @@ impl LargeTable {
         Some(match op {
             CondOp::Empty => format!("{d} = ''"),
             CondOp::NotEmpty => format!("{d} <> ''"),
-            CondOp::Eq => timed("=", format!("{folded} = {lit}")),
-            CondOp::Ne => timed("<>", format!("{folded} <> {lit}")),
+            CondOp::Eq => timed("=", equal),
+            CondOp::Ne => timed("<>", format!("NOT {equal}")),
             CondOp::Contains => format!("contains({folded}, {lit})"),
             CondOp::NotContains => format!("NOT contains({folded}, {lit})"),
             CondOp::Gt => timed(">", cmp(">")),

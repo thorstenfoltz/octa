@@ -3,6 +3,7 @@
 
 use crate::app::state::OctaApp;
 use octa::data::DataTable;
+use octa::ui::table_picker::{Listed, TablePickerState};
 
 impl OctaApp {
     /// Re-read the active tab's file through the reader named `reader_name`
@@ -61,19 +62,16 @@ impl OctaApp {
         // multi-table source uses; the picked table lands in this tab when it
         // is blank and in a new one otherwise, which is the rule everywhere
         // else and leaves the file you were reading still open.
-        let read = match reader.list_tables(&path) {
-            Ok(Some(tables)) if tables.len() > 1 => {
-                self.pending_table_picker = Some(octa::ui::table_picker::TablePickerState {
-                    path,
-                    format_name: reader.name().to_string(),
-                    tables,
-                    selected: 0,
-                    ticked: Default::default(),
-                    visible_rows: self.settings.table_picker_visible_rows,
-                });
+        let read = match Listed::of(reader, &path) {
+            Ok(Some(listed)) if listed.count() > 1 => {
+                let rows = self.settings.table_picker_visible_rows;
+                self.pending_table_picker =
+                    Some(TablePickerState::new(path, reader.name(), listed, rows));
                 return;
             }
-            Ok(Some(tables)) if tables.len() == 1 => reader.read_table(&path, &tables[0].name),
+            Ok(Some(listed)) if listed.count() == 1 => {
+                reader.read_table(&path, &listed.only().unwrap_or_default())
+            }
             _ => reader.read_file(&path),
         };
         self.place_read_in_active_tab(path, read);

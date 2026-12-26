@@ -121,7 +121,7 @@ impl OctaApp {
                 if let Ok(m) = self.db_browser.listings.lock() {
                     for ((cid, path), state) in m.iter() {
                         if cid != &conn.id
-                            || !matches!(state, crate::app::db_browser::DbListState::Tables(_))
+                            || !matches!(state, crate::app::db_browser::DbListState::Tables(..))
                         {
                             continue;
                         }

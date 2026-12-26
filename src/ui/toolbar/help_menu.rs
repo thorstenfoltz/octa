@@ -68,6 +68,15 @@ pub(super) fn help_menu(ui: &mut Ui, cx: ToolbarCtx<'_>, action: &mut ToolbarAct
             }
             ui.separator();
             if ui
+                .button(crate::i18n::t("my_address.menu"))
+                .on_hover_text(crate::i18n::t("my_address.menu_hint"))
+                .clicked()
+            {
+                action.show_my_address = true;
+                ui.close();
+            }
+            ui.separator();
+            if ui
                 .button(crate::i18n::t("ai_report.menu"))
                 .on_hover_text(crate::i18n::t("ai_report.menu_hint"))
                 .clicked()

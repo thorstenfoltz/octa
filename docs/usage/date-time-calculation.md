@@ -44,6 +44,10 @@ positive number. Units run from milliseconds up to years:
 Berlin to 07:30 in UTC is half an hour on a summer day. The same goes for
 **Duration between two times or dates**.
 
+`Months` counts whole months, and the time of day counts: 15 January 18:00 to
+15 February 06:00 is 0, twelve hours short of a month. Swap the two dates and
+the result is the same number with a minus. Parts of a millisecond are kept.
+
 #### Against today, for example an age
 
 Both date lists start with **Today**. Pick it instead of a column to
@@ -164,7 +168,8 @@ Convert between a Unix epoch timestamp (a count since 1970-01-01
 The epoch is interpreted in **UTC**, with no timezone offset applied.
 Nanosecond timestamps keep full precision (they are handled as 128-bit
 integers, not floats), so a `seconds → date → nanoseconds` style round
-trip is exact.
+trip is exact. A fraction such as `1700000000.123` gives exactly those
+milliseconds. `NaN` and infinity are no date and leave the cell empty.
 
 ### Convert timezone
 

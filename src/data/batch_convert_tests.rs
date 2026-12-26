@@ -194,6 +194,7 @@ fn a_cancelled_run_stops_early() {
 fn the_report_renders_as_a_table() {
     let report = BatchReport {
         items: vec![BatchItem {
+            damage: None,
             input: PathBuf::from("/in/a.csv"),
             output: PathBuf::from("/out/a.json"),
             status: BatchStatus::Done { rows: 3 },
@@ -429,5 +430,45 @@ fn a_value_left_empty_is_told_per_file() {
     assert_eq!(
         table.get(0, 4).unwrap().to_string(),
         "values left empty: price"
+    );
+}
+
+/// The number given to the second `x` was the name of a real `x_2`.
+#[test]
+fn a_numbered_name_never_lands_on_a_real_one() {
+    let plan = plan_batch(
+        &inputs(&["/a/x.csv", "/b/x.csv", "/a/x_2.csv", "/c/X.csv"]),
+        Path::new("/out"),
+        "json",
+        true,
+        false,
+    );
+    let names: std::collections::HashSet<String> = plan
+        .iter()
+        .map(|i| i.output.to_string_lossy().to_lowercase())
+        .collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+}
+
+/// A damaged input is converted as far as it goes, and the report says so.
+#[test]
+fn a_damaged_input_is_named_in_the_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = [("whole", "a,b\n1,2\n3,4\n"), ("short", "a,b\n1,2\n3")].map(|(name, text)| {
+        let path = dir.path().join(format!("{name}.csv"));
+        std::fs::write(&path, text).unwrap();
+        path
+    });
+    let plan = plan_batch(&inputs, &dir.path().join("out"), "json", false, false);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let report = run_batch(plan, &|_, _| {}, &cancel, &Default::default(), None);
+    let damage: Vec<bool> = report.items.iter().map(|i| i.damage.is_some()).collect();
+    assert_eq!(damage, [false, true]);
+    let table = report_table(&report);
+    let said = crate::i18n::t("damage.short_last_row");
+    assert_eq!(table.get(1, 4), Some(&CellValue::String(said)));
+    assert_eq!(
+        crate::formats::partial_reads::take_damage(),
+        Vec::<String>::new()
     );
 }

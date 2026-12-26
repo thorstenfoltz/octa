@@ -481,3 +481,35 @@ fn a_row_added_to_a_header_only_sheet_is_still_marked_new() {
     assert_eq!(p.cells.len(), 1);
     assert!(p.cells[0].must_be_empty && p.cells[0].style_from.is_none());
 }
+
+/// Written whole, the rows and columns got new places on the sheet. One that
+/// Undo brought back kept its old place, and the next save wrote it over the
+/// row or column standing there now.
+#[test]
+fn what_undo_brings_back_after_a_whole_write_has_no_place_on_the_sheet() {
+    let out = std::path::Path::new("/x/out.xlsx");
+    let mut t = sheet_table();
+    t.delete_row(0);
+    rebase_after_whole_write(&mut t, out);
+    t.undo();
+    assert_eq!(rows(&t), vec![None, Some(1), Some(2), Some(3)]);
+    assert!(err(&t).contains(&ShapeChange::RowsInserted(1)));
+
+    let mut t = sheet_table();
+    t.delete_column(0);
+    rebase_after_whole_write(&mut t, out);
+    t.undo();
+    assert_eq!(cols(&t), vec![None, Some(0), Some(1)]);
+    assert!(err(&t).contains(&ShapeChange::ColumnsAdded(vec!["a".into()])));
+
+    // Saved while it stood in the table, then deleted again and brought back:
+    // the place it has now, not the one it had when it was deleted first.
+    let mut t = sheet_table();
+    t.move_column(0, 2);
+    t.delete_column(2);
+    t.undo();
+    rebase_after_whole_write(&mut t, out);
+    t.redo();
+    t.undo();
+    assert_eq!(cols(&t), vec![Some(0), Some(1), Some(2)]);
+}

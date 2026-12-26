@@ -7,6 +7,7 @@ use crate::i18n::t;
 /// Columns > Convert units..., by column name. Units are stored by id
 /// (`kg`); neither `from` nor `unit_column` means the cells name theirs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConvertUnits {
     pub column: String,
     pub to: String,

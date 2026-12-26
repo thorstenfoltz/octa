@@ -197,17 +197,25 @@ impl TabState {
     /// visible on screen; filtering the wrong column silently is not. Key the
     /// maps by name if that ever matters.
     pub(crate) fn sync_column_keys(&mut self) -> bool {
-        let current: Vec<String> = self.table.columns.iter().map(|c| c.name.clone()).collect();
-        if current == self.column_key_names {
+        // Compared in place: this runs every frame, and copying the names of a
+        // very wide table each time was most of the frame.
+        let names = self.table.columns.iter().map(|c| &c.name);
+        if names.clone().eq(&self.column_key_names) {
             return false;
+        }
+        let mut place = std::collections::HashMap::new();
+        if !self.column_key_names.is_empty() {
+            for (new, name) in names.clone().enumerate() {
+                place.entry(name).or_insert(new);
+            }
         }
         let remap: std::collections::HashMap<usize, usize> = self
             .column_key_names
             .iter()
             .enumerate()
-            .filter_map(|(old, name)| current.iter().position(|n| n == name).map(|new| (old, new)))
+            .filter_map(|(old, name)| place.get(name).map(|&new| (old, new)))
             .collect();
-        self.column_key_names = current;
+        self.column_key_names = names.cloned().collect();
         // A hash column renamed or deleted stops being the database's: it
         // leaves what the tab asks for and what it holds alike, so no
         // re-query follows.
@@ -462,6 +470,7 @@ impl TabState {
             compare_error: None,
             compare_tolerance: Default::default(),
             compare_cache: None,
+            compare_loading: None,
             epub_chapters_md: Vec::new(),
             epub_chapter_titles: Vec::new(),
             epub_image_bytes: std::collections::HashMap::new(),
@@ -483,6 +492,7 @@ impl TabState {
             chart_config: data::chart::ChartConfig::default(),
             chart_buffers: super::state::ChartInputBuffers::default(),
             chart_overlay_cache: None,
+            chart_cache: None,
             chart_server: None,
             cloud_origin: None,
             cloud_file: None,

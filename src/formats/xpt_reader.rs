@@ -21,6 +21,7 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::data::times::TimeKind;
 use crate::data::{CellValue, ColumnInfo, DataTable};
+use crate::formats::damage::Damage;
 use crate::formats::sas_reader::{format_unix_secs, moment_cell, narrow_time_columns};
 use crate::formats::{FormatReader, TableInfo};
 
@@ -129,6 +130,8 @@ struct Member {
     data: usize,
     row_len: usize,
     rows: usize,
+    /// The file stops inside a row.
+    cut: bool,
 }
 
 /// The header record at `at`, when there is one: its 8-character kind
@@ -188,7 +191,8 @@ fn member(bytes: &[u8], at: usize, end: usize) -> Result<Member> {
         .and_then(|d| d.trim().parse().ok())
         .ok_or_else(|| anyhow!("the transport file does not say how many variables it has"))?;
     let first = names_at + RECORD;
-    let mut variables = Vec::with_capacity(count);
+    // No room reserved for `count`: a damaged one asks for more than there is.
+    let mut variables = Vec::new();
     for i in 0..count {
         let e = bytes
             .get(first + i * entry..first + (i + 1) * entry)
@@ -207,6 +211,11 @@ fn member(bytes: &[u8], at: usize, end: usize) -> Result<Member> {
     let data = obs + RECORD;
     let row_len = variables.iter().map(|v| v.pos + v.len).max().unwrap_or(0);
     let mut rows = end.saturating_sub(data).checked_div(row_len).unwrap_or(0);
+    // Blanks fill the last record up. Anything else after the last whole row
+    // is the start of one, and so are blanks that do not fill it.
+    let rest = bytes.get(data + rows * row_len..end).unwrap_or_default();
+    let cut = rest.iter().any(|&b| b != b' ' && b != 0)
+        || (!rest.is_empty() && !bytes.len().is_multiple_of(RECORD));
     while rows > 0
         && bytes[data + (rows - 1) * row_len..data + rows * row_len]
             .iter()
@@ -220,6 +229,7 @@ fn member(bytes: &[u8], at: usize, end: usize) -> Result<Member> {
         data,
         row_len,
         rows,
+        cut,
     })
 }
 
@@ -308,6 +318,7 @@ fn table(bytes: &[u8], m: &Member, path: &Path) -> DataTable {
         rows,
         source_path: Some(path.to_string_lossy().to_string()),
         format_name: Some("SAS transport".to_string()),
+        damage: m.cut.then_some(Damage::CutShort).into_iter().collect(),
         ..DataTable::empty()
     };
     narrow_time_columns(&mut table);

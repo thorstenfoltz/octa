@@ -1,59 +1,52 @@
 Content brief for the Store listings. This is NOT a text to translate: each
-language gets copy written natively in that language, with its own structure,
-register and idiom. This file only lists the facts a listing must convey, so
-the 35 versions stay factually consistent.
+language gets copy written natively in that language. This file only lists the
+facts a listing must convey, so the 35 versions stay factually consistent.
 
-Every listing should cover:
+Every description should cover:
 
-1. What it is: a fast native desktop app for viewing, exploring and editing
-   tabular data files. No import step, no setup, no project file.
-2. Formats: around thirty. Name Parquet, CSV, XLSX, SQLite, DuckDB, JSON;
-   optionally Arrow, Avro, ORC, and the SAS / SPSS / Stata / R statistics
-   formats. Multi-million-row Parquet streams in the background. Call the
+1. What it is, in the first sentence: a program for viewing, editing and
+   analysing tables. No opening scene, no slogan.
+2. Formats: more than 50 (docs/getting-started/supported-formats.md). Name CSV,
+   XLSX, Parquet, JSON, SQLite, SAS, SPSS, and tables in PDF documents. Call the
    spreadsheet format XLSX, never Excel: naming another publisher's product
    gets the submission rejected, and it cost us one review cycle already.
    This holds for the prose as much as for the keywords.
-3. SQL: every open file is exposed to DuckDB as a table named `data`, so a
-   SELECT runs with no import. Several files can be joined in one query and
-   results written back out.
-4. Analysis: histogram / bar / line / scatter / box charts in their own tab,
-   exportable to PNG, SVG, PDF. Column statistics, duplicate detection,
-   outlier detection, correlations, pivot. File comparison, either as a text
-   diff or row by row.
-5. Editing: cells, columns, derived columns via formulas or conditional
-   rules, full undo. SQLite and DuckDB saves are diff-based.
-6. Cloud and databases: Amazon S3, Azure Blob, Google Cloud Storage;
-   PostgreSQL, MySQL, SQL Server, Redshift, ClickHouse, Snowflake, Databricks,
-   BigQuery. Write access is off by default.
-7. Optional AI assistant: bring your own key, or a local model via Ollama.
-   Does nothing until configured.
-8. Also a CLI and an MCP server.
-9. Interface in 35 languages.
-10. Free and open source, MIT licence,
-    https://github.com/thorstenfoltz/octa
+3. Working with a table: sort, filter, search, change values in the cell. Finds
+   duplicate rows, outliers, missing values and personal data. Charts, pivot
+   tables, correlations, forecasts. Compares two files.
+4. SQL on open files, also several together. Files of several million rows show
+   their first rows at once and load the rest in the background.
+5. 22 database systems, among them PostgreSQL, MySQL, SQL Server, Oracle,
+   Snowflake, Databricks, BigQuery. Files from Amazon S3, Azure Blob Storage
+   and Google Cloud Storage.
+6. An AI assistant is there, but nobody has to use it: off until an API key or a
+   local model is set up, everything else works without AI.
+7. Runs on the user's own PC, no account and no cloud needed, no usage data
+   collected.
+8. Free open-source software, MIT licence, 35 languages,
+   https://github.com/thorstenfoltz/octa
 
-Privacy point worth making in every language: processing happens locally, on
-the reader's own machine, EXCEPT where the feature they picked needs an
-external API. Do not write "files are never uploaded": the assistant sends
-data to whichever model it is configured against, and a cloud or database
-connection talks to that server. The qualified sentence is the honest one and
-the one the Store can hold us to.
+Leave out (removed by the owner on 2026-12-23): that changes can be undone, in
+the description and in the features, and that connections are read-only at first. The command line and
+the MCP server are left out too, most Store visitors do not know them.
 
-Register: neutral and factual, with NO direct address in any language (no
-du / Sie, tu / vous, ty, 你 / 您, and no "your data"). Impersonal or passive
-phrasing instead: "processing takes place locally on the reader's own
-machine". This deliberately differs from `locales/`, which is informal: a
-Store listing is read like a product sheet, not like a dialog box. Serious
-tone: no colloquial openers ("double-click and there is the table"), no
-sentence fragments in the bullets, and names that leave no doubt what they
-mean ("API key", never just "key"). Decided 2026-09-10 after a colloquial
-pass.
+Privacy must stay qualified: data leaves the PC only with functions that need an
+outside service, such as a cloud database or an online AI model. Do not write
+"files are never uploaded", it is not true for those.
 
-Length: `short` under 200 characters (hard limit). `long` is deliberately
-brief, around 500 to 700 characters in a European language, less in Japanese,
-Korean or Chinese. The field allows far more; the shorter text is the one
-people actually read.
+Register: neutral, with NO direct address in any language (no du / Sie, tu /
+vous, ty, 你 / 您, and no "your data"). Not stiff either: the program does
+things, or the language's ordinary impersonal form, no chains of passives. No
+colloquial openers ("double-click and there is the table") and names that leave
+no doubt what they mean ("API key", never just "key").
 
-The current copy is four short paragraphs: what it opens, what you can do with
-it including the built-in chat, where the processing happens, then languages
-and licence. Keep new languages to that shape.
+How to write a language: read how local people describe programs first (German:
+heise.de/download, Dutch: tweakers.net, Japanese: Mado no Mori, Catalan:
+softcatala.org), then write from the facts above. German is the approved
+yardstick. Rejected there: "Datendateien", "schnelle Tabelle", "kostenlos und
+quelloffen", "Parquet-Datei ohne passendes Programm". All correct German, all
+English thinking.
+
+Length: `short` under 200 characters. `long` five to seven short paragraphs,
+1100 to 1800 characters in a European language, 550 to 900 in Japanese, Korean
+or Chinese. 14 features, each under 130 characters.

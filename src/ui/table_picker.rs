@@ -1,8 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use crate::formats::TableInfo;
+use crate::formats::{FormatReader, TableInfo};
 use crate::ui::settings::{DialogSize, dialog_header, remember_dialog_rect, size_dialog_window};
 
 /// Modal state for picking which table to open from a multi-table source
@@ -10,7 +10,10 @@ use crate::ui::settings::{DialogSize, dialog_header, remember_dialog_rect, size_
 pub struct TablePickerState {
     pub path: PathBuf,
     pub format_name: String,
+    /// The tables, and after them the views.
     pub tables: Vec<TableInfo>,
+    /// Where the views start in `tables`.
+    pub first_view: usize,
     /// The highlighted table, whose columns show on the right.
     pub selected: usize,
     /// Ticked tables (indices into `tables`): Open opens each in its own tab,
@@ -20,6 +23,49 @@ pub struct TablePickerState {
     /// size, sourced from `AppSettings::table_picker_visible_rows`. The user
     /// can still drag the window taller after it opens.
     pub visible_rows: usize,
+}
+
+impl TablePickerState {
+    /// A picker for what `reader` lists in `path`, nothing ticked yet.
+    pub fn new(path: PathBuf, reader: &str, listed: Listed, visible_rows: usize) -> Self {
+        let first_view = listed.tables.len();
+        Self {
+            path,
+            format_name: reader.to_string(),
+            tables: listed.tables.into_iter().chain(listed.views).collect(),
+            first_view,
+            selected: 0,
+            ticked: Default::default(),
+            visible_rows,
+        }
+    }
+}
+
+/// The tables and the views of a file.
+pub struct Listed {
+    pub tables: Vec<TableInfo>,
+    pub views: Vec<TableInfo>,
+}
+
+impl Listed {
+    /// What `reader` finds in `path`; `None` for a format that holds one table.
+    pub fn of(reader: &dyn FormatReader, path: &Path) -> anyhow::Result<Option<Self>> {
+        let Some(tables) = reader.list_tables(path)? else {
+            return Ok(None);
+        };
+        let views = reader.list_views(path)?;
+        Ok(Some(Self { tables, views }))
+    }
+
+    pub fn count(&self) -> usize {
+        self.tables.len() + self.views.len()
+    }
+
+    /// The name `read_table` takes, when there is nothing to pick from.
+    pub fn only(&self) -> Option<String> {
+        let first = self.tables.first().or(self.views.first())?;
+        (self.count() == 1).then(|| first.qualified_name())
+    }
 }
 
 /// What the user did with the picker on this frame.
@@ -236,9 +282,11 @@ fn render_picker_body(ui: &mut egui::Ui, state: &mut TablePickerState) -> Option
                                         state.ticked.remove(&idx);
                                     }
                                 }
-                                let name = ui
-                                    .selectable_label(state.selected == idx, label)
-                                    .on_hover_text(crate::i18n::t("table_picker.name_hint"));
+                                let is_view = idx >= state.first_view;
+                                let name = crate::ui::view_mark::marked(ui, is_view, |ui| {
+                                    ui.selectable_label(state.selected == idx, label)
+                                })
+                                .on_hover_text(crate::i18n::t("table_picker.name_hint"));
                                 if name.clicked() {
                                     state.selected = idx;
                                 }

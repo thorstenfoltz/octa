@@ -43,6 +43,11 @@ shows those commits. A version that cannot be read (the file was another
 format then, say) is named in a banner with the reason instead of being
 skipped silently.
 
+**Files in Git LFS** are read by their content. Octa takes it from the Git LFS
+storage of your copy of the repository and downloads nothing, so a version you
+never fetched is named in the banner. Run `git lfs fetch --all` in the
+repository to get every version.
+
 ## Buttons
 
 - **Open this version** opens the whole file as it was in that commit in a new

@@ -2,7 +2,8 @@
 
 Find rows whose time spans overlap: two bookings of one room, one person
 on two shifts. Prints one row per overlapping pair and **exits 1 when any
-is found**, so a script can gate on it.
+is found**, so a script can gate on it. A row whose start or end cannot be read
+exits 1 as well: it was not checked, so nobody can say it does not overlap.
 
 ```sh
 octa --overlaps bookings.csv --overlaps-lane room --overlaps-label title
@@ -33,15 +34,18 @@ The columns are named after the ones you picked: the lane column, then
 row number, label, start and end for `_a` (the row of the pair that starts
 first) and `_b` (the row that starts while `_a` is still running). A column
 you did not pick gets a plain name (`lane`, `label_a`). Rows are numbered
-from 1. The summary, and the rows that end before they
-start (left out), go to stderr.
+from 1.
+
+The summary goes to stderr, and with it the rows that were left out: those that
+end before they start, those whose start or end is not a date, and how many have
+no start at all.
 
 ## Exit codes
 
-| Code | Meaning                                                   |
-|------|-----------------------------------------------------------|
-| `0`  | No overlap.                                               |
-| `1`  | At least one overlap, or the file or a column is missing. |
+| Code | Meaning                                                                                           |
+|------|---------------------------------------------------------------------------------------------------|
+| `0`  | No overlap.                                                                                       |
+| `1`  | At least one overlap, a start or end that is not a date, or the file or a column that is missing. |
 
 See [Timeline](../usage/view-modes/timeline.md).
 

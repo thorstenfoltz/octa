@@ -180,6 +180,7 @@ impl OctaApp {
                             row_tags: vec![None; row_count],
                             original: meta.original.clone(),
                             original_columns: meta.original_columns.clone(),
+                            is_view: meta.is_view,
                         });
                     }
                     record_sql_history(

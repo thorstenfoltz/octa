@@ -20,11 +20,16 @@ built-in functions. For anything more complex, use the
 | Cell reference  | `A1`, `B2`, `AA17`  | Column letter (A, B, … Z, AA, AB, …) + 1-based row number. Column letters appear in each header. |
 | Operators       | `+`, `-`, `*`, `/`  | Standard precedence; multiplication/division before addition/subtraction.                        |
 | Parentheses     | `(A1 + B1) * 2`     | Override precedence.                                                                             |
+| Sign            | `-A1`, `2*-(A1+B1)` | A minus or plus in front of a number, a cell or a bracket.                                       |
 | Numeric literal | `42`, `3.14`, `1e6` | Both integers and floats; scientific notation accepted.                                          |
 | Whitespace      | `= A1 + B1`         | Ignored everywhere.                                                                              |
 
 Formulas **must start with `=`** in cell entry; the leading `=` is
 optional in the Insert Column dialog.
+
+A formula is read as a whole or not at all. Anything left over, such as the
+second bracket in `(A1+B1)) * 2`, makes it unreadable instead of giving the
+result of the part before it.
 
 ## Examples
 
@@ -45,31 +50,37 @@ For Insert Column, the formula is applied per-row:
 
 ## What gets evaluated
 
-The engine tries to resolve each referenced cell to an `f64`:
+The engine tries to read each referenced cell as a number:
 
 - **Numeric columns** (Int*, Float*) are used directly.
-- **String columns** are parsed via `parse::<f64>()`. The cell is
-  flagged as non-numeric if parsing fails.
+- **String columns** are read as numbers. The cell is flagged as
+  non-numeric when its text is not one.
 - **Null cells** are coerced to `0.0`.
 - **Boolean / Date / DateTime / Binary / Nested** are non-numeric;
   surfaced as errors (see below).
 
-The result is rendered as a number with `Display` precision.
-Division by zero yields no value (the cell is left empty).
+Formulas calculate with the digits you see: `0.1 + 0.2` is 0.3, and long
+numbers keep every digit. A division that never ends, such as `1 / 3`, is
+rounded to about 16 digits. Division by zero yields no value.
 
 ## When a formula can't be evaluated
 
+**In a cell**, what you typed stays there as text when the formula cannot be
+read or has no value.
+
+**In the Insert Column dialog**, a formula Octa cannot read is named in red
+under the field, and **Add** stays greyed until it can be read.
+
 If any referenced cell is non-numeric (a string that doesn't parse,
 a date, a binary blob), the formula short-circuits and the row's
-output is empty. For the Insert Column path, a banner appears above
-the table:
+output is empty. A banner appears above the table:
 
 > *Formula skipped N of M rows; first non-numeric reference: cell
 > (row, column) → "...".*
 
 This makes it obvious that some rows didn't get a value, and points
 at the first problematic cell so you can fix the column type or
-clean the data.
+clean the data. Rows left empty by a division by zero are counted there too.
 
 The error short-circuits at the **first** bad cell per row, not per
 formula, so fix that one and re-evaluate to see the next one.
@@ -83,10 +94,15 @@ From [**Columns → Insert column…**](editing.md#inserting-columns):
 1. **Name**: the new column's name.
 2. **Type**: pick a numeric type (Int64 / Float64) when the formula
    produces numbers.
-3. **Insert at position**: 0-based index. Blank = append.
+3. **Insert at position**: counted from 1. The highest number appends the
+   column at the end.
 4. **Formula**: your expression. Leading `=` optional.
 
-Click **OK** and the new column appears with every row's result.
+Click **Add** and the new column appears with every row's result.
+
+The column letters are the ones you see while you type. The new column takes a
+letter of its own afterwards, which moves the letters behind it, but the
+formula still means the columns you wrote.
 
 ## Limitations
 
@@ -97,9 +113,9 @@ Click **OK** and the new column appears with every row's result.
   individually.
 - **No cross-sheet references.** Single table only.
 - **No string operations.** Formulas are numeric-only.
-- **No row references like `$A1` or `A$1`.** Insert Column always
-  shifts both row and column on row evaluation, so write the formula
-  for row 1 and it'll be applied to every row.
+- **No fixed references like `$A1` or `A$1`.** Insert Column always
+  moves the row number along, never the column letter, so write the
+  formula for row 1 and it'll be applied to every row.
 
 If your use case bumps against these, the
 [SQL panel](sql.md) is almost always the right tool:

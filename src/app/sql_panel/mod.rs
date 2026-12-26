@@ -129,7 +129,7 @@ pub(crate) fn node_listing(state: &super::db_browser::DbListState) -> NodeListin
     use super::db_browser::DbListState;
     match state {
         DbListState::Loading => NodeListing::Loading,
-        DbListState::Catalogs(v) | DbListState::Schemas(v) | DbListState::Tables(v) => {
+        DbListState::Catalogs(v) | DbListState::Schemas(v) | DbListState::Tables(v, _) => {
             NodeListing::Ready(v.clone())
         }
         DbListState::Error(e) | DbListState::NeedsSignIn(e) => NodeListing::Failed(e.clone()),
@@ -349,7 +349,7 @@ pub(crate) fn library_rows(
                         Some(
                             DbListState::Catalogs(n)
                             | DbListState::Schemas(n)
-                            | DbListState::Tables(n),
+                            | DbListState::Tables(n, _),
                         ) => Ok(n.clone()),
                         Some(DbListState::Loading) => Err(LibraryTree::Loading),
                         Some(DbListState::Error(e)) => Err(LibraryTree::Error(e.clone())),

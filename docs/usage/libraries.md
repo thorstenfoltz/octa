@@ -129,7 +129,8 @@ raw/                                  Each file is a table
   `main_2` with **Each file is a table**, since `main` holds the files at
   the top.
 - In the cloud, every file of a table is downloaded the first time a query
-  names it, and kept while the object is unchanged. Each query lists the
+  names it, and kept while the object is unchanged. [Large Parquet
+  files](#large-parquet-files-in-the-cloud) are the exception. Each query lists the
   folder again, so new files are seen. Opening the library in the
   workspace list lists it too.
 - A cloud folder read with any choice but **Left out** is listed object by
@@ -140,6 +141,41 @@ raw/                                  Each file is a table
   more. Point the library at a folder further down
   (`csv/by_year/` rather than the whole bucket), or raise the limit. In a
   test, 100,000 objects took about 25 seconds to list.
+
+## Large Parquet files in the cloud
+
+A Parquet table of 64 MB or more is not downloaded when a query needs only a
+part of it. DuckDB reads that part in the bucket: the columns the query
+mentions, the rows its conditions leave, or the first rows of a `LIMIT`.
+`SELECT customer, total FROM lake.orders` on a table of 5 GB moves two columns
+over the network, and `SELECT count(*)` hardly anything. The size is that of
+all the files of the table together, and it is yours to change: **Read Parquet
+in the bucket from (MB)** under Settings > SQL > Libraries. `0` reads every
+size this way, a very large number none.
+
+The files are still downloaded whole when:
+
+- the query needs all of it (`SELECT *` without a condition or a `LIMIT`);
+- an up-to-date download is already there, which answers without the network;
+- the table holds anything but Parquet. A filter over CSV or JSON has to read
+  the whole file anyway;
+- the connection is SFTP, WebDAV or Hugging Face, or Google Cloud without an
+  HMAC key pair (see [below](#delta-iceberg-and-lance-tables));
+- the name of a file holds one of `* ? [ ] { } # %`, which DuckDB would read as
+  a pattern or as part of an address;
+- reading in the bucket fails, for example because DuckDB's add-on could not be
+  downloaded.
+
+The part that was read is kept like any [fetched
+table](#fetched-tables-are-reused-while-they-are-current) and reused while the
+files are unchanged, by every query that needs nothing beyond it. A query of
+other columns reads the bucket again, so if you ask a table many different
+questions, one download may be the faster way: raise the number. No row limit
+applies, as with a downloaded file.
+
+The credentials are handled as for a Delta table, described next: your query
+never runs where they are. The first such query downloads DuckDB's `httpfs`,
+`azure` or `aws` add-on.
 
 ## Delta, Iceberg and Lance tables
 
@@ -271,7 +307,8 @@ sent only for `=`, `IN` and `LIKE`: a server that compares text without
 regard to case would answer `<` or `<>` differently. Dates are not sent.
 
 A fetched table holds at most as many rows as the **Initial-load row cap**
-(Settings > Performance; **Unlimited** is honoured). When a table was cut,
+(Settings > Performance; **Unlimited** is honoured). Cloud files other than
+Delta, Iceberg and Lance tables have no such limit. When a table was cut,
 the tab says so, because a result built on it may be short. **Fetch all
 rows** on the library lifts the limit for it.
 

@@ -4,13 +4,14 @@
 use std::sync::{Arc, Mutex};
 
 use octa::data::{self, DataTable, ViewMode};
-use octa::formats::{self, FormatReader};
+use octa::formats::{self, FormatReader, damage};
 use octa::ui;
+use octa::ui::table_picker::{Listed, TablePickerState};
 use octa::ui::table_view::TableViewState;
 
 use super::state::{OctaApp, TabState};
 
-mod compare;
+pub(crate) mod compare;
 mod emptied_save;
 mod lakehouse;
 pub(crate) mod large_save;
@@ -194,48 +195,6 @@ pub(crate) fn resync_db_meta_baseline(tab: &mut TabState) {
         }
         meta.original_columns = col_names;
     }
-}
-
-/// Shift cell references in a formula to target a specific row. The formula
-/// is written as a template using row 1 (e.g. "A1+B1"). For `target_row=4`
-/// (0-indexed), references are shifted so row 1 -> row 5 (1-indexed).
-/// References that already use a different row number are shifted by the same
-/// offset.
-pub(crate) fn shift_formula_row(formula: &str, target_row: usize) -> String {
-    let chars: Vec<char> = formula.chars().collect();
-    let mut result = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i].is_ascii_alphabetic() {
-            let col_start = i;
-            while i < chars.len() && chars[i].is_ascii_alphabetic() {
-                i += 1;
-            }
-            if i < chars.len() && chars[i].is_ascii_digit() {
-                let col_part: String = chars[col_start..i].iter().collect();
-                let num_start = i;
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
-                let num_str: String = chars[num_start..i].iter().collect();
-                if let Ok(orig_row) = num_str.parse::<usize>() {
-                    let new_row = target_row + orig_row;
-                    result.push_str(&col_part);
-                    result.push_str(&new_row.to_string());
-                } else {
-                    result.push_str(&col_part);
-                    result.push_str(&num_str);
-                }
-            } else {
-                let part: String = chars[col_start..i].iter().collect();
-                result.push_str(&part);
-            }
-        } else {
-            result.push(chars[i]);
-            i += 1;
-        }
-    }
-    result
 }
 
 /// A file's modification time and size, the pair used to notice that
@@ -615,28 +574,36 @@ impl OctaApp {
         // Excel's full listing would read every sheet once more to count its
         // rows before the sheets themselves are read.
         let listed = if reader.opens_all_tables() {
-            reader.table_names(&path).map(|names| {
-                names.map(|names| {
-                    names
-                        .into_iter()
-                        .map(|name| formats::TableInfo {
-                            name,
-                            schema: None,
-                            columns: Vec::new(),
-                            row_count: None,
-                        })
-                        .collect::<Vec<_>>()
+            reader
+                .table_names(&path)
+                .map(|names| {
+                    names.map(|names| {
+                        names
+                            .into_iter()
+                            .map(|name| formats::TableInfo {
+                                name,
+                                schema: None,
+                                columns: Vec::new(),
+                                row_count: None,
+                            })
+                            .collect()
+                    })
                 })
-            })
+                .map(|tables| {
+                    tables.map(|tables| Listed {
+                        tables,
+                        views: Vec::new(),
+                    })
+                })
         } else {
-            reader.list_tables(&path)
+            Listed::of(reader, &path)
         };
         match listed {
             // Multi-table sources that open *all* tables at once (Excel
             // sheets, Word and Writer tables). Open up to the limit
             // directly; above that, prompt with a multi-select picker.
-            Ok(Some(tables)) if reader.opens_all_tables() && !tables.is_empty() => {
-                let names: Vec<String> = tables.into_iter().map(|t| t.name).collect();
+            Ok(Some(listed)) if reader.opens_all_tables() && !listed.tables.is_empty() => {
+                let names: Vec<String> = listed.tables.into_iter().map(|t| t.name).collect();
                 let cap = match reader.name() {
                     "Word" | "Writer" => self.settings.doc_max_auto_tables,
                     _ => self.settings.excel_max_auto_sheets,
@@ -653,6 +620,7 @@ impl OctaApp {
                                 self.label_active_tab_sheet(name);
                             }
                             Err(e) => {
+                                let e = damage::explained(e);
                                 self.status_message = Some((
                                     octa::i18n::t("msg.read_sheet_failed")
                                         .replace("{name}", &name)
@@ -672,22 +640,18 @@ impl OctaApp {
                 }
                 return;
             }
-            Ok(Some(tables)) if tables.len() > 1 => {
-                self.pending_table_picker = Some(ui::table_picker::TablePickerState {
-                    path,
-                    format_name: reader.name().to_string(),
-                    tables,
-                    selected: 0,
-                    ticked: Default::default(),
-                    visible_rows: self.settings.table_picker_visible_rows,
-                });
+            Ok(Some(listed)) if listed.count() > 1 => {
+                let rows = self.settings.table_picker_visible_rows;
+                self.pending_table_picker =
+                    Some(TablePickerState::new(path, reader.name(), listed, rows));
                 return;
             }
-            Ok(Some(tables)) if tables.len() == 1 => {
-                let name = tables[0].name.clone();
+            Ok(Some(listed)) if listed.count() == 1 => {
+                let name = listed.only().unwrap_or_default();
                 match reader.read_table(&path, &name) {
                     Ok(table) => self.apply_loaded_table(path, table),
                     Err(e) => {
+                        let e = damage::explained(e);
                         self.fail_reload(&path.to_string_lossy());
                         self.status_message = Some((
                             octa::i18n::t("msg.read_table_failed")
@@ -710,6 +674,7 @@ impl OctaApp {
                 return;
             }
             Err(e) => {
+                let e = damage::explained(e);
                 self.fail_reload(&path.to_string_lossy());
                 self.status_message = Some((
                     octa::i18n::t("msg.inspect_failed").replace("{error}", &format!("{e:#}")),
@@ -818,6 +783,7 @@ impl OctaApp {
                 if self.try_content_sniff_reload(&path, &format_name) {
                     return;
                 }
+                let e = damage::explained(e);
                 if format_is_text_fallback_eligible(&format_name) {
                     self.fallback_to_raw_text(path, format_name, e);
                 } else {
@@ -928,7 +894,12 @@ impl OctaApp {
     /// Wire a freshly-loaded `DataTable` into a tab and run all the post-load
     /// setup (raw-content load, view-mode pick, recent-files update, etc.).
     pub(crate) fn apply_loaded_table(&mut self, path: std::path::PathBuf, table: DataTable) {
+        let is_view = table.is_view();
         self.apply_loaded_table_with(path, table, None);
+        if is_view {
+            self.status_message =
+                Some((octa::i18n::t("db.tab_view_note"), std::time::Instant::now()));
+        }
     }
 
     /// Whether the active tab is the empty one a cloud file is still being
@@ -1180,9 +1151,11 @@ impl OctaApp {
             // A PDF with scanned pages, or a picture: say which pages were
             // read from pictures, or not read, so the table never looks
             // more complete or more certain than it is.
-            tab.parse_error_banner = octa::formats::ocr::note(&path)
+            // What is wrong with the file comes first.
+            let note = octa::formats::ocr::note(&path)
                 .or_else(|| octa::formats::log::unmatched_note(&tab.table))
                 .or_else(|| octa::formats::csv_reader::longer_rows_note(&tab.table));
+            tab.parse_error_banner = damage::note_before(&tab.table, note);
             tab.json_value = None;
             tab.yaml_value = None;
             tab.json_tree_expanded.clear();
@@ -1270,7 +1243,8 @@ impl OctaApp {
             && let Some(text) =
                 octa::formats::sql_dump_reader::report_for(&loaded_path).and_then(|r| r.banner())
         {
-            self.tabs[self.active_tab].parse_error_banner = Some(text);
+            let tab = &mut self.tabs[self.active_tab];
+            tab.parse_error_banner = damage::note_before(&tab.table, Some(text));
         }
 
         // What the tab believes is on disk. Every route that opens a file

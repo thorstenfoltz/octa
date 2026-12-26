@@ -59,7 +59,7 @@ impl FileDb for DuckDbFile {
 
     fn tables_sql(schema: &str) -> String {
         format!(
-            "SELECT table_name FROM information_schema.tables \
+            "SELECT table_name, table_type FROM information_schema.tables \
              WHERE table_catalog = current_database() AND table_schema = {} \
              ORDER BY table_name",
             super::relationships::lit(schema)

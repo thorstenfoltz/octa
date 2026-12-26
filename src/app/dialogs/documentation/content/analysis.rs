@@ -325,7 +325,7 @@ and quartiles.
 
 Numeric statistics are stored as real numbers, not text, so they follow
 the same display settings as the main table and right-align like numbers.
-When **thousand separators** are switched on (**Settings > Display**),
+When **thousand separators** are switched on (**Settings > Table View**),
 figures like sum, total rows, and the counts are grouped, and the chosen
 English / European style sets the grouping and decimal marks. A numeric
 column's min / max / mode group too; a text column's stay verbatim, as do
@@ -533,7 +533,9 @@ folder full of silently emptied cells looks clean and is not, which is the
 worst outcome this feature could have.
 
 Two input files from different subfolders that share a name would write to the
-same output. Both are refused rather than one being quietly renamed.
+same output. Both are refused rather than one being quietly renamed. With
+capitals ignored, a file holding both `ID` and `id` is refused as well, since
+only one of the two could be kept.
 
 ## Combining into one table
 
@@ -548,7 +550,8 @@ thing that made the parts separate.
 Combining skips the plan step: nothing is cast, so no value can be lost
 to a narrowing conversion and there is nothing to refuse. Columns only
 some files have are kept and left empty for the rest, the same as Union
-tables, because it is the same engine underneath.
+tables, because it is the same engine underneath. Only a file with both
+`ID` and `id` stops the run when capitals are ignored.
 
 If the data already has a column called source_file it is not
 overwritten: the provenance column is suffixed instead, once across
@@ -875,7 +878,8 @@ are stored with the row's ID and value, so look at a recipe before sharing it.
 **Replaying.** Open next month's file, then **Edit > Apply recipe...** and pick
 the `.ocp` (opening a `.ocp` file from File > Open or the sidebar does the
 same). The dialog lists the steps first and warns under any step whose column
-this table lacks. **Apply** runs them; a step that cannot run is skipped and
+this table lacks. A file with a word Octa does not know is refused, so a misspelt
+setting is never skipped quietly. **Apply** runs them; a step that cannot run is skipped and
 reported, the rest still run, and one Ctrl+Z takes the whole replay back.
 
 **Elsewhere.** `octa --recipe monthly.ocp april.csv --recipe-out clean.parquet`
@@ -1550,6 +1554,8 @@ Drag the line under the column list to give it more or less room.
   **column added** and **column removed** say when the row or column came and
   went. The oldest version read is marked **earliest loaded**.
 - Renames are followed. A version that cannot be read is named in a banner.
+- Files in Git LFS are read by their content, from your copy of the repository.
+  Nothing is downloaded. `git lfs fetch --all` gets every version.
 
 **Open this version** opens the whole file as it was in that commit in a new
 tab. **Load older** reads the next 50 commits; loaded versions stay cached for
@@ -1888,8 +1894,9 @@ honest reading of a column that is not really numeric.
 
 The result opens as its own tab, and the headline also lands in the status bar:
 
-- **headline** - a sentence, such as "The second sample skews 12% higher." For
-  categories it names the category whose share moved most.
+- **headline** - a sentence, such as "The second sample skews 12% higher." When
+  the middle value stayed and only the spread changed, it says how much wider or
+  narrower. For categories it names the category whose share moved most.
 - **verdict** - `same` or `different`, at the conventional p = 0.05.
 - **test**, **statistic**, **p_value** - the evidence, underneath the answer.
 
@@ -2163,12 +2170,15 @@ into Parquet, a pile of JSON exports into Excel.
 
 It shows how many inputs there are, a **Convert to** dropdown listing
 only formats Octa can actually write, an output folder, and a **Replace
-files that already exist** checkbox, off by default.
+files that already exist** checkbox, off by default. **Protect with
+password** puts every output inside its own AES-256 zip (`a.csv` becomes
+`a.csv.zip`); type the passphrase twice. **Write options** holds the Parquet
+and CSV / TSV choices for this run only, starting from your Settings.
 
 Conversion runs in the background with a live "Converting 3 of 12"
 counter and a **Cancel** button. When it finishes, a **Batch convert
 report** tab opens with one row per file: input, output, status
-(done / failed / skipped / pending), rows written, and the error if any.
+(done / partial / failed / skipped / pending), rows written, and the error if any.
 Cancelling leaves untouched items as `pending`, so the report always
 says exactly what happened.
 
@@ -2210,7 +2220,8 @@ The same operation is on the command line as `--batch-convert --to EXT
 A file longer than the **Initial-load row cap** (Settings > Performance) is
 converted up to the cap, so raise it first for very long files. The report then
 says `partial` for that file, and a banner on the report tab says how many copies
-are short. A file is never converted over itself: with the same folder, the same
+are short. A damaged file that still opens is converted as far as it could be
+read, and the report says what is wrong with it. A file is never converted over itself: with the same folder, the same
 format and overwrite on, that
 file fails and stays as it was. The command line reads every file whole.
 "#;
@@ -2226,7 +2237,9 @@ four work with the Time and Duration types (see **Times and Durations**).
 
 - **Difference between two dates**: the gap between two date columns, as
   a number in the unit you choose. Two columns in two time zones are
-  measured by the moment, here and in Duration between. Both date lists start with **Today**:
+  measured by the moment, here and in Duration between. Months are whole
+  ones, the time of day included, and the same number with a minus when the
+  dates are swapped. Both date lists start with **Today**:
   date of birth as the first date, **Today** as the second and `Years` as
   the unit gives an age. Working days and Duration between offer **Today**
   too. The result is fixed when the column is added and does not move on
@@ -2356,8 +2369,10 @@ An average is a division, and 1 / 3 has no end.
   0.23333333333333334. The same holds for `avg()` in your own SQL, the CLI's
   `--resample` and `--rolling`, and the MCP tools `pivot`,
   `resample_timeseries`, `rolling_window` and `profile`.
-- Percent of total and percent change in **Calculated columns** are
-  floating-point numbers too.
+- Percent of total and percent change in **Calculated columns**, and a
+  division in a formula, are exact when the result ends within 15 decimals:
+  from 0.1 to 19.99 is a change of 19890 percent. Any other result is
+  rounded to about 16 digits.
 
 ## On a database tab
 
@@ -2602,7 +2617,7 @@ what it reports and what the matching dialog reports agree.
 | Whole-row duplicates | High | Applied directly |
 | A column that looks like personal data | High | Opens Anonymise |
 | A text column whose values are all numbers | Medium | Applied directly |
-| Numbers wearing a unit: 1.2k, EUR 4,00, 12 kg, 45% | Medium | Opens Split numbers |
+| Numbers wearing a unit: 1.2k, EUR 4,00, 4,00 €, 12 kg, 45% | Medium | Opens Split numbers |
 | A column with 5% or more empty values | Medium | Opens Fill missing values |
 | A completely empty column | Medium | Applied directly |
 | Numeric outliers (IQR, k = 1.5) | Low | Opens Detect outliers |
@@ -2626,7 +2641,7 @@ by accident.
 
 ### Numbers wearing a unit
 
-1.2k, EUR 4,00, 12 kg and 45% are text to every reader, so they sort
+1.2k, EUR 4,00, 4,00 €, 12 kg and 45% are text to every reader, so they sort
 alphabetically, refuse to sum, and quietly poison any average taken over
 them. Octa reports a column when at least 80% of its values split this
 way, and at least three of them do.
@@ -2712,6 +2727,16 @@ being the first period itself. An empty cell is a period the data does not
 reach yet, which gives the table its triangle. A person counts once per
 period. Rows with no Who or no readable date are left out, and the status line
 says how many.
+
+Every period between the first and the last date is a column. One made-up
+`9999-12-31` among real dates asks for millions of them by day, so before a
+table that takes more than about half a gigabyte of memory Octa shows both dates
+and the number of columns and asks. **Make it anyway** makes it, **Cancel** goes
+back to the choices. A table that does not fit in the free memory is not made,
+since trying would close Octa and lose unsaved work.
+
+When the heatmap would need more columns or rows than **Chart max categories**
+in Settings allows, only the table opens and the status line says so.
 
 On a database tab that does not hold every row, the database computes it over
 every row when When is a typed date there; a text When uses the loaded rows.

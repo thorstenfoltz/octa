@@ -151,6 +151,17 @@ fn infer_arrow_type(values: &[CellValue]) -> String {
     }
 }
 
+/// Put `rows` in at `at` (`None` or past the end = append), in their order.
+pub fn insert_rows(table: &mut DataTable, at: Option<usize>, rows: &[Vec<CellValue>]) {
+    let first = at.unwrap_or(usize::MAX).min(table.row_count());
+    for (i, row) in rows.iter().enumerate() {
+        table.insert_row(first + i);
+        for (c, v) in row.iter().enumerate() {
+            table.set(first + i, c, v.clone());
+        }
+    }
+}
+
 /// Apply `ops` to `table` in the canonical order. Mutates `table` in place
 /// (cell edits are folded with `apply_edits` at the end so the writer sees
 /// committed values). Returns a summary of counts.
@@ -172,23 +183,15 @@ pub fn apply_edit_ops(table: &mut DataTable, ops: &[EditOp]) -> anyhow::Result<E
     // 2. Insert rows.
     for op in ops {
         if let EditOp::InsertRows { at, rows } = op {
-            for row in rows {
-                if row.len() != table.col_count() {
-                    anyhow::bail!(
-                        "insert row has {} cells but the table has {} columns",
-                        row.len(),
-                        table.col_count()
-                    );
-                }
-                let at_i = at
-                    .unwrap_or_else(|| table.row_count())
-                    .min(table.row_count());
-                table.insert_row(at_i);
-                for (c, v) in row.iter().enumerate() {
-                    table.set(at_i, c, v.clone());
-                }
-                summary.rows_inserted += 1;
+            if let Some(row) = rows.iter().find(|r| r.len() != table.col_count()) {
+                anyhow::bail!(
+                    "insert row has {} cells but the table has {} columns",
+                    row.len(),
+                    table.col_count()
+                );
             }
+            insert_rows(table, *at, rows);
+            summary.rows_inserted += rows.len();
         }
     }
     // 3. Set cells.
@@ -207,8 +210,8 @@ pub fn apply_edit_ops(table: &mut DataTable, ops: &[EditOp]) -> anyhow::Result<E
             }
         }
     }
-    // 4. Delete rows (highest index first).
-    let mut to_delete: Vec<usize> = ops
+    // 4. Delete rows.
+    let to_delete: Vec<usize> = ops
         .iter()
         .filter_map(|op| match op {
             EditOp::DeleteRows(idxs) => Some(idxs.clone()),
@@ -216,18 +219,12 @@ pub fn apply_edit_ops(table: &mut DataTable, ops: &[EditOp]) -> anyhow::Result<E
         })
         .flatten()
         .collect();
-    to_delete.sort_unstable();
-    to_delete.dedup();
-    for &idx in to_delete.iter().rev() {
-        if idx >= table.row_count() {
-            anyhow::bail!(
-                "delete: row {idx} is out of range (table has {} rows)",
-                table.row_count()
-            );
-        }
-        table.delete_row(idx);
-        summary.rows_deleted += 1;
+    let rows = table.row_count();
+    if let Some(idx) = to_delete.iter().filter(|&&r| r >= rows).max() {
+        anyhow::bail!("delete: row {idx} is out of range (table has {rows} rows)");
     }
+    table.delete_rows(&to_delete);
+    summary.rows_deleted += rows - table.row_count();
 
     // 5. Drop columns. Resolve every reference against the current layout
     // first, then remove highest-index-first so earlier removals don't shift

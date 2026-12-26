@@ -125,3 +125,18 @@ fn time_reads_exactly_from_seconds_since_midnight() {
         CellValue::String("abc".into())
     );
 }
+
+#[test]
+fn a_script_is_sent_and_a_lone_begin_is_not() {
+    let (address, seen) = crate::db::test_server::refusing();
+    let mut c = SnowflakeConnector {
+        client: RestClient::new(address),
+        bearer: "token".into(),
+        database: "d".into(),
+        conn_label: "sf".into(),
+        timeout_secs: 5,
+        cancel: CancelFlag::new(),
+        in_flight: InFlight::default(),
+    };
+    crate::db::test_server::only_scripts_are_sent(&mut c, &seen);
+}

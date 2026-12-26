@@ -19,18 +19,52 @@ fn addresses(a: Option<AddressList>) -> String {
     )
 }
 
+/// A date the mail library leaves out: one without seconds, which the standard
+/// allows, one with its month in full, and the order C programs write.
+fn unusual_date(text: &str) -> Option<String> {
+    use chrono::{DateTime, Datelike, NaiveDateTime};
+    const FORMS: [&str; 3] = [
+        "%d %B %Y %H:%M:%S",
+        "%d %B %Y %H:%M",
+        "%a %B %e %H:%M:%S %Y",
+    ];
+    let day = text.split_once(',').map_or(text, |(_, day)| day.trim());
+    let mut read = FORMS
+        .iter()
+        .filter_map(|form| NaiveDateTime::parse_and_remainder(day, form).ok());
+    let at = DateTime::parse_from_rfc2822(text)
+        .map(|d| d.naive_local())
+        .ok()
+        .or_else(|| read.next().map(|(at, _zone)| at))
+        .filter(|at| at.year() >= 1900)?;
+    Some(at.format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
 /// Parse `bytes` and add the message to `book`. `with_bytes` false lists
 /// attachments without their contents (enough for the table picker's counts).
-pub fn push_message(book: &mut MailBook, bytes: &[u8], folder: &str, with_bytes: bool) {
+/// Returns whether the message is there to its end, as far as it says.
+pub fn push_message(book: &mut MailBook, bytes: &[u8], folder: &str, with_bytes: bool) -> bool {
     let Some(msg) = MessageParser::default().parse(bytes) else {
-        return;
+        return true;
     };
+    // A message in parts names the line that closes the last one.
+    let boundary = msg.content_type().and_then(|c| c.attribute("boundary"));
+    let whole = boundary.is_none_or(|b| {
+        let end = format!("--{b}--");
+        bytes.windows(end.len()).rev().any(|w| w == end.as_bytes())
+    });
     // The sender's time as written in the header, without its zone.
-    let sent = msg.date().map(|d| {
-        format!(
-            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-            d.year, d.month, d.day, d.hour, d.minute, d.second
-        )
+    let sent = msg.date().and_then(|d| {
+        let day = chrono::NaiveDate::from_ymd_opt(d.year.into(), d.month.into(), d.day.into())?;
+        let at = day.and_hms_opt(d.hour.into(), d.minute.into(), d.second.into())?;
+        Some(at.format("%Y-%m-%d %H:%M:%S").to_string())
+    });
+    let sent = sent.or_else(|| {
+        let date = msg
+            .headers()
+            .into_iter()
+            .find(|h| h.raw_name().eq_ignore_ascii_case("Date"))?;
+        unusual_date(std::str::from_utf8(date.raw_value()).ok()?.trim())
     });
     let mail = Mail {
         folder: folder.to_string(),
@@ -69,6 +103,7 @@ pub fn push_message(book: &mut MailBook, bytes: &[u8], folder: &str, with_bytes:
         })
         .collect();
     book.push_mail(mail, atts);
+    whole
 }
 
 #[cfg(test)]

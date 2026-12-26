@@ -570,6 +570,22 @@ amount = "sum"
     assert!(r.steps[0].describe().contains("id"));
 }
 
+/// A misspelt key was dropped and the step ran on its default.
+#[test]
+fn a_misspelt_key_is_refused_and_named() {
+    let load = |text: &str| Recipe::from_toml(text).map_err(|e| format!("{e:#}"));
+    let step = |keep: &str| {
+        format!("version = 1\n[[steps]]\nstep = \"drop_duplicates\"\n{keep} = \"last\"\n")
+    };
+    assert!(load(&step("keep")).is_ok());
+    assert!(load(&step("kepe")).unwrap_err().contains("kepe"));
+    let top = load("version = 1\n[[step]]\nstep = \"rename\"\n").unwrap_err();
+    assert!(top.contains("step"), "{top}");
+    // A newer file says so, whatever else is in it.
+    let newer = load("version = 99\nshiny = true\n").unwrap_err();
+    assert!(newer.contains("newer Octa"), "{newer}");
+}
+
 #[test]
 fn a_rename_onto_a_name_in_use_is_refused_and_changes_nothing() {
     let pair = |from: &str, to: &str| RenamePair {

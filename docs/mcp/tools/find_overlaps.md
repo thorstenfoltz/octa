@@ -26,12 +26,16 @@ Read-only, so it stays available under `--mcp-read-only`.
   "overlap_count": 4,
   "lanes_with_overlaps": 2,
   "backwards_rows": [8],
+  "unreadable_rows": [],
+  "rows_without_start": 0,
   "overlaps": { "schema": [...], "rows": [["Room A", 1, "Team meeting", "2026-10-05 09:00", "..."]], "row_count": 4 }
 }
 ```
 
-`backwards_rows` lists the 1-based rows whose end is before their start;
-they are left out of the search.
+Three kinds of rows are left out of the search, all numbered from 1:
+`backwards_rows` end before they start, `unreadable_rows` have a start or end
+that is not a date (`tbd`), and `rows_without_start` counts those with an empty
+start. With any `unreadable_rows`, no overlap is not a clean result.
 
 ## See also
 

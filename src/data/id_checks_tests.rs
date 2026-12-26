@@ -105,11 +105,58 @@ fn vat_numbers_with_a_check_digit() {
     }
 }
 
+/// Made-up numbers, their check digits worked out with python-stdnum. For
+/// each country every shape it has: companies, persons, old and new.
+const VAT_BY_COUNTRY: [(&str, &[&str]); 13] = [
+    (
+        "BG",
+        &["472019860", "320732021", "4752772040", "3292612652"],
+    ),
+    ("CY", &["14999255X", "02085700H", "83164186L", "54192020K"]),
+    ("CZ", &["05030099", "57242372", "605662408", "6108251259"]),
+    ("EE", &["480409506", "672137233", "993241028", "293421373"]),
+    ("EL", &["133736278", "997796426", "833204039", "832550092"]),
+    ("ES", &["P7913589C", "D38229423", "61724197V", "72305768R"]),
+    ("HU", &["62513559", "49646706", "63748644", "04221768"]),
+    ("IE", &["9360620PB", "6486726P", "8Y38819R", "2U51939N"]),
+    ("LT", &["687634481717", "114735003612", "542978584313"]),
+    ("LV", &["47238109179", "50933100250", "69591391105"]),
+    ("MT", &["90938895", "51523115", "23795679", "43933517"]),
+    ("RO", &["3126573784", "5482", "72898597", "1271865"]),
+    ("SI", &["76860914", "23960795", "69763038", "59198788"]),
+];
+
 #[test]
-fn vat_numbers_without_a_known_check_digit_are_format_only() {
-    assert!(vat_ok("ESA12345678"));
-    assert!(vat_ok("EL123456789"));
-    assert!(!vat_ok("ES12345")); // wrong shape still fails
+fn every_other_countrys_check_digit_is_checked_too() {
+    for (country, bodies) in VAT_BY_COUNTRY {
+        for body in bodies {
+            let good = format!("{country}{body}");
+            assert!(vat_ok(&good), "{good}");
+            if country == "BG" && body.len() == 10 {
+                continue; // a person's number has three schemes, one may fit
+            }
+            // The digit before the last place, one higher.
+            let at = body.len() - 2;
+            let Some(n) = body[at..=at].parse::<u8>().ok() else {
+                continue;
+            };
+            let bad = format!(
+                "{country}{}{}{}",
+                &body[..at],
+                (n + 1) % 10,
+                &body[at + 1..]
+            );
+            assert!(!vat_ok(&bad), "{bad}");
+        }
+    }
+    assert!(!vat_ok("ES12345")); // the wrong shape fails first
+}
+
+#[test]
+fn numbers_without_a_published_check_digit_are_checked_by_their_shape() {
+    assert!(vat_ok("CZ531231123")); // a person born before 1954
+    assert!(vat_ok("LV32000000001")); // a person's code
+    assert!(vat_ok("FRK7399859412")); // the newer key with letters
 }
 
 #[test]

@@ -198,3 +198,51 @@ fn a_csv_of_a_zoned_column_keeps_the_offset() {
         .unwrap_or_else(|e| panic!("{value}: {e}"));
     assert_eq!(moment.to_utc().to_string(), "2020-07-01 07:35:48 UTC");
 }
+
+/// A filter over the whole file keeps the rows it keeps in memory.
+#[test]
+fn a_comparison_keeps_the_same_rows_as_in_memory() {
+    use crate::data::predicate_filter::{PredicateFilter, matches};
+    let mut f = tempfile::Builder::new().suffix(".csv").tempfile().unwrap();
+    writeln!(f, "amount,code").unwrap();
+    for line in [
+        "1000.0,x7",
+        "1000.5,007",
+        "42,7.0",
+        ",7",
+        "7,",
+        "-3.25,seven",
+        "0.1,7.50",
+    ] {
+        writeln!(f, "{line}").unwrap();
+    }
+    f.flush().unwrap();
+    let t = open(f.path()).unwrap();
+    let all = t.page(0, 100, None, None).unwrap();
+    for col in 0..2 {
+        for op in CondOp::ALL.iter().copied() {
+            for value in [
+                "1000", "1000.0", "42", "7", "007", "7.5", "-3.250", "0.10", "x7", "",
+            ] {
+                let filter = PredicateFilter {
+                    col,
+                    op,
+                    value: value.into(),
+                    case_sensitive: false,
+                };
+                let want = (0..all.row_count())
+                    .filter(|&r| matches(&filter, &all.get(r, col).unwrap().to_string()))
+                    .count();
+                let sql = t
+                    .predicate_filter(col, op, value, false)
+                    .expect("expressible");
+                assert_eq!(
+                    t.filtered_count(Some(&sql)).unwrap(),
+                    want,
+                    "{} {op:?} {value:?}\n{sql}",
+                    all.columns[col].name
+                );
+            }
+        }
+    }
+}
